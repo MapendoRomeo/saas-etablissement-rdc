@@ -1,0 +1,485 @@
+# Stories — Socle, expérience web, identité, rôles, isolation, audit
+
+> Stories P0 détaillées. Convention et DoD : [`README.md`](README.md).
+
+---
+
+## E-01 — Socle technique, environnements et CI/CD
+
+### EN-01-01 — Workspace et environnement local reproductible
+
+- **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
+- **Besoin** : un développeur doit pouvoir lancer l'API, le web, une base PostgreSQL,
+  Redis et un stockage S3-compatible localement.
+- **Critères d'acceptation**
+  - [ ] Le workspace contient les applications backend, web et mobiles.
+  - [ ] Un environnement local démarre avec PostgreSQL, Redis et stockage objet.
+  - [ ] Les migrations initiales s'appliquent sur une base vide.
+  - [ ] Un compte de test et un tenant de démonstration peuvent être créés.
+  - [ ] Les instructions de démarrage sont documentées et reproductibles.
+- **Références** : architecture § 5, § 16.1.
+
+### EN-01-02 — Pipeline CI de qualité
+
+- **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
+- **Besoin** : aucune régression de formatage, lint, typage ou test ne doit être
+  fusionnée.
+- **Critères d'acceptation**
+  - [ ] Le pipeline vérifie le formatage, le lint et la compilation backend.
+  - [ ] Les tests unitaires et d'intégration backend sont exécutés.
+  - [ ] Le web passe lint, typecheck, tests et build.
+  - [ ] Android et iOS passent leurs vérifications de compilation et tests de base.
+  - [ ] Une PR est bloquée si une vérification obligatoire échoue.
+- **Références** : architecture § 16.3.
+
+### EN-01-03 — Déploiement staging et exécution des migrations
+
+- **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
+- **Besoin** : livrer régulièrement sur un environnement de recette sans intervention
+  manuelle.
+- **Critères d'acceptation**
+  - [ ] Un déploiement staging est déclenché automatiquement après fusion.
+  - [ ] Les migrations sont exécutées par un job dédié avant l'application.
+  - [ ] Un déploiement peut être annulé sans perdre les données.
+  - [ ] La version déployée est identifiable dans l'application.
+  - [ ] Les secrets de staging ne sont pas présents dans le dépôt.
+- **Références** : architecture § 16.4.
+
+### EN-01-04 — Observabilité de base et health checks
+
+- **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
+- **Besoin** : diagnostiquer une erreur sans accéder aux données métier.
+- **Critères d'acceptation**
+  - [ ] Chaque requête possède un `request_id` et un `trace_id`.
+  - [ ] Les logs sont structurés en JSON et excluent secrets et PII inutiles.
+  - [ ] Les endpoints `/health/live` et `/health/ready` reflètent les dépendances.
+  - [ ] Les métriques HTTP de base (débit, latence, erreurs) sont exposées.
+  - [ ] Une erreur serveur peut être reliée à une trace.
+- **Références** : architecture § 14.
+
+### EN-01-05 — Secrets externalisés et images sécurisées
+
+- **Epic** : E-01 · **Priorité** : P0 · **Taille** : S
+- **Besoin** : éviter toute fuite de secret et réduire la surface d'attaque des
+  conteneurs.
+- **Critères d'acceptation**
+  - [ ] Les secrets d'exécution sont fournis par le gestionnaire d'environnement.
+  - [ ] Aucun secret, mot de passe ou token n'est présent dans le dépôt ou les logs.
+  - [ ] Les images s'exécutent avec un utilisateur non root.
+  - [ ] Un scan de vulnérabilités d'image est exécuté en CI.
+  - [ ] Les dépendances sont verrouillées et auditées.
+- **Références** : architecture § 13.2, § 16.3.
+
+### EN-01-06 — Sauvegarde et restauration initiales
+
+- **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
+- **Besoin** : pouvoir restaurer la plateforme après un incident.
+- **Critères d'acceptation**
+  - [ ] Une sauvegarde PostgreSQL et un snapshot du stockage objet sont planifiés.
+  - [ ] Une restauration complète est réalisée en staging.
+  - [ ] La procédure, le RPO et le RTO sont documentés.
+  - [ ] L'échec d'une sauvegarde déclenche une alerte.
+- **Références** : architecture § 8.6, § 16.6.
+
+---
+
+## E-19 — Expérience web transverse et design system
+
+### US-19-01 — Appliquer les tokens du design system
+
+- **Epic** : E-19 · **Priorité** : P0 · **Taille** : S
+- **En tant qu'** utilisateur, **je veux** une interface cohérente et lisible, **afin
+  de** reconnaître les actions et les statuts sans réapprendre chaque écran.
+- **Critères d'acceptation**
+  - [ ] Les couleurs, typographies, espacements, rayons et ombres proviennent des
+    tokens validés.
+  - [ ] Les contrastes texte/fond respectent WCAG AA.
+  - [ ] Les statuts combinent icône, libellé et couleur.
+  - [ ] Aucun composant n'utilise une couleur codée en dur.
+  - [ ] Le thème fonctionne sur les écrans de 360 px à 1440 px.
+- **Références** : UX § 9 ; NFR-008.
+
+### US-19-02 — Coque web et navigation par rôle
+
+- **Epic** : E-19 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** utilisateur, **je veux** voir uniquement les sections autorisées,
+  **afin de** travailler sans bruit ni risque d'accès indu.
+- **Critères d'acceptation**
+  - [ ] La coque affiche la navigation, la recherche et le menu du compte.
+  - [ ] Les sections sont filtrées selon les permissions et les modules souscrits.
+  - [ ] La section active et le fil d'Ariane sont visibles.
+  - [ ] Le menu est utilisable au clavier et avec un lecteur d'écran.
+  - [ ] Un accès direct à une section interdite affiche un écran 403 explicite.
+- **Références** : UX § 5.1, § 5.2 ; FR-IAM-014.
+
+### US-19-03 — Barre de contexte tenant, année et période
+
+- **Epic** : E-19 · **Priorité** : P0 · **Taille** : S
+- **En tant qu'** utilisateur, **je veux** toujours savoir dans quel établissement,
+  quelle année et quelle période je travaille, **afin de** éviter les saisies au
+  mauvais endroit.
+- **Critères d'acceptation**
+  - [ ] Le tenant actif est affiché en permanence.
+  - [ ] L'année scolaire active est visible et modifiable si autorisé.
+  - [ ] La classe ou la période de l'écran est rappelée dans le contexte.
+  - [ ] Un changement de contexte recharge les données et ne mélange pas les caches.
+  - [ ] Le changement de tenant est explicite et confirmé.
+- **Références** : UX § 5.4 ; FR-IAM-002 ; FR-AUTH-008.
+
+### US-19-04 — Composants de formulaire, tableau et états
+
+- **Epic** : E-19 · **Priorité** : P0 · **Taille** : L → à découper
+- **En tant qu'** utilisateur, **je veux** des formulaires et tableaux prévisibles,
+  **afin de** saisir et consulter rapidement.
+- **Critères d'acceptation**
+  - [ ] Les composants de base couvrent boutons, champs, sélecteurs, dates, montants,
+    badges, dialogues, toasts et tableaux.
+  - [ ] Chaque composant documente ses états normal, focus, erreur, désactivé,
+    chargement, vide et lecture seule.
+  - [ ] Les erreurs sont associées au champ et un résumé est affiché en tête.
+  - [ ] Les tableaux gèrent tri, filtres, pagination et sélection multiple.
+  - [ ] Les composants sont accessibles au clavier et annoncés correctement.
+- **Références** : UX § 9.6, § 10.1, § 10.2 ; NFR-010.
+
+### US-19-05 — Accessibilité et responsive de base
+
+- **Epic** : E-19 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** utilisateur en situation de handicap ou sur petit écran, **je veux**
+  utiliser les écrans essentiels, **afin de** ne pas être exclu.
+- **Critères d'acceptation**
+  - [ ] Navigation clavier complète et focus visible sur les parcours de connexion et
+    de paramétrage.
+  - [ ] Zoom 200 % sans perte de contenu.
+  - [ ] Les écrans critiques fonctionnent à 360 px.
+  - [ ] Les images décoratives sont ignorées par les lecteurs d'écran.
+  - [ ] Un audit automatisé est exécuté en CI.
+- **Références** : NFR-008 ; NFR-012 ; UX § 13.
+
+---
+
+## E-02 — Identité, sessions et multi-tenant
+
+### US-02-01 — Créer un compte et une appartenance au tenant
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur, **je veux** inviter un utilisateur et lui attribuer
+  une appartenance, **afin de** lui donner accès à l'établissement.
+- **Critères d'acceptation**
+  - [ ] Un utilisateur global peut avoir une ou plusieurs appartenances.
+  - [ ] Une invitation contient le tenant, le rôle prévu et une expiration.
+  - [ ] Un utilisateur ne peut pas avoir deux appartenances actives identiques.
+  - [ ] L'activation crée un mot de passe conforme aux règles.
+  - [ ] L'invitation est auditée et ne révèle pas l'existence d'un compte à un tiers.
+- **Références** : FR-IAM-001, FR-IAM-002 ; UX-AUTH-07.
+
+### US-02-02 — Se connecter par e-mail et mot de passe
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** utilisateur, **je veux** me connecter, **afin d'** accéder à mon
+  établissement.
+- **Critères d'acceptation**
+  - [ ] La connexion vérifie le mot de passe avec Argon2id.
+  - [ ] Les comptes désactivés et les tenants suspendus sont refusés.
+  - [ ] Les tentatives sont limitées et le délai augmente progressivement.
+  - [ ] Les messages d'erreur ne permettent pas d'énumérer les comptes.
+  - [ ] La connexion et les échecs sont audités.
+- **Références** : FR-AUTH-001, FR-AUTH-009 ; UX-AUTH-01.
+
+### US-02-03 — Vérifier l'e-mail et activer le compte
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : S
+- **En tant que** nouvel utilisateur, **je veux** vérifier mon adresse e-mail, **afin
+  de** sécuriser mon compte.
+- **Critères d'acceptation**
+  - [ ] Un e-mail de vérification est envoyé lors de l'activation.
+  - [ ] Le jeton est à usage unique, haché et expire.
+  - [ ] Un jeton invalide ou expiré affiche une action de renvoi.
+  - [ ] L'activation est auditée.
+- **Références** : FR-AUTH-005 ; UX-AUTH-06.
+
+### US-02-04 — Choisir et basculer d'établissement
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** utilisateur multi-tenant, **je veux** choisir un établissement,
+  **afin de** travailler dans le bon contexte sans mélange de données.
+- **Critères d'acceptation**
+  - [ ] Une seule appartenance ouvre directement le tenant.
+  - [ ] Plusieurs appartenances affichent l'écran de sélection.
+  - [ ] Les tokens sont émis pour le tenant choisi et vérifiés côté serveur.
+  - [ ] Le changement purge les caches locaux et recharge les données.
+  - [ ] Un tenant non autorisé est refusé, même avec un identifiant valide.
+- **Références** : FR-IAM-002, FR-AUTH-008 ; UX-AUTH-02.
+
+### US-02-05 — Rafraîchir, révoquer et détecter la réutilisation
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : M
+- **En tant que** plateforme, **je veux** des sessions courtes et rotatives, **afin
+  de** limiter l'impact d'un vol de token.
+- **Critères d'acceptation**
+  - [ ] L'access token est court et le refresh token est opaque et haché.
+  - [ ] Chaque rafraîchissement fait tourner le refresh token.
+  - [ ] La réutilisation d'un ancien refresh token révoque la famille.
+  - [ ] Une session révoquée ou un compte désactivé est refusé immédiatement.
+  - [ ] Les événements de révocation sont audités.
+- **Références** : FR-AUTH-002, FR-AUTH-009 ; architecture § 7.2.
+
+### US-02-06 — Lister et révoquer ses appareils
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : S
+- **En tant qu'** utilisateur, **je veux** voir mes sessions, **afin de** couper un
+  accès que je ne reconnais pas.
+- **Critères d'acceptation**
+  - [ ] La liste affiche date, appareil, agent et dernière activité.
+  - [ ] L'utilisateur peut révoquer une session ou toutes les autres.
+  - [ ] La révocation prend effet immédiatement.
+  - [ ] L'écran ne montre que les sessions de l'utilisateur connecté.
+- **Références** : FR-AUTH-003, FR-IAM-013 ; UX-AUTH-08.
+
+### US-02-07 — Réinitialiser un mot de passe oublié
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : S
+- **En tant qu'** utilisateur, **je veux** réinitialiser mon mot de passe, **afin de**
+  retrouver l'accès.
+- **Critères d'acceptation**
+  - [ ] La demande ne révèle pas si l'adresse existe.
+  - [ ] Le jeton est à usage unique, haché et expire rapidement.
+  - [ ] Le nouveau mot de passe respecte les règles et révoque les sessions.
+  - [ ] La réinitialisation est auditée.
+- **Références** : FR-AUTH-004 ; UX-AUTH-05.
+
+### US-02-08 — Configurer et utiliser le MFA TOTP
+
+- **Epic** : E-02 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** utilisateur à rôle sensible, **je veux** activer le MFA, **afin de**
+  protéger les actions critiques.
+- **Critères d'acceptation**
+  - [ ] L'activation propose un QR code et une clé manuelle.
+  - [ ] Des codes de secours sont générés et affichés une seule fois.
+  - [ ] La vérification refuse un code invalide ou expiré.
+  - [ ] Le MFA est obligatoire pour les rôles sensibles au MVP.
+  - [ ] Une action sensible peut exiger un step-up.
+- **Références** : FR-AUTH-006 ; UX-AUTH-03/04/09 ; architecture § 7.4.
+
+---
+
+## E-03 — Rôles, permissions et administration des accès
+
+### US-03-01 — Fournir le catalogue de permissions et les rôles système
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur, **je veux** des rôles système prêts à l'emploi,
+  **afin de** démarrer rapidement.
+- **Critères d'acceptation**
+  - [ ] Les permissions du PRD sont disponibles et nommées `domaine.action`.
+  - [ ] Les rôles système sont fournis avec leurs permissions.
+  - [ ] Les permissions d'un rôle système ne sont pas modifiables par un tenant.
+  - [ ] Les rôles SaaS sont totalement séparés des rôles de tenant.
+- **Références** : FR-IAM-004, FR-IAM-012 ; PRD § 9.
+
+### US-03-02 — Créer et modifier un rôle personnalisé
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur, **je veux** composer un rôle, **afin d'** adapter
+  les accès aux besoins de l'école.
+- **Critères d'acceptation**
+  - [ ] Un rôle personnalisé combine uniquement des permissions de tenant.
+  - [ ] L'écran affiche les permissions sélectionnées et leur portée.
+  - [ ] Un rôle utilisé peut être désactivé mais pas supprimé sans contrôle.
+  - [ ] La création et la modification sont auditées.
+- **Références** : FR-IAM-005 ; UX-IAM-04/05.
+
+### US-03-03 — Limiter un rôle à une portée
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur, **je veux** limiter un rôle à des niveaux, grades,
+  sections ou classes, **afin de** restreindre les données visibles.
+- **Critères d'acceptation**
+  - [ ] La portée peut cibler école, campus, niveau, grade, section ou classe.
+  - [ ] Les listes et actions sont filtrées côté serveur selon la portée.
+  - [ ] Une ressource hors portée est refusée même avec la permission.
+  - [ ] Les modifications de portée sont auditées.
+- **Références** : FR-IAM-008, FR-IAM-014 ; architecture § 7.3.
+
+### US-03-04 — Empêcher l'escalade de privilèges
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : M
+- **En tant que** plateforme, **je veux** bloquer toute attribution supérieure aux
+  droits de l'acteur, **afin de** prévenir l'escalade.
+- **Critères d'acceptation**
+  - [ ] Un créateur ne peut sélectionner que des permissions qu'il possède.
+  - [ ] Une portée attribuée ne peut pas dépasser la sienne.
+  - [ ] Le refus est expliqué sans révéler d'informations sensibles.
+  - [ ] Toute tentative est auditée.
+- **Références** : FR-IAM-006 ; architecture § 7.3.
+
+### US-03-05 — Inviter, désactiver et archiver un utilisateur
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur, **je veux** gérer le cycle de vie des comptes,
+  **afin de** retirer l'accès sans perdre l'historique.
+- **Critères d'acceptation**
+  - [ ] Un utilisateur peut être invité, désactivé et archivé.
+  - [ ] La désactivation révoque les sessions et prend effet immédiatement.
+  - [ ] L'historique et l'audit sont conservés.
+  - [ ] Un utilisateur ne peut pas se désactiver lui-même s'il est le dernier
+    administrateur actif.
+- **Références** : FR-IAM-001, FR-IAM-011, FR-IAM-015 ; UX-IAM-01/02/03.
+
+### US-03-06 — Attribuer et retirer un rôle avec effet immédiat
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur, **je veux** attribuer un rôle dans un périmètre,
+  **afin de** donner le bon accès.
+- **Critères d'acceptation**
+  - [ ] L'attribution enregistre le rôle, la portée et l'auteur.
+  - [ ] Le retrait est effectif sans attendre l'expiration du token.
+  - [ ] Un rôle secondaire-only est refusé si l'école n'a pas de secondaire.
+  - [ ] L'opération est auditée.
+- **Références** : FR-IAM-003, FR-IAM-007, FR-IAM-009 ; UX-IAM-06.
+
+### US-03-07 — Auditer et consulter les changements d'accès
+
+- **Epic** : E-03 · **Priorité** : P0 · **Taille** : S
+- **En tant qu'** administrateur, **je veux** voir qui a modifié quel accès, **afin
+  de** contrôler les privilèges.
+- **Critères d'acceptation**
+  - [ ] Chaque attribution/retrait affiche acteur, cible, rôle, portée et date.
+  - [ ] Les entrées sont filtrées par tenant et permission.
+  - [ ] Les entrées ne peuvent pas être modifiées ou supprimées.
+  - [ ] L'export respecte les permissions.
+- **Références** : FR-AUD-001..004 ; UX-IAM-07.
+
+---
+
+## E-04 — Isolation multi-tenant et sécurité transverse
+
+### US-04-01 — Appliquer RLS et le contexte tenant
+
+- **Epic** : E-04 · **Priorité** : P0 · **Taille** : L → à découper
+- **En tant que** plateforme, **je veux** que chaque requête métier soit filtrée par
+  tenant, **afin de** rendre une fuite structurellement improbable.
+- **Critères d'acceptation**
+  - [ ] Chaque table métier possède `tenant_id` non nul et RLS forcée.
+  - [ ] Le contexte tenant est positionné dans la transaction, jamais au niveau
+    session.
+  - [ ] Une requête sans contexte tenant échoue.
+  - [ ] Le rôle applicatif n'a pas `BYPASSRLS`.
+  - [ ] Toutes les tables sont couvertes, y compris les tables de jointure.
+- **Références** : architecture § 6.3 ; MT-01..MT-10.
+
+### US-04-02 — Garantir les clés et références intra-tenant
+
+- **Epic** : E-04 · **Priorité** : P0 · **Taille** : M
+- **En tant que** plateforme, **je veux** des contraintes composites, **afin d'**
+  empêcher une référence vers un autre tenant.
+- **Critères d'acceptation**
+  - [ ] Les clés primaires permettent `(tenant_id, id)`.
+  - [ ] Les clés étrangères incluent le tenant.
+  - [ ] Une insertion inter-tenant est rejetée par la base.
+  - [ ] Les tests vérifient chaque relation critique.
+- **Références** : architecture § 6.3.
+
+### US-04-03 — Exécuter la suite de tests d'isolation croisée
+
+- **Epic** : E-04 · **Priorité** : P0 · **Taille** : L → à découper
+- **En tant que** équipe, **je veux** une suite bloquante d'attaques inter-tenant,
+  **afin de** détecter toute fuite avant fusion.
+- **Critères d'acceptation**
+  - [ ] Chaque module exposé possède des tests d'accès par ID d'un autre tenant.
+  - [ ] Les tests couvrent path, payload, cache, stockage et job.
+  - [ ] Un accès inter-tenant retourne 404/403 sans données.
+  - [ ] La CI bloque la fusion en cas d'échec.
+  - [ ] Le rapport de couverture est consultable.
+- **Références** : architecture § 6.6 ; PRD § 10.
+
+### US-04-04 — Isoler les caches, stockages et jobs par tenant
+
+- **Epic** : E-04 · **Priorité** : P0 · **Taille** : M
+- **En tant que** plateforme, **je veux** préfixer toutes les ressources par tenant,
+  **afin d'** éviter toute collision.
+- **Critères d'acceptation**
+  - [ ] Les clés Redis sont préfixées et ont une durée de vie.
+  - [ ] Les fichiers sont stockés sous un préfixe tenant et servis par URL signée.
+  - [ ] Les jobs transportent et vérifient le tenant.
+  - [ ] Un job avec tenant invalide échoue sans exposer de données.
+- **Références** : architecture § 6.4.
+
+### US-04-05 — Appliquer les garde-fous réseau et sécurité
+
+- **Epic** : E-04 · **Priorité** : P0 · **Taille** : M
+- **En tant que** plateforme, **je veux** limiter les abus, **afin de** protéger la
+  disponibilité et les comptes.
+- **Critères d'acceptation**
+  - [ ] Le rate limiting s'applique par IP, utilisateur et tenant sur les endpoints
+    sensibles.
+  - [ ] Les en-têtes de sécurité et la taille maximale de requête sont configurés.
+  - [ ] Les timeouts évitent les requêtes bloquantes.
+  - [ ] Les réponses `429` incluent `Retry-After`.
+  - [ ] Les dépassements sont observables.
+- **Références** : FR-API-006 ; architecture § 9.5, § 13.1.
+
+---
+
+## E-18 — Audit, confidentialité et conformité
+
+### US-18-01 — Enregistrer un audit append-only
+
+- **Epic** : E-18 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** auditeur autorisé, **je veux** un journal immuable, **afin de**
+  reconstituer les actions sensibles.
+- **Critères d'acceptation**
+  - [ ] Chaque entrée contient acteur, tenant, action, ressource, avant/après,
+    horodatage, IP, appareil et `request_id`.
+  - [ ] Les données sensibles sont masquées.
+  - [ ] L'application ne peut ni modifier ni supprimer une entrée.
+  - [ ] Le journal est séparé des logs techniques.
+  - [ ] Les entrées sont indexées par tenant, date, acteur et ressource.
+- **Références** : FR-AUD-001, FR-AUD-002, FR-AUD-007 ; architecture § 13.4.
+
+### US-18-02 — Couvrir toutes les actions sensibles
+
+- **Epic** : E-18 · **Priorité** : P0 · **Taille** : L → à découper
+- **En tant que** direction, **je veux** que les actions critiques soient tracées,
+  **afin de** répondre aux contrôles internes.
+- **Critères d'acceptation**
+  - [ ] Notes, paiements, remboursements, salaires, rôles, suppressions, publications
+    et configuration sensible sont audités.
+  - [ ] Une matrice de couverture relie chaque action à son événement d'audit.
+  - [ ] Un test vérifie chaque action de la matrice.
+  - [ ] Une action non couverte fait échouer la CI.
+- **Références** : FR-AUD-003 ; PRD § 17.
+
+### US-18-03 — Consulter, filtrer et exporter l'audit
+
+- **Epic** : E-18 · **Priorité** : P0 · **Taille** : M
+- **En tant qu'** administrateur avec `audit.read`, **je veux** consulter le journal,
+  **afin de** investiguer.
+- **Critères d'acceptation**
+  - [ ] Les filtres couvrent période, acteur, action, ressource et résultat.
+  - [ ] La liste est paginée et limitée au tenant.
+  - [ ] Le détail affiche les valeurs avant/après autorisées.
+  - [ ] L'export est protégé et audité.
+  - [ ] Aucun accès SaaS inter-tenant n'est possible depuis cet écran.
+- **Références** : FR-AUD-004 ; UX-IAM-07.
+
+### US-18-04 — Auditer l'accès aux données médicales et sensibles
+
+- **Epic** : E-18 · **Priorité** : P0 · **Taille** : S
+- **En tant que** responsable de la confidentialité, **je veux** tracer l'accès aux
+  données médicales, **afin de** détecter les consultations injustifiées.
+- **Critères d'acceptation**
+  - [ ] Les données médicales sont masquées par défaut.
+  - [ ] L'affichage exige une permission dédiée.
+  - [ ] Chaque consultation produit un audit avec acteur et motif si requis.
+  - [ ] L'information n'apparaît pas dans les notifications ni les exports non
+    autorisés.
+- **Références** : FR-STD-009, FR-DOC-004 ; UX § 10.7.
+
+### US-18-05 — Consentements et demandes d'accès/correction — P1
+
+- **Epic** : E-18 · **Priorité** : P1 · **Taille** : L → à découper
+- **Besoin** : historiser les consentements parentaux et traiter les demandes de
+  droits, avec preuve, version et audit.
+- **Dépend de** : validation des permissions `consent.manage` et
+  `privacy.request.manage` (QA-11), textes juridiques.
+- **Références** : NFR-007 ; architecture § 8.7.

@@ -1,0 +1,87 @@
+# SaaS de gestion d'établissements scolaires (RDC)
+
+Plateforme SaaS multi-tenant pour la gestion d'établissements scolaires en
+République démocratique du Congo : scolarité, évaluation et bulletins, finances
+et paie, mobilité hors ligne, notifications et pilotage.
+
+- **Canaux** : web, Android et iOS
+- **Langue** : français
+- **Devises** : USD et CDF
+- **Hébergement cible** : AWS `af-south-1`
+
+## Statut
+
+**Phases BMAD 1 à 11 validées par le Product Owner le 2026-10-18.** Le périmètre
+du MVP est verrouillé : **140 stories P0, 704 points, 22 sprints**. Aucun code de
+production n'a encore été écrit ; le développement (Phase 12) démarre au sprint
+S1 le **2026-11-09**.
+
+Le MVP est défini comme la première version exploitable en production pour une
+année scolaire complète, avec isolation multi-tenant démontrée, comptabilité de
+caisse et paie internes fiables, bulletins conformes à `RDC-REF-V1` et parcours
+mobiles utiles par rôle.
+
+## Documentation
+
+| Phase | Livrable | Document |
+|---|---|---|
+| 1 — Business | Product brief | [`docs/business/product-brief.md`](docs/business/product-brief.md) |
+| 2 — Analysis | PRD | [`docs/requirements/prd.md`](docs/requirements/prd.md) |
+| 2 — Analysis | Cas d'usage | [`docs/requirements/use-cases.md`](docs/requirements/use-cases.md) |
+| 3 — Model | Modèle de domaine | [`docs/model/domain-model.md`](docs/model/domain-model.md) |
+| 4 — Architecture | Architecture système | [`docs/architecture/architecture.md`](docs/architecture/architecture.md) |
+| 5 — UX/UI | Parcours, écrans, design system | [`docs/ux/ux-design.md`](docs/ux/ux-design.md) |
+| 5 — UX/UI | Format de bulletin | [`docs/ux/report-card-design-proposal.md`](docs/ux/report-card-design-proposal.md) |
+| 6 — Epics | Découpage en epics | [`docs/planning/epics.md`](docs/planning/epics.md) |
+| 7 — Stories | 140 stories P0 | [`docs/planning/stories/README.md`](docs/planning/stories/README.md) |
+| 8 — Story map | Dépendances et chaînes critiques | [`docs/planning/story-map.md`](docs/planning/story-map.md) |
+| 9 — Release | MVP, vagues et calendrier | [`docs/planning/mvp-release-plan.md`](docs/planning/mvp-release-plan.md) |
+| 10 — Backlog | Estimation et ordre des sprints | [`docs/planning/developer-backlog.md`](docs/planning/developer-backlog.md) |
+| 11 — Validation | Procès-verbal PO | [`docs/planning/validation-phase-11.md`](docs/planning/validation-phase-11.md) |
+
+## Jalons
+
+| Jalon | Date cible |
+|---|---|
+| Début du développement (S1) | 2026-11-09 |
+| V0 — Socle et accès (G0) | 2027-01-01 |
+| V1 — Établissement et SaaS (G1) | 2027-01-29 |
+| V2 — Scolarité (G2) | 2027-03-12 |
+| V3A / V3B — Évaluation, finances et paie (G3) | 2027-05-07 |
+| V4 — Mobilité et pilotage (G4), feature freeze | 2027-07-16 |
+| Pilote | 2027-07-19 → 2027-08-27 |
+| Disponibilité générale `1.0.0` | 2027-09-06 |
+
+## Organisation du dépôt
+
+```text
+docs/
+  business/        # Phase 1 — product brief
+  requirements/    # Phase 2 — PRD et cas d'usage
+  model/           # Phase 3 — modèle de domaine
+  architecture/    # Phase 4 — architecture
+  ux/              # Phase 5 — UX/UI et format de bulletin
+  planning/        # Phases 6 à 11 — epics, stories, story map,
+                   # plan de release, backlog et validation PO
+```
+
+Le registre de dépendances de la story map fait foi pour l'ordre de
+réalisation. Toute évolution du périmètre P0 passe par le contrôle de
+changement `RP-10` et un arbitrage de capacité validé par le Product Owner.
+
+## Règles du projet
+
+- Aucun code de production n'est écrit pendant les phases BMAD.
+- L'isolation multi-tenant, la sécurité, l'audit et la sauvegarde sont des
+  critères de sortie, pas des tâches reportables.
+- Les stories P1/P2 ne bloquent jamais le MVP.
+- Une fuite inter-tenant ou une paie non idempotente bloque le go-live.
+
+## Conditions de release
+
+| Condition | Échéance |
+|---|---|
+| Q28 — règles de paie et cotisations | 2027-01-31 |
+| Q29 — rétention et conformité | 2027-03-31 |
+| Fournisseur antivirus | Avant S5 |
+| Parc iOS 16 / Android 26 | Avant S14 |

@@ -1,0 +1,15 @@
+# Claude Code — paramètres locaux
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+.tmp*
+
+# Système
+.DS_Store
+Thumbs.db
+
+# Éditeurs
+.vscode/
+.idea/
