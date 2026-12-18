@@ -47,7 +47,13 @@ Ils sont documentés dans le
 [sécurité et chaîne d'approvisionnement](docs/runbooks/secrets-supply-chain.md),
 [sauvegarde et restauration](docs/runbooks/backup-restore.md),
 [isolation multi-tenant (RLS)](docs/runbooks/multi-tenant-rls.md) et
-[suite d'isolation croisée](docs/runbooks/isolation-tests.md)
+[suite d'isolation croisée](docs/runbooks/isolation-tests.md), ainsi que
+**US-02-01** (sprint S2 : comptes globaux et appartenances multi-établissements,
+invitations avec rôle prévu et expiration, jetons hachés SHA-256, acceptation
+avec mot de passe Argon2id conforme à la politique — page web `/activation` via
+relais BFF —, non-énumération, audit append-only `tenant_invitations` /
+`audit_events` et chemins plateforme `SECURITY DEFINER` ; voir
+[runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -92,6 +98,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations et appartenances (US-02-01) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
@@ -126,7 +133,7 @@ docs/
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
   security/        # Rapport de couverture d'isolation croisée (US-04-03)
-backend/           # Workspace Rust : crates kernel, tenant-db, api, worker + migrations SQL
+backend/           # Workspace Rust : crates kernel, tenant-db, iam, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/
   android/         # Application Android native (Kotlin, Jetpack Compose)

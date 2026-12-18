@@ -21,11 +21,23 @@ pub struct ModuleExpose {
 }
 
 /// Modules exposés à ce jour. Toute nouvelle table métier doit y être ajoutée.
-pub const MODULES_EXPOSES: &[ModuleExpose] = &[ModuleExpose {
-    code: "iam.appartenances",
-    table: "tenant_memberships",
-    tests: "backend/crates/tenant-db/tests/cross_tenant_isolation.rs ; backend/crates/api/src/isolation_tests.rs",
-}];
+pub const MODULES_EXPOSES: &[ModuleExpose] = &[
+    ModuleExpose {
+        code: "iam.appartenances",
+        table: "tenant_memberships",
+        tests: "backend/crates/tenant-db/tests/cross_tenant_isolation.rs ; backend/crates/api/src/isolation_tests.rs",
+    },
+    ModuleExpose {
+        code: "iam.invitations",
+        table: "tenant_invitations",
+        tests: "backend/crates/tenant-db/tests/cross_tenant_isolation.rs ; backend/crates/api/src/iam_tests.rs",
+    },
+    ModuleExpose {
+        code: "audit.journal",
+        table: "audit_events",
+        tests: "backend/crates/tenant-db/tests/cross_tenant_isolation.rs ; backend/crates/api/src/iam_tests.rs",
+    },
+];
 
 /// Vecteurs d'attaque couverts par la suite d'isolation (architecture § 6.6) :
 /// `(code, libellé)`.

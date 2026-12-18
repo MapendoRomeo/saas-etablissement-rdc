@@ -222,6 +222,9 @@ async fn les_routes_exposees_ne_fuient_pas_entre_tenants() -> anyhow::Result<()>
         .connect(&database_url)
         .await
         .expect("connexion PostgreSQL (rôle admin)");
+    // Sérialise migrations et `ALTER ROLE app_rw` avec les autres tests
+    // PostgreSQL du binaire (voir `crate::test_support`).
+    let garde_provisionnement = crate::test_support::verrouiller_provisionnement().await;
     sqlx::migrate!("../../migrations")
         .run(&admin)
         .await
@@ -240,6 +243,7 @@ async fn les_routes_exposees_ne_fuient_pas_entre_tenants() -> anyhow::Result<()>
         .connect_with(options)
         .await
         .expect("connexion PostgreSQL avec le rôle applicatif app_rw");
+    drop(garde_provisionnement);
     let state = AppState {
         tenant_db: TenantDb::new(app_pool),
         readiness: ReadinessConfig::default(),

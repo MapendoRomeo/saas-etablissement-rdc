@@ -45,7 +45,14 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
     .fetch_all(&pool)
     .await?;
 
-    for expected in ["_sqlx_migrations", "tenants", "users", "tenant_memberships"] {
+    for expected in [
+        "_sqlx_migrations",
+        "tenants",
+        "users",
+        "tenant_memberships",
+        "tenant_invitations",
+        "audit_events",
+    ] {
         assert!(
             tables.iter().any(|table| table == expected),
             "table attendue absente : {expected}"
@@ -68,7 +75,66 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
     verifier_couverture_rls(&pool).await?;
     verifier_cles_intra_tenant(&pool).await?;
     verifier_modules_isoles(&pool).await?;
+    verifier_fonctions_iam(&pool).await?;
 
+    Ok(())
+}
+
+/// Garde-fou des chemins applicatifs IAM (US-02-01) : les fonctions
+/// `SECURITY DEFINER` `iam_*` vers les tables de plateforme existent, sont
+/// exécutables par `app_rw` et jamais par `PUBLIC`.
+async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
+    for (nom, signature) in [
+        ("iam_trouver_utilisateur", "iam_trouver_utilisateur(text)"),
+        (
+            "iam_creer_utilisateur",
+            "iam_creer_utilisateur(uuid, text, text)",
+        ),
+        (
+            "iam_activer_utilisateur",
+            "iam_activer_utilisateur(uuid, text)",
+        ),
+        ("iam_etat_tenant", "iam_etat_tenant(uuid)"),
+    ] {
+        let securite_definisseur: Option<bool> = sqlx::query_scalar(
+            "SELECT p.prosecdef
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'public' AND p.proname = $1",
+        )
+        .bind(nom)
+        .fetch_optional(pool)
+        .await?;
+        assert_eq!(
+            securite_definisseur,
+            Some(true),
+            "fonction SECURITY DEFINER attendue absente ou non conforme : {nom}"
+        );
+
+        let execute_app_rw: bool =
+            sqlx::query_scalar("SELECT has_function_privilege('app_rw', $1, 'EXECUTE')")
+                .bind(signature)
+                .fetch_one(pool)
+                .await?;
+        assert!(execute_app_rw, "app_rw doit pouvoir exécuter {signature}");
+
+        let execute_public: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                 FROM pg_proc p
+                 JOIN pg_namespace n ON n.oid = p.pronamespace,
+                 LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS a
+                 WHERE n.nspname = 'public'
+                   AND p.proname = $1
+                   AND a.grantee = 0
+                   AND a.privilege_type = 'EXECUTE'
+             )",
+        )
+        .bind(nom)
+        .fetch_one(pool)
+        .await?;
+        assert!(!execute_public, "PUBLIC ne doit pas exécuter {signature}");
+    }
     Ok(())
 }
 

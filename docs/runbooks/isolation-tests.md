@@ -1,7 +1,8 @@
 # Runbook — Suite de tests d'isolation croisée
 
 > Story : **US-04-03** — Exécuter la suite de tests d'isolation croisée
-> (sprint S2, tranches `.a` à `.d`).
+> (sprint S2, tranches `.a` à `.d`), étendue par **US-02-01** aux tables
+> `tenant_invitations` et `audit_events` (invitations et journal d'audit).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -14,14 +15,14 @@ vecteurs de l'architecture § 6.6 :
 
 | Code vecteur | Test | Preuve attendue |
 |---|---|---|
-| `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une appartenance d'un autre tenant sous le contexte A : 0 ligne lue, 0 ligne affectée, donnée du tenant B intacte (vérifiée côté admin) |
-| `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée |
-| `path` | `backend/crates/api/src/isolation_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` |
+| `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant (`tenant_memberships`, `tenant_invitations`, `audit_events`) sous le contexte A : 0 ligne lue, 0 ligne affectée, donnée du tenant B intacte (vérifiée côté admin) |
+| `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` (y compris `tenant_invitations` et `audit_events`) ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` sans données |
+| `path` | `backend/crates/api/src/isolation_tests.rs` + `backend/crates/api/src/iam_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` ; jeton d'invitation altéré (préfixe tenant A + secret du tenant B) → `404` générique sans mention du tenant ni de l'e-mail d'origine |
 | `cache` | `cross_tenant_isolation.rs` | Clés Redis préfixées `t:{tenant_id}:` (`tenant_db::scope::cache_key`) : une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A |
 | `stockage` | `cross_tenant_isolation.rs` | Chemins objet préfixés `tenants/{tenant_id}/` (`tenant_db::scope::storage_key`) : chemins disjoints par tenant, traversée `..`, chemin absolu et séparateur `\` refusés |
 | `job` | `cross_tenant_isolation.rs` | Payload sans tenant ou invalide rejeté (`tenant_db::scope::job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée d'une appartenance du tenant A |
-| `contexte_db` | `cross_tenant_isolation.rs` | Requête sans `SET LOCAL` sur `tenant_memberships` → erreur PostgreSQL (aucune ligne) |
-| `role_db` | `cross_tenant_isolation.rs` | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur |
+| `contexte_db` | `cross_tenant_isolation.rs` | Requête sans `SET LOCAL` sur `tenant_memberships`, `tenant_invitations`, `audit_events` → erreur PostgreSQL (aucune ligne) ; append-only : `UPDATE`/`DELETE` sur `audit_events` sous le propre contexte du tenant → SQLSTATE `42501`, lignes intactes |
+| `role_db` | `cross_tenant_isolation.rs` | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` ne peut ni modifier ni supprimer une entrée d'audit (privilèges `SELECT, INSERT` uniquement) |
 
 Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 (`/isolation-test/memberships`, compilé uniquement sous `#[cfg(test)]` dans
@@ -87,7 +88,9 @@ aucun fichier de rapport.
 
 ## 5. Limites connues
 
-- Aucun endpoint métier réel n'existe à ce stade : les vecteurs HTTP `path` et
+- Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01
+  (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`), couverts par
+  `backend/crates/api/src/iam_tests.rs` ; les autres vecteurs HTTP `path` et
   `payload` sont exercés sur le module de test `isolation_tests.rs`
   (représentatif, jamais monté en production) ; chaque module métier exposé
   devra ajouter ses propres tests par identifiant d'un autre tenant (le

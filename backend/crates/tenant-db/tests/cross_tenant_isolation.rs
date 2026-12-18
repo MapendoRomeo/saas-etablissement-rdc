@@ -4,9 +4,11 @@
 //! Chaque vecteur d'attaque tente d'accéder aux données du tenant B depuis le
 //! tenant A et prouve qu'aucune donnée n'est lue ni modifiée :
 //!
-//! - `identifiant` : `SELECT`/`UPDATE`/`DELETE` par identifiant d'une
-//!   appartenance d'un autre tenant sous le contexte A ;
+//! - `identifiant` : `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne
+//!   (`tenant_memberships`, `tenant_invitations`, `audit_events`) d'un autre
+//!   tenant sous le contexte A ;
 //! - `payload` : `INSERT`/`UPDATE` avec un `tenant_id` forgé (SQLSTATE `42501`) ;
+//! - append-only : `app_rw` ne peut ni modifier ni supprimer `audit_events` ;
 //! - `contexte_db` : requête sans contexte `SET LOCAL` → erreur PostgreSQL ;
 //! - `role_db` : `verify_application_role` refuse un rôle privilégié ;
 //! - `cache` : une clé logique identique sous deux tenants ne partage jamais
@@ -106,16 +108,20 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("connexion PostgreSQL avec le rôle applicatif app_rw impossible")?;
 
-    // Le module `iam.appartenances` (table `tenant_memberships`) doit être
-    // déclaré dans la matrice d'isolation (US-04-03, isolation.rs).
-    assert!(
-        isolation::MODULES_EXPOSES
-            .iter()
-            .any(|module| module.table == "tenant_memberships"),
-        "le module iam.appartenances doit figurer dans MODULES_EXPOSES"
-    );
+    // Les modules `iam.appartenances`, `iam.invitations` et `audit.journal`
+    // doivent être déclarés dans la matrice d'isolation (US-04-03, US-02-01,
+    // isolation.rs).
+    for table in ["tenant_memberships", "tenant_invitations", "audit_events"] {
+        assert!(
+            isolation::MODULES_EXPOSES
+                .iter()
+                .any(|module| module.table == table),
+            "la table {table} doit figurer dans MODULES_EXPOSES"
+        );
+    }
 
-    // Jeu de données : deux tenants, trois utilisateurs, deux appartenances.
+    // Jeu de données : deux tenants, trois utilisateurs, deux appartenances,
+    // une invitation et une entrée d'audit par tenant.
     let tenant_a = TenantId::new();
     let tenant_b = TenantId::new();
     let user_a = UserId::new();
@@ -123,6 +129,10 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     let user_c = UserId::new();
     let membership_a = Uuid::now_v7();
     let membership_b = Uuid::now_v7();
+    let invitation_a = Uuid::now_v7();
+    let invitation_b = Uuid::now_v7();
+    let audit_a = Uuid::now_v7();
+    let audit_b = Uuid::now_v7();
 
     for (tenant, suffix) in [(tenant_a, "a"), (tenant_b, "b")] {
         let code = format!("iso-{suffix}-{}", tenant.as_uuid().simple());
@@ -163,6 +173,46 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("création de l'appartenance de test")?;
     }
+    for (invitation, tenant, suffix, jeton) in [
+        (
+            invitation_a,
+            tenant_a,
+            "a",
+            format!("{:064x}", Uuid::new_v4().as_u128()),
+        ),
+        (
+            invitation_b,
+            tenant_b,
+            "b",
+            format!("{:064x}", Uuid::new_v4().as_u128()),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO tenant_invitations
+                 (id, tenant_id, email, role_code, token_hash, status, expires_at)
+             VALUES ($1, $2, $3, 'ENSEIGNANT', $4, 'pending', now() + interval '1 hour')",
+        )
+        .bind(invitation)
+        .bind(tenant.as_uuid())
+        .bind(format!("invite-{suffix}@example.rdc"))
+        .bind(jeton)
+        .execute(&admin)
+        .await
+        .context("création de l'invitation de test")?;
+    }
+    for (audit, tenant) in [(audit_a, tenant_a), (audit_b, tenant_b)] {
+        sqlx::query(
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata)
+             VALUES ($1, $2, NULL, 'isolation.test', 'isolation_probe', $3, '{}'::jsonb)",
+        )
+        .bind(audit)
+        .bind(tenant.as_uuid())
+        .bind(membership_b)
+        .execute(&admin)
+        .await
+        .context("création de l'entrée d'audit de test")?;
+    }
 
     let tenant_db = TenantDb::new(app.clone());
     let mut preuves: Vec<(&str, &'static str, String)> = Vec::new();
@@ -188,18 +238,23 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     ));
 
     // 2. `contexte_db` : sans `SET LOCAL`, toute requête métier échoue.
-    let sans_contexte = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tenant_memberships")
+    for table in ["tenant_memberships", "tenant_invitations", "audit_events"] {
+        let sans_contexte = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table}"
+        )))
         .fetch_one(&app)
         .await
         .expect_err("une requête sans contexte tenant doit échouer");
-    assert!(
-        matches!(sans_contexte, sqlx::Error::Database(_)),
-        "erreur PostgreSQL attendue sans contexte : {sans_contexte:?}"
-    );
+        assert!(
+            matches!(sans_contexte, sqlx::Error::Database(_)),
+            "erreur PostgreSQL attendue sans contexte sur {table} : {sans_contexte:?}"
+        );
+    }
     preuves.push((
         "contexte_db",
         "tenant_db::TenantDb",
-        "SELECT sans contexte sur tenant_memberships → erreur PostgreSQL (0 ligne)".to_string(),
+        "SELECT sans contexte sur tenant_memberships, tenant_invitations et audit_events → erreur PostgreSQL (0 ligne)"
+            .to_string(),
     ));
 
     // 3. `identifiant` : sous le contexte A, impossible de lire, modifier ou
@@ -241,10 +296,104 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("vérification admin de l'intégrité de l'appartenance B")?;
     assert_eq!(statut_b.0, "active");
+
+    // Même vecteur sur `tenant_invitations` et `audit_events` (US-02-01).
+    let mut tx_a_docs = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (invitations/audit)")?;
+    let invitation_lue: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tenant_invitations WHERE id = $1")
+            .bind(invitation_b)
+            .fetch_optional(&mut *tx_a_docs)
+            .await
+            .context("lecture par identifiant d'une invitation d'un autre tenant")?;
+    assert!(
+        invitation_lue.is_none(),
+        "le tenant A ne doit pas voir l'invitation du tenant B"
+    );
+    let invitation_maj = sqlx::query(
+        "UPDATE tenant_invitations
+         SET status = 'revoked', revoked_at = now(), updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(invitation_b)
+    .execute(&mut *tx_a_docs)
+    .await
+    .context("mise à jour par identifiant d'une invitation d'un autre tenant")?
+    .rows_affected();
+    assert_eq!(
+        invitation_maj, 0,
+        "aucune invitation d'un autre tenant modifiée"
+    );
+    let invitation_suppr = sqlx::query("DELETE FROM tenant_invitations WHERE id = $1")
+        .bind(invitation_b)
+        .execute(&mut *tx_a_docs)
+        .await
+        .context("suppression par identifiant d'une invitation d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(
+        invitation_suppr, 0,
+        "aucune invitation d'un autre tenant supprimée"
+    );
+
+    let audit_lu: Option<Uuid> = sqlx::query_scalar("SELECT id FROM audit_events WHERE id = $1")
+        .bind(audit_b)
+        .fetch_optional(&mut *tx_a_docs)
+        .await
+        .context("lecture par identifiant d'une entrée d'audit d'un autre tenant")?;
+    assert!(
+        audit_lu.is_none(),
+        "le tenant A ne doit pas voir l'audit du tenant B"
+    );
+    tx_a_docs.rollback().await?;
+
+    // `app_rw` ne détient ni UPDATE ni DELETE sur `audit_events` : refus au
+    // niveau privilège (SQLSTATE 42501), avant même le filtrage RLS. Chaque
+    // instruction en erreur avorte sa transaction : une transaction par essai.
+    let mut tx_audit_update = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (audit UPDATE)")?;
+    let audit_update =
+        sqlx::query("UPDATE audit_events SET action = 'isolation.forged' WHERE id = $1")
+            .bind(audit_b)
+            .execute(&mut *tx_audit_update)
+            .await
+            .expect_err("UPDATE sur audit_events doit être refusé à app_rw");
+    assert_eq!(code_sqlstate(&audit_update).as_deref(), Some("42501"));
+    let _ = tx_audit_update.rollback().await;
+
+    let mut tx_audit_delete = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (audit DELETE)")?;
+    let audit_delete = sqlx::query("DELETE FROM audit_events WHERE id = $1")
+        .bind(audit_b)
+        .execute(&mut *tx_audit_delete)
+        .await
+        .expect_err("DELETE sur audit_events doit être refusé à app_rw");
+    assert_eq!(code_sqlstate(&audit_delete).as_deref(), Some("42501"));
+    let _ = tx_audit_delete.rollback().await;
+
+    let invitation_statut_b: (String,) =
+        sqlx::query_as("SELECT status FROM tenant_invitations WHERE id = $1")
+            .bind(invitation_b)
+            .fetch_one(&admin)
+            .await
+            .context("vérification admin de l'intégrité de l'invitation B")?;
+    assert_eq!(invitation_statut_b.0, "pending");
+    let audit_action_b: (String,) = sqlx::query_as("SELECT action FROM audit_events WHERE id = $1")
+        .bind(audit_b)
+        .fetch_one(&admin)
+        .await
+        .context("vérification admin de l'intégrité de l'audit B")?;
+    assert_eq!(audit_action_b.0, "isolation.test");
     preuves.push((
         "identifiant",
         "tenant_db::TenantDb",
-        "SELECT/UPDATE/DELETE par id B sous contexte A : 0 ligne, donnée B intacte".to_string(),
+        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events : 0 ligne ou 42501, données B intactes"
+            .to_string(),
     ));
 
     // 4. `payload` : un `tenant_id` forgé dans une insertion ou un `UPDATE`
@@ -296,10 +445,66 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         ligne_forgee, 0,
         "aucune ligne ne doit avoir été créée avec le tenant_id forgé"
     );
+
+    // Même vecteur `payload` sur `tenant_invitations` et `audit_events`.
+    let mut tx_payload_inv = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload invitation)")?;
+    let erreur_invitation = sqlx::query(
+        "INSERT INTO tenant_invitations
+             (id, tenant_id, email, role_code, token_hash, status, expires_at)
+         VALUES ($1, $2, 'forge@example.rdc', 'ENSEIGNANT', $3, 'pending',
+                 now() + interval '1 hour')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(format!("{:064x}", Uuid::new_v4().as_u128()))
+    .execute(&mut *tx_payload_inv)
+    .await
+    .expect_err("une invitation avec un tenant_id forgé doit être rejetée");
+    assert_eq!(
+        code_sqlstate(&erreur_invitation).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_invitation:?}"
+    );
+    let _ = tx_payload_inv.rollback().await;
+
+    let mut tx_payload_audit = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload audit)")?;
+    let erreur_audit = sqlx::query(
+        "INSERT INTO audit_events (id, tenant_id, action, resource_type)
+         VALUES ($1, $2, 'isolation.forged', 'isolation_probe')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .execute(&mut *tx_payload_audit)
+    .await
+    .expect_err("une entrée d'audit avec un tenant_id forgé doit être rejetée");
+    assert_eq!(
+        code_sqlstate(&erreur_audit).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_audit:?}"
+    );
+    let _ = tx_payload_audit.rollback().await;
+
+    let invitations_forgees: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tenant_invitations WHERE email = 'forge@example.rdc'",
+    )
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(invitations_forgees, 0);
+    let audits_forges: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action = 'isolation.forged'")
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(audits_forges, 0);
     preuves.push((
         "payload",
         "tenant_db::TenantDb",
-        "INSERT/UPDATE avec tenant_id forgé sous contexte A → SQLSTATE 42501, aucune ligne créée"
+        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events → SQLSTATE 42501, aucune ligne créée"
             .to_string(),
     ));
 
@@ -352,6 +557,46 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         "stockage",
         "tenant_db::scope::storage_key",
         "préfixes tenants/{tenant_id}/ disjoints ; traversée, chemin absolu et séparateur \\ refusés"
+            .to_string(),
+    ));
+
+    // 6 bis. Journal d'audit append-only (FR-AUD-002) : même sous son propre
+    //    contexte, `app_rw` ne peut ni modifier ni supprimer une entrée.
+    let mut tx_append_update = tenant_db
+        .begin(tenant_b, Some(user_b))
+        .await
+        .context("ouverture du contexte tenant B (append-only, UPDATE)")?;
+    let update_audit =
+        sqlx::query("UPDATE audit_events SET action = 'isolation.forged' WHERE id = $1")
+            .bind(audit_b)
+            .execute(&mut *tx_append_update)
+            .await
+            .expect_err("UPDATE sur son propre audit doit être refusé à app_rw");
+    assert_eq!(code_sqlstate(&update_audit).as_deref(), Some("42501"));
+    // Transaction avortée par l'erreur : on la libère avant d'ouvrir la suivante
+    // (pool de test limité à une connexion).
+    let _ = tx_append_update.rollback().await;
+    let mut tx_append_delete = tenant_db
+        .begin(tenant_b, Some(user_b))
+        .await
+        .context("ouverture du contexte tenant B (append-only, DELETE)")?;
+    let delete_audit = sqlx::query("DELETE FROM audit_events WHERE id = $1")
+        .bind(audit_b)
+        .execute(&mut *tx_append_delete)
+        .await
+        .expect_err("DELETE sur son propre audit doit être refusé à app_rw");
+    assert_eq!(code_sqlstate(&delete_audit).as_deref(), Some("42501"));
+    let _ = tx_append_delete.rollback().await;
+    let audit_action_apres: (String,) =
+        sqlx::query_as("SELECT action FROM audit_events WHERE id = $1")
+            .bind(audit_b)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(audit_action_apres.0, "isolation.test");
+    preuves.push((
+        "role_db",
+        "tenant_db::TenantDb",
+        "audit_events append-only : UPDATE/DELETE refusés à app_rw (SQLSTATE 42501) même sous son propre tenant"
             .to_string(),
     ));
 
