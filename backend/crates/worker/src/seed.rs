@@ -2,8 +2,8 @@
 //! administrateur (EN-01-01).
 //!
 //! Aucun mot de passe n'est codé en dur : s'il n'est pas fourni via
-//! `DEMO_ADMIN_PASSWORD`, un mot de passe aléatoire est généré et affiché
-//! une seule fois.
+//! `DEMO_ADMIN_PASSWORD`, un mot de passe aléatoire est généré et écrit une
+//! seule fois dans un fichier local ignoré par Git (jamais dans les journaux).
 
 use anyhow::Context;
 use argon2::{Argon2, PasswordHasher};

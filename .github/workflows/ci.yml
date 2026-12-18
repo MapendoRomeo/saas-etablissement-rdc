@@ -1,8 +1,8 @@
 name: CI
 
-# Pipeline de qualité (EN-01-02, architecture § 16.3).
-# Vérifications obligatoires avant fusion sur `main` : backend, web, android, ios
-# (voir docs/runbooks/ci.md pour la protection de branche).
+# Pipeline de qualité (EN-01-02, EN-01-05, architecture § 16.3).
+# Vérifications obligatoires avant fusion sur `main` : backend, web, android, ios,
+# secrets, dependencies, images (voir docs/runbooks/ci.md pour la protection de branche).
 on:
   push:
     branches: [main]
@@ -157,3 +157,113 @@ jobs:
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             build test
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout (historique complet pour scanner les commits)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Détection de secrets (Gitleaks, EN-01-05)
+        uses: gitleaks/gitleaks-action@v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+  dependencies:
+    name: dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Installer cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit des crates Rust (RustSec)
+        working-directory: backend
+        run: cargo audit
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Audit des dépendances npm
+        working-directory: web
+        run: npm audit --audit-level=high --package-lock-only
+
+  images:
+    name: images (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: backend
+            file: backend/Dockerfile
+            target: api
+          - name: worker
+            context: backend
+            file: backend/Dockerfile
+            target: worker
+          - name: web
+            context: web
+            file: web/Dockerfile
+            target: runner
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build de l'image ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          docker build \
+            --file "${{ matrix.file }}" \
+            --target "${{ matrix.target }}" \
+            --build-arg "GIT_SHA=${GITHUB_SHA}" \
+            --tag "local/${{ matrix.name }}:${GITHUB_SHA}" \
+            "${{ matrix.context }}"
+
+      - name: Vérifier l'utilisateur non root de l'image
+        run: |
+          set -euo pipefail
+          image="local/${{ matrix.name }}:${GITHUB_SHA}"
+          user=$(docker image inspect --format '{{.Config.User}}' "${image}")
+          echo "Utilisateur configuré : ${user:-<vide = root>}"
+          case "${user}" in
+            ""|"0"|"root"|"0:0"|"root:root"|"0:"*)
+              echo "Image configurée en root : interdit (EN-01-05)." >&2
+              exit 1
+              ;;
+          esac
+          uid=$(docker run --rm --entrypoint sh "${image}" -c 'id -u')
+          echo "UID effectif : ${uid}"
+          test "${uid}" != "0"
+
+      - name: Scan de vulnérabilités de l'image (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: local/${{ matrix.name }}:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          vuln-type: os,library

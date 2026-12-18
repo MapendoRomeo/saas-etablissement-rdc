@@ -18,7 +18,10 @@ RUN cargo build --release --locked -p api --bin api \
     && cargo build --release --locked -p worker --bin migrate --bin worker
 
 FROM debian:bookworm-slim AS runtime-base
+# Mise à jour des paquets de base au build : les correctifs de sécurité Debian
+# publiés après l'image de base sont inclus (scan Trivy bloquant en CI, EN-01-05).
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 appgroup \

@@ -83,11 +83,14 @@ npm install
 npm run dev                                # http://localhost:3000
 ```
 
-Le premier lancement de `seed-demo` **affiche une seule fois** le mot de passe
-généré du compte `admin@demo.rdc` (jamais journalisé, jamais écrit dans le
-dépôt). Le relancer ne modifie rien : « Seed de démonstration déjà présent ».
-Pour définir un mot de passe de démonstration, positionner `DEMO_ADMIN_PASSWORD`
-dans l'environnement du terminal au moment du premier seed uniquement.
+Le premier lancement de `seed-demo` écrit le mot de passe généré du compte
+`admin@demo.rdc` **une seule fois** dans le fichier local `.demo-admin-password`
+(ignoré par Git, jamais affiché dans les journaux ; chemin surchargeable via
+`DEMO_ADMIN_PASSWORD_FILE`, droits `0600` sous Unix). Pour le lire :
+`cat .demo-admin-password`. Le relancer ne modifie rien : « Seed de
+démonstration déjà présent ». Pour définir un mot de passe de démonstration,
+positionner `DEMO_ADMIN_PASSWORD` dans l'environnement du terminal au moment du
+premier seed uniquement.
 
 ## 3. Services locaux (Docker Compose)
 
@@ -215,9 +218,12 @@ cd web && npm run lint && npm run typecheck && npm test && npm run build
 cd mobile/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-Même périmètre que la CI GitHub Actions (`EN-01-02`) : voir
-[`docs/runbooks/ci.md`](ci.md) pour les quatre jobs (`backend`, `web`, `android`,
-`ios`) et la protection de branche à activer.
+Même périmètre que la CI GitHub Actions (`EN-01-02`, `EN-01-05`) : voir
+[`docs/runbooks/ci.md`](ci.md) pour les jobs (`backend`, `web`, `android`,
+`ios`, `secrets`, `dependencies`, `images`) et la protection de branche à
+activer. Sécurité et chaîne d'approvisionnement :
+[`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md) (Gitleaks,
+`cargo audit`, `npm audit`, images non root et Trivy, Dependabot).
 
 Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 `users`, `tenant_memberships`.
@@ -232,7 +238,7 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 | `connection refused` sur `DATABASE_URL` | Services Docker arrêtés ou port 5433 décalé | `docker compose up -d`, vérifier `POSTGRES_PORT` et `DATABASE_URL` |
 | Échec `sdkmanager` : chemin avec espace | Le script `.bat` ne gère pas les espaces via Git Bash | Utiliser le nom court 8.3 (`C:\Users\MAPEND~1\...`) ou `local.properties` |
 | Build Android : « requires compileSdk 37.1 » | Plateforme mineure absente | `sdkmanager "platforms;android-37.1"` (le projet déclare `compileSdkMinor = 1`) |
-| `seed-demo` sans mot de passe affiché | Seed déjà exécuté | Comportement normal : le mot de passe n'est montré qu'à la création |
+| `seed-demo` ne montre pas de mot de passe | Comportement normal (le mot de passe n'est jamais journalisé) | Lire `.demo-admin-password` créé à la création du compte ; si le seed était déjà exécuté, le mot de passe n'est pas modifié |
 | Worker bloqué en premier plan | Le binaire attend son arrêt (Ctrl+C) | Normal ; l'arrêter avec Ctrl+C ou `taskkill //IM worker.exe //F` |
 
 ## 10. Limites connues au sprint S1
@@ -255,10 +261,21 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
   voir [`docs/runbooks/observability.md`](observability.md)) ; pas
   d'authentification ni de modules métier à ce stade ; métriques en mémoire et
   pas encore d'exportateur OpenTelemetry.
-- **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).
-- **CI** : workflow GitHub Actions livré (`EN-01-02`, `.github/workflows/ci.yml`) ;
-  l'exécution sur GitHub et l'activation de la protection de branche restent à
-  faire au premier push (voir [`docs/runbooks/ci.md`](ci.md)).
+- **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3). Images API, worker et
+  web non root (UID/GID 10001), construites et scannées (Trivy) en CI ; non
+  construites localement (démon Docker arrêté).
+- **Sécurité et chaîne d'approvisionnement** (`EN-01-05`) : scan de secrets
+  Gitleaks (`.gitleaks.toml`), audit `cargo audit`/`npm audit`, Dependabot,
+  logs JSON sans secrets/PII, mot de passe `seed-demo` dans un fichier local
+  ignoré, contrôle bloquant `validate-secrets` du déploiement staging — voir
+  [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md). Limites :
+  SBOM et signature d'images pas encore en place, audit Android automatisé non
+  encore branché.
+- **CI** : workflow GitHub Actions livré (`EN-01-02`, `.github/workflows/ci.yml`,
+  complété par `EN-01-05`) ; exécutions PR #1 et PR #2 vertes (jobs `backend`,
+  `web`, `android`, `ios`). La protection de branche reste à activer (dépôt privé
+  sur plan GitHub gratuit, API GitHub en 403 — voir
+  [`docs/runbooks/ci.md`](ci.md) § 3).
 - **Staging** : workflow de déploiement livré (`EN-01-03`,
   `.github/workflows/deploy-staging.yml`, Dockerfiles api/worker/web, endpoint
   `/version` et version affichée sur le web) ; l'infrastructure AWS staging et
