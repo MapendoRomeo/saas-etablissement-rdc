@@ -33,6 +33,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tenant-db",
  "tokio",
  "tower",
  "tracing",
@@ -1503,6 +1504,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenant-db"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kernel",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1961,6 +1973,7 @@ dependencies = [
  "dotenvy",
  "kernel",
  "sqlx",
+ "tenant-db",
  "tokio",
  "tracing",
  "tracing-subscriber",

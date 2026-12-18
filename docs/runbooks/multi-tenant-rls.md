@@ -1,0 +1,188 @@
+# Runbook — Isolation multi-tenant : RLS et contexte tenant
+
+> Story : **US-04-01** — Appliquer RLS et le contexte tenant (sprint S2, tranches
+> `.a` à `.d`).
+> Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
+> d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
+> Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
+> `scripts/db/init-app-role.sql` sont réservées au développement.
+
+## 1. Principes appliqués
+
+| Règle (architecture § 6.3) | Mise en œuvre | Preuve |
+|---|---|---|
+| `tenant_id NOT NULL` sur chaque table métier | `tenant_memberships.tenant_id` non nul (contrainte explicite dans la migration 0002) | Test de couverture `verifier_couverture_rls` |
+| RLS activée **et forcée** | `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` sur `tenant_memberships` | Catalogue `pg_class.relrowsecurity` / `relforcerowsecurity` |
+| Contexte tenant dans la transaction, jamais en session | Wrapper `TenantDb` (`crate tenant-db`) : `set_config('app.tenant_id', $1, true)` + `set_config('app.user_id', $1, true)` (portée locale, paramètres liés) | Test d'intégration : `current_setting` vide après `COMMIT` sur la même connexion du pool |
+| Une requête sans contexte échoue | Politique `tenant_isolation` : `current_setting('app.tenant_id')::uuid` **sans** `missing_ok` ; l'absence de contexte lève une erreur (ou `''::uuid` invalide), elle ne renvoie jamais de lignes | Test d'intégration : `SELECT` et `INSERT` sans contexte échouent |
+| Le rôle applicatif n'a pas `BYPASSRLS` | Rôle `app_rw` : `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION`, non propriétaire des tables | Migration 0002 + test catalogue + garde au démarrage `verify_application_role` |
+| Toutes les tables sont couvertes, y compris les jointures | `tenant_memberships` (table de jointure tenant/utilisateur) couverte ; test énumérant **toutes** les tables de `public` | `verifier_couverture_rls` (CI, job `backend`) |
+| Écritures inter-tenant rejetées | Politique `WITH CHECK` identique au `USING` | Test d'intégration : insertion et `UPDATE` inter-tenant → SQLSTATE `42501` |
+| Tables de plateforme inaccessibles au rôle applicatif | `tenants` et `users` non accordées à `app_rw` ; tout accès passerait par un chemin applicatif explicite (stories IAM) | Test d'intégration : `SELECT ... FROM tenants` → `permission denied` |
+
+## 2. Rôles PostgreSQL et variables d'environnement
+
+| Variable | Rôle PostgreSQL | Usage | Où |
+|---|---|---|---|
+| `DATABASE_URL` | Propriétaire des tables (migrations) | `migrate`, `seed-demo`, sauvegardes/restauration | Local `.env`, secret AWS Secrets Manager (worker/migration), CI |
+| `APP_DATABASE_URL` | `app_rw` (moindre privilège) | `api`, `worker` (runtime) | Local `.env`, secret AWS Secrets Manager (api + worker) |
+
+- La migration `0002_tenant_rls.sql` crée `app_rw` si absent et **réaffirme**
+  `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION` à chaque
+  application. Elle n'écrit **aucun mot de passe**.
+- Privilèges accordés à `app_rw` : `USAGE` sur le schéma `public`,
+  `SELECT/INSERT/UPDATE/DELETE` sur `tenant_memberships`, `SELECT` sur
+  `_sqlx_migrations` (sonde `/health/ready`). Rien sur `tenants` ni `users`.
+- `api` et `worker` appellent `verify_application_role` au démarrage : si le
+  rôle de `APP_DATABASE_URL` est `SUPERUSER`, `BYPASSRLS`, `CREATEROLE` ou
+  `CREATEDB`, le processus refuse de démarrer.
+
+### 2.1 Provisionner le mot de passe de `app_rw`
+
+Le mot de passe ne transite jamais par une migration ni par le dépôt.
+
+- **Développement local (nouveau volume)** : `docker compose up -d` exécute
+  `scripts/db/init-app-role.sql` (monté dans
+  `/docker-entrypoint-initdb.d/10-app-role.sql`) et définit le mot de passe de
+  développement `app_rw_dev_password`, aligné sur `APP_DATABASE_URL` dans
+  `.env.example`.
+- **Développement local (volume existant)** : les scripts d'init ne sont pas
+  rejoués ; exécuter une fois :
+  ```bash
+  docker compose exec -T postgres psql -U saas -d saas_etablissement \
+    < scripts/db/init-app-role.sql
+  ```
+  Puis ajouter `APP_DATABASE_URL` dans `.env` (copier la ligne de `.env.example`).
+- **Staging / production** : stocker la chaîne de connexion `app_rw` dans AWS
+  Secrets Manager et l'injecter dans les définitions de tâche `api` et
+  `worker` (bloc `secrets`, nom `APP_DATABASE_URL`). Le job `validate-secrets`
+  du workflow `Deploy staging` refuse un déploiement si `APP_DATABASE_URL`
+  manque ou n'est pas injectée via Secrets Manager ; la définition worker doit
+  aussi conserver `DATABASE_URL` (rôle propriétaire) pour le job `migrate` qui
+  réutilise cette définition.
+- **Rotation** : mettre à jour le secret dans Secrets Manager puis exécuter,
+  avec le rôle propriétaire et un mot de passe fourni hors ligne :
+  ```sql
+  ALTER ROLE app_rw WITH LOGIN PASSWORD '<nouveau_mot_de_passe>';
+  ```
+  (via `psql` interactif ou `\password app_rw`), redémarrer les services.
+  Ne jamais coller le mot de passe dans un fichier suivi ou un journal.
+
+## 3. Wrapper `TenantDb` (`backend/crates/tenant-db`)
+
+```rust
+use kernel::{TenantId, UserId};
+use tenant_db::TenantDb;
+
+let tenant_db = TenantDb::new(pool.clone());
+let mut tx = tenant_db.begin(tenant_id, Some(user_id)).await?;
+// `&mut *tx` se comporte comme une connexion SQLx (PgConnection) dans la
+// transaction où `app.tenant_id` / `app.user_id` sont positionnés localement.
+let rows = sqlx::query("SELECT ... FROM tenant_memberships WHERE ...")
+    .fetch_all(&mut *tx)
+    .await?;
+tx.commit().await?; // ou tx.rollback().await? — le contexte est alors réinitialisé
+```
+
+- `TenantDb::pool()` est réservé aux sondes techniques et aux tables de
+  plateforme ; les requêtes métier passent par `TenantDb::begin`.
+- `begin` utilise `set_config(..., is_local = true)` avec des paramètres liés
+  (équivalent paramétré de `SET LOCAL`), jamais `SET` au niveau session.
+- Si la transaction est abandonnée sans `commit`, SQLx déclenche le ROLLBACK
+  et PostgreSQL réinitialise le contexte local.
+- `TenantTx` expose aussi `tenant_id()` pour les journaux et validations.
+
+Exemple d'usage opérationnel : `backend/crates/worker/src/seed.rs` crée
+l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
+étant protégée par RLS).
+
+## 4. Couverture des tables (matrice)
+
+| Table | Nature | `tenant_id` | RLS | Politique | Accès `app_rw` |
+|---|---|---:|---|---|---|
+| `tenant_memberships` | Table métier (jointure tenant/utilisateur) | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
+| `tenants` | Table de plateforme (racine des tenants) | — (clé = tenant) | non | — | aucun privilège |
+| `users` | Table de plateforme (compte global) | — | non | — | aucun privilège |
+| `_sqlx_migrations` | Table technique SQLx | — | non | — | `SELECT` (sonde de readiness) |
+
+Politique créée par la migration 0002 :
+
+```sql
+CREATE POLICY tenant_isolation ON tenant_memberships
+    USING (tenant_id = current_setting('app.tenant_id')::uuid)
+    WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
+```
+
+**Règle pour toute nouvelle table métier** (modules des sprints suivants) :
+
+1. colonne `tenant_id uuid NOT NULL` ;
+2. `ALTER TABLE <table> ENABLE ROW LEVEL SECURITY;` et
+   `ALTER TABLE <table> FORCE ROW LEVEL SECURITY;` ;
+3. politique `tenant_isolation` avec `USING` **et** `WITH CHECK` sur
+   `current_setting('app.tenant_id')::uuid` (sans `missing_ok`) ;
+4. `GRANT` explicite des seules opérations nécessaires à `app_rw` ;
+5. si la table est réellement une table de plateforme, l'ajouter explicitement
+   à l'allowlist `TABLES_PLATEFORME` du test de couverture avec justification
+   (et aucun `GRANT` à `app_rw` sans chemin applicatif dédié).
+
+Le test `verifier_couverture_rls` échoue en CI dès qu'une table non
+allowlistée n'a pas `tenant_id NOT NULL` + RLS forcée + politique sur
+`app.tenant_id`, ou si `app_rw` devient superuser/`BYPASSRLS`/propriétaire.
+
+## 5. Vérifications automatisées (CI, job `backend`)
+
+| Test | Fichier | Ce qu'il prouve |
+|---|---|---|
+| Migrations idempotentes + couverture RLS | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées, migration 0002 rejouable, couverture catalogue de toutes les tables métier, attributs de `app_rw`, non-propriété des tables |
+| Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
+| Garde de démarrage | `tenant_db::verify_application_role` appelé par `api` et `worker` | Refus de démarrer avec un rôle SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB |
+
+Commandes locales (services Docker démarrés, volume initialisé) :
+
+```bash
+cd backend
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+# tests unitaires
+cargo test --workspace --all-targets
+# tests d'intégration PostgreSQL (migrations + RLS/TenantDb)
+DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissement" \
+  cargo test --workspace --all-targets -- --include-ignored
+```
+
+Contrôles SQL manuels utiles :
+
+```sql
+-- Tables métier sans RLS forcée (doit renvoyer 0 ligne) :
+SELECT c.relname
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+  AND c.relname NOT IN ('_sqlx_migrations', 'tenants', 'users')
+  AND NOT (c.relrowsecurity AND c.relforcerowsecurity);
+
+-- Politiques RLS :
+SELECT tablename, policyname, qual, with_check FROM pg_policies
+WHERE schemaname = 'public';
+
+-- Attributs du rôle applicatif :
+SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin
+FROM pg_roles WHERE rolname IN ('app_rw', current_user);
+```
+
+## 6. Limites connues (US-04-01)
+
+- Seule table métier existante à ce stade : `tenant_memberships`. Les tables
+  des modules suivants devront appliquer la règle du § 4 ; le test de
+  couverture les y contraindra.
+- `tenants` et `users` restent des tables de plateforme sans RLS ; les chemins
+  applicatifs explicites (inscription, connexion, sélection de tenant) seront
+  définis par US-02-01/US-02-02 avec leurs propres contrôles.
+- Les contraintes composites `(tenant_id, id)` et clés étrangères intra-tenant
+  relèvent de **US-04-02** ; la suite d'attaques croisées bloquante complète
+  relève de **US-04-03**.
+- Le provisionnement du secret `APP_DATABASE_URL` en staging dépend de
+  l'infrastructure AWS (non encore déployée) ; le job `validate-secrets` est
+  prêt et vérifie sa présence via Secrets Manager.
+- La portée transactionnelle repose sur la discipline de code : seul
+  `TenantDb::begin` doit être utilisé pour les tables métier (revue de code et
+  tests d'intégration en garde-fou).

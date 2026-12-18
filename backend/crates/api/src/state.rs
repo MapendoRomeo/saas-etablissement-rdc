@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use sqlx::PgPool;
+use tenant_db::TenantDb;
 
 use crate::metrics::Metrics;
 
@@ -16,7 +17,16 @@ pub struct ReadinessConfig {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub pool: PgPool,
+    /// Seul point d'accès prévu aux tables métier soumises à RLS (US-04-01).
+    pub tenant_db: TenantDb,
     pub readiness: ReadinessConfig,
     pub metrics: Arc<Metrics>,
+}
+
+impl AppState {
+    /// Pool du rôle applicatif (`app_rw`), réservé aux sondes techniques et aux
+    /// tables de plateforme via un chemin applicatif explicite.
+    pub fn pool(&self) -> &PgPool {
+        self.tenant_db.pool()
+    }
 }

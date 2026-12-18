@@ -490,13 +490,57 @@
 - **En tant que** plateforme, **je veux** que chaque requête métier soit filtrée par
   tenant, **afin de** rendre une fuite structurellement improbable.
 - **Critères d'acceptation**
-  - [ ] Chaque table métier possède `tenant_id` non nul et RLS forcée.
-  - [ ] Le contexte tenant est positionné dans la transaction, jamais au niveau
+  - [x] Chaque table métier possède `tenant_id` non nul et RLS forcée.
+  - [x] Le contexte tenant est positionné dans la transaction, jamais au niveau
     session.
-  - [ ] Une requête sans contexte tenant échoue.
-  - [ ] Le rôle applicatif n'a pas `BYPASSRLS`.
-  - [ ] Toutes les tables sont couvertes, y compris les tables de jointure.
+  - [x] Une requête sans contexte tenant échoue.
+  - [x] Le rôle applicatif n'a pas `BYPASSRLS`.
+  - [x] Toutes les tables sont couvertes, y compris les tables de jointure.
 - **Références** : architecture § 6.3 ; MT-01..MT-10.
+- **Progression** : migration `backend/migrations/0002_tenant_rls.sql` livrée
+  (rôle applicatif `app_rw` avec `NOSUPERUSER NOCREATEDB NOCREATEROLE
+  NOBYPASSRLS NOREPLICATION`, `tenant_id NOT NULL`, `ENABLE` + `FORCE ROW LEVEL
+  SECURITY`, politique `tenant_isolation` fondée sur
+  `current_setting('app.tenant_id')::uuid` sans `missing_ok` — une requête sans
+  contexte échoue, `WITH CHECK` bloquant toute écriture inter-tenant ; tables
+  plateforme `tenants`, `users`, `_sqlx_migrations` non ouvertes à `app_rw` hors
+  `SELECT` sur les migrations) ; nouvelle crate `backend/crates/tenant-db`
+  (`TenantDb::begin` ouvre une transaction et positionne `app.tenant_id` et
+  `app.user_id` via `set_config(..., true)` strictement local à la transaction ;
+  `verify_application_role` refuse un rôle `SUPERUSER`/`BYPASSRLS`/`CREATEROLE`/
+  `CREATEDB` au démarrage) ; API et worker se connectent sur
+  `APP_DATABASE_URL` (rôle propriétaire `DATABASE_URL` réservé aux migrations,
+  seed et sauvegardes) ; `seed-demo` écrit l'appartenance via `TenantDb` ;
+  garde-fou CI `verifier_couverture_rls` dans
+  `backend/crates/worker/tests/migrations_integration.rs` (toute nouvelle table
+  métier sans `tenant_id` non nul, RLS forcée ou politique `app.tenant_id` fait
+  échouer la CI) ; tests d'intégration
+  `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` (échec sans
+  contexte, contexte remis à zéro en fin de transaction sur la même connexion
+  du pool, lecture et écriture inter-tenant rejetées `42501`, tables plateforme
+  inaccessibles à `app_rw`, refus du rôle propriétaire par
+  `verify_application_role`) ; moyen d'initialisation local
+  `scripts/db/init-app-role.sql` monté par `docker-compose.yml` ; job
+  `validate-secrets` mis à jour (`APP_DATABASE_URL` pour `api` et `worker`,
+  `DATABASE_URL` pour `worker`/migrate) ; variables `APP_DATABASE_URL` dans
+  `.env.example` ; runbook
+  [`docs/runbooks/multi-tenant-rls.md`](../../../runbooks/multi-tenant-rls.md) et
+  runbooks `dev-setup.md`, `ci.md`, `deploy-staging.md`,
+  `secrets-supply-chain.md` mis à jour. Vérifications locales du 2026-12-18 :
+  backend `fmt` et `clippy -D warnings` verts, tests unitaires verts (dont 2
+  tests du contrôle de rôle), tests d'intégration PostgreSQL ignorés localement
+  (démon Docker arrêté) et exécutés en CI via `--include-ignored` ; YAML des
+  workflows valide. **CI** : PR #16, run `50319523363` — les 10 jobs
+  (`backend`, `web`, `android`, `ios`, `secrets`, `dependencies`,
+  `images (api)`, `images (worker)`, `images (web)`, `backup-restore`) sont
+  verts au premier passage, dont le job `backend` avec les nouveaux tests
+  d'intégration PostgreSQL (`verifier_couverture_rls` et
+  `le_contexte_tenant_transactionnel_et_la_rls_sont_garantis`). **Limites** :
+  seule table métier existante à ce stade
+  `tenant_memberships` (table de jointure, couverte) — les tables des sprints
+  suivants seront couvertes par la même migration ou une migration dédiée, et
+  le garde-fou CI empêche tout oubli ; provisionnement du secret
+  `APP_DATABASE_URL` en staging à faire avec l'infrastructure AWS (runbook § 2.1).
 
 ### US-04-02 — Garantir les clés et références intra-tenant
 
