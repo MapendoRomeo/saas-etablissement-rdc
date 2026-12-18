@@ -24,15 +24,20 @@ rollback et endpoint `/version`), l'observabilité `EN-01-04` (`request_id` /
 (secrets fournis par AWS Secrets Manager avec contrôle bloquant
 `validate-secrets`, détection de secrets Gitleaks, logs JSON sans secrets/PII,
 images non root scannées par Trivy en CI, dépendances verrouillées et auditées
-avec Dependabot), les tokens du design system web `US-19-01`
+avec Dependabot), la sauvegarde/restauration initiales `EN-01-06` (scripts
+PostgreSQL chiffrés et stockage objet avec manifestes, workflow quotidien
+`Backup staging` avec alerte SNS en cas d'échec, exercice de restauration
+complet testé en CI, RPO ≤ 15 min / RTO ≤ 4 h documentés), les tokens du design
+system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
 clavier/lecteur d'écran) sont en place, documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
 [CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md),
-[observabilité](docs/runbooks/observability.md) et
+[observabilité](docs/runbooks/observability.md),
 [sécurité et chaîne d'approvisionnement](docs/runbooks/secrets-supply-chain.md)
+et [sauvegarde et restauration](docs/runbooks/backup-restore.md)
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -74,6 +79,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook déploiement staging et migrations | [`docs/runbooks/deploy-staging.md`](docs/runbooks/deploy-staging.md) |
 | 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
 | 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
+| 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 
 ## Jalons
 
@@ -92,9 +98,10 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 
 ```text
 .github/
-  workflows/       # Pipeline CI GitHub Actions (EN-01-02, EN-01-05) et déploiement staging (EN-01-03)
+  workflows/       # Pipeline CI GitHub Actions (EN-01-02, EN-01-05, EN-01-06), déploiement staging (EN-01-03) et sauvegarde planifiée (EN-01-06)
   dependabot.yml   # Mises à jour de dépendances hebdomadaires (EN-01-05)
 .gitleaks.toml     # Détection de secrets en CI (EN-01-05)
+scripts/backup/    # Scripts de sauvegarde/restauration PostgreSQL et stockage objet (EN-01-06)
 docs/
   business/        # Phase 1 — product brief
   requirements/    # Phase 2 — PRD et cas d'usage

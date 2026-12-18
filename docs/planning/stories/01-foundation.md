@@ -167,11 +167,39 @@
 - **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
 - **Besoin** : pouvoir restaurer la plateforme après un incident.
 - **Critères d'acceptation**
-  - [ ] Une sauvegarde PostgreSQL et un snapshot du stockage objet sont planifiés.
+  - [x] Une sauvegarde PostgreSQL et un snapshot du stockage objet sont planifiés.
   - [ ] Une restauration complète est réalisée en staging.
-  - [ ] La procédure, le RPO et le RTO sont documentés.
-  - [ ] L'échec d'une sauvegarde déclenche une alerte.
+  - [x] La procédure, le RPO et le RTO sont documentés.
+  - [x] L'échec d'une sauvegarde déclenche une alerte.
 - **Références** : architecture § 8.6, § 16.6.
+- **Progression** : scripts `scripts/backup/` livrés (sauvegarde/restauration
+  PostgreSQL `pg_dump`/`pg_restore` chiffrée AES-256-CBC/PBKDF2 avec manifeste
+  SHA-256 et refus des sauvegardes altérées ; snapshot/restauration du stockage
+  objet S3-compatible avec manifeste du nombre d'objets ; publication d'alerte
+  SNS) ; workflow quotidien `.github/workflows/backup.yml` (`schedule`
+  `17 1 * * *` UTC + `workflow_dispatch`, job `backup` par OIDC : snapshot RDS
+  AWS Backup suivi jusqu'à `COMPLETED`, copie du stockage vers le compartiment
+  de sauvegarde et manifeste ; job `notify-failure` publiant une alerte SNS si
+  la sauvegarde échoue) ; job CI `backup-restore` exerçant sur PostgreSQL 17 +
+  MinIO éphémères la sauvegarde chiffrée, la détection d'altération, la
+  restauration complète avec comparaison des compteurs, la sauvegarde/
+  restauration du stockage avec comparaison des SHA-256 et l'alerte SNS
+  simulée ; runbook [`docs/runbooks/backup-restore.md`](../../../runbooks/backup-restore.md)
+  (architecture RDS PITR + AWS Backup + versioning/Object Lock S3, checklist
+  AWS staging, procédures de restauration, exercice trimestriel, journal des
+  mesures, **RPO ≤ 15 min** et **RTO ≤ 4 h**). **CI** : PR #14, run
+  `50314169669` — les 10 jobs sont verts, dont `backup-restore` (sauvegarde
+  PostgreSQL chiffrée, refus d'une sauvegarde altérée, restauration complète
+  avec comparaison des compteurs, sauvegarde/restauration MinIO avec empreintes
+  SHA-256, alerte SNS simulée). **Limites / critère restant** :
+  l'infrastructure AWS staging n'étant pas provisionnée, l'exercice de
+  restauration complet n'a pas encore été réalisé sur l'environnement staging
+  AWS (critère 2 non coché) ; la restauration complète est validée en CI sur
+  services éphémères et la procédure/cibles RPO-RTO sont prêtes. Le plan AWS
+  Backup, le PITR RDS, le versioning/Object Lock S3, le topic SNS, la règle
+  EventBridge d'échec et les variables GitHub complémentaires restent à créer
+  au provisionnement (§ 4 du runbook). Le workflow `Backup staging` n'a pas
+  encore été exécuté contre AWS.
 
 ---
 

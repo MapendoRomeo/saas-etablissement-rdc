@@ -1,7 +1,8 @@
 # Runbook — Pipeline CI de qualité
 
 > Stories : **EN-01-02** — Pipeline CI de qualité, complété par **EN-01-05**
-> (scan de secrets, audit des dépendances, images non root et scan Trivy)
+> (scan de secrets, audit des dépendances, images non root et scan Trivy) et
+> **EN-01-06** (sauvegarde/restauration PostgreSQL et stockage objet testées)
 > (sprint S1, architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-18.
@@ -18,7 +19,7 @@ sont annulées au profit de la plus récente (`concurrency`).
   définis dans le workflow, valables uniquement le temps du runner.
 - Jobs parallèles, sans dépendance croisée : `backend`, `web`, `android`,
   `ios` (EN-01-02) ; `secrets`, `dependencies`, `images (api|worker|web)`
-  (EN-01-05).
+  (EN-01-05) ; `backup-restore` (EN-01-06).
 
 ## 2. Jobs et vérifications
 
@@ -31,6 +32,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
 | `dependencies` | `ubuntu-latest` | `cargo audit` (RustSec) dans `backend/` ; `npm audit --audit-level=high --package-lock-only` dans `web/` |
 | `images (api)`, `images (worker)`, `images (web)` | `ubuntu-latest` | `docker build` de l'image cible ; vérification utilisateur non root (`Config.User` et `id -u` ≠ 0) ; scan Trivy (`CRITICAL,HIGH`, `ignore-unfixed`, `os,library`, bloquant) |
+| `backup-restore` | `ubuntu-latest` | Services éphémères `postgres:17-alpine` et `bitnamilegacy/minio` ; sauvegarde PostgreSQL chiffrée (`backup-postgres.sh`), refus d'une sauvegarde altérée, restauration dans une base vierge et comparaison des compteurs (`restore-postgres.sh`) ; sauvegarde/restauration du stockage objet avec manifeste et comparaison des SHA-256 (`backup-storage.sh`, `restore-storage.sh`) ; alerte SNS simulée (`notify-failure.sh`) |
 
 Notes :
 
@@ -58,11 +60,15 @@ Notes :
   pour `cargo`, `npm`, `gradle`, `github-actions` et `docker`.
 - Détails des contrôles images (Dockerfiles non root UID/GID 10001, Trivy) :
   voir [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md).
+- Le job `backup-restore` utilise des identifiants éphémères (PostgreSQL, MinIO,
+  clé de chiffrement de test) définis dans le workflow. Les scripts testés sont
+  documentés dans [`docs/runbooks/backup-restore.md`](backup-restore.md).
 
 ## 3. Blocage des PR (vérifications obligatoires)
 
 Le workflow fournit les statuts requis `backend`, `web`, `android`, `ios`,
-`secrets`, `dependencies`, `images (api)`, `images (worker)` et `images (web)`.
+`secrets`, `dependencies`, `images (api)`, `images (worker)`, `images (web)` et
+`backup-restore`.
 Pour **bloquer la fusion** d'une PR si l'un échoue, la protection de la branche
 `main` doit être activée dans les paramètres GitHub du dépôt (un fichier du
 dépôt ne peut pas imposer cette règle à lui seul) :
@@ -70,8 +76,8 @@ dépôt ne peut pas imposer cette règle à lui seul) :
 1. **Settings → Branches → Add branch protection rule** (ou Ruleset) sur `main`.
 2. Cocher **Require status checks to pass before merging**, puis sélectionner
    `backend`, `web`, `android`, `ios`, `secrets`, `dependencies`,
-   `images (api)`, `images (worker)` et `images (web)` (les noms apparaissent
-   après la première exécution du workflow sur GitHub).
+   `images (api)`, `images (worker)`, `images (web)` et `backup-restore` (les
+   noms apparaissent après la première exécution du workflow sur GitHub).
 3. Cocher **Require branches to be up to date before merging** et interdire
    les contournements (`Do not allow bypassing the above settings`).
 
@@ -85,7 +91,7 @@ gh api --method PUT \
 {
   "required_status_checks": {
     "strict": true,
-    "contexts": ["backend", "web", "android", "ios", "secrets", "dependencies", "images (api)", "images (worker)", "images (web)"]
+    "contexts": ["backend", "web", "android", "ios", "secrets", "dependencies", "images (api)", "images (worker)", "images (web)", "backup-restore"]
   },
   "enforce_admins": true,
   "required_pull_request_reviews": null,
@@ -143,22 +149,29 @@ gitleaks detect --source . --config .gitleaks.toml --redact -v   # binaire Gitle
 (cd backend && cargo audit)
 (cd web && npm audit --audit-level=high --package-lock-only)
 # Images (démon Docker requis) : voir docs/runbooks/secrets-supply-chain.md § 5
+
+# Sauvegarde/restauration (EN-01-06, Docker lancé : PostgreSQL 5433 + MinIO 9000)
+bash -n scripts/backup/*.sh
+# Exercice complet : voir docs/runbooks/backup-restore.md § 5 et § 11
 ```
 
 ## 5. Limites connues
 
-- Le workflow a été exécuté sur GitHub Actions (PR #1 et PR #2) : les jobs
-  `backend`, `web`, `android` et `ios` sont verts ; le job `ios` n'est pas
-  vérifiable sur le poste Windows actuel. Les jobs `secrets`, `dependencies` et
-  `images` (EN-01-05) sont validés par la CI de la PR correspondante.
+- Le workflow a été exécuté sur GitHub Actions (PR #1, PR #2 et PR #3) : les
+  jobs `backend`, `web`, `android`, `ios` et — depuis la PR #3 — `secrets`,
+  `dependencies`, `images (api)`, `images (worker)` et `images (web)` sont
+  verts ; le job `ios` n'est pas vérifiable sur le poste Windows actuel. Le job
+  `backup-restore` (EN-01-06) est validé par la CI de la PR correspondante.
 - Le test d'intégration PostgreSQL a été exécuté en CI le 2026-12-18 ; il n'a
   pas été joué localement (démon Docker arrêté). Pour le jouer localement :
   `docker compose up -d`, charger `.env` puis lancer la commande
   `--include-ignored` ci-dessus.
-- Non couverts à ce stade (stories ultérieures) : Redis/MinIO dans les tests,
-  OpenAPI, tests E2E web, SBOM et signature d'images (Sigstore/Cosign), audit
-  automatisé des dépendances Android ; le déploiement staging est décrit dans
-  [`docs/runbooks/deploy-staging.md`](deploy-staging.md) et la chaîne
-  secrets/images dans
-  [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md).
+- Non couverts à ce stade (stories ultérieures) : Redis dans les tests
+  applicatifs, OpenAPI, tests E2E web, SBOM et signature d'images
+  (Sigstore/Cosign), audit automatisé des dépendances Android ; le déploiement
+  staging est décrit dans [`docs/runbooks/deploy-staging.md`](deploy-staging.md),
+  la chaîne secrets/images dans
+  [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md) et la
+  sauvegarde/restauration dans
+  [`docs/runbooks/backup-restore.md`](backup-restore.md).
 - La protection de branche est un réglage GitHub hors dépôt : voir § 3.
