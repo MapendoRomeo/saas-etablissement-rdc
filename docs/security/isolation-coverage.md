@@ -1,10 +1,12 @@
 # Rapport de couverture — Isolation croisée des tenants (US-04-03)
 
 > Story : **US-04-03** — Exécuter la suite de tests d'isolation croisée (sprint
-> S2, tranches `.a` à `.d`).
+> S2, tranches `.a` à `.d`) ; étendue par **US-02-01** (tables
+> `tenant_invitations` et `audit_events`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
-> `docs/planning/stories/01-foundation.md` ; runbook
-> [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md).
+> `docs/planning/stories/01-foundation.md` ; runbooks
+> [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
+> [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md).
 > Dernière mise à jour : 2026-12-18.
 
 Ce rapport est **vérifié en CI** : le test unitaire
@@ -19,23 +21,26 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | Code module | Table métier | Tests d'isolation | État |
 |---|---|---|---|
 | `iam.appartenances` | `tenant_memberships` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (base, cache, stockage, job) ; `backend/crates/api/src/isolation_tests.rs` (HTTP : path, payload, 404/403) | Couvert |
+| `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) | Couvert |
+| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
-Aucun autre module métier n'est exposé à ce stade (seuls les endpoints
-techniques `/health/*`, `/version` et `/metrics` existent). Toute nouvelle table
-métier fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
+Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les deux
+endpoints IAM d'US-02-01 (`POST /api/v1/invitations`, `POST
+/api/v1/invitations/accept`) existent à ce stade. Toute nouvelle table métier
+fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
 
 ## 2. Matrice vecteurs × modules
 
-| Code vecteur | Libellé (architecture § 6.6) | `iam.appartenances` | Preuve |
-|---|---|---|---|
-| `identifiant` | Accès par identifiant d'un autre tenant | Couvert | `SELECT`/`UPDATE`/`DELETE` par identifiant d'un appartenance d'un autre tenant sous le contexte A : 0 ligne, `UPDATE`/`DELETE` 0 ligne affectée, donnée intacte |
-| `path` | Accès par changement de paramètre ou de chemin | Couvert | HTTP : `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemin forgé (`%2e%2e`, préfixe d'un autre tenant) → `404` sans données |
-| `payload` | Ajout d'un `tenant_id` forgé dans un payload | Couvert | Base : `INSERT`/`UPDATE` avec `tenant_id` d'un autre tenant sous contexte A → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée |
-| `cache` | Lecture via le mauvais cache Redis | Couvert | `cache_key` préfixe `t:{tenant_id}:` : une lecture du tenant B sur la même clé logique ne retourne pas la valeur du tenant A |
-| `stockage` | Accès à une URL S3 signée d'un autre tenant | Couvert | `storage_key` préfixe `tenants/{tenant_id}/` : chemins distincts par tenant, traversée (`..`, absolu, `\`) refusée |
-| `job` | Exécution d'un job avec un tenant forgé | Couvert | Payload sans tenant ou invalide rejeté (`job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée du tenant A |
-| `contexte_db` | Oubli du contexte `SET LOCAL` | Couvert | Requête `SELECT`/`INSERT` sans contexte sur `tenant_memberships` → erreur PostgreSQL (aucune ligne) |
-| `role_db` | Rôle DB applicatif sans politique RLS | Couvert | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur |
+| Code vecteur | Libellé (architecture § 6.6) | `iam.appartenances` | `iam.invitations` | `audit.journal` | Preuve |
+|---|---|---|---|---|---|
+| `identifiant` | Accès par identifiant d'un autre tenant | Couvert | Couvert | Couvert | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant sous le contexte A : 0 ligne, `UPDATE`/`DELETE` 0 ligne affectée, donnée intacte (vérifiée côté admin) |
+| `path` | Accès par changement de paramètre ou de chemin | Couvert | Couvert | Sans objet (aucune route par identifiant) | HTTP : `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemin forgé (`%2e%2e`, préfixe d'un autre tenant) → `404` sans données ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` générique |
+| `payload` | Ajout d'un `tenant_id` forgé dans un payload | Couvert | Couvert | Couvert | Base : `INSERT`/`UPDATE` avec `tenant_id` d'un autre tenant sous contexte A → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée |
+| `cache` | Lecture via le mauvais cache Redis | Couvert | Sans objet | Sans objet | `cache_key` préfixe `t:{tenant_id}:` : une lecture du tenant B sur la même clé logique ne retourne pas la valeur du tenant A |
+| `stockage` | Accès à une URL S3 signée d'un autre tenant | Couvert | Sans objet | Sans objet | `storage_key` préfixe `tenants/{tenant_id}/` : chemins distincts par tenant, traversée (`..`, absolu, `\`) refusée |
+| `job` | Exécution d'un job avec un tenant forgé | Couvert | Sans objet | Sans objet | Payload sans tenant ou invalide rejeté (`job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée du tenant A |
+| `contexte_db` | Oubli du contexte `SET LOCAL` | Couvert | Couvert | Couvert | Requête `SELECT`/`INSERT` sans contexte sur les tables métier → erreur PostgreSQL (aucune ligne) |
+| `role_db` | Rôle DB applicatif sans politique RLS | Couvert | Couvert | Couvert | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` n'a que `SELECT, INSERT` sur `audit_events` (append-only : `UPDATE`/`DELETE` refusés en SQLSTATE `42501`) |
 
 ## 3. Assertions « sans données »
 
@@ -45,6 +50,13 @@ métier fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
   statut de l'autre tenant.
 - Au niveau base, la RLS et les clés composites renvoient 0 ligne ou une erreur
   (`42501`/`23503`) sans divulguer de donnée.
+- Le journal d'audit est append-only (FR-AUD-002) : `app_rw` ne détient que
+  `SELECT` et `INSERT` sur `audit_events` ; toute tentative d'`UPDATE` ou de
+  `DELETE` échoue en `42501` (vérifié par la suite d'isolation).
+- Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`)
+  sont des fonctions `SECURITY DEFINER` explicites `iam_*` (migration 0004) ;
+  `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
+  `cross_tenant_isolation.rs` et `iam_tests.rs`).
 
 ## 4. Exécution et blocage CI
 

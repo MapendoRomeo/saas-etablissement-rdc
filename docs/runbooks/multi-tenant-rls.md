@@ -2,8 +2,11 @@
 
 > Stories : **US-04-01** — Appliquer RLS et le contexte tenant (sprint S2,
 > tranches `.a` à `.d`), **US-04-02** — Garantir les clés et références
-> intra-tenant et **US-04-03** — Exécuter la suite de tests d'isolation croisée
-> ([`isolation-tests.md`](isolation-tests.md)).
+> intra-tenant, **US-04-03** — Exécuter la suite de tests d'isolation croisée
+> ([`isolation-tests.md`](isolation-tests.md)) et **US-02-01** — Créer un
+> compte et une appartenance au tenant (tables `tenant_invitations` et
+> `audit_events`, chemins plateforme `SECURITY DEFINER` — voir
+> [`iam-auth.md`](iam-auth.md)).
 > Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
@@ -20,7 +23,7 @@
 | Le rôle applicatif n'a pas `BYPASSRLS` | Rôle `app_rw` : `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION`, non propriétaire des tables | Migration 0002 + test catalogue + garde au démarrage `verify_application_role` |
 | Toutes les tables sont couvertes, y compris les jointures | `tenant_memberships` (table de jointure tenant/utilisateur) couverte ; test énumérant **toutes** les tables de `public` | `verifier_couverture_rls` (CI, job `backend`) |
 | Écritures inter-tenant rejetées | Politique `WITH CHECK` identique au `USING` | Test d'intégration : insertion et `UPDATE` inter-tenant → SQLSTATE `42501` |
-| Tables de plateforme inaccessibles au rôle applicatif | `tenants` et `users` non accordées à `app_rw` ; tout accès passerait par un chemin applicatif explicite (stories IAM) | Test d'intégration : `SELECT ... FROM tenants` → `permission denied` |
+| Tables de plateforme inaccessibles au rôle applicatif | `tenants` et `users` non accordées à `app_rw` ; les accès IAM passent par des fonctions `SECURITY DEFINER` explicites (`iam_trouver_utilisateur`, `iam_creer_utilisateur`, `iam_activer_utilisateur`, `iam_etat_tenant`, migration 0004, `search_path` figé, `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) — voir [`iam-auth.md`](iam-auth.md) § 3 | Test d'intégration : `SELECT ... FROM tenants`/`users` → `permission denied` ; garde-fou catalogue `verifier_fonctions_iam` (CI) |
 | Clés primaires composites `(tenant_id, id)` | `tenant_memberships` porte la clé primaire `(tenant_id, id)` (migration 0003, US-04-02) — cible des futures clés étrangères intra-tenant | Garde-fou `verifier_cles_intra_tenant` (catalogue `pg_constraint`) + test de doublon (SQLSTATE `23505`) |
 | Clés étrangères incluant le tenant | Règle `FOREIGN KEY (tenant_id, parent_id) REFERENCES parent (tenant_id, id)` pour toute relation entre deux tables métier ; exceptions documentées : `tenants` (racine) et `users` (compte global) | Garde-fou `verifier_cles_intra_tenant` en CI ; test d'intégration sur relation parent/enfant réelle (schéma `test_intra_tenant`) |
 | Insertion inter-tenant rejetée par la base | Clé étrangère composite : `(tenant_b, membership_a)` n'existe pas → `23503`, même avec un rôle qui contourne la RLS | Test `intra_tenant_keys_integration` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant une ligne vers un autre tenant → `23503` |
@@ -36,8 +39,11 @@
   `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION` à chaque
   application. Elle n'écrit **aucun mot de passe**.
 - Privilèges accordés à `app_rw` : `USAGE` sur le schéma `public`,
-  `SELECT/INSERT/UPDATE/DELETE` sur `tenant_memberships`, `SELECT` sur
-  `_sqlx_migrations` (sonde `/health/ready`). Rien sur `tenants` ni `users`.
+  `SELECT/INSERT/UPDATE/DELETE` sur `tenant_memberships`, `SELECT/INSERT/UPDATE/DELETE`
+  sur `tenant_invitations` (migration 0004), `SELECT/INSERT` **seulement** sur
+  `audit_events` (append-only : `UPDATE`/`DELETE` refusés en `42501`),
+  `SELECT` sur `_sqlx_migrations` (sonde `/health/ready`) et `EXECUTE` sur les
+  quatre fonctions `iam_*` `SECURITY DEFINER`. Rien sur `tenants` ni `users`.
 - `api` et `worker` appellent `verify_application_role` au démarrage : si le
   rôle de `APP_DATABASE_URL` est `SUPERUSER`, `BYPASSRLS`, `CREATEROLE` ou
   `CREATEDB`, le processus refuse de démarrer.
@@ -106,6 +112,8 @@ l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
 | Table | Nature | `tenant_id` | RLS | Politique | Accès `app_rw` |
 |---|---|---:|---|---|---|
 | `tenant_memberships` | Table métier (jointure tenant/utilisateur) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
+| `tenant_invitations` | Table métier (invitations d'appartenance, migration 0004) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
+| `audit_events` | Table métier (journal d'audit append-only, migration 0004) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT` (aucun `UPDATE`/`DELETE`) |
 | `tenants` | Table de plateforme (racine des tenants) | — (clé = tenant) | non | — | aucun privilège |
 | `users` | Table de plateforme (compte global) | — | non | — | aucun privilège |
 | `_sqlx_migrations` | Table technique SQLx | — | non | — | `SELECT` (sonde de readiness) |
@@ -149,7 +157,8 @@ pas `(tenant_id, id)`.
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées, migrations 0002/0003 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables |
+| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004), migrations 0002/0003/0004 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_fonctions_iam` (fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`) |
+| Invitations et activation (US-02-01) | `backend/crates/api/src/iam_tests.rs` | Invitation créée/acceptée via `TenantDb`, audit écrit sous le contexte du tenant, jeton d'un autre tenant → `404` générique, non-énumération, compte existant avec deux appartenances actives, doublon d'appartenance `409`/`23505`, `app_rw` sans accès direct à `users`/`tenants` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
 | Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
 | Isolation croisée (US-04-03) | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` et `backend/crates/api/src/isolation_tests.rs` | Accès par identifiant, `path`, `payload`, `cache`, `stockage`, `job`, `contexte_db`, `role_db` : 0 ligne/0 ligne affectée ou `404`/`403`/`401` sans données ; garde-fou `verifier_modules_isoles` sur `MODULES_EXPOSES` ; rapport `docs/security/isolation-coverage.md` vérifié par test unitaire — voir [`isolation-tests.md`](isolation-tests.md) |
@@ -189,18 +198,24 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 
 ## 6. Limites connues (US-04-01 / US-04-02 / US-04-03)
 
-- Seule table métier existante à ce stade : `tenant_memberships` (table de
-  jointure, clé primaire composite `(tenant_id, id)`). Aucune relation entre
-  deux tables métier n'existe encore : le comportement des clés étrangères
+- Tables métier existantes à ce stade : `tenant_memberships`, `tenant_invitations`
+  et `audit_events` (migration 0004), toutes de clé primaire composite
+  `(tenant_id, id)` sous RLS forcée. Aucune relation entre deux de ces tables
+  métier n'existe encore (leurs références pointent vers les tables de
+  plateforme `tenants`/`users`) : le comportement des clés étrangères
   composites est donc prouvé dans le schéma de test isolé `test_intra_tenant`
   (créé et supprimé par le test), et le garde-fou CI impose la règle à chaque
   nouvelle relation métier.
 - Les tables des modules suivants devront appliquer les règles du § 4 (RLS et
   clés composites) ; les garde-fous CI les y contraindront.
 - `tenants` et `users` restent des tables de plateforme sans RLS ; les chemins
-  applicatifs explicites (inscription, connexion, sélection de tenant) seront
-  définis par US-02-01/US-02-02 avec leurs propres contrôles. Les clés
+  applicatifs explicites livrés par US-02-01 sont les quatre fonctions
+  `iam_*` `SECURITY DEFINER` (voir [`iam-auth.md`](iam-auth.md) § 3). Les
+  chemins de US-02-02 (connexion, sessions) suivront le même modèle. Les clés
   étrangères vers ces tables de plateforme restent simples par nature.
+- `audit_events` est append-only au niveau des privilèges (`SELECT, INSERT`
+  pour `app_rw`) ; l'immuabilité renforcée (déclencheurs, séparation du journal)
+  relève d'US-18-01.
 - La suite d'attaques croisées bloquante (par identifiant d'un autre tenant,
   path, payload, cache, stockage, jobs) est livrée par **US-04-03** : voir
   [`docs/runbooks/isolation-tests.md`](isolation-tests.md) et le rapport

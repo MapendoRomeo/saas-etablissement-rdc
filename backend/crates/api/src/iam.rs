@@ -1,0 +1,706 @@
+//! Endpoints IAM — invitations et activation de compte (US-02-01,
+//! FR-IAM-001, FR-IAM-002, UX-AUTH-07).
+//!
+//! - `POST /api/v1/invitations` : crée une invitation (tenant, e-mail, rôle
+//!   prévu, expiration) sous le contexte d'un membre actif du tenant. La
+//!   réponse est identique que l'e-mail corresponde ou non à un compte existant
+//!   (aucune énumération de comptes) ; le jeton brut n'est renvoyé qu'une fois,
+//!   seul son hachage SHA-256 est stocké.
+//! - `POST /api/v1/invitations/accept` : active l'invitation, crée ou réactive
+//!   le compte global avec un mot de passe conforme (Argon2id) et crée ou
+//!   réactive l'appartenance au tenant. Un utilisateur global peut cumuler
+//!   plusieurs appartenances (un tenant différent par appartenance) ; deux
+//!   appartenances actives identiques sont refusées (`409`).
+//!
+//! Toutes les écritures métier passent par `TenantDb` (RLS, US-04-01) ; les
+//! tables de plateforme `users` et `tenants` ne sont atteintes que par les
+//! fonctions `SECURITY DEFINER` explicites `iam_*` (migration 0004).
+//!
+//! Contexte appelant transitoire : tant que la session authentifiée (US-02-02)
+//! et l'administration des invitations (US-03-05) ne sont pas livrées, la
+//! création d'invitation lit le tenant et l'acteur dans les en-têtes
+//! `x-tenant-id` et `x-user-id` puis vérifie que cet acteur est membre actif du
+//! tenant. Ces en-têtes ne remplacent pas une session signée.
+
+use axum::Json;
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use iam::{
+    DEFAULT_EXPIRATION_HOURS, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS,
+    generate_invitation_token, hash_password, hash_token, normalize_email, token_tenant,
+    validate_password, validate_role_code,
+};
+use kernel::{TenantId, UserId};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::observability::RequestContext;
+use crate::state::AppState;
+
+/// En-têtes transitoires d'identification de l'appelant (jusqu'à US-02-02).
+const HEADER_TENANT_ID: &str = "x-tenant-id";
+const HEADER_USER_ID: &str = "x-user-id";
+
+/// Ligne d'invitation verrouillée par `SELECT … FOR UPDATE` :
+/// `(id, email, role_code, invited_by, statut, expirée)`.
+type InvitationVerrouillee = (Uuid, String, String, Option<Uuid>, String, bool);
+
+const MESSAGE_INVITATION_INVALIDE: &str =
+    "Cette invitation est invalide, expirée ou a déjà été utilisée.";
+
+fn reponse_erreur(
+    context: &RequestContext,
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+    details: Vec<String>,
+) -> Response {
+    (
+        status,
+        Json(json!({
+            "code": code,
+            "message": message,
+            "details": details,
+            "request_id": context.request_id,
+            "trace_id": context.trace_id,
+        })),
+    )
+        .into_response()
+}
+
+fn erreur_interne(context: &RequestContext, cause: &dyn std::fmt::Display) -> Response {
+    tracing::error!(
+        request_id = %context.request_id,
+        trace_id = %context.trace_id,
+        error = %cause,
+        "iam_internal_error"
+    );
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(crate::observability::internal_error_body(context)),
+    )
+        .into_response()
+}
+
+/// Masque une adresse e-mail pour le journal d'audit (`a***@ecole.rdc`).
+fn masquer_email(email: &str) -> String {
+    match email.split_once('@') {
+        Some((local, domaine)) => {
+            let initiale = local.chars().next().map(String::from).unwrap_or_default();
+            format!("{initiale}***@{domaine}")
+        }
+        None => "***".to_string(),
+    }
+}
+
+fn est_violation_unique(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23505")
+    )
+}
+
+fn texte_obligatoire(payload: &Value, cle: &str) -> Option<String> {
+    payload
+        .get(cle)
+        .and_then(Value::as_str)
+        .map(|valeur| valeur.to_string())
+}
+
+/// `POST /api/v1/invitations` — crée une invitation pour le tenant de
+/// l'appelant (membre actif) et renvoie le jeton brut une seule fois.
+pub async fn creer_invitation(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let tenant = headers
+        .get(HEADER_TENANT_ID)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|valeur| valeur.trim().parse::<TenantId>().ok());
+    let acteur = headers
+        .get(HEADER_USER_ID)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|valeur| valeur.trim().parse::<UserId>().ok());
+    let (Some(tenant), Some(acteur)) = (tenant, acteur) else {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHENTICATED",
+            "Authentification requise.",
+            vec![],
+        );
+    };
+
+    let mut details = Vec::new();
+    let email = match texte_obligatoire(&payload, "email") {
+        Some(brut) => match normalize_email(&brut) {
+            Ok(email) => Some(email),
+            Err(err) => {
+                details.push(format!("email : {err}"));
+                None
+            }
+        },
+        None => {
+            details.push("email : L'adresse e-mail est obligatoire.".to_string());
+            None
+        }
+    };
+    let role_code = match texte_obligatoire(&payload, "role_code") {
+        Some(role) if validate_role_code(&role) => Some(role),
+        Some(_) => {
+            details.push(
+                "role_code : Le code de rôle prévu est invalide (majuscules, chiffres et \
+                 underscore, 2 à 64 caractères)."
+                    .to_string(),
+            );
+            None
+        }
+        None => {
+            details.push("role_code : Le code de rôle prévu est obligatoire.".to_string());
+            None
+        }
+    };
+    let expires_in_hours = match payload.get("expires_in_hours") {
+        None | Some(Value::Null) => Some(DEFAULT_EXPIRATION_HOURS),
+        Some(valeur) => match valeur.as_i64() {
+            Some(heures) if (MIN_EXPIRATION_HOURS..=MAX_EXPIRATION_HOURS).contains(&heures) => {
+                Some(heures)
+            }
+            _ => {
+                details.push(format!(
+                    "expires_in_hours : La durée de validité doit être un entier entre \
+                     {MIN_EXPIRATION_HOURS} et {MAX_EXPIRATION_HOURS} heures."
+                ));
+                None
+            }
+        },
+    };
+    if !details.is_empty() {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les données de l'invitation sont invalides.",
+            details,
+        );
+    }
+    let (Some(email), Some(role_code), Some(expires_in_hours)) =
+        (email, role_code, expires_in_hours)
+    else {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les données de l'invitation sont invalides.",
+            vec![],
+        );
+    };
+
+    let mut tx = match state.tenant_db.begin(tenant, Some(acteur)).await {
+        Ok(tx) => tx,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    // L'appelant doit être membre actif du tenant (contexte vérifié en base).
+    let membre: Result<Option<Uuid>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT id FROM tenant_memberships WHERE user_id = $1 AND status = 'active'",
+    )
+    .bind(acteur.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await;
+    match membre {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Vous n'êtes pas membre actif de cet établissement.",
+                vec![],
+            );
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    }
+
+    let etat_tenant: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar("SELECT iam_etat_tenant($1)")
+            .bind(tenant.as_uuid())
+            .fetch_one(&mut *tx)
+            .await;
+    match etat_tenant {
+        Ok(Some(etat)) if etat == "active" => {}
+        Ok(_) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::FORBIDDEN,
+                "TENANT_INACTIVE",
+                "Cet établissement n'est pas actif.",
+                vec![],
+            );
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    }
+
+    // Une seule invitation active par e-mail et par tenant : les invitations
+    // actives précédentes sont révoquées.
+    if let Err(err) = sqlx::query(
+        "UPDATE tenant_invitations
+         SET status = 'revoked', revoked_at = now(), updated_at = now(), version = version + 1
+         WHERE email = $1 AND status = 'pending'",
+    )
+    .bind(&email)
+    .execute(&mut *tx)
+    .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
+
+    let (jeton, jeton_hache) = generate_invitation_token(tenant);
+    let invitation_id = Uuid::now_v7();
+    let insertion: Result<(Uuid, String), sqlx::Error> = sqlx::query_as(
+        "INSERT INTO tenant_invitations
+             (id, tenant_id, email, role_code, token_hash, status, invited_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, 'pending', $6, now() + make_interval(hours => $7::int))
+         RETURNING id,
+                   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .bind(invitation_id)
+    .bind(tenant.as_uuid())
+    .bind(&email)
+    .bind(&role_code)
+    .bind(&jeton_hache)
+    .bind(acteur.as_uuid())
+    .bind(expires_in_hours)
+    .fetch_one(&mut *tx)
+    .await;
+    let (invitation_id, expires_at) = match insertion {
+        Ok(ligne) => ligne,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+
+    // Audit (FR-AUD-002) : e-mail masqué, jamais le jeton ni son hachage.
+    let metadata = json!({
+        "email_masked": masquer_email(&email),
+        "role_code": role_code,
+        "expires_at": expires_at,
+    });
+    let metadata_json = match serde_json::to_string(&metadata) {
+        Ok(texte) => texte,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    let audit = sqlx::query(
+        "INSERT INTO audit_events
+             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
+         VALUES ($1, $2, $3, 'iam.invitation_created', 'tenant_invitation', $4, $5::jsonb, $6)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(acteur.as_uuid())
+    .bind(invitation_id)
+    .bind(&metadata_json)
+    .bind(&context.request_id)
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = audit {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
+
+    if let Err(err) = tx.commit().await {
+        return erreur_interne(&context, &err);
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "invitation": {
+                "id": invitation_id,
+                "tenant_id": tenant,
+                "email": email,
+                "role_code": role_code,
+                "expires_at": expires_at,
+                "status": "pending",
+            },
+            // Ajouté une seule fois : remise par e-mail à venir (US-02-03/US-03-05).
+            "invitation_token": jeton,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /api/v1/invitations/accept` — active une invitation et l'appartenance.
+pub async fn accepter_invitation(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let mut details = Vec::new();
+    let jeton = match texte_obligatoire(&payload, "token") {
+        Some(valeur) if !valeur.trim().is_empty() => Some(valeur),
+        _ => {
+            details.push("token : Le jeton d'invitation est obligatoire.".to_string());
+            None
+        }
+    };
+    let mot_de_passe = match texte_obligatoire(&payload, "password") {
+        Some(valeur) if !valeur.is_empty() => Some(valeur),
+        _ => {
+            details.push("password : Le mot de passe est obligatoire.".to_string());
+            None
+        }
+    };
+    if !details.is_empty() {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les données d'activation sont invalides.",
+            details,
+        );
+    }
+    let (Some(jeton), Some(mot_de_passe)) = (jeton, mot_de_passe) else {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les données d'activation sont invalides.",
+            vec![],
+        );
+    };
+
+    let Some(tenant) = token_tenant(&jeton) else {
+        return reponse_erreur(
+            &context,
+            StatusCode::NOT_FOUND,
+            "INVITATION_INVALID",
+            MESSAGE_INVITATION_INVALIDE,
+            vec![],
+        );
+    };
+    let jeton_hache = hash_token(jeton.trim());
+
+    let mut tx = match state.tenant_db.begin(tenant, None).await {
+        Ok(tx) => tx,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    let invitation: Result<Option<InvitationVerrouillee>, sqlx::Error> = sqlx::query_as(
+        "SELECT id, email, role_code, invited_by, status, (expires_at <= now())
+         FROM tenant_invitations
+         WHERE token_hash = $1
+         FOR UPDATE",
+    )
+    .bind(&jeton_hache)
+    .fetch_optional(&mut *tx)
+    .await;
+    let (invitation_id, email, role_code, invited_by, statut, expiree) = match invitation {
+        Ok(Some(ligne)) => ligne,
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::NOT_FOUND,
+                "INVITATION_INVALID",
+                MESSAGE_INVITATION_INVALIDE,
+                vec![],
+            );
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    if statut != "pending" {
+        let _ = tx.rollback().await;
+        return reponse_erreur(
+            &context,
+            StatusCode::NOT_FOUND,
+            "INVITATION_INVALID",
+            MESSAGE_INVITATION_INVALIDE,
+            vec![],
+        );
+    }
+    if expiree {
+        // Transition de domaine : l'invitation en retard passe à `expired`.
+        let _ = sqlx::query(
+            "UPDATE tenant_invitations
+             SET status = 'expired', updated_at = now(), version = version + 1
+             WHERE id = $1",
+        )
+        .bind(invitation_id)
+        .execute(&mut *tx)
+        .await;
+        let _ = tx.commit().await;
+        return reponse_erreur(
+            &context,
+            StatusCode::NOT_FOUND,
+            "INVITATION_INVALID",
+            MESSAGE_INVITATION_INVALIDE,
+            vec![],
+        );
+    }
+
+    if let Err(violations) = validate_password(&mot_de_passe) {
+        let _ = tx.rollback().await;
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "PASSWORD_POLICY_VIOLATION",
+            "Le mot de passe ne respecte pas la politique de sécurité.",
+            violations.iter().map(ToString::to_string).collect(),
+        );
+    }
+    let mot_de_passe_hache = match hash_password(&mot_de_passe) {
+        Ok(hache) => hache,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+
+    // Un tenant suspendu ou archivé n'accepte pas de nouvelle activation.
+    let etat_tenant: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar("SELECT iam_etat_tenant($1)")
+            .bind(tenant.as_uuid())
+            .fetch_one(&mut *tx)
+            .await;
+    match etat_tenant {
+        Ok(Some(etat)) if etat == "active" => {}
+        Ok(_) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::FORBIDDEN,
+                "TENANT_INACTIVE",
+                "Cet établissement n'est pas actif.",
+                vec![],
+            );
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    }
+
+    // Compte global : création (nouvel e-mail), activation (statut `invited`)
+    // ou réutilisation d'un compte actif existant (le mot de passe existant
+    // n'est jamais modifié dans ce cas — un utilisateur global peut cumuler
+    // plusieurs appartenances).
+    let utilisateur_existant: Result<Option<(Uuid, String)>, sqlx::Error> =
+        sqlx::query_as("SELECT user_id, statut FROM iam_trouver_utilisateur($1)")
+            .bind(&email)
+            .fetch_optional(&mut *tx)
+            .await;
+    let (user_id, account_created) = match utilisateur_existant {
+        Ok(Some((user_id, statut))) if statut == "active" => (user_id, false),
+        Ok(Some((user_id, statut))) if statut == "invited" => {
+            let active: Result<bool, sqlx::Error> =
+                sqlx::query_scalar("SELECT iam_activer_utilisateur($1, $2)")
+                    .bind(user_id)
+                    .bind(&mot_de_passe_hache)
+                    .fetch_one(&mut *tx)
+                    .await;
+            match active {
+                Ok(true) => (user_id, true),
+                Ok(false) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &"activation d'un compte invité refusée");
+                }
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &err);
+                }
+            }
+        }
+        Ok(Some(_)) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::FORBIDDEN,
+                "ACCOUNT_DISABLED",
+                "Ce compte est désactivé. Contactez votre administrateur.",
+                vec![],
+            );
+        }
+        Ok(None) => {
+            let nouvel_id = Uuid::now_v7();
+            let creation = sqlx::query("SELECT iam_creer_utilisateur($1, $2, $3)")
+                .bind(nouvel_id)
+                .bind(&email)
+                .bind(&mot_de_passe_hache)
+                .execute(&mut *tx)
+                .await;
+            match creation {
+                Ok(_) => (nouvel_id, true),
+                Err(err) if est_violation_unique(&err) => {
+                    // Course entre deux invitations du même e-mail : le compte
+                    // vient d'être créé par l'autre transaction.
+                    let relu: Result<Option<(Uuid, String)>, sqlx::Error> =
+                        sqlx::query_as("SELECT user_id, statut FROM iam_trouver_utilisateur($1)")
+                            .bind(&email)
+                            .fetch_optional(&mut *tx)
+                            .await;
+                    match relu {
+                        Ok(Some((user_id, statut))) if statut == "active" => (user_id, false),
+                        _ => {
+                            let _ = tx.rollback().await;
+                            return erreur_interne(&context, &err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &err);
+                }
+            }
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+
+    // Appartenance : un utilisateur ne peut pas avoir deux appartenances
+    // actives identiques (contrainte unique (tenant_id, user_id) + contrôle).
+    let appartenance: Result<Option<(Uuid, String)>, sqlx::Error> =
+        sqlx::query_as("SELECT id, status FROM tenant_memberships WHERE user_id = $1 FOR UPDATE")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await;
+    let membership_id = match appartenance {
+        Ok(Some((_, statut_))) if statut_ == "active" => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::CONFLICT,
+                "MEMBERSHIP_ALREADY_ACTIVE",
+                "Vous êtes déjà membre actif de cet établissement.",
+                vec![],
+            );
+        }
+        Ok(Some((id, _))) => {
+            let maj: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
+                "UPDATE tenant_memberships
+                 SET status = 'active',
+                     joined_at = COALESCE(joined_at, now()),
+                     updated_at = now(),
+                     version = version + 1
+                 WHERE id = $1
+                 RETURNING id",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await;
+            match maj {
+                Ok(id) => id,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &err);
+                }
+            }
+        }
+        Ok(None) => {
+            let id = Uuid::now_v7();
+            let insertion = sqlx::query(
+                "INSERT INTO tenant_memberships
+                     (id, tenant_id, user_id, status, is_owner, invited_by, joined_at)
+                 VALUES ($1, $2, $3, 'active', false, $4, now())",
+            )
+            .bind(id)
+            .bind(tenant.as_uuid())
+            .bind(user_id)
+            .bind(invited_by)
+            .execute(&mut *tx)
+            .await;
+            if let Err(err) = insertion {
+                let _ = tx.rollback().await;
+                return erreur_interne(&context, &err);
+            }
+            id
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+
+    let acceptation = sqlx::query(
+        "UPDATE tenant_invitations
+         SET status = 'accepted', accepted_at = now(), accepted_by = $1,
+             updated_at = now(), version = version + 1
+         WHERE id = $2",
+    )
+    .bind(user_id)
+    .bind(invitation_id)
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = acceptation {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
+
+    let metadata = json!({
+        "user_id": user_id,
+        "membership_id": membership_id,
+        "role_code": role_code,
+        "account_created": account_created,
+    });
+    let metadata_json = match serde_json::to_string(&metadata) {
+        Ok(texte) => texte,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    let audit = sqlx::query(
+        "INSERT INTO audit_events
+             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
+         VALUES ($1, $2, $3, 'iam.invitation_accepted', 'tenant_invitation', $4, $5::jsonb, $6)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(user_id)
+    .bind(invitation_id)
+    .bind(&metadata_json)
+    .bind(&context.request_id)
+    .execute(&mut *tx)
+    .await;
+    if let Err(err) = audit {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
+
+    if let Err(err) = tx.commit().await {
+        return erreur_interne(&context, &err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "user_id": user_id,
+            "tenant_id": tenant,
+            "membership_id": membership_id,
+            "role_code": role_code,
+            "account_created": account_created,
+        })),
+    )
+        .into_response()
+}

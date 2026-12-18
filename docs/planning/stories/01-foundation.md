@@ -296,12 +296,95 @@
 - **En tant qu'** administrateur, **je veux** inviter un utilisateur et lui attribuer
   une appartenance, **afin de** lui donner accès à l'établissement.
 - **Critères d'acceptation**
-  - [ ] Un utilisateur global peut avoir une ou plusieurs appartenances.
-  - [ ] Une invitation contient le tenant, le rôle prévu et une expiration.
-  - [ ] Un utilisateur ne peut pas avoir deux appartenances actives identiques.
-  - [ ] L'activation crée un mot de passe conforme aux règles.
-  - [ ] L'invitation est auditée et ne révèle pas l'existence d'un compte à un tiers.
+  - [x] Un utilisateur global peut avoir une ou plusieurs appartenances.
+  - [x] Une invitation contient le tenant, le rôle prévu et une expiration.
+  - [x] Un utilisateur ne peut pas avoir deux appartenances actives identiques.
+  - [x] L'activation crée un mot de passe conforme aux règles.
+  - [x] L'invitation est auditée et ne révèle pas l'existence d'un compte à un tiers.
 - **Références** : FR-IAM-001, FR-IAM-002 ; UX-AUTH-07.
+- **Progression** : migration `backend/migrations/0004_iam_invitations_audit.sql`
+  livrée (tables métier `tenant_invitations` et `audit_events`, clé primaire
+  composite `(tenant_id, id)`, RLS activée/forcée et politique
+  `tenant_isolation`, contraintes de format e-mail/rôle/jeton et de cohérence
+  de statut, expiration `> created_at`, index unique `token_hash`, index unique
+  partiel d'une seule invitation `pending` par `(tenant_id, email)`,
+  `audit_events` append-only — `SELECT, INSERT` seulement pour `app_rw` ;
+  quatre fonctions `SECURITY DEFINER` à `search_path` figé — 
+  `iam_trouver_utilisateur`, `iam_creer_utilisateur`,
+  `iam_activer_utilisateur`, `iam_etat_tenant` — `REVOKE ALL FROM PUBLIC` puis
+  `GRANT EXECUTE TO app_rw`, seuls chemins d'accès aux tables de plateforme
+  `users`/`tenants` restées sans privilège direct pour `app_rw`) ; nouvelle
+  crate `backend/crates/iam` (politique de mot de passe 12–128 caractères avec
+  lettre et chiffre et messages français, hachage/vérification Argon2id,
+  normalisation d'e-mail, validation du `role_code`, jeton
+  `{tenant_id}.{64 hex}` avec ~244 bits d'entropie et hachage SHA-256 seul
+  stocké, 9 tests unitaires) ; endpoints API dans
+  `backend/crates/api/src/iam.rs` montés dans `build_app` :
+  `POST /api/v1/invitations` (contexte appelant intermédiaire
+  `x-tenant-id`/`x-user-id` vérifié en base — appartenance `active` et tenant
+  `active` —, validation, révocation de l'invitation `pending` antérieure,
+  jeton brut renvoyé une seule fois, audit `iam.invitation_created` avec e-mail
+  masqué) et `POST /api/v1/invitations/accept` (préfixe tenant du jeton pour
+  ouvrir le contexte RLS, verrouillage `FOR UPDATE` par `token_hash`,
+  transition `expired`, validation du mot de passe puis Argon2id, compte
+  existant `active` conservé sans changer son mot de passe
+  (`account_created: false`) ou compte créé/activé (`account_created: true`),
+  appartenance créée/réactivée avec unicité des appartenances actives
+  (`409 MEMBERSHIP_ALREADY_ACTIVE`, `23505` en base), audit
+  `iam.invitation_accepted`, `404 INVITATION_INVALID` générique sans fuite pour
+  jeton invalide/expiré/utilisé/altéré/d'un autre tenant, non-énumération à la
+  création) ; test d'intégration PostgreSQL
+  `backend/crates/api/src/iam_tests.rs` (scénarios : en-têtes absents `401`,
+  appelant non membre `403`, tenant suspendu `403 TENANT_INACTIVE`, validation
+  `422`, création `201` + hachage du jeton + audit sans jeton, mot de passe
+  faible `422` sans création de compte, acceptation `200` + hash Argon2id
+  vérifiable + appartenance active + audit, rejeu `404`, non-énumération
+  compte existant/inconnu, compte existant accepté dans un second tenant avec
+  deux appartenances actives et hash inchangé, doublon `409`/`23505`,
+  ré-invitation qui révoque l'ancienne, expiration `404` + statut `expired`,
+  jeton altéré `404` sans fuite, compte désactivé `403`, `app_rw` sans accès
+  direct à `users`/`tenants` `42501`) ; suite d'isolation croisée étendue
+  (`backend/crates/tenant-db/tests/cross_tenant_isolation.rs` :
+  `tenant_invitations` et `audit_events` dans `MODULES_EXPOSES`, vecteurs
+  identifiant/payload/contexte, `UPDATE`/`DELETE` d'audit → `42501` sous le
+  propre contexte, lignes intactes vérifiées côté admin) ; garde-fou CI
+  `verifier_fonctions_iam` dans
+  `backend/crates/worker/tests/migrations_integration.rs` (fonctions
+  `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`) ; rapport
+  `docs/security/isolation-coverage.md` mis à jour ; frontend web : page
+  `/activation` (`web/src/app/(auth)/activation/page.tsx`, jeton lu depuis
+  `?token=…` sans stockage ni journalisation, état « lien incomplet »),
+  formulaire client `web/src/features/auth/activation-form.tsx` (FormField,
+  règles et force indicatives, afficher/masquer, FormErrorSummary focusable,
+  bouton de chargement sans double soumission, ErrorState avec « Réessayer »
+  et référence, messages français par code stable sans message serveur brut),
+  miroir de politique `web/src/lib/password-policy.ts`, appel via
+  `web/src/lib/api/iam.ts` et relais BFF same-origin
+  `web/src/app/api/invitations/accept/route.ts` (champs `token`/`password`
+  seulement, corps jamais journalisé, `Cache-Control: no-store`, refus corps
+  invalide/trop volumineux, `503`/`502` génériques, URL interne `API_URL`),
+  tests Vitest `password-policy.test.ts`, `activation.test.tsx`,
+  `activation-proxy.test.ts` (27 nouveaux tests) ; docs : runbook
+  [`docs/runbooks/iam-auth.md`](../../../runbooks/iam-auth.md), runbooks
+  `multi-tenant-rls.md`, `isolation-tests.md`, `ci.md`, `dev-setup.md`,
+  `README.md`, `.env.example` (`API_URL`) mis à jour. Vérifications locales du
+  2026-12-18 : backend `fmt` et `clippy -D warnings` verts, tests unitaires
+  verts (dont 9 tests crate `iam`), tests d'intégration PostgreSQL ignorés
+  localement (démon Docker arrêté) et exécutés en CI via `--include-ignored` ;
+  web `lint`, `typecheck`, `test` (110 tests, 19 fichiers) et `build` verts.
+  **Limites** : contexte appelant par en-têtes `x-tenant-id`/`x-user-id` non
+  signés (vérifiés en base : appartenance active et tenant actif) avant la
+  session authentifiée d'US-02-02/US-02-05 et les permissions d'US-03-01 ;
+  `role_code` stocké sur l'invitation mais pas encore attribué à l'appartenance
+  (catalogue des rôles en US-03-01) ; pas d'envoi d'e-mail — le jeton brut est
+  renvoyé une seule fois dans la réponse `201` de création (transmission
+  manuelle du lien en attendant les notifications, jamais journalisé) ; pas de
+  page `/connexion` cliquable depuis le succès (US-02-02) ; `audit_events`
+  limité aux colonnes de base (avant/après, IP, appareil et transitions
+  `revoked`/`expired` en US-18-01/US-18-02) ; pas de limitation de débit
+  (US-04-05) ni MFA/session, paramètres Argon2id par défaut à calibrer avant
+  mise en production ; protection de branche GitHub indisponible sur le dépôt
+  privé en plan gratuit (API `403`, voir `docs/runbooks/ci.md` § 3).
 
 ### US-02-02 — Se connecter par e-mail et mot de passe
 

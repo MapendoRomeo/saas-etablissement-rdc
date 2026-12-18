@@ -184,9 +184,8 @@ pub async fn observe(State(state): State<AppState>, request: Request, next: Next
     response
 }
 
-/// Enveloppe d'erreur interne corrélée (architecture § 9.2). Prête pour les
-/// handlers métier des stories suivantes ; testée ici pour garantir le format.
-#[allow(dead_code)]
+/// Enveloppe d'erreur interne corrélée (architecture § 9.2), partagée par les
+/// handlers métier.
 pub fn internal_error_body(context: &RequestContext) -> serde_json::Value {
     tracing::error!(
         request_id = %context.request_id,

@@ -12,17 +12,20 @@ use anyhow::Context;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Router, middleware};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
 mod health;
+mod iam;
 mod metrics;
 mod observability;
 mod state;
 mod version;
 
+#[cfg(test)]
+mod iam_tests;
 #[cfg(test)]
 mod isolation_tests;
 
@@ -113,6 +116,8 @@ fn build_app(state: AppState) -> Router {
         .route("/health/live/db", get(health::live_with_db))
         .route("/health/ready", get(health::ready))
         .route("/version", get(version::endpoint))
+        .route("/api/v1/invitations", post(iam::creer_invitation))
+        .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
         .route("/metrics", get(metrics_endpoint))
         .layer(middleware::from_fn_with_state(
             state.clone(),
