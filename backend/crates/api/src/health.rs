@@ -51,7 +51,7 @@ pub async fn live() -> Json<Value> {
 
 /// Sonde technique S1 conservée pour compatibilité locale.
 pub async fn live_with_db(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
-    match check_database(&state.pool).await {
+    match check_database(state.pool()).await {
         CheckStatus::Ok => (
             StatusCode::OK,
             Json(json!({ "status": "ok", "database": "ok" })),
@@ -68,8 +68,8 @@ pub async fn ready(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
 ) -> (StatusCode, Json<Value>) {
-    let database = check_database(&state.pool).await;
-    let migrations = check_migrations(&state.pool).await;
+    let database = check_database(state.pool()).await;
+    let migrations = check_migrations(state.pool()).await;
 
     let redis = match &state.readiness.redis_url {
         Some(url) => check_redis(url).await,
@@ -371,7 +371,7 @@ mod tests {
             .await
             .expect("migrations");
         let state = AppState {
-            pool,
+            tenant_db: tenant_db::TenantDb::new(pool),
             readiness: Default::default(),
             metrics: Default::default(),
         };

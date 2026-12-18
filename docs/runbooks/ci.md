@@ -1,9 +1,10 @@
 # Runbook — Pipeline CI de qualité
 
 > Stories : **EN-01-02** — Pipeline CI de qualité, complété par **EN-01-05**
-> (scan de secrets, audit des dépendances, images non root et scan Trivy) et
-> **EN-01-06** (sauvegarde/restauration PostgreSQL et stockage objet testées)
-> (sprint S1, architecture § 16.3).
+> (scan de secrets, audit des dépendances, images non root et scan Trivy),
+> **EN-01-06** (sauvegarde/restauration PostgreSQL et stockage objet testées) et
+> **US-04-01** (garde-fou de couverture RLS et tests d'intégration du contexte
+> tenant `TenantDb`) (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-18.
 
@@ -25,7 +26,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
-| `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + test d'intégration PostgreSQL des migrations, service `postgres:17-alpine`) |
+| `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS et du wrapper `TenantDb`, service `postgres:17-alpine`) |
 | `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
@@ -36,12 +37,17 @@ sont annulées au profit de la plus récente (`concurrency`).
 
 Notes :
 
-- Le test d'intégration backend
-  (`backend/crates/worker/tests/migrations_integration.rs`) est marqué
+- Les tests d'intégration backend
+  (`backend/crates/worker/tests/migrations_integration.rs` et
+  `backend/crates/tenant-db/tests/tenant_isolation_integration.rs`) sont marqués
   `#[ignore]` pour que `cargo test --workspace` reste exécutable sans base
-  locale ; la CI le joue grâce à `--include-ignored` avec `DATABASE_URL` pointant
-  vers le service PostgreSQL éphémère. Il vérifie que les migrations créent
-  `tenants`, `users`, `tenant_memberships` et restent idempotentes.
+  locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL` pointant
+  vers le service PostgreSQL éphémère. Ils vérifient que les migrations créent
+  `tenants`, `users`, `tenant_memberships`, restent idempotentes, couvrent
+  toutes les tables métier par RLS forcée (`verifier_couverture_rls` : un
+  nouveau module sans RLS fait échouer la CI) et que `TenantDb` isole les
+  requêtes par tenant avec un contexte strictement transactionnel. Détails :
+  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
 - Android exécute un test unitaire de base des tokens du thème
   (`mobile/android/app/src/test/java/rdc/saasetablissement/app/ui/theme/ThemeTokensTest.kt`).
 - iOS exécute `DesignTokensTests` sur simulateur, sans signature de code.
@@ -126,6 +132,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 # avec PostgreSQL local (docker compose up -d, .env chargé ou DATABASE_URL exporté) :
+# (le test d'intégration tenant-db provisionne le mot de passe de test de app_rw)
 cargo test --workspace --all-targets -- --include-ignored
 
 # Web
@@ -162,16 +169,18 @@ bash -n scripts/backup/*.sh
   `dependencies`, `images (api)`, `images (worker)` et `images (web)` sont
   verts ; le job `ios` n'est pas vérifiable sur le poste Windows actuel. Le job
   `backup-restore` (EN-01-06) est validé par la CI de la PR correspondante.
-- Le test d'intégration PostgreSQL a été exécuté en CI le 2026-12-18 ; il n'a
-  pas été joué localement (démon Docker arrêté). Pour le jouer localement :
-  `docker compose up -d`, charger `.env` puis lancer la commande
-  `--include-ignored` ci-dessus.
+- Les tests d'intégration PostgreSQL (migrations et RLS/`TenantDb`) ont été
+  exécutés en CI le 2026-12-18 ; ils n'ont pas été joués localement (démon
+  Docker arrêté). Pour les jouer localement : `docker compose up -d`, charger
+  `.env` puis lancer la commande `--include-ignored` ci-dessus.
 - Non couverts à ce stade (stories ultérieures) : Redis dans les tests
   applicatifs, OpenAPI, tests E2E web, SBOM et signature d'images
   (Sigstore/Cosign), audit automatisé des dépendances Android ; le déploiement
   staging est décrit dans [`docs/runbooks/deploy-staging.md`](deploy-staging.md),
   la chaîne secrets/images dans
-  [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md) et la
+  [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md), la
   sauvegarde/restauration dans
-  [`docs/runbooks/backup-restore.md`](backup-restore.md).
+  [`docs/runbooks/backup-restore.md`](backup-restore.md) et l'isolation
+  multi-tenant dans
+  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
 - La protection de branche est un réglage GitHub hors dépôt : voir § 3.

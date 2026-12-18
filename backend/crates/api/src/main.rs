@@ -25,6 +25,7 @@ mod version;
 
 use metrics::Metrics;
 use state::{AppState, ReadinessConfig};
+use tenant_db::TenantDb;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -43,8 +44,13 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let database_url = std::env::var("DATABASE_URL")
-        .context("DATABASE_URL doit être défini (copier .env.example vers .env)")?;
+    // L'API se connecte exclusivement avec le rôle applicatif `app_rw`
+    // (APP_DATABASE_URL), sans SUPERUSER ni BYPASSRLS (US-04-01) : le rôle
+    // propriétaire (DATABASE_URL) reste réservé aux migrations et opérations.
+    let app_database_url = std::env::var("APP_DATABASE_URL").context(
+        "APP_DATABASE_URL doit être défini (rôle applicatif app_rw sans BYPASSRLS — \
+         voir .env.example et docs/runbooks/multi-tenant-rls.md)",
+    )?;
 
     let bind_addr: SocketAddr = std::env::var("API_BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8081".to_string())
@@ -53,14 +59,21 @@ async fn main() -> anyhow::Result<()> {
 
     let pool = PgPoolOptions::new()
         .max_connections(5)
-        .connect(&database_url)
+        .connect(&app_database_url)
         .await
         .context(
-            "connexion PostgreSQL impossible — vérifier DATABASE_URL et `docker compose up -d`",
+            "connexion PostgreSQL impossible — vérifier APP_DATABASE_URL (rôle app_rw) \
+             et `docker compose up -d`",
         )?;
 
+    let role = tenant_db::verify_application_role(&pool).await.context(
+        "le rôle PostgreSQL applicatif ne respecte pas le moindre privilège \
+             (SUPERUSER, BYPASSRLS, CREATEROLE et CREATEDB interdits)",
+    )?;
+    tracing::info!(role = %role.role, "rôle PostgreSQL applicatif vérifié (sans BYPASSRLS)");
+
     let state = AppState {
-        pool,
+        tenant_db: TenantDb::new(pool),
         readiness: ReadinessConfig {
             redis_url: non_empty_env("REDIS_URL"),
             s3_endpoint: non_empty_env("S3_ENDPOINT"),
@@ -132,10 +145,12 @@ mod tests {
 
     fn test_state() -> AppState {
         AppState {
-            pool: PgPoolOptions::new()
-                .max_connections(1)
-                .connect_lazy("postgres://saas:saas@127.0.0.1:1/saas")
-                .expect("pool paresseux"),
+            tenant_db: TenantDb::new(
+                PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_lazy("postgres://saas:saas@127.0.0.1:1/saas")
+                    .expect("pool paresseux"),
+            ),
             readiness: ReadinessConfig::default(),
             metrics: Arc::new(Metrics::default()),
         }

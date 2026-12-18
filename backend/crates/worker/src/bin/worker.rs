@@ -19,7 +19,13 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    tracing::info!("Worker démarré — aucun job enregistré à ce stade (sprint S1)");
+    // Connexion avec le rôle applicatif `app_rw` uniquement : le worker ne
+    // reçoit jamais le rôle propriétaire (US-04-01).
+    let _pool = worker::connect_app().await?;
+
+    tracing::info!(
+        "Worker démarré — rôle applicatif vérifié, aucun job enregistré à ce stade (sprint S2)"
+    );
 
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("Arrêt du worker demandé");

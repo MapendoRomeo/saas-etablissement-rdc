@@ -12,6 +12,7 @@
 //! `cargo test --workspace` reste utilisable sans base démarrée.
 
 use anyhow::Context;
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 #[tokio::test]
@@ -63,6 +64,127 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         .fetch_one(&pool)
         .await?;
     assert!(applied >= 1, "au moins une migration doit être consignée");
+
+    verifier_couverture_rls(&pool).await?;
+
+    Ok(())
+}
+
+/// Garde-fou de couverture RLS (US-04-01, architecture § 6.3) : toute table
+/// métier (hors tables de plateforme explicitement autorisées) doit avoir
+/// `tenant_id NOT NULL`, RLS activée ET forcée, et une politique échouant sans
+/// contexte. Un nouveau module qui ajouterait une table sans RLS fait échouer
+/// ce test en CI.
+async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
+    // Tables de plateforme : `tenants` (racine), `users` (compte global) et la
+    // table technique de SQLx. Elles ne sont jamais accordées à `app_rw` sans
+    // chemin applicatif explicite (test d'intégration tenant-db).
+    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users"];
+
+    let tables_metier: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p')
+         ORDER BY c.relname",
+    )
+    .fetch_all(pool)
+    .await?;
+    let tables_metier: Vec<String> = tables_metier
+        .into_iter()
+        .filter(|table| !TABLES_PLATEFORME.contains(&table.as_str()))
+        .collect();
+
+    assert!(
+        tables_metier
+            .iter()
+            .any(|table| table == "tenant_memberships"),
+        "la table de jointure tenant_memberships doit être couverte par la RLS"
+    );
+
+    for table in &tables_metier {
+        let nullable: Option<String> = sqlx::query_scalar(
+            "SELECT is_nullable
+             FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = $1 AND column_name = 'tenant_id'",
+        )
+        .bind(table)
+        .fetch_optional(pool)
+        .await?;
+        assert_eq!(
+            nullable.as_deref(),
+            Some("NO"),
+            "la table métier {table} doit avoir tenant_id NOT NULL"
+        );
+
+        let (rls_active, rls_forcee): (bool, bool) = sqlx::query_as(
+            "SELECT c.relrowsecurity, c.relforcerowsecurity
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND c.relname = $1",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await?;
+        assert!(rls_active, "RLS non activée sur la table métier {table}");
+        assert!(rls_forcee, "RLS non forcée sur la table métier {table}");
+
+        let politiques: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT policyname, qual, with_check
+             FROM pg_policies
+             WHERE schemaname = 'public' AND tablename = $1",
+        )
+        .bind(table)
+        .fetch_all(pool)
+        .await?;
+        assert!(
+            !politiques.is_empty(),
+            "aucune politique RLS sur la table métier {table}"
+        );
+        for (nom, qual, with_check) in &politiques {
+            assert!(
+                qual.as_deref()
+                    .is_some_and(|expr| expr.contains("app.tenant_id")),
+                "la politique {nom} de {table} doit filtrer sur app.tenant_id"
+            );
+            assert!(
+                with_check
+                    .as_deref()
+                    .is_some_and(|expr| expr.contains("app.tenant_id")),
+                "la politique {nom} de {table} doit contrôler les écritures via app.tenant_id"
+            );
+        }
+    }
+
+    // Rôle applicatif : LOGIN, sans SUPERUSER/CREATEROLE/CREATEDB/BYPASSRLS,
+    // et jamais propriétaire des tables métier.
+    let role: Option<(bool, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin
+         FROM pg_roles
+         WHERE rolname = 'app_rw'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let (superuser, bypass_rls, create_role, create_db, can_login) =
+        role.ok_or_else(|| anyhow::anyhow!("rôle applicatif app_rw absent (migration 0002)"))?;
+    assert!(can_login, "app_rw doit pouvoir se connecter (LOGIN)");
+    assert!(!superuser, "app_rw ne doit pas être SUPERUSER");
+    assert!(!bypass_rls, "app_rw ne doit pas avoir BYPASSRLS");
+    assert!(!create_role, "app_rw ne doit pas avoir CREATEROLE");
+    assert!(!create_db, "app_rw ne doit pas avoir CREATEDB");
+
+    let proprietaire: String = sqlx::query_scalar(
+        "SELECT tableowner
+         FROM pg_tables
+         WHERE schemaname = 'public' AND tablename = 'tenant_memberships'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_ne!(
+        proprietaire, "app_rw",
+        "app_rw ne doit pas être propriétaire des tables métier"
+    );
 
     Ok(())
 }

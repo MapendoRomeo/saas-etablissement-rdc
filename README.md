@@ -32,12 +32,16 @@ system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
-clavier/lecteur d'écran) sont en place, documentés dans le
+clavier/lecteur d'écran) sont en place, ainsi que **US-04-01** (sprint S2 :
+rôle applicatif `app_rw` sans `BYPASSRLS`, RLS activée et forcée sur les tables
+métier, wrapper `TenantDb` à contexte transactionnel, garde-fou de couverture
+en CI). Ils sont documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
 [CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md),
 [observabilité](docs/runbooks/observability.md),
-[sécurité et chaîne d'approvisionnement](docs/runbooks/secrets-supply-chain.md)
-et [sauvegarde et restauration](docs/runbooks/backup-restore.md)
+[sécurité et chaîne d'approvisionnement](docs/runbooks/secrets-supply-chain.md),
+[sauvegarde et restauration](docs/runbooks/backup-restore.md) et
+[isolation multi-tenant (RLS)](docs/runbooks/multi-tenant-rls.md)
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -80,6 +84,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
 | 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
+| 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 
 ## Jalons
 
@@ -102,6 +107,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
   dependabot.yml   # Mises à jour de dépendances hebdomadaires (EN-01-05)
 .gitleaks.toml     # Détection de secrets en CI (EN-01-05)
 scripts/backup/    # Scripts de sauvegarde/restauration PostgreSQL et stockage objet (EN-01-06)
+scripts/db/        # Initialisation du rôle applicatif app_rw en développement (US-04-01)
 docs/
   business/        # Phase 1 — product brief
   requirements/    # Phase 2 — PRD et cas d'usage
@@ -111,7 +117,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
-backend/           # Workspace Rust : crates kernel, api, worker + migrations SQL
+backend/           # Workspace Rust : crates kernel, tenant-db, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/
   android/         # Application Android native (Kotlin, Jetpack Compose)

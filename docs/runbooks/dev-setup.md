@@ -1,6 +1,8 @@
 # Runbook — Environnement de développement local
 
-> Story : **EN-01-01** — Workspace et environnement local reproductible (sprint S1).
+> Story : **EN-01-01** — Workspace et environnement local reproductible (sprint S1),
+> complété par **US-04-01** (rôle applicatif `app_rw`, `APP_DATABASE_URL`, RLS et
+> wrapper `TenantDb` — voir [`multi-tenant-rls.md`](multi-tenant-rls.md)).
 > Dernière vérification complète : 2026-12-17, Windows 11 (Git Bash), poste de développement.
 > Aucun secret réel ne doit être présent dans ce dépôt ni dans les journaux :
 > les valeurs de `.env.example` sont réservées au développement local.
@@ -65,6 +67,12 @@ cp .env.example .env
 # 2) Services locaux : PostgreSQL (5433), Redis (6379), MinIO (9000 API / 9001 console)
 docker compose up -d
 docker compose ps            # attendre « healthy » sur les trois services
+#    Le premier démarrage du volume crée le rôle applicatif app_rw
+#    (scripts/db/init-app-role.sql, sans BYPASSRLS — US-04-01).
+#    Pour un volume PostgreSQL déjà existant, une seule fois :
+#      docker compose exec -T postgres psql -U saas -d saas_etablissement \
+#        < scripts/db/init-app-role.sql
+#    et ajouter APP_DATABASE_URL dans .env (ligne présente dans .env.example).
 
 # 3) Backend Rust
 cd backend
@@ -118,8 +126,10 @@ Notes :
 ## 4. Backend Rust (`backend/`)
 
 Workspace Cargo : crates `kernel` (types partagés `TenantId`, `UserId`),
-`api` (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
-Les crates métier (`module-*`) seront ajoutés au fil des stories.
+`tenant-db` (wrapper `TenantDb` à contexte tenant transactionnel et vérification
+du rôle applicatif, US-04-01), `api` (serveur HTTP Axum) et `worker`
+(migrations, seed, processus d'arrière-plan). Les crates métier (`module-*`)
+seront ajoutés au fil des stories.
 
 | Commande (depuis `backend/`) | Effet |
 |---|---|
@@ -127,14 +137,16 @@ Les crates métier (`module-*`) seront ajoutés au fil des stories.
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + test d'intégration PostgreSQL des migrations (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations et de la RLS/`TenantDb` (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
 | `cargo run -p worker --bin worker` | Processus worker (démarre et attend ; aucun job au sprint S1) |
 
-Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL`,
-`REDIS_URL`, `S3_*`, `API_BIND_ADDR`.
+Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL` (rôle
+propriétaire : `migrate`, `seed-demo`), `APP_DATABASE_URL` (rôle applicatif
+`app_rw` sans `BYPASSRLS` : `api`, `worker`), `REDIS_URL`, `S3_*`,
+`API_BIND_ADDR`.
 
 ## 5. Application web (`web/`)
 
@@ -226,7 +238,10 @@ activer. Sécurité et chaîne d'approvisionnement :
 `cargo audit`, `npm audit`, images non root et Trivy, Dependabot).
 
 Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
-`users`, `tenant_memberships`.
+`users`, `tenant_memberships`. La migration `0002_tenant_rls.sql` (US-04-01)
+crée le rôle `app_rw` (sans `BYPASSRLS`, non propriétaire), active et force la
+RLS sur `tenant_memberships` avec la politique `tenant_isolation` — détails et
+vérifications dans [`multi-tenant-rls.md`](multi-tenant-rls.md).
 
 ## 9. Dépannage
 
@@ -236,6 +251,8 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 | `api.exe` se ferme immédiatement (code 0xC0000135) | DLL MinGW absentes du `PATH` | Même `PATH` que ci-dessus avant de lancer le binaire |
 | `os error 10048` au démarrage de l'API | Port déjà utilisé (instance précédente ou autre service) | `taskkill //IM api.exe //F` (Git Bash) ou changer `API_BIND_ADDR` |
 | `connection refused` sur `DATABASE_URL` | Services Docker arrêtés ou port 5433 décalé | `docker compose up -d`, vérifier `POSTGRES_PORT` et `DATABASE_URL` |
+| `APP_DATABASE_URL doit être défini` au démarrage de l'API | `.env` local créé avant US-04-01 | Ajouter la ligne `APP_DATABASE_URL` de `.env.example` dans `.env` |
+| `password authentication failed for user "app_rw"` | Volume PostgreSQL local antérieur à US-04-01 (scripts d'init non rejoués) | `docker compose exec -T postgres psql -U saas -d saas_etablissement < scripts/db/init-app-role.sql` |
 | Échec `sdkmanager` : chemin avec espace | Le script `.bat` ne gère pas les espaces via Git Bash | Utiliser le nom court 8.3 (`C:\Users\MAPEND~1\...`) ou `local.properties` |
 | Build Android : « requires compileSdk 37.1 » | Plateforme mineure absente | `sdkmanager "platforms;android-37.1"` (le projet déclare `compileSdkMinor = 1`) |
 | `seed-demo` ne montre pas de mot de passe | Comportement normal (le mot de passe n'est jamais journalisé) | Lire `.demo-admin-password` créé à la création du compte ; si le seed était déjà exécuté, le mot de passe n'est pas modifié |
@@ -258,9 +275,19 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 - **API** : endpoints de santé (`/health/live`, `/health/ready` avec contrôles
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
-  voir [`docs/runbooks/observability.md`](observability.md)) ; pas
-  d'authentification ni de modules métier à ce stade ; métriques en mémoire et
-  pas encore d'exportateur OpenTelemetry.
+  voir [`docs/runbooks/observability.md`](observability.md)) ; connexion
+  exclusivement avec le rôle applicatif `app_rw` vérifié au démarrage
+  (US-04-01) ; pas encore d'authentification ni de modules métier à ce stade ;
+  métriques en mémoire et pas encore d'exportateur OpenTelemetry.
+- **Isolation multi-tenant** (`US-04-01`) : rôle `app_rw` sans `BYPASSRLS`,
+  RLS activée/forcée sur `tenant_memberships`, wrapper `TenantDb` (contexte
+  `app.tenant_id` strictement transactionnel), garde-fou de couverture en CI et
+  tests d'intégration RLS — voir
+  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md). Limites : seules
+  les tables existantes sont couvertes (les suivantes devront respecter la
+  règle du runbook, sous peine d'échec du test de couverture) ; clés
+  composites intra-tenant (`US-04-02`) et suite d'attaques croisées complète
+  (`US-04-03`) à venir.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3). Images API, worker et
   web non root (UID/GID 10001), construites et scannées (Trivy) en CI ; non
   construites localement (démon Docker arrêté).

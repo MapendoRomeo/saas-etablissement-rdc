@@ -107,7 +107,7 @@ jobs:
           role-session-name: github-staging-secrets-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Vérifier l'injection des secrets par AWS Secrets Manager (EN-01-05)
+      - name: Vérifier l'injection des secrets par AWS Secrets Manager (EN-01-05, US-04-01)
         env:
           API_TASK_DEFINITION: ${{ vars.STAGING_API_TASK_DEFINITION }}
           WEB_TASK_DEFINITION: ${{ vars.STAGING_WEB_TASK_DEFINITION }}
@@ -118,13 +118,18 @@ jobs:
         run: |
           set -euo pipefail
           check_family() {
-            local label="$1" family="$2" container="$3" require_database_url="$4"
+            local label="$1" family="$2" container="$3"
+            shift 3
+            local required_json='[]'
+            if [ "$#" -gt 0 ]; then
+              required_json=$(printf '%s\n' "$@" | jq -R . | jq -s .)
+            fi
             local definition
             definition=$(aws ecs describe-task-definition \
               --task-definition "${family}" --query taskDefinition --output json)
             if ! echo "${definition}" | jq -e \
               --arg container "${container}" \
-              --arg require_database_url "${require_database_url}" '
+              --argjson required "${required_json}" '
                 (.containerDefinitions | map(select(.name == $container)) | length) == 1
                 and (
                   .containerDefinitions[]
@@ -135,21 +140,23 @@ jobs:
                       ] | length) == 0
                     )
                     and (
-                      if $require_database_url == "true" then
-                        any(.secrets[]?; .name == "DATABASE_URL"
-                          and (.valueFrom | test("secretsmanager"; "i")))
-                      else true end
+                      ([.secrets[]? | select(.valueFrom | test("secretsmanager"; "i")) | .name]
+                        | unique) as $injected
+                      | ($required | all(.[]; . as $name | ($injected | index($name)) != null))
                     )
                 )
               ' > /dev/null; then
-              echo "${label} (${family}) : les secrets doivent être injectés via AWS Secrets Manager (bloc secrets), jamais en clair dans environment, avec DATABASE_URL par Secrets Manager pour api/worker." >&2
+              echo "${label} (${family}) : les secrets doivent être injectés via AWS Secrets Manager (bloc secrets), jamais en clair dans environment ; secrets requis via Secrets Manager : ${required_json}." >&2
               exit 1
             fi
-            echo "${label} (${family}) : injection des secrets conforme."
+            echo "${label} (${family}) : injection des secrets conforme (${required_json})."
           }
-          check_family api "${API_TASK_DEFINITION}" "${API_CONTAINER_NAME}" true
-          check_family worker "${WORKER_TASK_DEFINITION}" "${WORKER_CONTAINER_NAME}" true
-          check_family web "${WEB_TASK_DEFINITION}" "${WEB_CONTAINER_NAME}" false
+          # api : rôle applicatif app_rw uniquement. worker : app_rw pour le
+          # runtime + rôle propriétaire (DATABASE_URL) pour le job migrate qui
+          # réutilise la définition de tâche worker (US-04-01).
+          check_family api "${API_TASK_DEFINITION}" "${API_CONTAINER_NAME}" APP_DATABASE_URL
+          check_family worker "${WORKER_TASK_DEFINITION}" "${WORKER_CONTAINER_NAME}" APP_DATABASE_URL DATABASE_URL
+          check_family web "${WEB_TASK_DEFINITION}" "${WEB_CONTAINER_NAME}"
 
   migrate:
     name: migrate

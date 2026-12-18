@@ -29,6 +29,10 @@
   aléatoirement (ou fourni par `DEMO_ADMIN_PASSWORD`) puis écrit une seule fois
   dans `.demo-admin-password` (ou `DEMO_ADMIN_PASSWORD_FILE`), fichier ignoré
   par Git. Il n'est jamais affiché dans les journaux.
+- Le rôle applicatif local `app_rw` (sans `BYPASSRLS`) est créé par
+  `scripts/db/init-app-role.sql` ; l'API et le worker se connectent via
+  `APP_DATABASE_URL` (mot de passe de développement local uniquement) — voir
+  [`multi-tenant-rls.md`](multi-tenant-rls.md) § 2.1.
 
 ### 2.2 Intégration continue
 
@@ -48,7 +52,8 @@ ni par les variables d'environnement des workflows.
 
 | Variable injectée | Type | Contenu | Priorité |
 |---|---|---|---|
-| `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL complète | **Obligatoire** pour `api` et `worker` |
+| `APP_DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle applicatif `app_rw` (sans `SUPERUSER`/`BYPASSRLS`, non propriétaire — US-04-01) | **Obligatoire** pour `api` et `worker` |
+| `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle propriétaire (migrations, seed) | **Obligatoire** pour `worker` (job `migrate` exécuté depuis sa task definition) ; non injectée dans `api` |
 | `REDIS_URL` | secret (`secret`) | Chaîne de connexion ElastiCache Redis (si authentifiée) | Recommandé |
 | Accès S3 | rôle IAM de tâche | Privilégier un rôle IAM ECS avec politiques S3 ; sinon clés via Secrets Manager, jamais en clair | Recommandé |
 | Clés de signature JWT, SMTP, fournisseurs | secret | Ajoutées par les stories d'authentification/notifications | À venir |
@@ -67,8 +72,8 @@ Exemple de task definition (extrait) :
   ],
   "secrets": [
     {
-      "name": "DATABASE_URL",
-      "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/database-url-<suffixe>"
+      "name": "APP_DATABASE_URL",
+      "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/app-database-url-<suffixe>"
     },
     {
       "name": "REDIS_URL",
@@ -77,6 +82,13 @@ Exemple de task definition (extrait) :
   ]
 }
 ```
+
+La task definition `worker` reçoit **les deux** secrets de base de données :
+`APP_DATABASE_URL` (rôle `app_rw`, vérifié au démarrage du worker) et
+`DATABASE_URL` (rôle propriétaire, utilisé uniquement par la commande
+`/usr/local/bin/migrate` et le job `seed-demo`). Le provisionnement du mot de
+passe de `app_rw` et sa rotation sont décrits dans
+[`multi-tenant-rls.md`](multi-tenant-rls.md) § 2.1.
 
 - Le rôle d'exécution ECS (`executionRoleArn`) doit disposer de
   `secretsmanager:GetSecretValue` sur les ARN de secrets utilisés (et
@@ -96,8 +108,10 @@ Le workflow `.github/workflows/deploy-staging.yml` exécute le job
 référence (`STAGING_API_TASK_DEFINITION`, `STAGING_WEB_TASK_DEFINITION`,
 `STAGING_WORKER_TASK_DEFINITION`) et **échoue** si :
 
-- `api` ou `worker` ne reçoit pas `DATABASE_URL` via un `valueFrom` désignant
+- `api` ne reçoit pas `APP_DATABASE_URL` via un `valueFrom` désignant
   AWS Secrets Manager (`secretsmanager`), ou ;
+- `worker` ne reçoit pas `APP_DATABASE_URL` **et** `DATABASE_URL` via des
+  `valueFrom` désignant AWS Secrets Manager (`secretsmanager`), ou ;
 - un conteneur définit en clair une variable d'environnement dont le nom
   évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`,
   `private_key`, `credential`).

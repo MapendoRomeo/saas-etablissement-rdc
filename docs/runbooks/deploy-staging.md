@@ -30,7 +30,7 @@
 | Job | Rôle |
 |---|---|
 | `images (api, worker, web)` | Construit et pousse les images vers ECR (`sha-<commit>`) avec `GIT_SHA` en argument de build. Cibles : `backend/Dockerfile` (`api`, `worker`) et `web/Dockerfile` (`runner`, Next.js standalone). |
-| `validate-secrets` | Lit les task definitions de référence `api`, `web` et `worker` (`aws ecs describe-task-definition`) et **échoue** si `api`/`worker` ne reçoivent pas `DATABASE_URL` via un `valueFrom` AWS Secrets Manager ou si une variable d'environnement en clair évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`, `private_key`, `credential`). Détails : [`secrets-supply-chain.md`](secrets-supply-chain.md) § 2.4. |
+| `validate-secrets` | Lit les task definitions de référence `api`, `web` et `worker` (`aws ecs describe-task-definition`) et **échoue** si `api` ne reçoit pas `APP_DATABASE_URL` ou si `worker` ne reçoit pas `APP_DATABASE_URL` et `DATABASE_URL` via des `valueFrom` AWS Secrets Manager (US-04-01 : rôle applicatif `app_rw` sans `BYPASSRLS` pour api/worker, rôle propriétaire pour le job `migrate`), ou si une variable d'environnement en clair évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`, `private_key`, `credential`). Détails : [`secrets-supply-chain.md`](secrets-supply-chain.md) § 2.4 et [`multi-tenant-rls.md`](multi-tenant-rls.md). |
 | `migrate` (`needs: [images, validate-secrets]`) | Enregistre une nouvelle révision de la task definition worker avec l'image du commit, puis lance une tâche ECS ponctuelle exécutant `/usr/local/bin/migrate`. Échoue si le code de sortie est non nul ou si les secrets sont mal configurés. Expose l'ARN de la task definition worker au job suivant. |
 | `deploy` | Enregistre les nouvelles révisions `api` et `web`, met à jour les services ECS `api`, `web` et `worker`, attend `services-stable`, puis exécute les smoke tests. |
 | `rollback` | Sur déclenchement manuel uniquement : pour chaque service, sélectionne la révision active la plus récente différente de la révision courante, met à jour le service et vérifie la santé. |
@@ -107,13 +107,18 @@ branches de déploiement à `main`, puis renseigner :
 |---|---|
 | `STAGING_AWS_ROLE_ARN` | ARN du rôle IAM assumé par OIDC (aucune clé AWS longue durée) |
 
-Aucun autre secret n'est stocké dans GitHub ni dans le dépôt : `DATABASE_URL`,
-`REDIS_URL`, clés S3/SMTP, etc. sont fournis aux conteneurs par AWS Secrets
-Manager au travers du bloc `secrets` des task definitions. Le job
-`validate-secrets` refuse tout déploiement dont la task definition `api` ou
-`worker` ne référence pas `DATABASE_URL` depuis Secrets Manager ou contient un
-secret en clair. Procédure détaillée, exemple de task definition, rôles IAM et
-rotation : [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md).
+Aucun autre secret n'est stocké dans GitHub ni dans le dépôt :
+`APP_DATABASE_URL` (rôle applicatif `app_rw`), `DATABASE_URL` (rôle
+propriétaire, job `migrate`), `REDIS_URL`, clés S3/SMTP, etc. sont fournis aux
+conteneurs par AWS Secrets Manager au travers du bloc `secrets` des task
+definitions. Le job `validate-secrets` refuse tout déploiement dont la task
+definition `api` ne référence pas `APP_DATABASE_URL`, dont la task definition
+`worker` ne référence pas `APP_DATABASE_URL` et `DATABASE_URL` depuis Secrets
+Manager, ou qui contient un secret en clair. Procédure détaillée, exemple de
+task definition, rôles IAM et rotation :
+[`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md) ; rôles
+PostgreSQL et provisionnement du mot de passe `app_rw` :
+[`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md) § 2.1.
 
 ## 6. Rollback (annulation de déploiement sans perte de données)
 
@@ -148,7 +153,10 @@ python -c "import tomllib; tomllib.load(open('.gitleaks.toml','rb')); print('TOM
 
 - **Workflow non exécuté sur AWS** : infrastructure staging non provisionnée et
   environnement GitHub `staging` non encore configuré ; les task definitions,
-  rôles et sous-réseaux sont des prérequis ops décrits au § 4.
+  rôles et sous-réseaux sont des prérequis ops décrits au § 4. Les task
+  definitions devront injecter `APP_DATABASE_URL` (rôle `app_rw`, US-04-01)
+  pour `api` et `worker`, et conserver `DATABASE_URL` (rôle propriétaire) sur
+  `worker` pour le job `migrate`.
 - **Images Docker non construites localement** le 2026-12-18 (démon Docker
   arrêté) : les Dockerfiles sont fournis (multi-étapes, utilisateur non root
   UID 10001) et le build Next.js standalone web est vérifié localement via

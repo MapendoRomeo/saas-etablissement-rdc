@@ -9,6 +9,7 @@ use anyhow::Context;
 use argon2::{Argon2, PasswordHasher};
 use kernel::{TenantId, UserId};
 use sqlx::PgPool;
+use tenant_db::TenantDb;
 use uuid::Uuid;
 
 /// Code unique du tenant de démonstration.
@@ -97,26 +98,36 @@ pub async fn seed_demo(
         }
     };
 
-    let membership_id = Uuid::now_v7();
+    tx.commit()
+        .await
+        .context("validation de la transaction impossible")?;
+
+    // L'appartenance est une table métier protégée par RLS (US-04-01) : sa
+    // lecture et son écriture passent par le wrapper `TenantDb`, qui positionne
+    // le contexte tenant localement à la transaction — jamais au niveau session.
+    let tenant_db = TenantDb::new(pool.clone());
+    let mut ctx = tenant_db
+        .begin(tenant_id, Some(user_id))
+        .await
+        .context("ouverture du contexte tenant impossible")?;
     let result = sqlx::query(
         "INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, joined_at)
          VALUES ($1, $2, $3, 'active', true, now())
          ON CONFLICT (tenant_id, user_id) DO NOTHING",
     )
-    .bind(membership_id)
+    .bind(Uuid::now_v7())
     .bind(tenant_id.as_uuid())
     .bind(user_id.as_uuid())
-    .execute(&mut *tx)
+    .execute(&mut *ctx)
     .await
     .context("création de l'appartenance de démonstration impossible")?;
+    ctx.commit()
+        .await
+        .context("validation de la transaction impossible")?;
 
     if result.rows_affected() > 0 {
         created = true;
     }
-
-    tx.commit()
-        .await
-        .context("validation de la transaction impossible")?;
 
     Ok(DemoSeed {
         created,

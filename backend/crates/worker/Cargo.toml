@@ -11,6 +11,7 @@ argon2.workspace = true
 dotenvy.workspace = true
 kernel.workspace = true
 sqlx.workspace = true
+tenant-db.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
