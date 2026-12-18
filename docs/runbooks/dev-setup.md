@@ -2,7 +2,10 @@
 
 > Story : **EN-01-01** — Workspace et environnement local reproductible (sprint S1),
 > complété par **US-04-01** (rôle applicatif `app_rw`, `APP_DATABASE_URL`, RLS et
-> wrapper `TenantDb` — voir [`multi-tenant-rls.md`](multi-tenant-rls.md)).
+> wrapper `TenantDb`), **US-04-02** (clés et références intra-tenant) et
+> **US-04-03** (suite de tests d'isolation croisée) — voir
+> [`multi-tenant-rls.md`](multi-tenant-rls.md) et
+> [`isolation-tests.md`](isolation-tests.md).
 > Dernière vérification complète : 2026-12-17, Windows 11 (Git Bash), poste de développement.
 > Aucun secret réel ne doit être présent dans ce dépôt ni dans les journaux :
 > les valeurs de `.env.example` sont réservées au développement local.
@@ -137,7 +140,7 @@ seront ajoutés au fil des stories.
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb` et des clés intra-tenant (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant et de l'isolation croisée (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -282,17 +285,26 @@ clés étrangères intra-tenant — détails et vérifications dans
   exclusivement avec le rôle applicatif `app_rw` vérifié au démarrage
   (US-04-01) ; pas encore d'authentification ni de modules métier à ce stade ;
   métriques en mémoire et pas encore d'exportateur OpenTelemetry.
-- **Isolation multi-tenant** (`US-04-01`, `US-04-02`) : rôle `app_rw` sans
-  `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper `TenantDb`
-  (contexte `app.tenant_id` strictement transactionnel), clés primaires et
-  étrangères composites `(tenant_id, id)` (garde-fous de couverture RLS et de
-  clés intra-tenant en CI, tests d'intégration RLS et rejet inter-tenant
-  `23503`) — voir [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
-  Limites : seules les tables existantes sont couvertes (les suivantes devront
-  respecter les règles du runbook, sous peine d'échec des garde-fous CI) ;
-  aucune relation entre deux tables métier n'existe encore (comportement des clés
-  étrangères composites prouvé dans un schéma de test isolé) ; suite d'attaques
-  croisées complète (`US-04-03`) à venir.
+- **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`) : rôle `app_rw`
+  sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper
+  `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés
+  primaires et étrangères composites `(tenant_id, id)` (garde-fous de couverture
+  RLS, de clés intra-tenant et d'inventaire des modules exposés en CI, tests
+  d'intégration RLS et rejet inter-tenant `23503`), suite d'isolation croisée
+  bloquante (vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
+  `job`, `contexte_db`, `role_db` ; rapport
+  [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md) et
+  artefact CI `isolation-report`) — voir
+  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md) et
+  [`docs/runbooks/isolation-tests.md`](isolation-tests.md). Limites : seules les
+  tables existantes sont couvertes (les suivantes devront respecter les règles
+  du runbook et être déclarées dans `MODULES_EXPOSES`, sous peine d'échec des
+  garde-fous CI) ; aucune relation entre deux tables métier n'existe encore
+  (comportement des clés étrangères composites prouvé dans un schéma de test
+  isolé) ; aucun endpoint métier réel n'existe encore (les vecteurs HTTP sont
+  exercés sur un module de test représentatif) et Redis, S3 et la file de jobs
+  ne sont pas encore branchés (primitives `tenant_db::scope` testées via des
+  doubles en mémoire).
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3). Images API, worker et
   web non root (UID/GID 10001), construites et scannées (Trivy) en CI ; non
   construites localement (démon Docker arrêté).

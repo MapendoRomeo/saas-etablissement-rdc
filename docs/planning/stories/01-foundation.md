@@ -594,12 +594,74 @@
 - **En tant que** équipe, **je veux** une suite bloquante d'attaques inter-tenant,
   **afin de** détecter toute fuite avant fusion.
 - **Critères d'acceptation**
-  - [ ] Chaque module exposé possède des tests d'accès par ID d'un autre tenant.
-  - [ ] Les tests couvrent path, payload, cache, stockage et job.
-  - [ ] Un accès inter-tenant retourne 404/403 sans données.
-  - [ ] La CI bloque la fusion en cas d'échec.
-  - [ ] Le rapport de couverture est consultable.
+  - [x] Chaque module exposé possède des tests d'accès par ID d'un autre tenant.
+  - [x] Les tests couvrent path, payload, cache, stockage et job.
+  - [x] Un accès inter-tenant retourne 404/403 sans données.
+  - [x] La CI bloque la fusion en cas d'échec.
+  - [x] Le rapport de couverture est consultable.
 - **Références** : architecture § 6.6 ; PRD § 10.
+- **Progression** : suite d'isolation croisée livrée (sprint S2, tranches `.a` à
+  `.d`). Inventaire de la matrice dans `backend/crates/tenant-db/src/isolation.rs`
+  (`MODULES_EXPOSES` : module `iam.appartenances` / table `tenant_memberships` et
+  ses fichiers de tests ; `VECTEURS_ISOLATION` : les 8 vecteurs de
+  l'architecture § 6.6) ; primitives de cloisonnement des ressources non
+  relationnelles dans `backend/crates/tenant-db/src/scope.rs` (`cache_key`
+  préfixe Redis `t:{tenant_id}:`, `storage_key` préfixe S3
+  `tenants/{tenant_id}/` avec refus de traversée, `job_tenant` validation du
+  tenant d'un payload de job) avec 5 tests unitaires ; test d'intégration
+  PostgreSQL `backend/crates/tenant-db/tests/cross_tenant_isolation.rs`
+  (vecteurs `identifiant` : `SELECT`/`UPDATE`/`DELETE` par identifiant d'une
+  appartenance du tenant B sous le contexte A → 0 ligne / 0 ligne affectée,
+  donnée B intacte ; `payload` : `INSERT`/`UPDATE` avec `tenant_id` forgé →
+  SQLSTATE `42501` sans ligne créée ; `contexte_db` : requête sans `SET LOCAL`
+  → erreur PostgreSQL ; `role_db` : `verify_application_role` accepte `app_rw`
+  et refuse le rôle admin ; `cache`, `stockage`, `job` : doubles en mémoire sur
+  les primitives `scope`) ; tests HTTP
+  `backend/crates/api/src/isolation_tests.rs` (module de test représentatif
+  `/isolation-test/memberships`, compilé sous `#[cfg(test)]` uniquement, adossé
+  à `tenant_memberships` et `TenantDb`) : accès par identifiant d'un autre
+  tenant → `404` `{"error":"not_found"}` sans données, chemins forgés
+  (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans
+  données, `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`
+  sans ligne créée, payload invalide → `400`, payload conforme → `201` dans le
+  tenant courant et invisible du tenant B, requête sans tenant → `401` ;
+  garde-fous CI dans `backend/crates/worker/tests/migrations_integration.rs`
+  (`verifier_modules_isoles` : toute table métier de `public` doit être
+  déclarée dans `MODULES_EXPOSES`) et test unitaire
+  `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
+  (le rapport `docs/security/isolation-coverage.md` doit référencer chaque
+  module et chaque vecteur) ; workflow `.github/workflows/ci.yml` : variable
+  `ISOLATION_REPORT_DIR` sur le step de tests et publication de l'artefact
+  `isolation-report` (comptes rendus `cross-tenant-isolation-db.md` et
+  `cross-tenant-isolation-http.md`) ; runbook
+  [`docs/runbooks/isolation-tests.md`](../../../runbooks/isolation-tests.md),
+  rapport de couverture
+  [`docs/security/isolation-coverage.md`](../../../security/isolation-coverage.md)
+  et runbooks `multi-tenant-rls.md`, `ci.md`, `dev-setup.md`, `README.md` mis à
+  jour. Vérifications locales du 2026-12-18 : backend `fmt` et
+  `clippy -D warnings` verts, tests unitaires verts (dont les 5 tests `scope`,
+  le test d'inventaire/rapport et les garde-fous documentaires), tests
+  d'intégration PostgreSQL ignorés localement (démon Docker arrêté) et exécutés
+  en CI via `--include-ignored`. **CI** : PR #18, run `50335314155` — les 10 jobs
+  (`backend`, `web`, `android`, `ios`, `secrets`, `dependencies`,
+  `images (api)`, `images (worker)`, `images (web)`, `backup-restore`) sont
+  verts au premier passage, dont le job `backend` avec les nouveaux tests
+  d'intégration PostgreSQL (`la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant`,
+  `les_routes_exposees_ne_fuient_pas_entre_tenants`, le garde-fou
+  `verifier_modules_isoles` exécuté par
+  `les_migrations_creent_le_socle_et_sont_idempotentes` et le test unitaire
+  `le_rapport_de_couverture_reference_chaque_module_et_vecteur`) et la
+  publication de l'artefact `isolation-report` (1244 octets, non expiré).
+  **Limites** : aucun endpoint métier réel
+  n'existe encore — les vecteurs HTTP sont exercés sur un module de test
+  représentatif jamais monté dans `build_app` ; Redis, S3 et la file de jobs ne
+  sont pas encore branchés — les vecteurs `cache`, `stockage` et `job` valident
+  les primitives `tenant_db::scope` via des doubles en mémoire (branchement
+  effectif en US-04-04) ; la protection de branche GitHub reste indisponible
+  sur le dépôt privé en plan gratuit (API `403`, voir `docs/runbooks/ci.md`
+  § 3) : le job `backend` rend la PR rouge en cas d'échec mais la fusion
+  manuelle reste techniquement possible tant que le réglage GitHub n'est pas
+  activé.
 
 ### US-04-04 — Isoler les caches, stockages et jobs par tenant
 

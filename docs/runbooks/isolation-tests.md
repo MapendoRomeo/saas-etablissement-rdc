@@ -1,0 +1,102 @@
+# Runbook — Suite de tests d'isolation croisée
+
+> Story : **US-04-03** — Exécuter la suite de tests d'isolation croisée
+> (sprint S2, tranches `.a` à `.d`).
+> Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
+> `docs/planning/stories/01-foundation.md`.
+> Rapport de couverture consultable :
+> [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
+
+## 1. Ce que la suite prouve
+
+La suite bloque toute fuite entre tenants avant fusion. Elle couvre les huit
+vecteurs de l'architecture § 6.6 :
+
+| Code vecteur | Test | Preuve attendue |
+|---|---|---|
+| `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une appartenance d'un autre tenant sous le contexte A : 0 ligne lue, 0 ligne affectée, donnée du tenant B intacte (vérifiée côté admin) |
+| `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée |
+| `path` | `backend/crates/api/src/isolation_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` |
+| `cache` | `cross_tenant_isolation.rs` | Clés Redis préfixées `t:{tenant_id}:` (`tenant_db::scope::cache_key`) : une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A |
+| `stockage` | `cross_tenant_isolation.rs` | Chemins objet préfixés `tenants/{tenant_id}/` (`tenant_db::scope::storage_key`) : chemins disjoints par tenant, traversée `..`, chemin absolu et séparateur `\` refusés |
+| `job` | `cross_tenant_isolation.rs` | Payload sans tenant ou invalide rejeté (`tenant_db::scope::job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée d'une appartenance du tenant A |
+| `contexte_db` | `cross_tenant_isolation.rs` | Requête sans `SET LOCAL` sur `tenant_memberships` → erreur PostgreSQL (aucune ligne) |
+| `role_db` | `cross_tenant_isolation.rs` | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur |
+
+Les vecteurs HTTP sont exercés sur un **module de test représentatif**
+(`/isolation-test/memberships`, compilé uniquement sous `#[cfg(test)]` dans
+`backend/crates/api/src/isolation_tests.rs`) adossé à la table métier réelle
+`tenant_memberships` et au wrapper `TenantDb` ; il n'est jamais monté dans
+`build_app` (voir § 5 limites).
+
+## 2. Matrice et garde-fous CI
+
+- **Inventaire** : `tenant_db::isolation::MODULES_EXPOSES` déclare chaque module
+  exposé (code, table métier, fichiers de tests) ; `VECTEURS_ISOLATION` liste
+  les huit vecteurs.
+- **Garde-fou sur les tables** : `verifier_modules_isoles`
+  (`backend/crates/worker/tests/migrations_integration.rs`) échoue si une table
+  métier de `public` (hors `_sqlx_migrations`, `tenants`, `users`) n'est pas
+  déclarée dans `MODULES_EXPOSES`.
+- **Garde-fou sur le rapport** : le test unitaire
+  `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
+  échoue si un module ou un vecteur n'est pas mentionné dans
+  `docs/security/isolation-coverage.md`.
+- **Blocage de la fusion** : le job `backend` exécute ces tests avec
+  `--include-ignored` contre PostgreSQL 17 éphémère ; tout échec rend la PR
+  rouge. Le statut `backend` est un statut requis déclaré dans
+  [`docs/runbooks/ci.md`](ci.md) § 3 (la protection de branche côté GitHub reste
+  indisponible sur le dépôt privé en plan gratuit — voir la limite consignée).
+- **Rapport d'exécution** : les deux tests d'isolation écrivent un compte rendu
+  Markdown par vecteur (`cross-tenant-isolation-db.md`,
+  `cross-tenant-isolation-http.md`) lorsque `ISOLATION_REPORT_DIR` est défini.
+  En CI, le répertoire `${{ github.workspace }}/isolation-report` est publié
+  dans l'artefact **`isolation-report`** du job `backend` (conservation 14
+  jours) ; le rapport de couverture versionné reste consultable sans artefact
+  dans `docs/security/isolation-coverage.md`.
+
+## 3. Exécution locale
+
+```bash
+cd backend
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+# tests unitaires (dont scope, inventaire et rapport de couverture)
+cargo test --workspace --all-targets
+# tests d'intégration PostgreSQL (dont la suite d'isolation croisée)
+DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissement" \
+ISOLATION_REPORT_DIR="$PWD/../isolation-report" \
+  cargo test --workspace --all-targets -- --include-ignored
+```
+
+Sans `ISOLATION_REPORT_DIR`, les tests s'exécutent à l'identique mais n'écrivent
+aucun fichier de rapport.
+
+## 4. Ajouter un module exposé
+
+1. Ajouter une entrée dans `MODULES_EXPOSES`
+   (`backend/crates/tenant-db/src/isolation.rs`) avec sa table métier et ses
+   fichiers de tests.
+2. Ajouter ses tests d'accès par identifiant d'un autre tenant (base via
+   `TenantDb`, HTTP via un routeur de test ou le module réel) couvrant `path`,
+   `payload`, `cache`, `stockage` et `job` selon les vecteurs applicables.
+3. Compléter `docs/security/isolation-coverage.md` (§ 1 et § 2) : le test
+   unitaire et le garde-fou sur les tables échouent sinon.
+4. Appliquer RLS et clés composites selon
+   [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md) § 4.
+
+## 5. Limites connues
+
+- Aucun endpoint métier réel n'existe à ce stade : les vecteurs HTTP `path` et
+  `payload` sont exercés sur le module de test `isolation_tests.rs`
+  (représentatif, jamais monté en production) ; chaque module métier exposé
+  devra ajouter ses propres tests par identifiant d'un autre tenant (le
+  garde-fou sur les tables et le rapport l'imposent).
+- Redis, S3 et la file de jobs ne sont pas encore branchés : les vecteurs
+  `cache`, `stockage` et `job` valident les primitives de cloisonnement
+  `tenant_db::scope` (préfixes et validation) via des doubles en mémoire ; leur
+  branchement effectif relève d'US-04-04.
+- La protection de branche GitHub est indisponible sur le dépôt privé en plan
+  gratuit (API `403`) : le job `backend` est bloquant dans la CI (une PR dont le
+  job échoue reste rouge) mais la fusion manuelle reste techniquement possible
+  tant que le réglage GitHub n'est pas activé — voir `docs/runbooks/ci.md` § 3.

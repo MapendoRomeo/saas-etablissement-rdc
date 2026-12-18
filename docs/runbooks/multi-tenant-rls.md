@@ -1,8 +1,9 @@
 # Runbook — Isolation multi-tenant : RLS et contexte tenant
 
 > Stories : **US-04-01** — Appliquer RLS et le contexte tenant (sprint S2,
-> tranches `.a` à `.d`) et **US-04-02** — Garantir les clés et références
-> intra-tenant.
+> tranches `.a` à `.d`), **US-04-02** — Garantir les clés et références
+> intra-tenant et **US-04-03** — Exécuter la suite de tests d'isolation croisée
+> ([`isolation-tests.md`](isolation-tests.md)).
 > Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
@@ -151,6 +152,7 @@ pas `(tenant_id, id)`.
 | Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées, migrations 0002/0003 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables |
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
 | Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
+| Isolation croisée (US-04-03) | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` et `backend/crates/api/src/isolation_tests.rs` | Accès par identifiant, `path`, `payload`, `cache`, `stockage`, `job`, `contexte_db`, `role_db` : 0 ligne/0 ligne affectée ou `404`/`403`/`401` sans données ; garde-fou `verifier_modules_isoles` sur `MODULES_EXPOSES` ; rapport `docs/security/isolation-coverage.md` vérifié par test unitaire — voir [`isolation-tests.md`](isolation-tests.md) |
 | Garde de démarrage | `tenant_db::verify_application_role` appelé par `api` et `worker` | Refus de démarrer avec un rôle SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB |
 
 Commandes locales (services Docker démarrés, volume initialisé) :
@@ -185,7 +187,7 @@ SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin
 FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 ```
 
-## 6. Limites connues (US-04-01 / US-04-02)
+## 6. Limites connues (US-04-01 / US-04-02 / US-04-03)
 
 - Seule table métier existante à ce stade : `tenant_memberships` (table de
   jointure, clé primaire composite `(tenant_id, id)`). Aucune relation entre
@@ -199,8 +201,10 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
   applicatifs explicites (inscription, connexion, sélection de tenant) seront
   définis par US-02-01/US-02-02 avec leurs propres contrôles. Les clés
   étrangères vers ces tables de plateforme restent simples par nature.
-- La suite d'attaques croisées bloquante complète (par identifiant d'un autre
-  tenant, path, payload, cache, stockage, jobs) relève de **US-04-03**.
+- La suite d'attaques croisées bloquante (par identifiant d'un autre tenant,
+  path, payload, cache, stockage, jobs) est livrée par **US-04-03** : voir
+  [`docs/runbooks/isolation-tests.md`](isolation-tests.md) et le rapport
+  [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
 - Le provisionnement du secret `APP_DATABASE_URL` en staging dépend de
   l'infrastructure AWS (non encore déployée) ; le job `validate-secrets` est
   prêt et vérifie sa présence via Secrets Manager.
