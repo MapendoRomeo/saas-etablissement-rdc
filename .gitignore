@@ -53,3 +53,8 @@ mobile/**/node_modules/
 
 # Outils
 *.log
+
+# Sauvegardes locales (EN-01-06)
+backups/
+backup-out/
+backup-manifests/

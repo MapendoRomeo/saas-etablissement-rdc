@@ -77,7 +77,11 @@ staging (`af-south-1`) :
   `ecs:UpdateService`, `ecs:DescribeServices`, `ecs:ListTaskDefinitions`,
   `iam:PassRole` vers les rôles de tâche/exécution ;
 - base RDS PostgreSQL avec suivi `_sqlx_migrations` (les migrations sont déjà
-  testées en CI par `backend/crates/worker/tests/migrations_integration.rs`).
+  testées en CI par `backend/crates/worker/tests/migrations_integration.rs`) ;
+  sauvegardes automatiques/PITR, coffre AWS Backup, compartiment de sauvegarde
+  S3, topic SNS d'alerte et rôle IAM de sauvegarde : voir la checklist
+  [`docs/runbooks/backup-restore.md`](backup-restore.md) § 4 et les variables
+  GitHub complémentaires § 4.
 
 ## 5. Configuration de l'environnement GitHub `staging`
 
@@ -120,7 +124,8 @@ rotation : [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md).
    rejoue les smoke tests (`/health/live`, `/version`, page web).
 4. Les migrations **ne sont pas annulées** : elles sont compatibles N-1 et non
    destructives. Un incident de données relève de la restauration PostgreSQL
-   (`EN-01-06`), pas du rollback applicatif.
+   (`EN-01-06`, voir [`docs/runbooks/backup-restore.md`](backup-restore.md)),
+   pas du rollback applicatif.
 
 ## 7. Vérifications locales
 

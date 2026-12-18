@@ -1,0 +1,124 @@
+name: Backup staging
+
+# Sauvegardes planifiées staging (EN-01-06, architecture § 8.6, § 16.6).
+# - Quotidien (01:17 UTC ≈ 02:17 Africa/Kinshasa) : snapshot RDS via AWS Backup
+#   et copie du stockage objet vers le compartiment de sauvegarde.
+# - Manuel : Actions → Backup staging → Run workflow.
+# - Échec : le job notify-failure publie une alerte SNS (STAGING_BACKUP_ALERT_TOPIC_ARN).
+# Prérequis d'infrastructure et procédure : docs/runbooks/backup-restore.md.
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: backup-staging
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: backup-postgres-et-stockage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: staging
+    env:
+      AWS_REGION: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Accès AWS par OIDC (rôle éphémère)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
+          role-session-name: backup-staging
+
+      - name: Vérifier l'identité AWS
+        run: aws sts get-caller-identity
+
+      - name: Snapshot PostgreSQL (AWS Backup, RDS)
+        env:
+          STAGING_RDS_INSTANCE_ARN: ${{ vars.STAGING_RDS_INSTANCE_ARN }}
+          STAGING_BACKUP_VAULT: ${{ vars.STAGING_BACKUP_VAULT }}
+          STAGING_BACKUP_ROLE_ARN: ${{ vars.STAGING_BACKUP_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          test -n "${STAGING_RDS_INSTANCE_ARN}" || { echo "STAGING_RDS_INSTANCE_ARN manquant" >&2; exit 1; }
+          test -n "${STAGING_BACKUP_VAULT}" || { echo "STAGING_BACKUP_VAULT manquant" >&2; exit 1; }
+          test -n "${STAGING_BACKUP_ROLE_ARN}" || { echo "STAGING_BACKUP_ROLE_ARN manquant" >&2; exit 1; }
+          job_id=$(aws backup start-backup-job \
+            --backup-vault-name "${STAGING_BACKUP_VAULT}" \
+            --resource-arn "${STAGING_RDS_INSTANCE_ARN}" \
+            --iam-role-arn "${STAGING_BACKUP_ROLE_ARN}" \
+            --query BackupJobId --output text)
+          echo "Backup job AWS Backup : ${job_id}"
+          for attempt in $(seq 1 120); do
+            state=$(aws backup describe-backup-job --backup-job-id "${job_id}" --query State --output text)
+            echo "État AWS Backup (tentative ${attempt}) : ${state}"
+            case "${state}" in
+              COMPLETED)
+                aws backup describe-backup-job --backup-job-id "${job_id}" \
+                  --query '{BackupJobId:BackupJobId,State:State,CreationDate:CreationDate,CompletionDate:CompletionDate,ResourceArn:ResourceArn,BackupSizeInBytes:BackupSizeInBytes}'
+                exit 0
+                ;;
+              FAILED|ABORTED|EXPIRED)
+                aws backup describe-backup-job --backup-job-id "${job_id}" >&2 || true
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+          echo "Délai dépassé en attendant le backup job ${job_id}." >&2
+          exit 1
+
+      - name: Sauvegarde du stockage objet (copie vers le compartiment de sauvegarde)
+        env:
+          STAGING_S3_BUCKET: ${{ vars.STAGING_S3_BUCKET }}
+          STAGING_BACKUP_BUCKET: ${{ vars.STAGING_BACKUP_BUCKET }}
+        run: |
+          set -euo pipefail
+          test -n "${STAGING_S3_BUCKET}" || { echo "STAGING_S3_BUCKET manquant" >&2; exit 1; }
+          test -n "${STAGING_BACKUP_BUCKET}" || { echo "STAGING_BACKUP_BUCKET manquant" >&2; exit 1; }
+          timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          dest="s3://${STAGING_BACKUP_BUCKET}/daily/${timestamp}/objects"
+          BACKUP_MANIFEST_DIR="$PWD/backup-manifests" BACKUP_TIMESTAMP="${timestamp}" \
+            bash scripts/backup/backup-storage.sh "s3://${STAGING_S3_BUCKET}" "${dest}"
+          manifest="backup-manifests/storage-${timestamp}.manifest.json"
+          test -f "${manifest}"
+          aws s3 cp "${manifest}" "s3://${STAGING_BACKUP_BUCKET}/daily/${timestamp}/storage-manifest.json" --only-show-errors
+          echo "Sauvegarde du stockage terminée : ${dest}"
+
+  notify-failure:
+    name: alerte-echec-sauvegarde
+    needs: [backup]
+    if: ${{ always() && needs.backup.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    env:
+      AWS_REGION: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Accès AWS par OIDC (rôle éphémère)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
+          role-session-name: backup-staging-alert
+
+      - name: Publier l'alerte d'échec (SNS)
+        env:
+          BACKUP_ALERT_TOPIC_ARN: ${{ vars.STAGING_BACKUP_ALERT_TOPIC_ARN }}
+          BACKUP_RESULT: ${{ needs.backup.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/backup/notify-failure.sh \
+            "Sauvegarde staging en échec (${BACKUP_RESULT}) — ${RUN_URL} — vérifier les journaux du workflow et le tableau de bord AWS Backup."

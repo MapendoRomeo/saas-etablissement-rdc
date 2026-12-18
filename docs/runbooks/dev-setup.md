@@ -271,6 +271,15 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
   [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md). Limites :
   SBOM et signature d'images pas encore en place, audit Android automatisé non
   encore branché.
+- **Sauvegarde et restauration** (`EN-01-06`) : scripts
+  `scripts/backup/*.sh` (PostgreSQL chiffré, stockage objet avec manifestes,
+  alerte SNS), workflow quotidien `Backup staging`
+  (`.github/workflows/backup.yml`), exercice complet de sauvegarde/restauration
+  testé en CI (`backup-restore`), RPO ≤ 15 min et RTO ≤ 4 h documentés — voir
+  [`docs/runbooks/backup-restore.md`](backup-restore.md). Limites :
+  l'infrastructure AWS staging (PITR RDS, AWS Backup, versioning S3, SNS,
+  EventBridge) reste à provisionner ; l'exercice réel sur AWS staging est à
+  réaliser et consigner dès ce provisionnement.
 - **CI** : workflow GitHub Actions livré (`EN-01-02`, `.github/workflows/ci.yml`,
   complété par `EN-01-05`) ; exécutions PR #1 et PR #2 vertes (jobs `backend`,
   `web`, `android`, `ios`). La protection de branche reste à activer (dépôt privé
