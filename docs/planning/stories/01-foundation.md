@@ -142,14 +142,25 @@
   ignorés localement (exécutés en CI) ; Gitleaks 8.30.1 sur l'historique Git :
   aucun secret ; `cargo audit` : 0 vulnérabilité (212 crates) ; `npm audit
   --audit-level=high` : 0 vulnérabilité ; YAML des workflows et
-  `.github/dependabot.yml` valide, TOML `.gitleaks.toml` valide. **Limites** :
-  images Docker non construites localement (démon Docker arrêté) — le job CI
-  `images` valide build, utilisateur non root et scan Trivy ; `validate-secrets`
-  et le déploiement ne peuvent pas encore s'exécuter contre AWS staging (infra
-  non provisionnée) ; SBOM et signature d'images (Sigstore/Cosign) restent à
+  `.github/dependabot.yml` valide, TOML `.gitleaks.toml` valide. **CI** :
+  PR #3, run `50312597926` — les 9 jobs `backend`, `web`, `android`, `ios`,
+  `secrets`, `dependencies`, `images (api)`, `images (worker)` et
+  `images (web)` sont verts. Le premier passage du scan Trivy a imposé un
+  durcissement des images (`apt-get upgrade` / `apk upgrade` au build et
+  suppression de `npm`, `corepack` et `yarn` du runner web, inutiles au serveur
+  Next.js standalone) ; après correction, Trivy ne remonte plus de
+  vulnérabilité `CRITICAL`/`HIGH` corrigeable. **Limites** : images Docker non
+  construites localement (démon Docker arrêté) — le job CI `images` valide
+  build, utilisateur non root et scan Trivy ; `validate-secrets` et le
+  déploiement ne peuvent pas encore s'exécuter contre AWS staging (infra non
+  provisionnée) ; SBOM et signature d'images (Sigstore/Cosign) restent à
   ajouter ; pas encore d'audit automatisé des dépendances Android en CI
   (Dependabot Gradle et checksum du wrapper fournis) ; actions GitHub épinglées
-  par version majeure, épinglage par SHA recommandé avant ouverture du dépôt.
+  par version majeure, épinglage par SHA recommandé avant ouverture du dépôt ;
+  avertissements de dépréciation Node.js 20 pour `actions/checkout@v4`,
+  `actions/setup-node@v4`, `actions/setup-java@v4` et
+  `gradle/actions/setup-gradle@v4` (forcés sur Node 24 par GitHub) — mise à
+  jour des actions à planifier.
 
 ### EN-01-06 — Sauvegarde et restauration initiales
 
