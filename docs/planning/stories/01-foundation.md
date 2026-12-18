@@ -530,7 +530,13 @@
   backend `fmt` et `clippy -D warnings` verts, tests unitaires verts (dont 2
   tests du contrôle de rôle), tests d'intégration PostgreSQL ignorés localement
   (démon Docker arrêté) et exécutés en CI via `--include-ignored` ; YAML des
-  workflows valide. **Limites** : seule table métier existante à ce stade
+  workflows valide. **CI** : PR #16, run `50319523363` — les 10 jobs
+  (`backend`, `web`, `android`, `ios`, `secrets`, `dependencies`,
+  `images (api)`, `images (worker)`, `images (web)`, `backup-restore`) sont
+  verts au premier passage, dont le job `backend` avec les nouveaux tests
+  d'intégration PostgreSQL (`verifier_couverture_rls` et
+  `le_contexte_tenant_transactionnel_et_la_rls_sont_garantis`). **Limites** :
+  seule table métier existante à ce stade
   `tenant_memberships` (table de jointure, couverte) — les tables des sprints
   suivants seront couvertes par la même migration ou une migration dédiée, et
   le garde-fou CI empêche tout oubli ; provisionnement du secret
