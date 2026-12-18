@@ -548,11 +548,40 @@
 - **En tant que** plateforme, **je veux** des contraintes composites, **afin d'**
   empêcher une référence vers un autre tenant.
 - **Critères d'acceptation**
-  - [ ] Les clés primaires permettent `(tenant_id, id)`.
-  - [ ] Les clés étrangères incluent le tenant.
-  - [ ] Une insertion inter-tenant est rejetée par la base.
-  - [ ] Les tests vérifient chaque relation critique.
+  - [x] Les clés primaires permettent `(tenant_id, id)`.
+  - [x] Les clés étrangères incluent le tenant.
+  - [x] Une insertion inter-tenant est rejetée par la base.
+  - [x] Les tests vérifient chaque relation critique.
 - **Références** : architecture § 6.3.
+- **Progression** : migration `backend/migrations/0003_intra_tenant_keys.sql`
+  livrée (clé primaire composite `(tenant_id, id)` sur `tenant_memberships`,
+  cible des futures clés étrangères intra-tenant ; règle documentée pour toute
+  nouvelle table métier : `PRIMARY KEY (tenant_id, id)` ou `UNIQUE (tenant_id,
+  id)` et `FOREIGN KEY (tenant_id, <parent_id>) REFERENCES <parent> (tenant_id,
+  id)` ; les références vers les tables de plateforme `tenants` et `users`
+  restent simples par nature) ; garde-fou CI `verifier_cles_intra_tenant` dans
+  `backend/crates/worker/tests/migrations_integration.rs` (vérifie au catalogue
+  que chaque table métier porte une clé `(tenant_id, id)` et que chaque clé
+  étrangère entre deux tables métier inclut `tenant_id` aligné sur la colonne
+  parente et référence `(tenant_id, id)`) ; test d'intégration
+  `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` sur une
+  relation parent/enfant réelle créée dans le schéma de test isolé
+  `test_intra_tenant` (table enfant de `tenant_memberships` avec clé primaire
+  `(tenant_id, id)` et clé étrangère `(tenant_id, membership_id) →
+  tenant_memberships (tenant_id, id)`, RLS activée/forcée) : référence
+  intra-tenant acceptée, insertion croisée rejetée par la base (`23503`) avec
+  le rôle admin puis avec le rôle applicatif `app_rw` sous le contexte du
+  tenant B (la RLS `WITH CHECK` étant satisfaite, seule la clé étrangère
+  composite bloque), `UPDATE` déplaçant une ligne vers un autre tenant rejeté
+  (`23503`), doublon `(tenant_id, id)` rejeté (`23505`) ; runbook
+  [`docs/runbooks/multi-tenant-rls.md`](../../../runbooks/multi-tenant-rls.md) et
+  runbooks `dev-setup.md`, `ci.md`, `README.md` mis à jour. Vérifications
+  locales du 2026-12-18 : backend `fmt` et `clippy -D warnings` verts, tests
+  unitaires verts, tests d'intégration PostgreSQL ignorés localement (démon
+  Docker arrêté) et exécutés en CI via `--include-ignored`. **Limites** :
+  aucune relation entre deux tables métier n'existe encore (le comportement des
+  clés étrangères composites est prouvé dans le schéma de test isolé) ; toute
+  nouvelle relation métier est contrainte par le garde-fou CI.
 
 ### US-04-03 — Exécuter la suite de tests d'isolation croisée
 

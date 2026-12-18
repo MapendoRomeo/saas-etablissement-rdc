@@ -1,7 +1,8 @@
 # Runbook — Isolation multi-tenant : RLS et contexte tenant
 
-> Story : **US-04-01** — Appliquer RLS et le contexte tenant (sprint S2, tranches
-> `.a` à `.d`).
+> Stories : **US-04-01** — Appliquer RLS et le contexte tenant (sprint S2,
+> tranches `.a` à `.d`) et **US-04-02** — Garantir les clés et références
+> intra-tenant.
 > Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
@@ -19,6 +20,9 @@
 | Toutes les tables sont couvertes, y compris les jointures | `tenant_memberships` (table de jointure tenant/utilisateur) couverte ; test énumérant **toutes** les tables de `public` | `verifier_couverture_rls` (CI, job `backend`) |
 | Écritures inter-tenant rejetées | Politique `WITH CHECK` identique au `USING` | Test d'intégration : insertion et `UPDATE` inter-tenant → SQLSTATE `42501` |
 | Tables de plateforme inaccessibles au rôle applicatif | `tenants` et `users` non accordées à `app_rw` ; tout accès passerait par un chemin applicatif explicite (stories IAM) | Test d'intégration : `SELECT ... FROM tenants` → `permission denied` |
+| Clés primaires composites `(tenant_id, id)` | `tenant_memberships` porte la clé primaire `(tenant_id, id)` (migration 0003, US-04-02) — cible des futures clés étrangères intra-tenant | Garde-fou `verifier_cles_intra_tenant` (catalogue `pg_constraint`) + test de doublon (SQLSTATE `23505`) |
+| Clés étrangères incluant le tenant | Règle `FOREIGN KEY (tenant_id, parent_id) REFERENCES parent (tenant_id, id)` pour toute relation entre deux tables métier ; exceptions documentées : `tenants` (racine) et `users` (compte global) | Garde-fou `verifier_cles_intra_tenant` en CI ; test d'intégration sur relation parent/enfant réelle (schéma `test_intra_tenant`) |
+| Insertion inter-tenant rejetée par la base | Clé étrangère composite : `(tenant_b, membership_a)` n'existe pas → `23503`, même avec un rôle qui contourne la RLS | Test `intra_tenant_keys_integration` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant une ligne vers un autre tenant → `23503` |
 
 ## 2. Rôles PostgreSQL et variables d'environnement
 
@@ -100,7 +104,7 @@ l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
 
 | Table | Nature | `tenant_id` | RLS | Politique | Accès `app_rw` |
 |---|---|---:|---|---|---|
-| `tenant_memberships` | Table métier (jointure tenant/utilisateur) | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
+| `tenant_memberships` | Table métier (jointure tenant/utilisateur) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
 | `tenants` | Table de plateforme (racine des tenants) | — (clé = tenant) | non | — | aucun privilège |
 | `users` | Table de plateforme (compte global) | — | non | — | aucun privilège |
 | `_sqlx_migrations` | Table technique SQLx | — | non | — | `SELECT` (sonde de readiness) |
@@ -123,18 +127,30 @@ CREATE POLICY tenant_isolation ON tenant_memberships
 4. `GRANT` explicite des seules opérations nécessaires à `app_rw` ;
 5. si la table est réellement une table de plateforme, l'ajouter explicitement
    à l'allowlist `TABLES_PLATEFORME` du test de couverture avec justification
-   (et aucun `GRANT` à `app_rw` sans chemin applicatif dédié).
+   (et aucun `GRANT` à `app_rw` sans chemin applicatif dédié) ;
+6. `PRIMARY KEY (tenant_id, id)` (ou contrainte `UNIQUE (tenant_id, id)`) —
+   cible obligatoire des clés étrangères intra-tenant ;
+7. pour chaque référence vers une autre table métier :
+   `FOREIGN KEY (tenant_id, <parent_id>) REFERENCES <parent> (tenant_id, id)`
+   (jamais une clé étrangère simple sur `parent_id`). Les références vers les
+   tables de plateforme `tenants` (racine) et `users` (compte global) restent
+   simples par nature.
 
 Le test `verifier_couverture_rls` échoue en CI dès qu'une table non
 allowlistée n'a pas `tenant_id NOT NULL` + RLS forcée + politique sur
 `app.tenant_id`, ou si `app_rw` devient superuser/`BYPASSRLS`/propriétaire.
+Le garde-fou `verifier_cles_intra_tenant` échoue en CI si une table métier ne
+porte pas de clé `(tenant_id, id)` ou si une clé étrangère entre deux tables
+métier n'inclut pas `tenant_id` aligné sur la colonne parente et ne référence
+pas `(tenant_id, id)`.
 
 ## 5. Vérifications automatisées (CI, job `backend`)
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Migrations idempotentes + couverture RLS | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées, migration 0002 rejouable, couverture catalogue de toutes les tables métier, attributs de `app_rw`, non-propriété des tables |
+| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées, migrations 0002/0003 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables |
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
+| Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
 | Garde de démarrage | `tenant_db::verify_application_role` appelé par `api` et `worker` | Refus de démarrer avec un rôle SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB |
 
 Commandes locales (services Docker démarrés, volume initialisé) :
@@ -169,17 +185,22 @@ SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin
 FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 ```
 
-## 6. Limites connues (US-04-01)
+## 6. Limites connues (US-04-01 / US-04-02)
 
-- Seule table métier existante à ce stade : `tenant_memberships`. Les tables
-  des modules suivants devront appliquer la règle du § 4 ; le test de
-  couverture les y contraindra.
+- Seule table métier existante à ce stade : `tenant_memberships` (table de
+  jointure, clé primaire composite `(tenant_id, id)`). Aucune relation entre
+  deux tables métier n'existe encore : le comportement des clés étrangères
+  composites est donc prouvé dans le schéma de test isolé `test_intra_tenant`
+  (créé et supprimé par le test), et le garde-fou CI impose la règle à chaque
+  nouvelle relation métier.
+- Les tables des modules suivants devront appliquer les règles du § 4 (RLS et
+  clés composites) ; les garde-fous CI les y contraindront.
 - `tenants` et `users` restent des tables de plateforme sans RLS ; les chemins
   applicatifs explicites (inscription, connexion, sélection de tenant) seront
-  définis par US-02-01/US-02-02 avec leurs propres contrôles.
-- Les contraintes composites `(tenant_id, id)` et clés étrangères intra-tenant
-  relèvent de **US-04-02** ; la suite d'attaques croisées bloquante complète
-  relève de **US-04-03**.
+  définis par US-02-01/US-02-02 avec leurs propres contrôles. Les clés
+  étrangères vers ces tables de plateforme restent simples par nature.
+- La suite d'attaques croisées bloquante complète (par identifiant d'un autre
+  tenant, path, payload, cache, stockage, jobs) relève de **US-04-03**.
 - Le provisionnement du secret `APP_DATABASE_URL` en staging dépend de
   l'infrastructure AWS (non encore déployée) ; le job `validate-secrets` est
   prêt et vérifie sa présence via Secrets Manager.

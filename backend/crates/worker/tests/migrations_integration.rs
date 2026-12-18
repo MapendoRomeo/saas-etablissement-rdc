@@ -66,6 +66,132 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
     assert!(applied >= 1, "au moins une migration doit être consignée");
 
     verifier_couverture_rls(&pool).await?;
+    verifier_cles_intra_tenant(&pool).await?;
+
+    Ok(())
+}
+
+/// Garde-fou des clés et références intra-tenant (US-04-02, architecture
+/// § 6.3) : chaque table métier expose une clé primaire ou unique
+/// `(tenant_id, id)` cible des clés étrangères composites, et chaque clé
+/// étrangère entre deux tables métier inclut `tenant_id` (aligné sur la
+/// colonne `tenant_id` parente) et référence `(tenant_id, id)`. Les clés
+/// étrangères vers une table de plateforme (`tenants`, `users`) sont exemptées :
+/// leur cible n'appartient pas à un tenant. Une nouvelle relation métier qui
+/// omettrait le tenant fait échouer ce test en CI.
+async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
+    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users"];
+
+    let tables_metier: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p')
+         ORDER BY c.relname",
+    )
+    .fetch_all(pool)
+    .await?;
+    let tables_metier: Vec<String> = tables_metier
+        .into_iter()
+        .filter(|table| !TABLES_PLATEFORME.contains(&table.as_str()))
+        .collect();
+    assert!(
+        tables_metier
+            .iter()
+            .any(|table| table == "tenant_memberships"),
+        "la table de jointure tenant_memberships doit être couverte par les clés intra-tenant"
+    );
+
+    for table in &tables_metier {
+        let cles: Vec<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT con.conname::text,
+                    ARRAY(
+                        SELECT a.attname::text
+                        FROM unnest(con.conkey) AS k(attnum)
+                        JOIN pg_attribute a
+                          ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                        ORDER BY a.attname
+                    )
+             FROM pg_constraint con
+             JOIN pg_class t ON t.oid = con.conrelid
+             JOIN pg_namespace n ON n.oid = t.relnamespace
+             WHERE n.nspname = 'public'
+               AND t.relname = $1
+               AND con.contype IN ('p', 'u')",
+        )
+        .bind(table)
+        .fetch_all(pool)
+        .await?;
+        let cible_composite = cles.iter().any(|(_, colonnes)| {
+            let mut triees = colonnes.clone();
+            triees.sort();
+            triees == ["id".to_string(), "tenant_id".to_string()]
+        });
+        assert!(
+            cible_composite,
+            "la table métier {table} doit porter une clé primaire ou unique (tenant_id, id) — clés trouvées : {cles:?}"
+        );
+    }
+
+    type RelationEtrangere = (String, String, String, Vec<String>, Vec<String>);
+    let relations: Vec<RelationEtrangere> = sqlx::query_as(
+        "SELECT con.conname::text,
+                ct.relname::text,
+                pt.relname::text,
+                ARRAY(
+                    SELECT a.attname::text
+                    FROM unnest(con.conkey) AS k(attnum)
+                    JOIN pg_attribute a
+                      ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                ),
+                ARRAY(
+                    SELECT a.attname::text
+                    FROM unnest(con.confkey) AS k(attnum)
+                    JOIN pg_attribute a
+                      ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                )
+         FROM pg_constraint con
+         JOIN pg_class ct ON ct.oid = con.conrelid
+         JOIN pg_namespace cn ON cn.oid = ct.relnamespace
+         JOIN pg_class pt ON pt.oid = con.confrelid
+         JOIN pg_namespace pn ON pn.oid = pt.relnamespace
+         WHERE con.contype = 'f'
+           AND cn.nspname = 'public'
+           AND pn.nspname = 'public'",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for (nom, enfant, parent, colonnes_enfant, colonnes_parent) in &relations {
+        if TABLES_PLATEFORME.contains(&enfant.as_str())
+            || TABLES_PLATEFORME.contains(&parent.as_str())
+        {
+            continue;
+        }
+        assert_eq!(
+            colonnes_enfant.len(),
+            colonnes_parent.len(),
+            "clé étrangère {nom} ({enfant} → {parent}) : nombre de colonnes incohérent"
+        );
+        let position_enfant = colonnes_enfant
+            .iter()
+            .position(|colonne| colonne == "tenant_id");
+        let position_parent = colonnes_parent
+            .iter()
+            .position(|colonne| colonne == "tenant_id");
+        assert!(
+            position_enfant.is_some() && position_enfant == position_parent,
+            "la clé étrangère {nom} ({enfant} → {parent}) doit inclure tenant_id aligné sur la colonne tenant_id parente"
+        );
+        let mut parent_trie = colonnes_parent.clone();
+        parent_trie.sort();
+        assert_eq!(
+            parent_trie,
+            ["id".to_string(), "tenant_id".to_string()],
+            "la clé étrangère {nom} ({enfant} → {parent}) doit référencer (tenant_id, id)"
+        );
+    }
 
     Ok(())
 }
