@@ -123,6 +123,7 @@ Les crates métier (`module-*`) seront ajoutés au fil des stories.
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + test d'intégration PostgreSQL des migrations (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/live/db` |
@@ -189,7 +190,7 @@ npm start           # sert le build
 ```bash
 cd mobile/android
 ./gradlew :app:assembleDebug        # APK → app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:testDebugUnitTest    # tests unitaires JVM (aucun test encore écrit)
+./gradlew :app:testDebugUnitTest    # tests unitaires JVM (tokens du thème)
 ./gradlew :app:lintDebug            # lint Android
 ```
 
@@ -210,8 +211,12 @@ docker compose exec redis redis-cli ping            # PONG
 docker compose exec postgres psql -U saas -d saas_etablissement -c '\dt'   # tables attendues
 cd backend && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 cd web && npm run lint && npm run typecheck && npm test && npm run build
-cd mobile/android && ./gradlew :app:assembleDebug :app:lintDebug
+cd mobile/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
+
+Même périmètre que la CI GitHub Actions (`EN-01-02`) : voir
+[`docs/runbooks/ci.md`](ci.md) pour les quatre jobs (`backend`, `web`, `android`,
+`ios`) et la protection de branche à activer.
 
 Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 `users`, `tenant_memberships`.
@@ -232,8 +237,8 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 ## 10. Limites connues au sprint S1
 
 - **iOS** : non compilé (Windows) ; vérification à faire sur un poste macOS.
-- **Android** : aucun test unitaire ni instrumenté encore écrit ; émulateur non
-  configuré.
+- **Android** : un test unitaire des tokens du thème ; pas encore de test
+  instrumenté ni d'émulateur configuré.
 - **Web** : page d'accueil de démonstration des tokens du design system
   (`globals.css`, US-19-01) et story `US-19-04` complète (tranches `.a` à `.d` :
   composants de base, tableaux, dialogues, toasts, états transverses,
@@ -246,3 +251,6 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 - **API** : seuls les endpoints de santé sont exposés ; pas d'authentification ni
   de modules métier à ce stade.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).
+- **CI** : workflow GitHub Actions livré (`EN-01-02`, `.github/workflows/ci.yml`) ;
+  l'exécution sur GitHub et l'activation de la protection de branche restent à
+  faire au premier push (voir [`docs/runbooks/ci.md`](ci.md)).

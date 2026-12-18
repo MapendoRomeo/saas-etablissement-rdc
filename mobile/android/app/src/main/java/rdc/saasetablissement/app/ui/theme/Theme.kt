@@ -7,18 +7,18 @@ import androidx.compose.ui.graphics.Color
 
 // Tokens de couleur du design system (docs/ux/ux-design.md § 9).
 // Pas de mode sombre au MVP (UXQ-02).
-private val Brand700 = Color(0xFF0F5C6E)
-private val Brand600 = Color(0xFF146E83)
-private val Brand50 = Color(0xFFE6F2F4)
-private val Accent500 = Color(0xFFF2B705)
-private val Neutral950 = Color(0xFF16212B)
-private val Neutral700 = Color(0xFF3D4A55)
-private val Neutral200 = Color(0xFFD8DEE4)
-private val Neutral50 = Color(0xFFF7F8FA)
-private val Surface = Color(0xFFFFFFFF)
-private val Danger600 = Color(0xFFB42318)
+internal val Brand700 = Color(0xFF0F5C6E)
+internal val Brand600 = Color(0xFF146E83)
+internal val Brand50 = Color(0xFFE6F2F4)
+internal val Accent500 = Color(0xFFF2B705)
+internal val Neutral950 = Color(0xFF16212B)
+internal val Neutral700 = Color(0xFF3D4A55)
+internal val Neutral200 = Color(0xFFD8DEE4)
+internal val Neutral50 = Color(0xFFF7F8FA)
+internal val Surface = Color(0xFFFFFFFF)
+internal val Danger600 = Color(0xFFB42318)
 
-private val LightColors = lightColorScheme(
+internal val LightColors = lightColorScheme(
     primary = Brand700,
     onPrimary = Color.White,
     primaryContainer = Brand50,

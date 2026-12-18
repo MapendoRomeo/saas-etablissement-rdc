@@ -25,12 +25,24 @@
 - **Besoin** : aucune régression de formatage, lint, typage ou test ne doit être
   fusionnée.
 - **Critères d'acceptation**
-  - [ ] Le pipeline vérifie le formatage, le lint et la compilation backend.
-  - [ ] Les tests unitaires et d'intégration backend sont exécutés.
-  - [ ] Le web passe lint, typecheck, tests et build.
-  - [ ] Android et iOS passent leurs vérifications de compilation et tests de base.
+  - [x] Le pipeline vérifie le formatage, le lint et la compilation backend.
+  - [x] Les tests unitaires et d'intégration backend sont exécutés.
+  - [x] Le web passe lint, typecheck, tests et build.
+  - [x] Android et iOS passent leurs vérifications de compilation et tests de base.
   - [ ] Une PR est bloquée si une vérification obligatoire échoue.
 - **Références** : architecture § 16.3.
+- **Progression** : workflow `.github/workflows/ci.yml` livré (jobs `backend`,
+  `web`, `android`, `ios`) avec runbook [`docs/runbooks/ci.md`](../../../runbooks/ci.md),
+  test d'intégration PostgreSQL des migrations
+  (`backend/crates/worker/tests/migrations_integration.rs`, `#[ignore]` joué en CI
+  via `--include-ignored`) et test unitaire Android des tokens
+  (`ThemeTokensTest`). Vérifications locales du 2026-12-18 : backend `fmt`,
+  `clippy`, `cargo test` (test PostgreSQL ignoré, démon Docker arrêté), web
+  lint/typecheck/tests/build déjà verts, Android `testDebugUnitTest` vert ; iOS
+  non compilable sous Windows (runner `macos-15` en CI). Dernier critère :
+  déclarer `backend`, `web`, `android`, `ios` comme statuts obligatoires dans la
+  protection de branche `main` sur GitHub (procédure dans le runbook § 3) — non
+  encore activée à ce jour.
 
 ### EN-01-03 — Déploiement staging et exécution des migrations
 

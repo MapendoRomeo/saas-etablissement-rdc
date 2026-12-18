@@ -15,12 +15,14 @@ et paie, mobilité hors ligne, notifications et pilotage.
 du MVP est verrouillé : **140 stories P0, 704 points, 22 sprints**. Le
 développement (Phase 12) a démarré par le sprint S1, en cours : le socle
 technique `EN-01-01` (workspace, environnement local reproductible, squelettes
-backend Rust, web Next.js, Android et iOS), les tokens du design system web
-`US-19-01` et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs,
-sélecteurs, dates, montants, bascules, badges, tableaux de données, dialogues,
-toasts, états de chargement/vide/erreur, documentation des états et validation
-clavier/lecteur d'écran) sont en place, documentés dans le
-[runbook de développement](docs/runbooks/dev-setup.md) et le guide
+backend Rust, web Next.js, Android et iOS), le pipeline CI GitHub Actions
+`EN-01-02` (formatage, lint, tests et build backend, web, Android et iOS), les
+tokens du design system web `US-19-01` et la story `US-19-04` (tranches `.a` à
+`.d` : boutons, champs, sélecteurs, dates, montants, bascules, badges, tableaux
+de données, dialogues, toasts, états de chargement/vide/erreur, documentation
+des états et validation clavier/lecteur d'écran) sont en place, documentés dans
+le [runbook de développement](docs/runbooks/dev-setup.md), le
+[runbook CI](docs/runbooks/ci.md) et le guide
 [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -58,6 +60,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 10 — Backlog | Estimation et ordre des sprints | [`docs/planning/developer-backlog.md`](docs/planning/developer-backlog.md) |
 | 11 — Validation | Procès-verbal PO | [`docs/planning/validation-phase-11.md`](docs/planning/validation-phase-11.md) |
 | 12 — Développement | Runbook environnement local | [`docs/runbooks/dev-setup.md`](docs/runbooks/dev-setup.md) |
+| 12 — Développement | Runbook pipeline CI de qualité | [`docs/runbooks/ci.md`](docs/runbooks/ci.md) |
 
 ## Jalons
 
@@ -75,6 +78,8 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 ## Organisation du dépôt
 
 ```text
+.github/
+  workflows/       # Pipeline CI GitHub Actions (EN-01-02)
 docs/
   business/        # Phase 1 — product brief
   requirements/    # Phase 2 — PRD et cas d'usage

@@ -51,8 +51,9 @@ sdk.dir=C\:\\Users\\<utilisateur>\\android-sdk
 - Thème Material 3 initialisé avec les tokens de couleur du design system
   (`ui/theme/Theme.kt`).
 - Wrapper Gradle 9.9.4 commité ; build, lint et tests unitaires vérifiés sur
-  Windows 11 (JDK Temurin 21, Android SDK 37.1). Aucun test unitaire encore
-  écrit à ce stade (`testDebugUnitTest` : aucun code source de test).
+  Windows 11 (JDK Temurin 21, Android SDK 37.1). Test unitaire de base des
+  tokens du thème : `app/src/test/java/rdc/saasetablissement/app/ui/theme/ThemeTokensTest.kt`
+  (`EN-01-02`).
 - Aucune dépendance réseau/offline (Ktor, Room, WorkManager, FCM) tant que les
   stories mobiles ne l'exigent pas (elles seront ajoutées avec `US-22-*`, vagues V4/V5).
 - Aucun test instrumenté à ce stade (nécessite un émulateur ou un appareil).
