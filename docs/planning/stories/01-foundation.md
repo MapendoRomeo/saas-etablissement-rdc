@@ -578,7 +578,12 @@
   runbooks `dev-setup.md`, `ci.md`, `README.md` mis à jour. Vérifications
   locales du 2026-12-18 : backend `fmt` et `clippy -D warnings` verts, tests
   unitaires verts, tests d'intégration PostgreSQL ignorés localement (démon
-  Docker arrêté) et exécutés en CI via `--include-ignored`. **Limites** :
+  Docker arrêté) et exécutés en CI via `--include-ignored`. **CI** : PR #17,
+  run `50322553813` — les 10 jobs sont verts au premier passage, dont le job
+  `backend` avec les nouveaux tests d'intégration PostgreSQL
+  (`verifier_cles_intra_tenant` et
+  `le_contexte_tenant_transactionnel_et_la_rls_sont_garantis` /
+  `les_cles_et_references_intra_tenant_rejettent_les_croisements`). **Limites** :
   aucune relation entre deux tables métier n'existe encore (le comportement des
   clés étrangères composites est prouvé dans le schéma de test isolé) ; toute
   nouvelle relation métier est contrainte par le garde-fou CI.
