@@ -139,13 +139,30 @@ Les tokens du design system (couleurs, typographie, rayons, élévations, points
 de rupture) sont la source unique dans `src/app/globals.css` (US-19-01) ; aucun
 composant n'utilise de couleur, taille ou rayon codé en dur.
 
+Composants et utilitaires de la tranche `US-19-04.a` (Radix UI + `cva` +
+`tailwind-merge`) :
+
+- `src/components/ui/` : `Button`, `Input`, `Textarea`, `Select`, `Checkbox`,
+  `RadioGroup`, `Switch` ;
+- `src/components/patterns/` : `FormField` (label, aide, erreur associée via
+  `aria-describedby`/`aria-invalid`, compteur), `StatusBadge` (icône + libellé +
+  ton, UX-04), `DateField`, `MoneyField` (devise `USD`/`CDF`, équivalent),
+  `GradeField` (note bornée, validation immédiate) ;
+- `src/lib/format.ts` : formats français des dates (`Africa/Kinshasa`), montants,
+  pourcentages et notes, reconnaissance des nombres saisis avec `,` ou `.` ;
+- `src/lib/utils.ts` : `cn()` (fusion des classes avec les tailles de texte du
+  design system).
+
 ```bash
 cd web
 npm install
-npm run dev      # serveur de développement http://localhost:3000
-npm run lint     # ESLint (configuration plate Next.js)
-npm run build    # build de production (vérifie aussi les types)
-npm start        # sert le build
+npm run dev         # serveur de développement http://localhost:3000
+npm run lint        # ESLint (configuration plate Next.js)
+npm run typecheck   # vérification TypeScript stricte
+npm test            # tests unitaires et composants (Vitest + Testing Library)
+npm run test:watch  # tests en mode veille
+npm run build       # build de production
+npm start           # sert le build
 ```
 
 ## 6. Application Android (`mobile/android/`)
@@ -173,7 +190,7 @@ docker compose ps                                   # 3 services healthy
 docker compose exec redis redis-cli ping            # PONG
 docker compose exec postgres psql -U saas -d saas_etablissement -c '\dt'   # tables attendues
 cd backend && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-cd web && npm run lint && npm run build
+cd web && npm run lint && npm run typecheck && npm test && npm run build
 cd mobile/android && ./gradlew :app:assembleDebug :app:lintDebug
 ```
 
@@ -199,8 +216,10 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 - **Android** : aucun test unitaire ni instrumenté encore écrit ; émulateur non
   configuré.
 - **Web** : page d'accueil de démonstration des tokens du design system
-  (`globals.css`, US-19-01) ; pas encore de client API, de BFF ni de composants
-  de formulaire ou de tableau (US-19-04 et stories ultérieures).
+  (`globals.css`, US-19-01) et composants de base de formulaire et badges
+  (`US-19-04.a`, testés par Vitest) ; pas encore de client API, de BFF, de
+  tableaux (US-19-04.b), de dialogues/toasts (US-19-04.c) ni d'écrans métier
+  (stories ultérieures).
 - **API** : seuls les endpoints de santé sont exposés ; pas d'authentification ni
   de modules métier à ce stade.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).

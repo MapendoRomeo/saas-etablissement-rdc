@@ -1,0 +1,55 @@
+import * as React from "react";
+import { Input } from "@/components/ui/input";
+import { formatAmount, type Currency } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+export type MoneyFieldProps = Omit<
+  React.ComponentProps<"input">,
+  "type" | "inputMode"
+> & {
+  /** Devise du montant saisi — toujours affichée accolée au champ (UX-05). */
+  currency: Currency;
+  /**
+   * Équivalent à afficher lorsque la devise diffère de la devise de référence.
+   * Calculé côté serveur (aucune arithmétique monétaire côté client) et
+   * toujours présenté avec la mention « Équivalent ».
+   */
+  equivalent?: { amount: string; currency: Currency };
+};
+
+/**
+ * Saisie de montant (guide frontend § B.4, UX § 10.6) : clavier numérique,
+ * séparateur décimal local accepté (`,` et `.`), devise explicite accolée et
+ * aperçu facultatif de l'équivalent.
+ */
+export function MoneyField({
+  currency,
+  equivalent,
+  className,
+  id,
+  ...props
+}: MoneyFieldProps) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="relative">
+        <Input
+          id={id}
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder="0,00"
+          className={cn("pr-16 text-right tabular", className)}
+          {...props}
+        />
+        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-small font-medium text-neutral-700">
+          {currency}
+        </span>
+      </div>
+      {equivalent ? (
+        <p className="text-caption text-neutral-700">
+          Équivalent : {formatAmount(equivalent.amount, equivalent.currency)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
