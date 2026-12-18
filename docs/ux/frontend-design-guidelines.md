@@ -647,6 +647,7 @@ un retour (`ux-design.md` § 11).
 | `Sonner` / `Toaster` | `components/ui/` | Toasts | US-19-04 |
 | `PageHeader` | `components/patterns/` | Titre, fil d'Ariane, actions de page | US-19-04 |
 | `FormField` | `components/patterns/` | Label, aide, erreur, compteur | US-19-04.a |
+| `FormErrorSummary` | `components/patterns/` | Résumé d'erreurs focusable en tête de formulaire | US-19-04.d |
 | `DateField`, `MoneyField`, `GradeField`, `CurrencySelect` | `components/patterns/` | Saisies spécialisées | US-19-04.a |
 | `StatusBadge` | `components/patterns/` | Statut icône + libellé + couleur | US-19-04.a |
 | `DataTable` | `components/patterns/` | Tri, filtres, pagination, sélection, densité, vue cartes | US-19-04.b |

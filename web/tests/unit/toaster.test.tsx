@@ -25,6 +25,9 @@ describe("Toaster — notifications", () => {
       screen.getByText("Reçu n° REC-2026-00871 disponible."),
     ).toBeInTheDocument();
     expect(
+      document.querySelector("[aria-live='polite']"),
+    ).not.toBeNull();
+    expect(
       screen.getByRole("button", { name: "Fermer la notification" }),
     ).toBeInTheDocument();
   });

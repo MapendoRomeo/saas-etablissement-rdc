@@ -16,10 +16,12 @@ du MVP est verrouillé : **140 stories P0, 704 points, 22 sprints**. Le
 développement (Phase 12) a démarré par le sprint S1, en cours : le socle
 technique `EN-01-01` (workspace, environnement local reproductible, squelettes
 backend Rust, web Next.js, Android et iOS), les tokens du design system web
-`US-19-01` et les tranches `.a`, `.b` et `.c` de `US-19-04` (boutons, champs,
+`US-19-01` et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs,
 sélecteurs, dates, montants, bascules, badges, tableaux de données, dialogues,
-toasts et états de chargement, vide et erreur) sont en place, documentés dans le
-[runbook de développement](docs/runbooks/dev-setup.md).
+toasts, états de chargement/vide/erreur, documentation des états et validation
+clavier/lecteur d'écran) sont en place, documentés dans le
+[runbook de développement](docs/runbooks/dev-setup.md) et le guide
+[états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
 année scolaire complète, avec isolation multi-tenant démontrée, comptabilité de
@@ -48,6 +50,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 5 — UX/UI | Parcours, écrans, design system | [`docs/ux/ux-design.md`](docs/ux/ux-design.md) |
 | 5 — UX/UI | Format de bulletin | [`docs/ux/report-card-design-proposal.md`](docs/ux/report-card-design-proposal.md) |
 | 5 — UX/UI | Guide de conception et de développement frontend (web) | [`docs/ux/frontend-design-guidelines.md`](docs/ux/frontend-design-guidelines.md) |
+| 12 — Développement | États des composants et validation clavier / lecteur d'écran | [`docs/ux/design-system-states.md`](docs/ux/design-system-states.md) |
 | 6 — Epics | Découpage en epics | [`docs/planning/epics.md`](docs/planning/epics.md) |
 | 7 — Stories | 140 stories P0 | [`docs/planning/stories/README.md`](docs/planning/stories/README.md) |
 | 8 — Story map | Dépendances et chaînes critiques | [`docs/planning/story-map.md`](docs/planning/story-map.md) |

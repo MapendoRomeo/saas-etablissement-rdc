@@ -139,9 +139,10 @@ Les tokens du design system (couleurs, typographie, rayons, élévations, points
 de rupture) sont la source unique dans `src/app/globals.css` (US-19-01) ; aucun
 composant n'utilise de couleur, taille ou rayon codé en dur.
 
-Composants et utilitaires des tranches `US-19-04.a`, `US-19-04.b` et
-`US-19-04.c` (Radix UI + `cva` + `tailwind-merge` + TanStack Table v9 +
-Sonner) :
+Composants et utilitaires des tranches `US-19-04.a` à `US-19-04.d` (Radix UI +
+`cva` + `tailwind-merge` + TanStack Table v9 + Sonner) ; la matrice des états
+par composant et le protocole de validation clavier / lecteur d'écran sont
+dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
 
 - `src/components/ui/` : `Button`, `Input`, `Textarea`, `Select`, `Checkbox`,
   `RadioGroup`, `Switch`, `Table` (primitives accessibles : `TableHeader`,
@@ -152,7 +153,9 @@ Sonner) :
   focus piégé et restauré), `Toaster` (Sonner : bas droite, fermeture
   manuelle, icônes de statut, libellés français) ;
 - `src/components/patterns/` : `FormField` (label, aide, erreur associée via
-  `aria-describedby`/`aria-invalid`, compteur), `StatusBadge` (icône + libellé +
+  `aria-describedby`/`aria-invalid`, compteur), `FormErrorSummary` (résumé
+  d'erreurs focusable en tête de formulaire, liens vers les champs),
+  `StatusBadge` (icône + libellé +
   ton, UX-04), `DateField`, `MoneyField` (devise `USD`/`CDF`, équivalent),
   `GradeField` (note bornée, validation immédiate), `DataTable` (tri `aria-sort`,
   recherche et filtres de colonne réinitialisables, persistance de session
@@ -232,11 +235,12 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 - **Android** : aucun test unitaire ni instrumenté encore écrit ; émulateur non
   configuré.
 - **Web** : page d'accueil de démonstration des tokens du design system
-  (`globals.css`, US-19-01), composants de base de formulaire et badges
-  (`US-19-04.a`), tableaux de données (`US-19-04.b`) et dialogues, toasts et
-  états transverses (`US-19-04.c`), testés par Vitest ; pas encore de client
-  API, de BFF, de validation clavier/lecteur d'écran documentée (US-19-04.d)
-  ni d'écrans métier (stories ultérieures). La pagination serveur et les totaux
+  (`globals.css`, US-19-01) et story `US-19-04` complète (tranches `.a` à `.d` :
+  composants de base, tableaux, dialogues, toasts, états transverses,
+  documentation des états et validation clavier/lecteur d'écran automatisée,
+  81 tests Vitest) ; pas encore de client API, de BFF ni d'écrans métier
+  (stories ultérieures). La vérification manuelle NVDA/VoiceOver sur les écrans
+  intégrés reste à faire lors de `US-19-05`. La pagination serveur et les totaux
   de page du `DataTable` seront branchés avec les écrans métier (le tri, les
   filtres et la pagination sont aujourd'hui côté client).
 - **API** : seuls les endpoints de santé sont exposés ; pas d'authentification ni

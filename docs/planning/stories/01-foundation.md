@@ -132,21 +132,24 @@
 - **En tant qu'** utilisateur, **je veux** des formulaires et tableaux prévisibles,
   **afin de** saisir et consulter rapidement.
 - **Critères d'acceptation**
-  - [ ] Les composants de base couvrent boutons, champs, sélecteurs, dates, montants,
+  - [x] Les composants de base couvrent boutons, champs, sélecteurs, dates, montants,
     badges, dialogues, toasts et tableaux.
-  - [ ] Chaque composant documente ses états normal, focus, erreur, désactivé,
+  - [x] Chaque composant documente ses états normal, focus, erreur, désactivé,
     chargement, vide et lecture seule.
-  - [ ] Les erreurs sont associées au champ et un résumé est affiché en tête.
-  - [ ] Les tableaux gèrent tri, filtres, pagination et sélection multiple.
-  - [ ] Les composants sont accessibles au clavier et annoncés correctement.
+  - [x] Les erreurs sont associées au champ et un résumé est affiché en tête.
+  - [x] Les tableaux gèrent tri, filtres, pagination et sélection multiple.
+  - [x] Les composants sont accessibles au clavier et annoncés correctement.
 - **Progression (tranches)** : `.a` livrée (champs, sélecteurs, dates, montants,
   boutons, bascules, badges), `.b` livrée (primitives `Table` et `DataTable` :
   tri, recherche et filtres persistants, pagination, sélection multiple, lecture
-  seule, densité, vue cartes) et `.c` livrée (primitives `Dialog` et
+  seule, densité, vue cartes), `.c` livrée (primitives `Dialog` et
   `AlertDialog`, `ConfirmDialog` avec saisie de confirmation, `Toaster` Sonner,
   `EmptyState`, `ErrorState` avec référence copiable, `SkeletonTable`,
-  `SkeletonCards` ; `web/tests/unit/`). Reste `.d` (validation clavier/lecteur
-  d'écran, documentation des états).
+  `SkeletonCards`) et `.d` livrée (`FormErrorSummary` focusable, tests clavier et
+  ARIA `web/tests/unit/a11y-keyboard.test.tsx`, documentation des états et
+  protocole clavier/lecteur d'écran dans `docs/ux/design-system-states.md`).
+  **US-19-04 complète (13 points)**, 81 tests Vitest verts ; vérification
+  manuelle NVDA/VoiceOver sur les écrans intégrés reprise en US-19-05.
 - **Références** : UX § 9.6, § 10.1, § 10.2 ; NFR-010.
 
 ### US-19-05 — Accessibilité et responsive de base
