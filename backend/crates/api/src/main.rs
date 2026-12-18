@@ -23,6 +23,9 @@ mod observability;
 mod state;
 mod version;
 
+#[cfg(test)]
+mod isolation_tests;
+
 use metrics::Metrics;
 use state::{AppState, ReadinessConfig};
 use tenant_db::TenantDb;

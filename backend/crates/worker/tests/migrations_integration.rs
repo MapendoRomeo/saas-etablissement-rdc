@@ -67,6 +67,63 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
 
     verifier_couverture_rls(&pool).await?;
     verifier_cles_intra_tenant(&pool).await?;
+    verifier_modules_isoles(&pool).await?;
+
+    Ok(())
+}
+
+/// Garde-fou de la matrice d'isolation croisée (US-04-03, architecture § 6.6) :
+/// chaque table métier de `public` doit être déclarée dans
+/// `tenant_db::isolation::MODULES_EXPOSES` avec ses tests d'isolation. Une
+/// nouvelle table métier non déclarée fait échouer ce test en CI, donc la
+/// fusion.
+async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
+    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users"];
+
+    let tables_metier: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p')
+         ORDER BY c.relname",
+    )
+    .fetch_all(pool)
+    .await?;
+    let tables_metier: Vec<String> = tables_metier
+        .into_iter()
+        .filter(|table| !TABLES_PLATEFORME.contains(&table.as_str()))
+        .collect();
+    assert!(
+        !tables_metier.is_empty(),
+        "au moins une table métier doit exister (tenant_memberships)"
+    );
+
+    for table in &tables_metier {
+        let module = tenant_db::isolation::MODULES_EXPOSES
+            .iter()
+            .find(|module| module.table == table.as_str())
+            .with_context(|| {
+                format!(
+                    "table métier « {table} » absente de MODULES_EXPOSES : déclarer le module \
+                     et ses tests d'isolation croisée (docs/security/isolation-coverage.md)"
+                )
+            })?;
+        assert!(
+            !module.code.trim().is_empty() && !module.tests.trim().is_empty(),
+            "le module {} doit renseigner un code et ses fichiers de tests d'isolation",
+            module.code
+        );
+    }
+
+    for module in tenant_db::isolation::MODULES_EXPOSES {
+        assert!(
+            tables_metier.iter().any(|table| table == module.table),
+            "le module {} référence la table inconnue {}",
+            module.code,
+            module.table
+        );
+    }
 
     Ok(())
 }

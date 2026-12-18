@@ -32,17 +32,22 @@ system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
-clavier/lecteur d'écran) sont en place, ainsi que **US-04-01** et **US-04-02**
-(sprint S2 : rôle applicatif `app_rw` sans `BYPASSRLS`, RLS activée et forcée
-sur les tables métier, wrapper `TenantDb` à contexte transactionnel, clés
-primaires et étrangères composites `(tenant_id, id)` rejetant les références
-inter-tenant, garde-fous de couverture en CI). Ils sont documentés dans le
+clavier/lecteur d'écran) sont en place, ainsi que **US-04-01**, **US-04-02** et
+**US-04-03** (sprint S2 : rôle applicatif `app_rw` sans `BYPASSRLS`, RLS
+activée et forcée sur les tables métier, wrapper `TenantDb` à contexte
+transactionnel, clés primaires et étrangères composites `(tenant_id, id)`
+rejetant les références inter-tenant, suite bloquante d'isolation croisée —
+identifiant, path, payload, cache, stockage, job, `contexte_db`, `role_db` —
+garde-fous de couverture en CI et rapport
+[`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md)).
+Ils sont documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
 [CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md),
 [observabilité](docs/runbooks/observability.md),
 [sécurité et chaîne d'approvisionnement](docs/runbooks/secrets-supply-chain.md),
-[sauvegarde et restauration](docs/runbooks/backup-restore.md) et
-[isolation multi-tenant (RLS)](docs/runbooks/multi-tenant-rls.md)
+[sauvegarde et restauration](docs/runbooks/backup-restore.md),
+[isolation multi-tenant (RLS)](docs/runbooks/multi-tenant-rls.md) et
+[suite d'isolation croisée](docs/runbooks/isolation-tests.md)
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -86,6 +91,8 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
+| 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
+| 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
 
@@ -118,6 +125,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
+  security/        # Rapport de couverture d'isolation croisée (US-04-03)
 backend/           # Workspace Rust : crates kernel, tenant-db, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/

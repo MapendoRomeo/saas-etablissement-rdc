@@ -4,8 +4,9 @@
 > (scan de secrets, audit des dépendances, images non root et scan Trivy),
 > **EN-01-06** (sauvegarde/restauration PostgreSQL et stockage objet testées) et
 > **US-04-01** (garde-fou de couverture RLS et tests d'intégration du contexte
-> tenant `TenantDb`) et **US-04-02** (garde-fou des clés et références
-> intra-tenant) (architecture § 16.3).
+> tenant `TenantDb`), **US-04-02** (garde-fou des clés et références
+> intra-tenant) et **US-04-03** (suite d'isolation croisée et artefact de
+> couverture) (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-18.
 
@@ -27,7 +28,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
-| `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant et du wrapper `TenantDb`, service `postgres:17-alpine`) |
+| `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
 | `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
@@ -40,8 +41,10 @@ Notes :
 
 - Les tests d'intégration backend
   (`backend/crates/worker/tests/migrations_integration.rs`,
-  `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` et
-  `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs`) sont marqués
+  `backend/crates/tenant-db/tests/tenant_isolation_integration.rs`,
+  `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` et
+  `backend/crates/tenant-db/tests/cross_tenant_isolation.rs`, complété par
+  `backend/crates/api/src/isolation_tests.rs` compilé en test) sont marqués
   `#[ignore]` pour que `cargo test --workspace` reste exécutable sans base
   locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL` pointant
   vers le service PostgreSQL éphémère. Ils vérifient que les migrations créent
@@ -51,8 +54,15 @@ Notes :
   un nouveau module sans RLS ou une relation métier omettant le tenant fait
   échouer la CI), que `TenantDb` isole les requêtes par tenant avec un contexte
   strictement transactionnel et que les clés étrangères composites rejettent les
-  références inter-tenant (`23503`). Détails :
-  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
+  références inter-tenant (`23503`). La suite d'isolation croisée (US-04-03)
+  vérifie les vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
+  `job`, `contexte_db` et `role_db` (0 ligne ou `404`/`403`/`401` sans données),
+  le garde-fou `verifier_modules_isoles` impose que toute table métier soit
+  déclarée dans `tenant_db::isolation::MODULES_EXPOSES`, et le rapport d'exécution
+  est publié dans l'artefact `isolation-report`. Détails :
+  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md),
+  [`docs/runbooks/isolation-tests.md`](isolation-tests.md) et
+  [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
 - Android exécute un test unitaire de base des tokens du thème
   (`mobile/android/app/src/test/java/rdc/saasetablissement/app/ui/theme/ThemeTokensTest.kt`).
 - iOS exécute `DesignTokensTests` sur simulateur, sans signature de code.
@@ -185,7 +195,11 @@ bash -n scripts/backup/*.sh
   la chaîne secrets/images dans
   [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md), la
   sauvegarde/restauration dans
-  [`docs/runbooks/backup-restore.md`](backup-restore.md) et l'isolation
+  [`docs/runbooks/backup-restore.md`](backup-restore.md), l'isolation
   multi-tenant dans
-  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
+  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md) et la suite
+  d'isolation croisée dans
+  [`docs/runbooks/isolation-tests.md`](isolation-tests.md). Les vecteurs
+  `cache`, `stockage` et `job` valident les primitives `tenant_db::scope` via
+  des doubles en mémoire (Redis, S3 et file de jobs non encore branchés).
 - La protection de branche est un réglage GitHub hors dépôt : voir § 3.

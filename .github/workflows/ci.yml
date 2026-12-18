@@ -63,8 +63,20 @@ jobs:
       - name: Analyse statique (cargo clippy)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Compilation et tests (unitaires + intégration PostgreSQL)
+      - name: Compilation et tests (unitaires + intégration PostgreSQL + isolation croisée)
+        env:
+          # Les tests d'isolation croisée (US-04-03) écrivent leur rapport
+          # d'exécution dans ce répertoire, publié en artefact ci-dessous.
+          ISOLATION_REPORT_DIR: ${{ github.workspace }}/isolation-report
         run: cargo test --workspace --all-targets -- --include-ignored
+
+      - name: Publier le rapport de couverture d'isolation (US-04-03)
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolation-report
+          path: isolation-report
+          if-no-files-found: warn
+          retention-days: 14
 
   web:
     name: web

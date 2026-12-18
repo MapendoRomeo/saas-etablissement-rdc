@@ -20,6 +20,9 @@ use kernel::{TenantId, UserId};
 use sqlx::postgres::PgPool;
 use sqlx::{PgConnection, Postgres, Transaction};
 
+pub mod isolation;
+pub mod scope;
+
 /// Point d'accès aux tables métier soumises à la RLS.
 #[derive(Debug, Clone)]
 pub struct TenantDb {
