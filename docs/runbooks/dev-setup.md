@@ -1,0 +1,206 @@
+# Runbook — Environnement de développement local
+
+> Story : **EN-01-01** — Workspace et environnement local reproductible (sprint S1).
+> Dernière vérification complète : 2026-12-17, Windows 11 (Git Bash), poste de développement.
+> Aucun secret réel ne doit être présent dans ce dépôt ni dans les journaux :
+> les valeurs de `.env.example` sont réservées au développement local.
+
+## 1. Prérequis
+
+| Outil | Version vérifiée | Rôle |
+|---|---|---|
+| Docker Desktop (Docker Compose v2) | services sains | PostgreSQL 17, Redis 7, MinIO (S3) |
+| Rust (rustup, toolchain stable) | `stable` 1.100.1 | Backend `backend/` |
+| Windows : MinGW-w64 (WinLibs) | GCC 16.2.0 | Éditeur de liens et DLL d'exécution des binaires Rust sur Windows (`x86_64-pc-windows-gnu`) |
+| Node.js / npm | Node 24.19.0 / npm 11.17.0 | Application web `web/` (Next.js 16, React 19, Tailwind 4) |
+| JDK | Temurin 21.0.13 | Build Android |
+| Android SDK | `platform-tools`, `platforms;android-37.1`, `build-tools;36.0.0` | Build Android (Gradle 9.9.4 fourni par le wrapper) |
+| macOS + Xcode + XcodeGen | — | Application iOS uniquement (non compilable sous Windows) |
+
+### 1.1 Rust sur Windows (Git Bash)
+
+Si Rust n'est pas installé : télécharger `rustup-init.exe` depuis <https://rustup.rs>
+et choisir la toolchain `stable-x86_64-pc-windows-gnu`. Le compilateur GNU
+nécessite MinGW-w64 (WinLibs) :
+
+```bash
+# Exemple d'installation WinLibs (adapter la version) puis, dans chaque terminal Git Bash :
+export PATH="$HOME/.cargo/bin:$HOME/mingw64-winlibs/mingw64/bin:$PATH"
+rustc --version && cargo --version
+```
+
+Sans MinGW dans le `PATH`, la liaison échoue (`dlltool`/`ld` introuvables). Les
+binaires compilés (`api.exe`, `worker.exe`) nécessitent aussi les DLL MinGW
+dans le `PATH` pour s'exécuter directement.
+
+### 1.2 Node.js
+
+Installer Node.js LTS (≥ 20 ; 24 vérifié). Vérifier avec `node --version`.
+
+### 1.3 JDK et Android SDK (Windows ou Linux/macOS)
+
+```bash
+export JAVA_HOME="<chemin>/jdk-21"
+export ANDROID_HOME="<chemin>/android-sdk"     # ou ANDROID_SDK_ROOT
+export PATH="$JAVA_HOME/bin:$PATH"
+
+sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;36.0.0"
+```
+
+Le wrapper Gradle (`mobile/android/gradlew`) télécharge Gradle 9.9.4 et les
+dépendances au premier build.
+
+### 1.4 iOS
+
+Compilation possible uniquement sous macOS avec Xcode (16+) et XcodeGen — voir
+`mobile/ios/README.md`. Aucune vérification de build n'est possible sous Windows.
+
+## 2. Démarrage rapide
+
+```bash
+# 1) Configuration locale (le fichier .env n'est jamais commité)
+cp .env.example .env
+
+# 2) Services locaux : PostgreSQL (5433), Redis (6379), MinIO (9000 API / 9001 console)
+docker compose up -d
+docker compose ps            # attendre « healthy » sur les trois services
+
+# 3) Backend Rust
+cd backend
+cargo build --workspace
+cargo run -p worker --bin migrate          # applique les migrations SQL (idempotent)
+cargo run -p worker --bin seed-demo        # crée le tenant « demo » et le compte admin
+cargo run -p api                           # API sur http://127.0.0.1:8081
+# dans un autre terminal :
+curl http://127.0.0.1:8081/health/live
+curl http://127.0.0.1:8081/health/live/db
+
+# 4) Application web (autre terminal)
+cd web
+npm install
+npm run dev                                # http://localhost:3000
+```
+
+Le premier lancement de `seed-demo` **affiche une seule fois** le mot de passe
+généré du compte `admin@demo.rdc` (jamais journalisé, jamais écrit dans le
+dépôt). Le relancer ne modifie rien : « Seed de démonstration déjà présent ».
+Pour définir un mot de passe de démonstration, positionner `DEMO_ADMIN_PASSWORD`
+dans l'environnement du terminal au moment du premier seed uniquement.
+
+## 3. Services locaux (Docker Compose)
+
+Projet Compose : `saas-etablissement-dev` (`docker-compose.yml` à la racine).
+
+| Service | Image | Port hôte | Identifiants de développement | Vérification |
+|---|---|---|---|---|
+| PostgreSQL | `postgres:17-alpine` | **5433** → 5432 | voir `.env` (`POSTGRES_*`) | `docker compose exec postgres pg_isready -U saas -d saas_etablissement` |
+| Redis | `redis:7-alpine` | **6379** → 6379 | — | `docker compose exec redis redis-cli ping` → `PONG` |
+| MinIO (S3) | `bitnamilegacy/minio:latest` | **9000** (API) / **9001** (console) | voir `.env` (`MINIO_*`) | console <http://localhost:9001>, API `http://localhost:9000/minio/health/live` |
+
+Notes :
+
+- Le port PostgreSQL est **5433** car 5432 est couramment occupé par un
+  PostgreSQL local ; l'API par défaut écoute sur **127.0.0.1:8081** (port 8080
+  souvent occupé). Les deux se règlent dans `.env` (`POSTGRES_PORT`, `API_BIND_ADDR`).
+- Le bucket `saas-etablissement-dev` est créé au démarrage par
+  `MINIO_DEFAULT_BUCKETS`.
+- L'image MinIO officielle n'étant plus publiée sur Docker Hub,
+  `bitnamilegacy/minio` est utilisée pour le poste de développement
+  uniquement ; le code applicatif reste portable (S3-compatible).
+- Les volumes sont nommés (`postgres_data`, `redis_data`, `minio_data`) :
+  `docker compose down -v` **efface** les données locales.
+
+## 4. Backend Rust (`backend/`)
+
+Workspace Cargo : crates `kernel` (types partagés `TenantId`, `UserId`),
+`api` (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
+Les crates métier (`module-*`) seront ajoutés au fil des stories.
+
+| Commande (depuis `backend/`) | Effet |
+|---|---|
+| `cargo build --workspace` | Compile tous les binaires (chemins d'environnement locaux) |
+| `cargo fmt --check` | Vérifie le formatage (CI) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
+| `cargo test --workspace` | Tests unitaires |
+| `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
+| `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
+| `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/live/db` |
+| `cargo run -p worker --bin worker` | Processus worker (démarre et attend ; aucun job au sprint S1) |
+
+Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL`,
+`REDIS_URL`, `S3_*`, `API_BIND_ADDR`.
+
+## 5. Application web (`web/`)
+
+Next.js 16 (App Router, Turbopack, React 19, TypeScript strict) + Tailwind CSS 4.
+Référentiel de conception frontend : [`docs/ux/frontend-design-guidelines.md`](../ux/frontend-design-guidelines.md).
+Les tokens du design system (couleurs, typographie, rayons, élévations, points
+de rupture) sont la source unique dans `src/app/globals.css` (US-19-01) ; aucun
+composant n'utilise de couleur, taille ou rayon codé en dur.
+
+```bash
+cd web
+npm install
+npm run dev      # serveur de développement http://localhost:3000
+npm run lint     # ESLint (configuration plate Next.js)
+npm run build    # build de production (vérifie aussi les types)
+npm start        # sert le build
+```
+
+## 6. Application Android (`mobile/android/`)
+
+```bash
+cd mobile/android
+./gradlew :app:assembleDebug        # APK → app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest    # tests unitaires JVM (aucun test encore écrit)
+./gradlew :app:lintDebug            # lint Android
+```
+
+Détails et prérequis : `mobile/android/README.md`. AGP 9.5.3, Kotlin 2.2.10
+(plugin Compose), Compose BOM 2026.12.00, `compileSdk 37.1`, `targetSdk 37`,
+`minSdk 26`.
+
+## 7. Application iOS (`mobile/ios/`)
+
+Projet XcodeGen (`project.yml`), SwiftUI, cible iOS 16+ — **compilation macOS
+uniquement** (`xcodegen generate` puis `xcodebuild`). Voir `mobile/ios/README.md`.
+
+## 8. Vérifications rapides (après installation)
+
+```bash
+docker compose ps                                   # 3 services healthy
+docker compose exec redis redis-cli ping            # PONG
+docker compose exec postgres psql -U saas -d saas_etablissement -c '\dt'   # tables attendues
+cd backend && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cd web && npm run lint && npm run build
+cd mobile/android && ./gradlew :app:assembleDebug :app:lintDebug
+```
+
+Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
+`users`, `tenant_memberships`.
+
+## 9. Dépannage
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| `dlltool`/`ld` introuvable au build Rust | MinGW absent du `PATH` | Ajouter `~/mingw64-winlibs/mingw64/bin` au `PATH` |
+| `api.exe` se ferme immédiatement (code 0xC0000135) | DLL MinGW absentes du `PATH` | Même `PATH` que ci-dessus avant de lancer le binaire |
+| `os error 10048` au démarrage de l'API | Port déjà utilisé (instance précédente ou autre service) | `taskkill //IM api.exe //F` (Git Bash) ou changer `API_BIND_ADDR` |
+| `connection refused` sur `DATABASE_URL` | Services Docker arrêtés ou port 5433 décalé | `docker compose up -d`, vérifier `POSTGRES_PORT` et `DATABASE_URL` |
+| Échec `sdkmanager` : chemin avec espace | Le script `.bat` ne gère pas les espaces via Git Bash | Utiliser le nom court 8.3 (`C:\Users\MAPEND~1\...`) ou `local.properties` |
+| Build Android : « requires compileSdk 37.1 » | Plateforme mineure absente | `sdkmanager "platforms;android-37.1"` (le projet déclare `compileSdkMinor = 1`) |
+| `seed-demo` sans mot de passe affiché | Seed déjà exécuté | Comportement normal : le mot de passe n'est montré qu'à la création |
+| Worker bloqué en premier plan | Le binaire attend son arrêt (Ctrl+C) | Normal ; l'arrêter avec Ctrl+C ou `taskkill //IM worker.exe //F` |
+
+## 10. Limites connues au sprint S1
+
+- **iOS** : non compilé (Windows) ; vérification à faire sur un poste macOS.
+- **Android** : aucun test unitaire ni instrumenté encore écrit ; émulateur non
+  configuré.
+- **Web** : page d'accueil de démonstration des tokens du design system
+  (`globals.css`, US-19-01) ; pas encore de client API, de BFF ni de composants
+  de formulaire ou de tableau (US-19-04 et stories ultérieures).
+- **API** : seuls les endpoints de santé sont exposés ; pas d'authentification ni
+  de modules métier à ce stade.
+- **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).

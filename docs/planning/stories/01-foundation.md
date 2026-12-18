@@ -91,12 +91,12 @@
 - **En tant qu'** utilisateur, **je veux** une interface cohérente et lisible, **afin
   de** reconnaître les actions et les statuts sans réapprendre chaque écran.
 - **Critères d'acceptation**
-  - [ ] Les couleurs, typographies, espacements, rayons et ombres proviennent des
+  - [x] Les couleurs, typographies, espacements, rayons et ombres proviennent des
     tokens validés.
-  - [ ] Les contrastes texte/fond respectent WCAG AA.
-  - [ ] Les statuts combinent icône, libellé et couleur.
-  - [ ] Aucun composant n'utilise une couleur codée en dur.
-  - [ ] Le thème fonctionne sur les écrans de 360 px à 1440 px.
+  - [x] Les contrastes texte/fond respectent WCAG AA.
+  - [x] Les statuts combinent icône, libellé et couleur.
+  - [x] Aucun composant n'utilise une couleur codée en dur.
+  - [x] Le thème fonctionne sur les écrans de 360 px à 1440 px.
 - **Références** : UX § 9 ; NFR-008.
 
 ### US-19-02 — Coque web et navigation par rôle

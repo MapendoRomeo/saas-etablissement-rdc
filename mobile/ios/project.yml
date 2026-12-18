@@ -1,0 +1,57 @@
+# Projet Xcode généré avec XcodeGen (https://github.com/yonaskolb/XcodeGen).
+# `xcodegen generate` produit SaasEtablissement.xcodeproj (non commité).
+name: SaasEtablissement
+
+options:
+  bundleIdPrefix: rdc.saasetablissement
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: fr
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  SaasEtablissement:
+    type: application
+    platform: iOS
+    sources:
+      - path: SaasEtablissement
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: rdc.saasetablissement.app
+        PRODUCT_NAME: SaasEtablissement
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: SaaS Établissement
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+  SaasEtablissementTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SaasEtablissementTests
+    dependencies:
+      - target: SaasEtablissement
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: rdc.saasetablissement.app.tests
+
+schemes:
+  SaasEtablissement:
+    build:
+      targets:
+        SaasEtablissement: all
+        SaasEtablissementTests: [test]
+    test:
+      targets:
+        - SaasEtablissementTests

@@ -12,14 +12,27 @@ et paie, mobilité hors ligne, notifications et pilotage.
 ## Statut
 
 **Phases BMAD 1 à 11 validées par le Product Owner le 2026-10-18.** Le périmètre
-du MVP est verrouillé : **140 stories P0, 704 points, 22 sprints**. Aucun code de
-production n'a encore été écrit ; le développement (Phase 12) démarre au sprint
-S1 le **2026-11-09**.
+du MVP est verrouillé : **140 stories P0, 704 points, 22 sprints**. Le
+développement (Phase 12) a démarré par le sprint S1, en cours : le socle
+technique `EN-01-01` (workspace, environnement local reproductible, squelettes
+backend Rust, web Next.js, Android et iOS) et les tokens du design system web
+`US-19-01` sont en place, documentés dans le
+[runbook de développement](docs/runbooks/dev-setup.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
 année scolaire complète, avec isolation multi-tenant démontrée, comptabilité de
 caisse et paie internes fiables, bulletins conformes à `RDC-REF-V1` et parcours
 mobiles utiles par rôle.
+
+### Démarrage rapide
+
+```bash
+cp .env.example .env && docker compose up -d          # PostgreSQL 5433, Redis 6379, MinIO 9000/9001
+cd backend && cargo run -p worker --bin migrate && cargo run -p api   # API sur 127.0.0.1:8081
+cd web && npm install && npm run dev                  # web sur http://localhost:3000
+```
+
+Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](docs/runbooks/dev-setup.md).
 
 ## Documentation
 
@@ -32,12 +45,14 @@ mobiles utiles par rôle.
 | 4 — Architecture | Architecture système | [`docs/architecture/architecture.md`](docs/architecture/architecture.md) |
 | 5 — UX/UI | Parcours, écrans, design system | [`docs/ux/ux-design.md`](docs/ux/ux-design.md) |
 | 5 — UX/UI | Format de bulletin | [`docs/ux/report-card-design-proposal.md`](docs/ux/report-card-design-proposal.md) |
+| 5 — UX/UI | Guide de conception et de développement frontend (web) | [`docs/ux/frontend-design-guidelines.md`](docs/ux/frontend-design-guidelines.md) |
 | 6 — Epics | Découpage en epics | [`docs/planning/epics.md`](docs/planning/epics.md) |
 | 7 — Stories | 140 stories P0 | [`docs/planning/stories/README.md`](docs/planning/stories/README.md) |
 | 8 — Story map | Dépendances et chaînes critiques | [`docs/planning/story-map.md`](docs/planning/story-map.md) |
 | 9 — Release | MVP, vagues et calendrier | [`docs/planning/mvp-release-plan.md`](docs/planning/mvp-release-plan.md) |
 | 10 — Backlog | Estimation et ordre des sprints | [`docs/planning/developer-backlog.md`](docs/planning/developer-backlog.md) |
 | 11 — Validation | Procès-verbal PO | [`docs/planning/validation-phase-11.md`](docs/planning/validation-phase-11.md) |
+| 12 — Développement | Runbook environnement local | [`docs/runbooks/dev-setup.md`](docs/runbooks/dev-setup.md) |
 
 ## Jalons
 
@@ -60,9 +75,17 @@ docs/
   requirements/    # Phase 2 — PRD et cas d'usage
   model/           # Phase 3 — modèle de domaine
   architecture/    # Phase 4 — architecture
-  ux/              # Phase 5 — UX/UI et format de bulletin
+  ux/              # Phase 5 — UX/UI, format de bulletin et guide frontend
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
+  runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
+backend/           # Workspace Rust : crates kernel, api, worker + migrations SQL
+web/               # Application web Next.js (App Router, TypeScript, Tailwind)
+mobile/
+  android/         # Application Android native (Kotlin, Jetpack Compose)
+  ios/             # Application iOS native (SwiftUI, projet XcodeGen)
+docker-compose.yml # Services locaux : PostgreSQL, Redis, MinIO (S3)
+.env.example       # Variables d'environnement de développement (modèle ; .env ignoré)
 ```
 
 Le registre de dépendances de la story map fait foi pour l'ordre de

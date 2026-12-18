@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Thème de fenêtre minimal : l'UI est entièrement composée avec Material 3
+         dans Compose (ui/theme/Theme.kt). -->
+    <style name="Theme.SaasEtablissement" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
