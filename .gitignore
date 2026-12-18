@@ -13,3 +13,42 @@ Thumbs.db
 # Éditeurs
 .vscode/
 .idea/
+
+# Secrets et configuration locale (EN-01-05 : aucun secret dans le dépôt)
+.env
+.env.*
+!.env.example
+
+# Backend Rust
+backend/target/
+
+# Frontend web (Next.js)
+web/node_modules/
+web/.next/
+web/out/
+web/coverage/
+web/next-env.d.ts
+web/*.tsbuildinfo
+web/.env*.local
+
+# Mobile Android
+mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/.idea/
+*.iml
+
+# Mobile iOS
+mobile/ios/build/
+mobile/ios/DerivedData/
+mobile/ios/*.xcworkspace/xcuserdata/
+mobile/ios/*.xcodeproj/xcuserdata/
+mobile/ios/Pods/
+
+# Mobile Flutter/React Native éventuels (non utilisés — Kotlin/SwiftUI natif)
+mobile/**/node_modules/
+
+# Outils
+*.log

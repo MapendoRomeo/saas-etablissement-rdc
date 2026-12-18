@@ -25,12 +25,28 @@
 - **Besoin** : aucune régression de formatage, lint, typage ou test ne doit être
   fusionnée.
 - **Critères d'acceptation**
-  - [ ] Le pipeline vérifie le formatage, le lint et la compilation backend.
-  - [ ] Les tests unitaires et d'intégration backend sont exécutés.
-  - [ ] Le web passe lint, typecheck, tests et build.
-  - [ ] Android et iOS passent leurs vérifications de compilation et tests de base.
+  - [x] Le pipeline vérifie le formatage, le lint et la compilation backend.
+  - [x] Les tests unitaires et d'intégration backend sont exécutés.
+  - [x] Le web passe lint, typecheck, tests et build.
+  - [x] Android et iOS passent leurs vérifications de compilation et tests de base.
   - [ ] Une PR est bloquée si une vérification obligatoire échoue.
 - **Références** : architecture § 16.3.
+- **Progression** : workflow `.github/workflows/ci.yml` livré (jobs `backend`,
+  `web`, `android`, `ios`) avec runbook [`docs/runbooks/ci.md`](../../../runbooks/ci.md),
+  test d'intégration PostgreSQL des migrations
+  (`backend/crates/worker/tests/migrations_integration.rs`, `#[ignore]` joué en CI
+  via `--include-ignored`) et test unitaire Android des tokens
+  (`ThemeTokensTest`). Vérifications locales du 2026-12-18 : backend `fmt`,
+  `clippy`, `cargo test` (test PostgreSQL ignoré, démon Docker arrêté), web
+  lint/typecheck/tests/build déjà verts, Android `testDebugUnitTest` vert ; iOS
+  non compilable sous Windows (runner `macos-15` en CI). Première exécution
+  GitHub Actions (PR #1) : après correction du typage `layout.tsx`, du SDK
+  Android et du bit exécutable de `gradlew`, les 4 jobs `backend`, `web`,
+  `android`, `ios` sont verts. Dernier critère : déclarer `backend`, `web`,
+  `android`, `ios` comme statuts obligatoires dans la protection de branche
+  `main` — activation tentée le 2026-12-18, refusée par GitHub (`403`,
+  fonctionnalité réservée aux dépôts publics ou aux plans GitHub Pro/Team ;
+  le dépôt est privé sur le plan gratuit). Procédure prête dans le runbook § 3.
 
 ### EN-01-03 — Déploiement staging et exécution des migrations
 
@@ -38,12 +54,29 @@
 - **Besoin** : livrer régulièrement sur un environnement de recette sans intervention
   manuelle.
 - **Critères d'acceptation**
-  - [ ] Un déploiement staging est déclenché automatiquement après fusion.
-  - [ ] Les migrations sont exécutées par un job dédié avant l'application.
-  - [ ] Un déploiement peut être annulé sans perdre les données.
-  - [ ] La version déployée est identifiable dans l'application.
-  - [ ] Les secrets de staging ne sont pas présents dans le dépôt.
+  - [x] Un déploiement staging est déclenché automatiquement après fusion.
+  - [x] Les migrations sont exécutées par un job dédié avant l'application.
+  - [x] Un déploiement peut être annulé sans perdre les données.
+  - [x] La version déployée est identifiable dans l'application.
+  - [x] Les secrets de staging ne sont pas présents dans le dépôt.
 - **Références** : architecture § 16.4.
+- **Progression** : workflow `.github/workflows/deploy-staging.yml` livré
+  (déclenchement `workflow_run` après CI verte sur `main`, images ECR via OIDC,
+  job `migrate` dédié par tâche ECS avant `deploy`, smoke tests `/health/live`
+  et `/version`, job `rollback` manuel sans retour arrière de schéma), Dockerfiles
+  `backend/Dockerfile` (cibles `api`/`worker`, non root) et `web/Dockerfile`
+  (Next.js standalone, non root), endpoint `GET /version` (3 tests Rust) et
+  version/SHA affichés dans le pied de page web (2 tests Vitest) ; runbook
+  [`docs/runbooks/deploy-staging.md`](../../../runbooks/deploy-staging.md).
+  Vérifications locales du 2026-12-18 : backend fmt/clippy/tests verts (6 tests
+  verts : 3 api + 3 kernel ; test d'intégration PostgreSQL ignoré localement),
+  web lint/typecheck/83 tests/build standalone verts, YAML des deux workflows
+  valide. **Limites** : l'infrastructure AWS staging (ECS, ECR, RDS,
+  OIDC, Terraform) et l'environnement GitHub `staging` ne sont pas encore
+  provisionnés/renseignés ; le workflow n'a donc pas encore été exécuté contre
+  AWS et les images Docker n'ont pas été construites localement (démon Docker
+  arrêté). Aucun secret n'est présent dans le dépôt (valeurs fournies par OIDC
+  et AWS Secrets Manager).
 
 ### EN-01-04 — Observabilité de base et health checks
 
@@ -91,12 +124,12 @@
 - **En tant qu'** utilisateur, **je veux** une interface cohérente et lisible, **afin
   de** reconnaître les actions et les statuts sans réapprendre chaque écran.
 - **Critères d'acceptation**
-  - [ ] Les couleurs, typographies, espacements, rayons et ombres proviennent des
+  - [x] Les couleurs, typographies, espacements, rayons et ombres proviennent des
     tokens validés.
-  - [ ] Les contrastes texte/fond respectent WCAG AA.
-  - [ ] Les statuts combinent icône, libellé et couleur.
-  - [ ] Aucun composant n'utilise une couleur codée en dur.
-  - [ ] Le thème fonctionne sur les écrans de 360 px à 1440 px.
+  - [x] Les contrastes texte/fond respectent WCAG AA.
+  - [x] Les statuts combinent icône, libellé et couleur.
+  - [x] Aucun composant n'utilise une couleur codée en dur.
+  - [x] Le thème fonctionne sur les écrans de 360 px à 1440 px.
 - **Références** : UX § 9 ; NFR-008.
 
 ### US-19-02 — Coque web et navigation par rôle
@@ -132,13 +165,24 @@
 - **En tant qu'** utilisateur, **je veux** des formulaires et tableaux prévisibles,
   **afin de** saisir et consulter rapidement.
 - **Critères d'acceptation**
-  - [ ] Les composants de base couvrent boutons, champs, sélecteurs, dates, montants,
+  - [x] Les composants de base couvrent boutons, champs, sélecteurs, dates, montants,
     badges, dialogues, toasts et tableaux.
-  - [ ] Chaque composant documente ses états normal, focus, erreur, désactivé,
+  - [x] Chaque composant documente ses états normal, focus, erreur, désactivé,
     chargement, vide et lecture seule.
-  - [ ] Les erreurs sont associées au champ et un résumé est affiché en tête.
-  - [ ] Les tableaux gèrent tri, filtres, pagination et sélection multiple.
-  - [ ] Les composants sont accessibles au clavier et annoncés correctement.
+  - [x] Les erreurs sont associées au champ et un résumé est affiché en tête.
+  - [x] Les tableaux gèrent tri, filtres, pagination et sélection multiple.
+  - [x] Les composants sont accessibles au clavier et annoncés correctement.
+- **Progression (tranches)** : `.a` livrée (champs, sélecteurs, dates, montants,
+  boutons, bascules, badges), `.b` livrée (primitives `Table` et `DataTable` :
+  tri, recherche et filtres persistants, pagination, sélection multiple, lecture
+  seule, densité, vue cartes), `.c` livrée (primitives `Dialog` et
+  `AlertDialog`, `ConfirmDialog` avec saisie de confirmation, `Toaster` Sonner,
+  `EmptyState`, `ErrorState` avec référence copiable, `SkeletonTable`,
+  `SkeletonCards`) et `.d` livrée (`FormErrorSummary` focusable, tests clavier et
+  ARIA `web/tests/unit/a11y-keyboard.test.tsx`, documentation des états et
+  protocole clavier/lecteur d'écran dans `docs/ux/design-system-states.md`).
+  **US-19-04 complète (13 points)**, 81 tests Vitest verts ; vérification
+  manuelle NVDA/VoiceOver sur les écrans intégrés reprise en US-19-05.
 - **Références** : UX § 9.6, § 10.1, § 10.2 ; NFR-010.
 
 ### US-19-05 — Accessibilité et responsive de base

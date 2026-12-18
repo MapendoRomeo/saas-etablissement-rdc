@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------ */
+/* Tokens du design system — docs/ux/ux-design.md § 9                 */
+/* Source unique : aucun composant ne code une couleur en dur.        */
+/* Référence : docs/ux/frontend-design-guidelines.md § B.1.           */
+/* ------------------------------------------------------------------ */
+@theme {
+  /* Couleurs de marque */
+  --color-brand-700: #0f5c6e;
+  --color-brand-600: #146e83;
+  --color-brand-50: #e6f2f4;
+  --color-accent-500: #f2b705;
+
+  /* Neutres */
+  --color-neutral-950: #16212b;
+  --color-neutral-700: #3d4a55;
+  --color-neutral-500: #6b7785;
+  --color-neutral-200: #d8dee4;
+  --color-neutral-100: #eef1f4;
+  --color-neutral-50: #f7f8fa;
+  --color-surface: #ffffff;
+
+  /* Statuts (texte) + fonds associés */
+  --color-success-600: #1e7a4b;
+  --color-success-bg: #e7f3ec;
+  --color-warning-600: #a15c00;
+  --color-warning-bg: #fbf1e3;
+  --color-danger-600: #b42318;
+  --color-danger-bg: #fbeae8;
+  --color-info-600: #175cd3;
+  --color-info-bg: #e8effc;
+  --color-focus: #0f5c6e;
+
+  /* Typographie */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial,
+    sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas,
+    monospace;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-small: 14px;
+  --text-small--line-height: 20px;
+  --text-body: 16px;
+  --text-body--line-height: 24px;
+  --text-body-lg: 18px;
+  --text-body-lg--line-height: 28px;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+  --text-heading: 24px;
+  --text-heading--line-height: 32px;
+  --text-display: 32px;
+  --text-display--line-height: 40px;
+  --text-mono: 14px;
+  --text-mono--line-height: 20px;
+
+  /* Rayons */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Élévations */
+  --shadow-elevation-1: 0 1px 2px rgb(22 33 43 / 0.06),
+    0 1px 3px rgb(22 33 43 / 0.1);
+  --shadow-elevation-2: 0 4px 6px -1px rgb(22 33 43 / 0.08),
+    0 10px 15px -3px rgb(22 33 43 / 0.12);
+
+  /* Points de rupture (§ 9.5) — noms explicites */
+  --breakpoint-sm: 360px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1024px;
+  --breakpoint-xl: 1280px;
+  --breakpoint-2xl: 1440px;
+
+  /* Conteneurs (guide § A.5) — max 1440 px, zone de lecture 1200 px */
+  --container-reading: 1200px;
+  --container-page: 1440px;
+
+  /* Largeurs des dialogues (guide § B.8) */
+  --container-dialog-sm: 400px;
+  --container-dialog-md: 560px;
+  --container-dialog-lg: 720px;
+
+  /* Mouvement */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-duration: 200ms;
+}
+
+/* ------------------------------------------------------------------ */
+/* Correspondance shadcn/ui → tokens (variables attendues par shadcn) */
+/* ------------------------------------------------------------------ */
+:root {
+  --background: var(--color-neutral-50);
+  --foreground: var(--color-neutral-950);
+  --card: var(--color-surface);
+  --card-foreground: var(--color-neutral-950);
+  --popover: var(--color-surface);
+  --popover-foreground: var(--color-neutral-950);
+  --primary: var(--color-brand-700);
+  --primary-foreground: #ffffff;
+  --secondary: var(--color-brand-50);
+  --secondary-foreground: var(--color-neutral-950);
+  --muted: var(--color-neutral-100);
+  --muted-foreground: var(--color-neutral-700);
+  --accent: var(--color-neutral-100);
+  --accent-foreground: var(--color-neutral-950);
+  --destructive: var(--color-danger-600);
+  --destructive-foreground: #ffffff;
+  --border: var(--color-neutral-200);
+  --input: var(--color-neutral-200);
+  --ring: var(--color-focus);
+  --radius: var(--radius-md);
+  --sidebar: var(--color-surface);
+  --sidebar-foreground: var(--color-neutral-950);
+  --sidebar-primary: var(--color-brand-700);
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: var(--color-brand-50);
+  --sidebar-accent-foreground: var(--color-neutral-950);
+  --sidebar-border: var(--color-neutral-200);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-neutral-950);
+    background: var(--color-neutral-50);
+  }
+
+  /* Focus visible unique et homogène sur toute l'application */
+  :focus-visible {
+    outline: 3px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  /* Chiffres tabulaires pour toutes les données numériques */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
