@@ -372,6 +372,13 @@
   verts (dont 9 tests crate `iam`), tests d'intégration PostgreSQL ignorés
   localement (démon Docker arrêté) et exécutés en CI via `--include-ignored` ;
   web `lint`, `typecheck`, `test` (110 tests, 19 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #19 (run `50375685433`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les tests PostgreSQL avec `--include-ignored`
+  (`iam_tests` et `isolation_tests` sérialisés par
+  `backend/crates/api/src/test_support.rs` pour éviter `XX000 "tuple
+  concurrently updated"` lors du provisionnement concurrent).
   **Limites** : contexte appelant par en-têtes `x-tenant-id`/`x-user-id` non
   signés (vérifiés en base : appartenance active et tenant actif) avant la
   session authentifiée d'US-02-02/US-02-05 et les permissions d'US-03-01 ;
