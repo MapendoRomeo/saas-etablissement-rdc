@@ -187,7 +187,11 @@
   simulée ; runbook [`docs/runbooks/backup-restore.md`](../../../runbooks/backup-restore.md)
   (architecture RDS PITR + AWS Backup + versioning/Object Lock S3, checklist
   AWS staging, procédures de restauration, exercice trimestriel, journal des
-  mesures, **RPO ≤ 15 min** et **RTO ≤ 4 h**). **Limites / critère restant** :
+  mesures, **RPO ≤ 15 min** et **RTO ≤ 4 h**). **CI** : PR #14, run
+  `50314169669` — les 10 jobs sont verts, dont `backup-restore` (sauvegarde
+  PostgreSQL chiffrée, refus d'une sauvegarde altérée, restauration complète
+  avec comparaison des compteurs, sauvegarde/restauration MinIO avec empreintes
+  SHA-256, alerte SNS simulée). **Limites / critère restant** :
   l'infrastructure AWS staging n'étant pas provisionnée, l'exercice de
   restauration complet n'a pas encore été réalisé sur l'environnement staging
   AWS (critère 2 non coché) ; la restauration complète est validée en CI sur
