@@ -80,6 +80,9 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         .connect(&database_url)
         .await
         .expect("connexion PostgreSQL (rôle admin)");
+    // Sérialise migrations et `ALTER ROLE app_rw` avec les autres tests
+    // PostgreSQL du binaire (voir `crate::test_support`).
+    let garde_provisionnement = crate::test_support::verrouiller_provisionnement().await;
     sqlx::migrate!("../../migrations")
         .run(&admin)
         .await
@@ -98,6 +101,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         .connect_with(options)
         .await
         .expect("connexion PostgreSQL avec le rôle applicatif app_rw");
+    drop(garde_provisionnement);
     let state = AppState {
         tenant_db: TenantDb::new(app_pool.clone()),
         readiness: ReadinessConfig::default(),
@@ -371,7 +375,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
             .oneshot(requete_json(
                 CHEMIN_ACTIVATION,
                 &[],
-                json!({ "token": jeton_nouvel, "password": "court1" }),
+                json!({ "token": jeton_nouvel, "password": "court" }),
             ))
             .await?,
     )
@@ -380,7 +384,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     assert_eq!(corps["code"], "PASSWORD_POLICY_VIOLATION");
     assert!(
         corps["details"].as_array().is_some_and(|d| d.len() >= 2),
-        "longueur minimale et lettre/chiffre attendus : {corps}"
+        "longueur minimale et chiffre attendus : {corps}"
     );
     let comptes_crees: i64 =
         sqlx::query_scalar("SELECT count(*) FROM users WHERE lower(email) = $1")

@@ -28,6 +28,8 @@ mod version;
 mod iam_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod test_support;
 
 use metrics::Metrics;
 use state::{AppState, ReadinessConfig};
