@@ -137,7 +137,7 @@ seront ajoutés au fil des stories.
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations et de la RLS/`TenantDb` (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb` et des clés intra-tenant (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -240,8 +240,11 @@ activer. Sécurité et chaîne d'approvisionnement :
 Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 `users`, `tenant_memberships`. La migration `0002_tenant_rls.sql` (US-04-01)
 crée le rôle `app_rw` (sans `BYPASSRLS`, non propriétaire), active et force la
-RLS sur `tenant_memberships` avec la politique `tenant_isolation` — détails et
-vérifications dans [`multi-tenant-rls.md`](multi-tenant-rls.md).
+RLS sur `tenant_memberships` avec la politique `tenant_isolation` ; la
+migration `0003_intra_tenant_keys.sql` (US-04-02) remplace la clé primaire de
+`tenant_memberships` par la clé composite `(tenant_id, id)`, cible des futures
+clés étrangères intra-tenant — détails et vérifications dans
+[`multi-tenant-rls.md`](multi-tenant-rls.md).
 
 ## 9. Dépannage
 
@@ -279,15 +282,17 @@ vérifications dans [`multi-tenant-rls.md`](multi-tenant-rls.md).
   exclusivement avec le rôle applicatif `app_rw` vérifié au démarrage
   (US-04-01) ; pas encore d'authentification ni de modules métier à ce stade ;
   métriques en mémoire et pas encore d'exportateur OpenTelemetry.
-- **Isolation multi-tenant** (`US-04-01`) : rôle `app_rw` sans `BYPASSRLS`,
-  RLS activée/forcée sur `tenant_memberships`, wrapper `TenantDb` (contexte
-  `app.tenant_id` strictement transactionnel), garde-fou de couverture en CI et
-  tests d'intégration RLS — voir
-  [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md). Limites : seules
-  les tables existantes sont couvertes (les suivantes devront respecter la
-  règle du runbook, sous peine d'échec du test de couverture) ; clés
-  composites intra-tenant (`US-04-02`) et suite d'attaques croisées complète
-  (`US-04-03`) à venir.
+- **Isolation multi-tenant** (`US-04-01`, `US-04-02`) : rôle `app_rw` sans
+  `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper `TenantDb`
+  (contexte `app.tenant_id` strictement transactionnel), clés primaires et
+  étrangères composites `(tenant_id, id)` (garde-fous de couverture RLS et de
+  clés intra-tenant en CI, tests d'intégration RLS et rejet inter-tenant
+  `23503`) — voir [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
+  Limites : seules les tables existantes sont couvertes (les suivantes devront
+  respecter les règles du runbook, sous peine d'échec des garde-fous CI) ;
+  aucune relation entre deux tables métier n'existe encore (comportement des clés
+  étrangères composites prouvé dans un schéma de test isolé) ; suite d'attaques
+  croisées complète (`US-04-03`) à venir.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3). Images API, worker et
   web non root (UID/GID 10001), construites et scannées (Trivy) en CI ; non
   construites localement (démon Docker arrêté).

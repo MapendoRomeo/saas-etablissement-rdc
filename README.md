@@ -32,10 +32,11 @@ system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
-clavier/lecteur d'écran) sont en place, ainsi que **US-04-01** (sprint S2 :
-rôle applicatif `app_rw` sans `BYPASSRLS`, RLS activée et forcée sur les tables
-métier, wrapper `TenantDb` à contexte transactionnel, garde-fou de couverture
-en CI). Ils sont documentés dans le
+clavier/lecteur d'écran) sont en place, ainsi que **US-04-01** et **US-04-02**
+(sprint S2 : rôle applicatif `app_rw` sans `BYPASSRLS`, RLS activée et forcée
+sur les tables métier, wrapper `TenantDb` à contexte transactionnel, clés
+primaires et étrangères composites `(tenant_id, id)` rejetant les références
+inter-tenant, garde-fous de couverture en CI). Ils sont documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
 [CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md),
 [observabilité](docs/runbooks/observability.md),

@@ -4,7 +4,8 @@
 > (scan de secrets, audit des dépendances, images non root et scan Trivy),
 > **EN-01-06** (sauvegarde/restauration PostgreSQL et stockage objet testées) et
 > **US-04-01** (garde-fou de couverture RLS et tests d'intégration du contexte
-> tenant `TenantDb`) (architecture § 16.3).
+> tenant `TenantDb`) et **US-04-02** (garde-fou des clés et références
+> intra-tenant) (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-18.
 
@@ -26,7 +27,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
-| `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS et du wrapper `TenantDb`, service `postgres:17-alpine`) |
+| `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant et du wrapper `TenantDb`, service `postgres:17-alpine`) |
 | `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
@@ -38,15 +39,19 @@ sont annulées au profit de la plus récente (`concurrency`).
 Notes :
 
 - Les tests d'intégration backend
-  (`backend/crates/worker/tests/migrations_integration.rs` et
-  `backend/crates/tenant-db/tests/tenant_isolation_integration.rs`) sont marqués
+  (`backend/crates/worker/tests/migrations_integration.rs`,
+  `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` et
+  `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs`) sont marqués
   `#[ignore]` pour que `cargo test --workspace` reste exécutable sans base
   locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL` pointant
   vers le service PostgreSQL éphémère. Ils vérifient que les migrations créent
   `tenants`, `users`, `tenant_memberships`, restent idempotentes, couvrent
-  toutes les tables métier par RLS forcée (`verifier_couverture_rls` : un
-  nouveau module sans RLS fait échouer la CI) et que `TenantDb` isole les
-  requêtes par tenant avec un contexte strictement transactionnel. Détails :
+  toutes les tables métier par RLS forcée (`verifier_couverture_rls`) et par des
+  clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :
+  un nouveau module sans RLS ou une relation métier omettant le tenant fait
+  échouer la CI), que `TenantDb` isole les requêtes par tenant avec un contexte
+  strictement transactionnel et que les clés étrangères composites rejettent les
+  références inter-tenant (`23503`). Détails :
   [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md).
 - Android exécute un test unitaire de base des tokens du thème
   (`mobile/android/app/src/test/java/rdc/saasetablissement/app/ui/theme/ThemeTokensTest.kt`).
