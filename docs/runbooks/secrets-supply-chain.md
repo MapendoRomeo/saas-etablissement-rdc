@@ -1,0 +1,208 @@
+# Runbook — Secrets, images sécurisées et chaîne d'approvisionnement
+
+> Story : **EN-01-05** — Secrets externalisés et images sécurisées (sprint S1,
+> architecture § 13.1, § 13.2, § 16.2, § 16.3).
+> Aucun secret réel ne doit être présent dans le dépôt, les logs, les images ou
+> les sorties CI. Dernière vérification locale : 2026-12-18.
+
+## 1. Principes
+
+| Règle | Mise en œuvre |
+|---|---|
+| Aucun secret dans le dépôt | `.env*` ignoré sauf `.env.example` (valeurs factices) ; Gitleaks en CI sur l'historique complet + configuration `.gitleaks.toml` |
+| Secrets d'exécution gérés par l'environnement | AWS Secrets Manager injecté par les task definitions ECS (`secrets`, `valueFrom`) ; vérification bloquante `validate-secrets` dans le déploiement staging |
+| Accès CI sans clé longue durée | GitHub Actions → AWS par OIDC (`STAGING_AWS_ROLE_ARN`) ; le seul secret GitHub est cet ARN de rôle |
+| Aucun secret dans les logs | Logs JSON API et worker limités à des champs blancs (identifiants de corrélation, méthode, route, statut, durée) ; testé (`les_logs_json_excluent_secrets_et_pii`) ; `seed-demo` écrit le mot de passe dans un fichier local ignoré, jamais sur stdout |
+| Images non root | Dockerfiles backend (`api`, `worker`) et web (`runner`) : UID/GID `10001:10001` ; vérifié en CI (configuration + `id -u` effectif) |
+| Vulnérabilités des images | Build des trois images et scan Trivy (`CRITICAL,HIGH`, correctifs disponibles) en CI, bloquant |
+| Dépendances verrouillées | `Cargo.lock` (build Docker `--locked`), `package-lock.json` (`npm ci`), Gradle wrapper avec `distributionSha256Sum` |
+| Dépendances auditées | `cargo audit` (RustSec) et `npm audit --audit-level=high` en CI ; mises à jour Dependabot hebdomadaires (`.github/dependabot.yml`) |
+
+## 2. Secrets par environnement
+
+### 2.1 Développement local
+
+- Copier `.env.example` vers `.env` (ignoré par Git) ; les valeurs
+  (`saas_dev_password`, `saas_minio_dev_password`, etc.) sont **dédiées au poste
+  local** et ne doivent jamais être réutilisées ailleurs.
+- Le mot de passe du compte de démonstration créé par `seed-demo` est généré
+  aléatoirement (ou fourni par `DEMO_ADMIN_PASSWORD`) puis écrit une seule fois
+  dans `.demo-admin-password` (ou `DEMO_ADMIN_PASSWORD_FILE`), fichier ignoré
+  par Git. Il n'est jamais affiché dans les journaux.
+
+### 2.2 Intégration continue
+
+- Le service PostgreSQL de CI utilise un identifiant **éphémère** propre au
+  runner (`ci_postgres_password`) ; il ne donne accès à aucune ressource
+  persistante.
+- Aucun autre secret d'exécution n'est nécessaire en CI ; le jeton GitHub est
+  fourni automatiquement et les permissions du workflow sont limitées
+  (`contents: read`).
+
+### 2.3 Staging et production (AWS)
+
+Les secrets d'exécution sont stockés dans **AWS Secrets Manager** dans le compte
+et la région `af-south-1` de l'environnement, puis injectés dans les conteneurs
+par les task definitions ECS (bloc `secrets`). Ils ne transitent ni par GitHub
+ni par les variables d'environnement des workflows.
+
+| Variable injectée | Type | Contenu | Priorité |
+|---|---|---|---|
+| `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL complète | **Obligatoire** pour `api` et `worker` |
+| `REDIS_URL` | secret (`secret`) | Chaîne de connexion ElastiCache Redis (si authentifiée) | Recommandé |
+| Accès S3 | rôle IAM de tâche | Privilégier un rôle IAM ECS avec politiques S3 ; sinon clés via Secrets Manager, jamais en clair | Recommandé |
+| Clés de signature JWT, SMTP, fournisseurs | secret | Ajoutées par les stories d'authentification/notifications | À venir |
+
+Exemple de task definition (extrait) :
+
+```json
+{
+  "name": "api",
+  "image": "<compte>.dkr.ecr.af-south-1.amazonaws.com/saas-staging/api:sha-<commit>",
+  "environment": [
+    { "name": "APP_ENVIRONMENT", "value": "staging" },
+    { "name": "API_BIND_ADDR", "value": "0.0.0.0:8080" },
+    { "name": "S3_REGION", "value": "af-south-1" },
+    { "name": "S3_BUCKET", "value": "saas-staging" }
+  ],
+  "secrets": [
+    {
+      "name": "DATABASE_URL",
+      "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/database-url-<suffixe>"
+    },
+    {
+      "name": "REDIS_URL",
+      "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/redis-url-<suffixe>"
+    }
+  ]
+}
+```
+
+- Le rôle d'exécution ECS (`executionRoleArn`) doit disposer de
+  `secretsmanager:GetSecretValue` sur les ARN de secrets utilisés (et
+  `kms:Decrypt` si chiffrés par une clé KMS gérée par le client), limité à
+  l'environnement concerné.
+- Les IAM staging/production sont séparés (architecture § 16.5) : un rôle de
+  tâche staging ne peut pas lire les secrets de production.
+- **Rotation** : mettre à jour la valeur dans Secrets Manager (rotation
+  automatique pour RDS/ElastiCache lorsque possible), puis redémarrer le service
+  ECS (`force-new-deployment` ou nouveau déploiement) pour charger la nouvelle
+  valeur. Toute fuite suspectée impose une rotation immédiate avant analyse.
+
+### 2.4 Contrôle bloquant au déploiement (`validate-secrets`)
+
+Le workflow `.github/workflows/deploy-staging.yml` exécute le job
+`validate-secrets` avant `migrate` et `deploy`. Il lit les task definitions de
+référence (`STAGING_API_TASK_DEFINITION`, `STAGING_WEB_TASK_DEFINITION`,
+`STAGING_WORKER_TASK_DEFINITION`) et **échoue** si :
+
+- `api` ou `worker` ne reçoit pas `DATABASE_URL` via un `valueFrom` désignant
+  AWS Secrets Manager (`secretsmanager`), ou ;
+- un conteneur définit en clair une variable d'environnement dont le nom
+  évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`,
+  `private_key`, `credential`).
+
+Ainsi, une task definition mal configurée ne peut pas être déployée.
+
+## 3. Logs sans secrets
+
+- **API** : middleware `observability::observe` (logs JSON, champs liste
+  blanche) ; aucune journalisation des en-têtes (`Authorization`, cookies), du
+  corps, de la query string, de l'URL brute ni des PII.
+- **Worker** : logs JSON `tracing-subscriber` ; aucun identifiant de connexion
+  ni secret n'est journalisé.
+- **Seed de démonstration** : le mot de passe généré est écrit dans
+  `.demo-admin-password` (mode restreint `0600` sous Unix), jamais sur stdout.
+- **Tests** : `backend/crates/api/src/main.rs` —
+  `les_logs_json_excluent_secrets_et_pii` envoie un en-tête `Authorization`, une
+  query string avec token/e-mail et un corps avec mot de passe, puis vérifie que
+  l'événement JSON ne contient que les champs autorisés et aucune de ces valeurs.
+
+## 4. Détection de secrets (Gitleaks)
+
+- CI : job `secrets` (`gitleaks/gitleaks-action@v3.0.0`, historique Git complet,
+  `fetch-depth: 0`). Configuration `.gitleaks.toml` : règles par défaut +
+  autorisation du seul modèle `.env.example` (valeurs de développement
+  factices). Commentaires de PR et upload d'artefacts désactivés pour rester en
+  lecture seule.
+- Local (binaire Gitleaks v8.30.1+) :
+
+```bash
+gitleaks detect --source . --config .gitleaks.toml --redact -v
+```
+
+- **En cas de détection** : considérer le secret comme compromis et le
+  **révoquer/faire tourner immédiatement** avant toute réécriture d'historique ;
+  nettoyer l'historique et la valeur concernée, puis vérifier à nouveau le job
+  `secrets`.
+
+## 5. Images non root et scan de vulnérabilités
+
+- `backend/Dockerfile` : étapes finales `api` et `worker` sous
+  `USER 10001:10001` (`appuser`/`appgroup`) ; `web/Dockerfile` : étape `runner`
+  sous `USER 10001:10001` (`appuser`/`appgroup`).
+- CI, job `images` (matrice `api`, `worker`, `web`) :
+  1. `docker build` de la cible correspondante ;
+  2. vérification de l'utilisateur : `Config.User` renseigné et différent de
+     `root`/`0`, puis `id -u` exécuté dans l'image ≠ 0 ;
+  3. scan **Trivy** (`aquasecurity/trivy-action@v0.36.0`) : vulnérabilités
+     `CRITICAL` et `HIGH` corrigeables (`ignore-unfixed: true`), type
+     `os,library`, **bloquant** (`exit-code: 1`).
+- Reproduction locale (Docker démarré) :
+
+```bash
+docker build -f backend/Dockerfile --target api -t local/api . # contexte : backend/
+docker image inspect --format '{{.Config.User}}' local/api
+docker run --rm --entrypoint sh local/api -c 'id -u'
+trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 local/api
+```
+
+## 6. Dépendances verrouillées et auditées
+
+| Écosystème | Verrouillage | Audit CI | Veille |
+|---|---|---|---|
+| Rust (`backend/`) | `Cargo.lock` versionné ; build Docker `cargo build --locked` | job `dependencies` : `cargo audit` (RustSec) | Dependabot `cargo` hebdomadaire |
+| Web (`web/`) | `package-lock.json` versionné ; `npm ci` | job `dependencies` : `npm audit --audit-level=high --package-lock-only` | Dependabot `npm` hebdomadaire |
+| Android (`mobile/android/`) | Wrapper Gradle avec `distributionSha256Sum` ; versions centralisées dans le catalogue Gradle | Pas encore d'outil d'audit Android en CI | Dependabot `gradle` hebdomadaire |
+| iOS (`mobile/ios/`) | Aucune dépendance tierce à ce stade (SwiftUI/Foundation) | — | Dependabot `github-actions`/écosystèmes suivis |
+| Actions GitHub | Versions majeures épinglées ; Dependabot `github-actions` | Suivi des alertes GitHub | Mise à jour hebdomadaire via PR |
+| Images Docker | Bases `rust:1.100-bookworm`, `debian:bookworm-slim`, `node:24-alpine` | Scan Trivy `images` | Dependabot `docker` hebdomadaire |
+
+Reproduction locale :
+
+```bash
+cd backend && cargo audit
+cd ../web && npm audit --audit-level=high --package-lock-only
+```
+
+Les alertes Dependabot et la mise à jour automatique nécessitent que
+l'onglet *Security → Dependabot* du dépôt GitHub soit activé (réglage hors
+dépôt, gratuit pour les dépôts privés).
+
+## 7. Vérifications locales (2026-12-18)
+
+- Gitleaks 8.30.1 : `detect` sur l'historique Git (11 commits) et avec
+  `.gitleaks.toml` → aucun secret détecté.
+- `seed-demo` : test unitaire d'écriture du fichier de mot de passe (1 test) ;
+  aucun affichage du mot de passe.
+- Logs JSON API : test `les_logs_json_excluent_secrets_et_pii` vert.
+- Dépendances : `cargo audit` (RustSec, 1662 avis chargés, 212 crates
+  analysées) et `npm audit --audit-level=high` exécutés localement ;
+  0 vulnérabilité signalée.
+- Images Docker : **non construites localement** (démon Docker arrêté) ; build,
+  vérification non root et scan Trivy sont exécutés par le job CI `images`.
+
+## 8. Limites connues
+
+- SBOM et signature d'images (Sigstore/Cosign) de l'architecture § 16.3 ne sont
+  pas encore en place ; à ajouter avant la promotion production.
+- Pas encore d'audit automatisé des dépendances Android en CI (Dependabot et
+  vérification du wrapper Gradle fournis) ; à compléter avec la
+  vérification de dépendances Gradle (`--write-verification-metadata`) lors de
+  l'ajout des bibliothèques métier.
+- La vérification `validate-secrets` et le scan d'images n'ont pas encore été
+  exécutés contre l'infrastructure AWS staging (non provisionnée) ; le premier
+  passe sur la PR de la story valide le job CI `images`.
+- Les actions GitHub sont épinglées par version majeure et non par SHA de
+  commit ; l'épinglage par SHA complet est recommandé avant l'ouverture du
+  dépôt.

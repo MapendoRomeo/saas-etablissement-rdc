@@ -20,14 +20,19 @@ backend Rust, web Next.js, Android et iOS), le pipeline CI GitHub Actions
 déploiement staging `EN-01-03` (workflow ECR/ECS avec job de migration dédié,
 rollback et endpoint `/version`), l'observabilité `EN-01-04` (`request_id` /
 `trace_id` W3C, logs JSON, métriques Prometheus `/metrics`, `/health/live` et
-`/health/ready`), les tokens du design system web `US-19-01`
+`/health/ready`), la sécurité de la chaîne d'approvisionnement `EN-01-05`
+(secrets fournis par AWS Secrets Manager avec contrôle bloquant
+`validate-secrets`, détection de secrets Gitleaks, logs JSON sans secrets/PII,
+images non root scannées par Trivy en CI, dépendances verrouillées et auditées
+avec Dependabot), les tokens du design system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
 clavier/lecteur d'écran) sont en place, documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
-[CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md)
-et [observabilité](docs/runbooks/observability.md)
+[CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md),
+[observabilité](docs/runbooks/observability.md) et
+[sécurité et chaîne d'approvisionnement](docs/runbooks/secrets-supply-chain.md)
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -68,6 +73,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook pipeline CI de qualité | [`docs/runbooks/ci.md`](docs/runbooks/ci.md) |
 | 12 — Développement | Runbook déploiement staging et migrations | [`docs/runbooks/deploy-staging.md`](docs/runbooks/deploy-staging.md) |
 | 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
+| 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
 
 ## Jalons
 
@@ -86,7 +92,9 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 
 ```text
 .github/
-  workflows/       # Pipeline CI GitHub Actions (EN-01-02)
+  workflows/       # Pipeline CI GitHub Actions (EN-01-02, EN-01-05) et déploiement staging (EN-01-03)
+  dependabot.yml   # Mises à jour de dépendances hebdomadaires (EN-01-05)
+.gitleaks.toml     # Détection de secrets en CI (EN-01-05)
 docs/
   business/        # Phase 1 — product brief
   requirements/    # Phase 2 — PRD et cas d'usage

@@ -103,9 +103,11 @@
   Vérifications locales du 2026-12-18 : backend fmt/clippy verts, 20 tests verts
   (17 api + 3 kernel) et 2 tests d'intégration PostgreSQL ignorés localement
   (readiness avec migrations, migrations worker), exécutés en CI via
-  `--include-ignored` ; web non modifié. **Limites** : métriques en mémoire par
-  instance, pas encore d'exportateur OpenTelemetry/CloudWatch, contrôles Redis
-  et stockage légers (PING RESP / connexion TCP), collecte et alerting à
+  `--include-ignored` ; web non modifié. **CI** : PR #2, run
+  `50307924683` — 4 jobs `backend`, `web`, `android`, `ios` verts ; fusionnée
+  dans `main` (commit de fusion `623ae15`). **Limites** : métriques en mémoire
+  par instance, pas encore d'exportateur OpenTelemetry/CloudWatch, contrôles
+  Redis et stockage légers (PING RESP / connexion TCP), collecte et alerting à
   configurer avec l'infrastructure AWS staging.
 
 ### EN-01-05 — Secrets externalisés et images sécurisées
@@ -114,12 +116,40 @@
 - **Besoin** : éviter toute fuite de secret et réduire la surface d'attaque des
   conteneurs.
 - **Critères d'acceptation**
-  - [ ] Les secrets d'exécution sont fournis par le gestionnaire d'environnement.
-  - [ ] Aucun secret, mot de passe ou token n'est présent dans le dépôt ou les logs.
-  - [ ] Les images s'exécutent avec un utilisateur non root.
-  - [ ] Un scan de vulnérabilités d'image est exécuté en CI.
-  - [ ] Les dépendances sont verrouillées et auditées.
+  - [x] Les secrets d'exécution sont fournis par le gestionnaire d'environnement.
+  - [x] Aucun secret, mot de passe ou token n'est présent dans le dépôt ou les logs.
+  - [x] Les images s'exécutent avec un utilisateur non root.
+  - [x] Un scan de vulnérabilités d'image est exécuté en CI.
+  - [x] Les dépendances sont verrouillées et auditées.
 - **Références** : architecture § 13.2, § 16.3.
+- **Progression** : secrets d'exécution injectés par AWS Secrets Manager via les
+  task definitions ECS, avec job bloquant `validate-secrets` dans
+  `.github/workflows/deploy-staging.yml` (refus si `DATABASE_URL` absent des
+  `secrets` `api`/`worker` ou si une variable en clair évoque un secret) ;
+  détection de secrets Gitleaks (`.gitleaks.toml`, historique complet, job CI
+  `secrets`) ; audit des dépendances en CI (`cargo audit` RustSec, `npm audit
+  --audit-level=high`, job `dependencies`) ; verrouillage (`Cargo.lock`,
+  `package-lock.json`, somme SHA-256 du wrapper Gradle) et Dependabot
+  hebdomadaire (`.github/dependabot.yml`) ; logs JSON API/worker sans
+  secrets/PII avec test `les_logs_json_excluent_secrets_et_pii` ; `seed-demo`
+  écrit le mot de passe dans `.demo-admin-password` ignoré par Git (jamais
+  journalisé) ; images `api`/`worker`/`web` non root (UID/GID 10001, déjà dans
+  les Dockerfiles) vérifiées et scannées par Trivy dans le job CI `images`
+  (matrice `api`, `worker`, `web`). Runbook :
+  [`docs/runbooks/secrets-supply-chain.md`](../../../runbooks/secrets-supply-chain.md).
+  Vérifications locales du 2026-12-18 : backend fmt/clippy verts, 22 tests
+  verts (18 api + 3 kernel + 1 worker) et 2 tests d'intégration PostgreSQL
+  ignorés localement (exécutés en CI) ; Gitleaks 8.30.1 sur l'historique Git :
+  aucun secret ; `cargo audit` : 0 vulnérabilité (212 crates) ; `npm audit
+  --audit-level=high` : 0 vulnérabilité ; YAML des workflows et
+  `.github/dependabot.yml` valide, TOML `.gitleaks.toml` valide. **Limites** :
+  images Docker non construites localement (démon Docker arrêté) — le job CI
+  `images` valide build, utilisateur non root et scan Trivy ; `validate-secrets`
+  et le déploiement ne peuvent pas encore s'exécuter contre AWS staging (infra
+  non provisionnée) ; SBOM et signature d'images (Sigstore/Cosign) restent à
+  ajouter ; pas encore d'audit automatisé des dépendances Android en CI
+  (Dependabot Gradle et checksum du wrapper fournis) ; actions GitHub épinglées
+  par version majeure, épinglage par SHA recommandé avant ouverture du dépôt.
 
 ### EN-01-06 — Sauvegarde et restauration initiales
 

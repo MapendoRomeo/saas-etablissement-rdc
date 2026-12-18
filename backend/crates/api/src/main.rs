@@ -272,6 +272,101 @@ mod tests {
         );
     }
 
+    struct SharedBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct SharedBufferWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBufferWriter {
+        type Writer = SharedBuffer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            SharedBuffer(self.0.clone())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn les_logs_json_excluent_secrets_et_pii() {
+        let buffer = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_writer(SharedBufferWriter(buffer.clone()))
+            .finish();
+        // Subscriber global : le cache d'intérêt des callsites tracing n'est
+        // reconstruit de façon fiable que pour le dispatcher global, ce qui rend
+        // le test déterministe même exécuté en parallèle des autres tests.
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("subscriber global non déjà défini");
+
+        let app = build_app(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/health/live?token=query_secret_123&email=eleve@example.rdc")
+                    .header("authorization", "Bearer header_secret_token")
+                    .header("x-request-id", "req_log_test")
+                    .body(Body::from(r#"{"password":"body_secret_password"}"#))
+                    .expect("requête"),
+            )
+            .await
+            .expect("réponse");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let raw = {
+            let bytes = buffer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            String::from_utf8(bytes).expect("UTF-8")
+        };
+        let line = raw
+            .lines()
+            .find(|line| line.contains("http_request") && line.contains("req_log_test"))
+            .expect("événement http_request journalisé");
+        let event: Value = serde_json::from_str(line).expect("log JSON valide");
+        assert_eq!(event["message"], "http_request");
+        assert_eq!(event["request_id"], "req_log_test");
+        assert_eq!(event["method"], "GET");
+        assert_eq!(event["route"], "/health/live");
+        assert_eq!(event["status"], 200);
+        assert!(
+            event["trace_id"]
+                .as_str()
+                .is_some_and(|trace_id| trace_id.len() == 32)
+        );
+        assert!(event["duration_ms"].is_number());
+
+        for secret in [
+            "query_secret_123",
+            "header_secret_token",
+            "body_secret_password",
+            "eleve@example.rdc",
+        ] {
+            assert!(
+                !raw.contains(secret),
+                "secret ou PII journalisé dans les logs : {secret}"
+            );
+        }
+    }
+
     #[test]
     fn une_erreur_serveur_est_reliee_a_la_trace() {
         let context = observability::RequestContext {

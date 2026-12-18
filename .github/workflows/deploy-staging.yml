@@ -91,9 +91,69 @@ jobs:
           build-args: |
             GIT_SHA=${{ env.TARGET_SHA }}
 
+  validate-secrets:
+    name: validate-secrets
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    steps:
+      - name: Authentification AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          role-session-name: github-staging-secrets-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Vérifier l'injection des secrets par AWS Secrets Manager (EN-01-05)
+        env:
+          API_TASK_DEFINITION: ${{ vars.STAGING_API_TASK_DEFINITION }}
+          WEB_TASK_DEFINITION: ${{ vars.STAGING_WEB_TASK_DEFINITION }}
+          WORKER_TASK_DEFINITION: ${{ vars.STAGING_WORKER_TASK_DEFINITION }}
+          API_CONTAINER_NAME: ${{ vars.STAGING_API_CONTAINER_NAME || 'api' }}
+          WEB_CONTAINER_NAME: ${{ vars.STAGING_WEB_CONTAINER_NAME || 'web' }}
+          WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
+        run: |
+          set -euo pipefail
+          check_family() {
+            local label="$1" family="$2" container="$3" require_database_url="$4"
+            local definition
+            definition=$(aws ecs describe-task-definition \
+              --task-definition "${family}" --query taskDefinition --output json)
+            if ! echo "${definition}" | jq -e \
+              --arg container "${container}" \
+              --arg require_database_url "${require_database_url}" '
+                (.containerDefinitions | map(select(.name == $container)) | length) == 1
+                and (
+                  .containerDefinitions[]
+                  | select(.name == $container)
+                  | (
+                      ([.environment[]?
+                        | select(.name | test("(?i)(secret|password|token|database_url|api[_-]?key|private[_-]?key|credential)"))
+                      ] | length) == 0
+                    )
+                    and (
+                      if $require_database_url == "true" then
+                        any(.secrets[]?; .name == "DATABASE_URL"
+                          and (.valueFrom | test("secretsmanager"; "i")))
+                      else true end
+                    )
+                )
+              ' > /dev/null; then
+              echo "${label} (${family}) : les secrets doivent être injectés via AWS Secrets Manager (bloc secrets), jamais en clair dans environment, avec DATABASE_URL par Secrets Manager pour api/worker." >&2
+              exit 1
+            fi
+            echo "${label} (${family}) : injection des secrets conforme."
+          }
+          check_family api "${API_TASK_DEFINITION}" "${API_CONTAINER_NAME}" true
+          check_family worker "${WORKER_TASK_DEFINITION}" "${WORKER_CONTAINER_NAME}" true
+          check_family web "${WEB_TASK_DEFINITION}" "${WEB_CONTAINER_NAME}" false
+
   migrate:
     name: migrate
-    needs: images
+    needs: [images, validate-secrets]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: staging

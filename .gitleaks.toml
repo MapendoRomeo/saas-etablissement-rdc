@@ -1,0 +1,12 @@
+# Configuration Gitleaks (EN-01-05) — détection de secrets dans le dépôt et l'historique.
+# Les règles par défaut sont conservées ; seul le modèle `.env.example` est autorisé
+# car il ne contient que des valeurs de développement locales factices.
+
+title = "SaaS Établissement — configuration Gitleaks"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Modèle de développement local (valeurs factices, jamais utilisées hors poste de dev)"
+paths = ['''(^|/)\.env\.example$''']

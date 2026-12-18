@@ -1,6 +1,7 @@
 # Runbook — Déploiement staging et migrations
 
-> Story : **EN-01-03** — Déploiement staging et exécution des migrations
+> Stories : **EN-01-03** — Déploiement staging et exécution des migrations,
+> complété par **EN-01-05** (contrôle bloquant `validate-secrets`)
 > (sprint S1, architecture § 16.3 à § 16.5).
 > Workflow : [`.github/workflows/deploy-staging.yml`](../../.github/workflows/deploy-staging.yml).
 > Dernière vérification locale : 2026-12-18.
@@ -29,7 +30,8 @@
 | Job | Rôle |
 |---|---|
 | `images (api, worker, web)` | Construit et pousse les images vers ECR (`sha-<commit>`) avec `GIT_SHA` en argument de build. Cibles : `backend/Dockerfile` (`api`, `worker`) et `web/Dockerfile` (`runner`, Next.js standalone). |
-| `migrate` | Enregistre une nouvelle révision de la task definition worker avec l'image du commit, puis lance une tâche ECS ponctuelle exécutant `/usr/local/bin/migrate`. Échoue si le code de sortie est non nul. Expose l'ARN de la task definition worker au job suivant. |
+| `validate-secrets` | Lit les task definitions de référence `api`, `web` et `worker` (`aws ecs describe-task-definition`) et **échoue** si `api`/`worker` ne reçoivent pas `DATABASE_URL` via un `valueFrom` AWS Secrets Manager ou si une variable d'environnement en clair évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`, `private_key`, `credential`). Détails : [`secrets-supply-chain.md`](secrets-supply-chain.md) § 2.4. |
+| `migrate` (`needs: [images, validate-secrets]`) | Enregistre une nouvelle révision de la task definition worker avec l'image du commit, puis lance une tâche ECS ponctuelle exécutant `/usr/local/bin/migrate`. Échoue si le code de sortie est non nul ou si les secrets sont mal configurés. Expose l'ARN de la task definition worker au job suivant. |
 | `deploy` | Enregistre les nouvelles révisions `api` et `web`, met à jour les services ECS `api`, `web` et `worker`, attend `services-stable`, puis exécute les smoke tests. |
 | `rollback` | Sur déclenchement manuel uniquement : pour chaque service, sélectionne la révision active la plus récente différente de la révision courante, met à jour le service et vérifie la santé. |
 
@@ -102,8 +104,12 @@ branches de déploiement à `main`, puis renseigner :
 | `STAGING_AWS_ROLE_ARN` | ARN du rôle IAM assumé par OIDC (aucune clé AWS longue durée) |
 
 Aucun autre secret n'est stocké dans GitHub ni dans le dépôt : `DATABASE_URL`,
-clés S3/SMTP, etc. sont fournis aux conteneurs par AWS Secrets Manager au
-travers des task definitions.
+`REDIS_URL`, clés S3/SMTP, etc. sont fournis aux conteneurs par AWS Secrets
+Manager au travers du bloc `secrets` des task definitions. Le job
+`validate-secrets` refuse tout déploiement dont la task definition `api` ou
+`worker` ne référence pas `DATABASE_URL` depuis Secrets Manager ou contient un
+secret en clair. Procédure détaillée, exemple de task definition, rôles IAM et
+rotation : [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md).
 
 ## 6. Rollback (annulation de déploiement sans perte de données)
 
@@ -128,8 +134,9 @@ cargo test --workspace --all-targets
 cd ../web
 npm run lint && npm run typecheck && npm test && npm run build
 
-# YAML des workflows
-python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/deploy-staging.yml']]; print('YAML valide')"
+# YAML des workflows et configuration Gitleaks
+python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/deploy-staging.yml', '.github/dependabot.yml']]; print('YAML valide')"
+python -c "import tomllib; tomllib.load(open('.gitleaks.toml','rb')); print('TOML valide')"
 ```
 
 ## 8. Limites connues
@@ -140,12 +147,15 @@ python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.g
 - **Images Docker non construites localement** le 2026-12-18 (démon Docker
   arrêté) : les Dockerfiles sont fournis (multi-étapes, utilisateur non root
   UID 10001) et le build Next.js standalone web est vérifié localement via
-  `npm run build`. La CI ne construit pas encore d'image (le workflow staging
-  le fait).
-- **Non couverts à ce stade** : signature d'images, SBOM, scan de
-  vulnérabilités, audit des dépendances (`EN-01-05`), observabilité complète et
-  `/health/ready` (`EN-01-04`), promotion production avec approbation manuelle
-  (sprints ultérieurs), Terraform staging (IaC à versionner).
+  `npm run build`. Le job CI `images` (EN-01-05) construit l'image de chaque
+  cible, vérifie l'utilisateur non root et exécute un scan Trivy bloquant.
+- **Non couverts à ce stade** : signature d'images et SBOM (EN-01-05 couvre le
+  scan de vulnérabilités, l'audit des dépendances, la détection de secrets et
+  les images non root), promotion production avec approbation manuelle (sprints
+  ultérieurs), Terraform staging (IaC à versionner). L'observabilité
+  (`/health/live`, `/health/ready`, `/metrics`, logs JSON) est livrée par
+  EN-01-04 ; collecte et alerting CloudWatch restent à configurer avec
+  l'infrastructure.
 - Le rollback choisit la révision active précédente du service ; un retour à un
   commit plus ancien encore s'effectue par un nouveau `workflow_dispatch` de
   type `deploy` sur le commit voulu ou par `aws ecs update-service` manuel
