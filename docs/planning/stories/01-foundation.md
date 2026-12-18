@@ -50,12 +50,29 @@
 - **Besoin** : livrer régulièrement sur un environnement de recette sans intervention
   manuelle.
 - **Critères d'acceptation**
-  - [ ] Un déploiement staging est déclenché automatiquement après fusion.
-  - [ ] Les migrations sont exécutées par un job dédié avant l'application.
-  - [ ] Un déploiement peut être annulé sans perdre les données.
-  - [ ] La version déployée est identifiable dans l'application.
-  - [ ] Les secrets de staging ne sont pas présents dans le dépôt.
+  - [x] Un déploiement staging est déclenché automatiquement après fusion.
+  - [x] Les migrations sont exécutées par un job dédié avant l'application.
+  - [x] Un déploiement peut être annulé sans perdre les données.
+  - [x] La version déployée est identifiable dans l'application.
+  - [x] Les secrets de staging ne sont pas présents dans le dépôt.
 - **Références** : architecture § 16.4.
+- **Progression** : workflow `.github/workflows/deploy-staging.yml` livré
+  (déclenchement `workflow_run` après CI verte sur `main`, images ECR via OIDC,
+  job `migrate` dédié par tâche ECS avant `deploy`, smoke tests `/health/live`
+  et `/version`, job `rollback` manuel sans retour arrière de schéma), Dockerfiles
+  `backend/Dockerfile` (cibles `api`/`worker`, non root) et `web/Dockerfile`
+  (Next.js standalone, non root), endpoint `GET /version` (3 tests Rust) et
+  version/SHA affichés dans le pied de page web (2 tests Vitest) ; runbook
+  [`docs/runbooks/deploy-staging.md`](../../../runbooks/deploy-staging.md).
+  Vérifications locales du 2026-12-18 : backend fmt/clippy/tests verts (6 tests
+  verts : 3 api + 3 kernel ; test d'intégration PostgreSQL ignoré localement),
+  web lint/typecheck/83 tests/build standalone verts, YAML des deux workflows
+  valide. **Limites** : l'infrastructure AWS staging (ECS, ECR, RDS,
+  OIDC, Terraform) et l'environnement GitHub `staging` ne sont pas encore
+  provisionnés/renseignés ; le workflow n'a donc pas encore été exécuté contre
+  AWS et les images Docker n'ont pas été construites localement (démon Docker
+  arrêté). Aucun secret n'est présent dans le dépôt (valeurs fournies par OIDC
+  et AWS Secrets Manager).
 
 ### EN-01-04 — Observabilité de base et health checks
 

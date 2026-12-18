@@ -121,6 +121,7 @@ xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement \
   localement : `docker compose up -d`, charger `.env` puis lancer la commande
   `--include-ignored` ci-dessus.
 - Non couverts à ce stade (stories ultérieures) : Redis/MinIO dans les tests,
-  OpenAPI, tests E2E web, audit de dépendances, SBOM, scan d'images, build et
-  déploiement en staging (`EN-01-03` à `EN-01-05`).
+  OpenAPI, tests E2E web, audit de dépendances, SBOM, scan d'images
+  (`EN-01-04`, `EN-01-05`) ; le déploiement staging est décrit dans
+  [`docs/runbooks/deploy-staging.md`](deploy-staging.md).
 - La protection de branche est un réglage GitHub hors dépôt : voir § 3.

@@ -126,7 +126,7 @@ Les crates métier (`module-*`) seront ajoutés au fil des stories.
 | `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + test d'intégration PostgreSQL des migrations (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
-| `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/live/db` |
+| `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/live/db`, `GET /version` |
 | `cargo run -p worker --bin worker` | Processus worker (démarre et attend ; aucun job au sprint S1) |
 
 Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL`,
@@ -248,9 +248,14 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
   intégrés reste à faire lors de `US-19-05`. La pagination serveur et les totaux
   de page du `DataTable` seront branchés avec les écrans métier (le tri, les
   filtres et la pagination sont aujourd'hui côté client).
-- **API** : seuls les endpoints de santé sont exposés ; pas d'authentification ni
-  de modules métier à ce stade.
+- **API** : endpoints de santé et `GET /version` (version, SHA Git, environnement) ;
+  pas d'authentification ni de modules métier à ce stade.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).
 - **CI** : workflow GitHub Actions livré (`EN-01-02`, `.github/workflows/ci.yml`) ;
   l'exécution sur GitHub et l'activation de la protection de branche restent à
   faire au premier push (voir [`docs/runbooks/ci.md`](ci.md)).
+- **Staging** : workflow de déploiement livré (`EN-01-03`,
+  `.github/workflows/deploy-staging.yml`, Dockerfiles api/worker/web, endpoint
+  `/version` et version affichée sur le web) ; l'infrastructure AWS staging et
+  l'environnement GitHub `staging` restent à provisionner avant la première
+  exécution réelle (voir [`docs/runbooks/deploy-staging.md`](deploy-staging.md)).

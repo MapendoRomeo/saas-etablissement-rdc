@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { formatBuildVersion } from "@/lib/version";
+
 /* Page d'accueil du socle web (S1) : démontre l'application des tokens du
  * design system (US-19-01, docs/ux/frontend-design-guidelines.md § B).
  * Tous les styles proviennent des tokens de globals.css : aucune couleur,
@@ -278,6 +280,10 @@ export default function Home() {
             </p>
           </Card>
         </div>
+
+        <footer className="border-t border-neutral-200 pt-4">
+          <p className="text-caption text-neutral-700">{formatBuildVersion()}</p>
+        </footer>
       </div>
     </main>
   );

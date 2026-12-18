@@ -17,6 +17,8 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
+mod version;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Charge `.env` depuis le répertoire courant ou un parent (voir `.env.example`).
@@ -47,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/live/db", get(live_with_db))
+        .route("/version", get(version::endpoint))
         .with_state(pool);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)

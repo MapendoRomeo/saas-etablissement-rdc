@@ -1,0 +1,152 @@
+# Runbook — Déploiement staging et migrations
+
+> Story : **EN-01-03** — Déploiement staging et exécution des migrations
+> (sprint S1, architecture § 16.3 à § 16.5).
+> Workflow : [`.github/workflows/deploy-staging.yml`](../../.github/workflows/deploy-staging.yml).
+> Dernière vérification locale : 2026-12-18.
+
+## 1. Principes
+
+- **Automatique après fusion** : le workflow se déclenche à la fin du workflow
+  `CI` sur `main` (`workflow_run`, `types: [completed]`), uniquement si la CI
+  est **verte**. Une PR ne déclenche jamais de déploiement.
+- **Migrations avant l'application** : le job `migrate` exécute une tâche ECS
+  Fargate dédiée (image `worker`, commande surchargée
+  `["/usr/local/bin/migrate"]`) avant que `deploy` ne mette à jour les services
+  `api`, `web` et `worker`. Si la migration échoue, aucun service n'est mis à
+  jour.
+- **Sans destruction** : migrations SQLx forward-only, compatibles N-1
+  (expand/contract, architecture § 16.4). Le rollback applicatif ne rejoue pas
+  le schéma ; aucune donnée n'est supprimée.
+- **Secrets hors dépôt** : accès AWS par OIDC (rôle éphémère, aucune clé
+  longue durée) ; secrets d'exécution fournis aux tâches par AWS Secrets
+  Manager ; identifiants de `.env` réservés au développement local.
+- **Déclenchement manuel** : `Actions → Deploy staging → Run workflow` permet
+  de redéployer `main` (`deploy`) ou de revenir en arrière (`rollback`).
+
+## 2. Jobs du workflow
+
+| Job | Rôle |
+|---|---|
+| `images (api, worker, web)` | Construit et pousse les images vers ECR (`sha-<commit>`) avec `GIT_SHA` en argument de build. Cibles : `backend/Dockerfile` (`api`, `worker`) et `web/Dockerfile` (`runner`, Next.js standalone). |
+| `migrate` | Enregistre une nouvelle révision de la task definition worker avec l'image du commit, puis lance une tâche ECS ponctuelle exécutant `/usr/local/bin/migrate`. Échoue si le code de sortie est non nul. Expose l'ARN de la task definition worker au job suivant. |
+| `deploy` | Enregistre les nouvelles révisions `api` et `web`, met à jour les services ECS `api`, `web` et `worker`, attend `services-stable`, puis exécute les smoke tests. |
+| `rollback` | Sur déclenchement manuel uniquement : pour chaque service, sélectionne la révision active la plus récente différente de la révision courante, met à jour le service et vérifie la santé. |
+
+### Smoke tests post-déploiement
+
+- `GET ${STAGING_API_URL}/health/live` → `status == "ok"` ;
+- `GET ${STAGING_API_URL}/version` → `git_sha` égal au commit déployé et
+  `version` non vide ;
+- `GET ${STAGING_WEB_URL}` → HTTP 200.
+
+## 3. Version déployée identifiable
+
+- **API** : `GET /version` renvoie
+  `{ "version": "0.1.0", "git_sha": "<sha>", "environment": "staging" }`.
+  - `version` : `APP_VERSION` (défaut : version Cargo) ;
+  - `git_sha` : `GIT_SHA` d'exécution, repli sur le `GIT_SHA` embarqué à la
+    compilation de l'image ;
+  - `environment` : `APP_ENVIRONMENT` (défaut : `development` ; `staging` est
+    positionné dans les task definitions staging via Secrets Manager/variables
+    d'environnement).
+- **Web** : le pied de page affiche `Version <version> · <sha court>`
+  (`NEXT_PUBLIC_APP_VERSION`, `NEXT_PUBLIC_GIT_SHA`, injectés par les
+  `build-args` du `web/Dockerfile`).
+- Les images sont taguées `sha-<commit>` dans ECR ; la task definition active
+  d'un service ECS désigne donc l'image et la version déployées.
+
+## 4. Prérequis d'infrastructure (AWS staging)
+
+L'infrastructure AWS staging **n'est pas provisionnée dans ce dépôt à ce jour**
+(elle relève de l'IaC Terraform, architecture § 16.5) ; le workflow est
+prêt à s'exécuter dès qu'elle existe. Éléments attendus dans le compte AWS
+staging (`af-south-1`) :
+
+- cluster ECS Fargate et services `api`, `web`, `worker` (task definitions
+  de référence existantes, avec variables/secrets injectés depuis AWS Secrets
+  Manager) ;
+- dépôts ECR `saas-staging/api`, `saas-staging/worker`, `saas-staging/web` ;
+- sous-réseaux privés et groupe de sécurité permettant aux tâches Fargate
+  d'atteindre RDS PostgreSQL (et le serveur SMTP/S3 selon les services) ;
+- rôle IAM assumable via OIDC GitHub (trust limité au dépôt et à la branche
+  `main`) autorisant `ecr:*` sur les dépôts ci-dessus, `ecs:RegisterTaskDefinition`,
+  `ecs:DescribeTaskDefinition`, `ecs:RunTask`, `ecs:DescribeTasks`,
+  `ecs:UpdateService`, `ecs:DescribeServices`, `ecs:ListTaskDefinitions`,
+  `iam:PassRole` vers les rôles de tâche/exécution ;
+- base RDS PostgreSQL avec suivi `_sqlx_migrations` (les migrations sont déjà
+  testées en CI par `backend/crates/worker/tests/migrations_integration.rs`).
+
+## 5. Configuration de l'environnement GitHub `staging`
+
+Créer l'environnement `staging` (Settings → Environments), restreindre ses
+branches de déploiement à `main`, puis renseigner :
+
+**Variables (`vars.*`)**
+
+| Variable | Description |
+|---|---|
+| `STAGING_ECR_REGISTRY` | Registre ECR, ex. `<compte>.dkr.ecr.af-south-1.amazonaws.com` |
+| `STAGING_ECS_CLUSTER` | Nom du cluster ECS staging |
+| `STAGING_API_SERVICE`, `STAGING_WEB_SERVICE`, `STAGING_WORKER_SERVICE` | Noms des services ECS |
+| `STAGING_API_TASK_DEFINITION`, `STAGING_WEB_TASK_DEFINITION`, `STAGING_WORKER_TASK_DEFINITION` | Familles des task definitions de référence |
+| `STAGING_API_CONTAINER_NAME`, `STAGING_WEB_CONTAINER_NAME`, `STAGING_WORKER_CONTAINER_NAME` | Noms de conteneurs (défaut `api`, `web`, `worker`) |
+| `STAGING_PRIVATE_SUBNETS` | Sous-réseaux privés séparés par des virgules |
+| `STAGING_ECS_SECURITY_GROUPS` | Groupes de sécurité séparés par des virgules |
+| `STAGING_API_URL`, `STAGING_WEB_URL` | URLs publiques staging (smoke tests) |
+
+**Secret (`secrets.*`)**
+
+| Secret | Description |
+|---|---|
+| `STAGING_AWS_ROLE_ARN` | ARN du rôle IAM assumé par OIDC (aucune clé AWS longue durée) |
+
+Aucun autre secret n'est stocké dans GitHub ni dans le dépôt : `DATABASE_URL`,
+clés S3/SMTP, etc. sont fournis aux conteneurs par AWS Secrets Manager au
+travers des task definitions.
+
+## 6. Rollback (annulation de déploiement sans perte de données)
+
+1. `Actions → Deploy staging → Run workflow`.
+2. Branche `main`, `action: rollback`, puis `Run workflow`.
+3. Le job `rollback` bascule `api`, `web` et `worker` vers la révision active
+   précédente de leur task definition respective, attend `services-stable` et
+   rejoue les smoke tests (`/health/live`, `/version`, page web).
+4. Les migrations **ne sont pas annulées** : elles sont compatibles N-1 et non
+   destructives. Un incident de données relève de la restauration PostgreSQL
+   (`EN-01-06`), pas du rollback applicatif.
+
+## 7. Vérifications locales
+
+```bash
+# Backend : version et tests (3 tests version + 3 tests kernel)
+cd backend
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+
+# Web : 83 tests Vitest, dont 2 pour formatBuildVersion
+cd ../web
+npm run lint && npm run typecheck && npm test && npm run build
+
+# YAML des workflows
+python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/deploy-staging.yml']]; print('YAML valide')"
+```
+
+## 8. Limites connues
+
+- **Workflow non exécuté sur AWS** : infrastructure staging non provisionnée et
+  environnement GitHub `staging` non encore configuré ; les task definitions,
+  rôles et sous-réseaux sont des prérequis ops décrits au § 4.
+- **Images Docker non construites localement** le 2026-12-18 (démon Docker
+  arrêté) : les Dockerfiles sont fournis (multi-étapes, utilisateur non root
+  UID 10001) et le build Next.js standalone web est vérifié localement via
+  `npm run build`. La CI ne construit pas encore d'image (le workflow staging
+  le fait).
+- **Non couverts à ce stade** : signature d'images, SBOM, scan de
+  vulnérabilités, audit des dépendances (`EN-01-05`), observabilité complète et
+  `/health/ready` (`EN-01-04`), promotion production avec approbation manuelle
+  (sprints ultérieurs), Terraform staging (IaC à versionner).
+- Le rollback choisit la révision active précédente du service ; un retour à un
+  commit plus ancien encore s'effectue par un nouveau `workflow_dispatch` de
+  type `deploy` sur le commit voulu ou par `aws ecs update-service` manuel
+  documenté.

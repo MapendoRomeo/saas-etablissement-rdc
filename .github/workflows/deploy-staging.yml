@@ -1,0 +1,305 @@
+name: Deploy staging
+
+# Déploiement staging (EN-01-03, architecture § 16.3-16.5).
+# - Automatique après fusion sur `main`, uniquement si le workflow CI est vert.
+# - Migrations exécutées par une tâche ECS dédiée AVANT toute mise à jour des
+#   services applicatifs.
+# - Rollback applicatif manuel : Actions → Deploy staging → Run workflow →
+#   action « rollback » (sans retour arrière destructif du schéma).
+# Prérequis AWS et configuration de l'environnement GitHub `staging` :
+# docs/runbooks/deploy-staging.md. Aucun secret n'est stocké dans le dépôt.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Action à exécuter"
+        required: true
+        default: deploy
+        type: choice
+        options:
+          - deploy
+          - rollback
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: af-south-1
+  TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  IMAGE_TAG: sha-${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  images:
+    name: images (${{ matrix.name }})
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: api
+            context: backend
+            file: backend/Dockerfile
+            target: api
+          - name: worker
+            context: backend
+            file: backend/Dockerfile
+            target: worker
+          - name: web
+            context: web
+            file: web/Dockerfile
+            target: runner
+    steps:
+      - name: Checkout du commit à déployer
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Authentification AWS (OIDC, sans clé longue durée)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          role-session-name: github-staging-images-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Connexion à Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build et push de l'image ${{ matrix.name }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/saas-staging/${{ matrix.name }}:${{ env.IMAGE_TAG }}
+          build-args: |
+            GIT_SHA=${{ env.TARGET_SHA }}
+
+  migrate:
+    name: migrate
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    outputs:
+      worker_task_definition: ${{ steps.register-worker.outputs.task_definition_arn }}
+    steps:
+      - name: Authentification AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          role-session-name: github-staging-migrate-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Enregistrer la révision worker avec la nouvelle image
+        id: register-worker
+        env:
+          CLUSTER: ${{ vars.STAGING_ECS_CLUSTER }}
+          ECR_REGISTRY: ${{ vars.STAGING_ECR_REGISTRY }}
+          WORKER_TASK_DEFINITION: ${{ vars.STAGING_WORKER_TASK_DEFINITION }}
+          WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
+        run: |
+          set -euo pipefail
+          IMAGE="${ECR_REGISTRY}/saas-staging/worker:${IMAGE_TAG}"
+          aws ecs describe-task-definition \
+            --task-definition "${WORKER_TASK_DEFINITION}" \
+            --query taskDefinition --output json \
+            | jq --arg image "${IMAGE}" --arg container "${WORKER_CONTAINER_NAME}" '
+                del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                    .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+                | .containerDefinitions |= map(
+                    if .name == $container then .image = $image else . end)
+              ' > /tmp/worker-task-definition.json
+          TASK_DEFINITION_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file:///tmp/worker-task-definition.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "Révision worker enregistrée : ${TASK_DEFINITION_ARN}"
+          echo "task_definition_arn=${TASK_DEFINITION_ARN}" >> "$GITHUB_OUTPUT"
+
+      - name: Exécuter les migrations (tâche ECS dédiée, avant application)
+        id: run-migration
+        env:
+          CLUSTER: ${{ vars.STAGING_ECS_CLUSTER }}
+          SUBNETS: ${{ vars.STAGING_PRIVATE_SUBNETS }}
+          SECURITY_GROUPS: ${{ vars.STAGING_ECS_SECURITY_GROUPS }}
+          WORKER_TASK_DEFINITION: ${{ steps.register-worker.outputs.task_definition_arn }}
+          WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
+        run: |
+          set -euo pipefail
+          OVERRIDES=$(jq -n --arg name "${WORKER_CONTAINER_NAME}" \
+            '{containerOverrides: [{name: $name, command: ["/usr/local/bin/migrate"]}]}')
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "${CLUSTER}" \
+            --task-definition "${WORKER_TASK_DEFINITION}" \
+            --launch-type FARGATE \
+            --started-by "github-migrate-${IMAGE_TAG}" \
+            --network-configuration "awsvpcConfiguration={subnets=[${SUBNETS}],securityGroups=[${SECURITY_GROUPS}],assignPublicIp=DISABLED}" \
+            --overrides "${OVERRIDES}" \
+            --query taskArn --output text)
+          echo "Tâche de migration : ${TASK_ARN}"
+          aws ecs wait tasks-stopped --cluster "${CLUSTER}" --tasks "${TASK_ARN}"
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster "${CLUSTER}" --tasks "${TASK_ARN}" \
+            --query "tasks[0].containers[?name=='${WORKER_CONTAINER_NAME}'].exitCode | [0]" \
+            --output text)
+          if [ "${EXIT_CODE}" != "0" ]; then
+            echo "Échec des migrations (exitCode=${EXIT_CODE}) — détail de la tâche :" >&2
+            aws ecs describe-tasks --cluster "${CLUSTER}" --tasks "${TASK_ARN}"
+            exit 1
+          fi
+          echo "Migrations appliquées avec succès."
+
+  deploy:
+    name: deploy
+    needs: [images, migrate]
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: staging
+    steps:
+      - name: Authentification AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          role-session-name: github-staging-deploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Mettre à jour les services ECS (api, web, worker)
+        env:
+          CLUSTER: ${{ vars.STAGING_ECS_CLUSTER }}
+          ECR_REGISTRY: ${{ vars.STAGING_ECR_REGISTRY }}
+          API_TASK_DEFINITION: ${{ vars.STAGING_API_TASK_DEFINITION }}
+          WEB_TASK_DEFINITION: ${{ vars.STAGING_WEB_TASK_DEFINITION }}
+          API_SERVICE: ${{ vars.STAGING_API_SERVICE }}
+          WEB_SERVICE: ${{ vars.STAGING_WEB_SERVICE }}
+          WORKER_SERVICE: ${{ vars.STAGING_WORKER_SERVICE }}
+          API_CONTAINER_NAME: ${{ vars.STAGING_API_CONTAINER_NAME || 'api' }}
+          WEB_CONTAINER_NAME: ${{ vars.STAGING_WEB_CONTAINER_NAME || 'web' }}
+          WORKER_TASK_DEFINITION_ARN: ${{ needs.migrate.outputs.worker_task_definition }}
+        run: |
+          set -euo pipefail
+          register_and_update() {
+            local label="$1" family="$2" image="$3" container="$4" service="$5"
+            aws ecs describe-task-definition \
+              --task-definition "${family}" --query taskDefinition --output json \
+              | jq --arg image "${image}" --arg container "${container}" '
+                  del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                      .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+                  | .containerDefinitions |= map(
+                      if .name == $container then .image = $image else . end)
+                ' > "/tmp/${label}-task-definition.json"
+            TASK_DEFINITION_ARN=$(aws ecs register-task-definition \
+              --cli-input-json "file:///tmp/${label}-task-definition.json" \
+              --query taskDefinition.taskDefinitionArn --output text)
+            echo "${label} : ${TASK_DEFINITION_ARN}"
+            aws ecs update-service \
+              --cluster "${CLUSTER}" \
+              --service "${service}" \
+              --task-definition "${TASK_DEFINITION_ARN}" \
+              --query 'service.serviceName' --output text
+          }
+          register_and_update api "${API_TASK_DEFINITION}" \
+            "${ECR_REGISTRY}/saas-staging/api:${IMAGE_TAG}" "${API_CONTAINER_NAME}" "${API_SERVICE}"
+          register_and_update web "${WEB_TASK_DEFINITION}" \
+            "${ECR_REGISTRY}/saas-staging/web:${IMAGE_TAG}" "${WEB_CONTAINER_NAME}" "${WEB_SERVICE}"
+          echo "worker : ${WORKER_TASK_DEFINITION_ARN}"
+          aws ecs update-service \
+            --cluster "${CLUSTER}" \
+            --service "${WORKER_SERVICE}" \
+            --task-definition "${WORKER_TASK_DEFINITION_ARN}" \
+            --query 'service.serviceName' --output text
+          aws ecs wait services-stable \
+            --cluster "${CLUSTER}" \
+            --services "${API_SERVICE}" "${WEB_SERVICE}" "${WORKER_SERVICE}"
+
+      - name: Smoke tests et vérification de la version déployée
+        env:
+          API_URL: ${{ vars.STAGING_API_URL }}
+          WEB_URL: ${{ vars.STAGING_WEB_URL }}
+        run: |
+          set -euo pipefail
+          curl -fsS "${API_URL%/}/health/live" | jq -e '.status == "ok"' > /dev/null
+          VERSION_JSON=$(curl -fsS "${API_URL%/}/version")
+          echo "${VERSION_JSON}" | jq .
+          echo "${VERSION_JSON}" | jq -e --arg sha "${TARGET_SHA}" \
+            '.git_sha == $sha and (.version | length > 0)' > /dev/null
+          WEB_CODE=$(curl -fsS -o /dev/null -w '%{http_code}' "${WEB_URL}")
+          test "${WEB_CODE}" = "200"
+
+  rollback:
+    name: rollback
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    steps:
+      - name: Authentification AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
+          role-session-name: github-staging-rollback-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Revenir à la révision précédente des services
+        env:
+          CLUSTER: ${{ vars.STAGING_ECS_CLUSTER }}
+          API_SERVICE: ${{ vars.STAGING_API_SERVICE }}
+          WEB_SERVICE: ${{ vars.STAGING_WEB_SERVICE }}
+          WORKER_SERVICE: ${{ vars.STAGING_WORKER_SERVICE }}
+        run: |
+          set -euo pipefail
+          previous_task_definition() {
+            local service="$1" current family current_rev candidate rev
+            current=$(aws ecs describe-services --cluster "${CLUSTER}" --services "${service}" \
+              --query 'services[0].taskDefinition' --output text)
+            family=$(basename "${current%:*}")
+            current_rev=${current##*:}
+            while read -r candidate; do
+              [ -n "${candidate}" ] || continue
+              rev=${candidate##*:}
+              if [ "${rev}" != "${current_rev}" ]; then
+                echo "${candidate}"
+                return 0
+              fi
+            done < <(aws ecs list-task-definitions --family-prefix "${family}" \
+              --status ACTIVE --sort DESC --query 'taskDefinitionArns[]' --output text | tr '\t' '\n')
+            echo "Aucune révision précédente active pour ${service} (${family}:${current_rev})." >&2
+            return 1
+          }
+          for service in "${API_SERVICE}" "${WEB_SERVICE}" "${WORKER_SERVICE}"; do
+            target=$(previous_task_definition "${service}")
+            echo "Rollback ${service} → ${target}"
+            aws ecs update-service --cluster "${CLUSTER}" --service "${service}" \
+              --task-definition "${target}" --query 'service.serviceName' --output text
+          done
+          aws ecs wait services-stable --cluster "${CLUSTER}" \
+            --services "${API_SERVICE}" "${WEB_SERVICE}" "${WORKER_SERVICE}"
+
+      - name: Vérifier la santé après rollback
+        env:
+          API_URL: ${{ vars.STAGING_API_URL }}
+          WEB_URL: ${{ vars.STAGING_WEB_URL }}
+        run: |
+          set -euo pipefail
+          curl -fsS "${API_URL%/}/health/live" | jq -e '.status == "ok"' > /dev/null
+          curl -fsS "${API_URL%/}/version" | jq .
+          WEB_CODE=$(curl -fsS -o /dev/null -w '%{http_code}' "${WEB_URL}")
+          test "${WEB_CODE}" = "200"

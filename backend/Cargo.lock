@@ -30,6 +30,7 @@ dependencies = [
  "anyhow",
  "axum",
  "dotenvy",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
