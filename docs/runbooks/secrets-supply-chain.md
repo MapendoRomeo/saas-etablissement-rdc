@@ -141,6 +141,10 @@ gitleaks detect --source . --config .gitleaks.toml --redact -v
 - `backend/Dockerfile` : étapes finales `api` et `worker` sous
   `USER 10001:10001` (`appuser`/`appgroup`) ; `web/Dockerfile` : étape `runner`
   sous `USER 10001:10001` (`appuser`/`appgroup`).
+- Durcissement au build : `apt-get upgrade` (Debian) et `apk upgrade` (Alpine)
+  appliquent les correctifs de sécurité publiés après l'image de base ; l'étape
+  `runner` web supprime `npm`, `corepack` et `yarn` (inutiles au serveur
+  Next.js standalone et porteurs de dépendances tierces vulnérables).
 - CI, job `images` (matrice `api`, `worker`, `web`) :
   1. `docker build` de la cible correspondante ;
   2. vérification de l'utilisateur : `Config.User` renseigné et différent de
