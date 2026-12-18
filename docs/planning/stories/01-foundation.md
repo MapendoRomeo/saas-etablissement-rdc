@@ -642,7 +642,17 @@
   `clippy -D warnings` verts, tests unitaires verts (dont les 5 tests `scope`,
   le test d'inventaire/rapport et les garde-fous documentaires), tests
   d'intégration PostgreSQL ignorés localement (démon Docker arrêté) et exécutés
-  en CI via `--include-ignored`. **Limites** : aucun endpoint métier réel
+  en CI via `--include-ignored`. **CI** : PR #18, run `50335314155` — les 10 jobs
+  (`backend`, `web`, `android`, `ios`, `secrets`, `dependencies`,
+  `images (api)`, `images (worker)`, `images (web)`, `backup-restore`) sont
+  verts au premier passage, dont le job `backend` avec les nouveaux tests
+  d'intégration PostgreSQL (`la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant`,
+  `les_routes_exposees_ne_fuient_pas_entre_tenants`, le garde-fou
+  `verifier_modules_isoles` exécuté par
+  `les_migrations_creent_le_socle_et_sont_idempotentes` et le test unitaire
+  `le_rapport_de_couverture_reference_chaque_module_et_vecteur`) et la
+  publication de l'artefact `isolation-report` (1244 octets, non expiré).
+  **Limites** : aucun endpoint métier réel
   n'existe encore — les vecteurs HTTP sont exercés sur un module de test
   représentatif jamais monté dans `build_app` ; Redis, S3 et la file de jobs ne
   sont pas encore branchés — les vecteurs `cache`, `stockage` et `job` valident
