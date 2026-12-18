@@ -139,15 +139,21 @@ Les tokens du design system (couleurs, typographie, rayons, élévations, points
 de rupture) sont la source unique dans `src/app/globals.css` (US-19-01) ; aucun
 composant n'utilise de couleur, taille ou rayon codé en dur.
 
-Composants et utilitaires de la tranche `US-19-04.a` (Radix UI + `cva` +
-`tailwind-merge`) :
+Composants et utilitaires des tranches `US-19-04.a` et `US-19-04.b`
+(Radix UI + `cva` + `tailwind-merge` + TanStack Table v9) :
 
 - `src/components/ui/` : `Button`, `Input`, `Textarea`, `Select`, `Checkbox`,
-  `RadioGroup`, `Switch` ;
+  `RadioGroup`, `Switch`, `Table` (primitives accessibles : `TableHeader`,
+  `TableBody`, `TableFooter`, `TableRow`, `TableHead`, `TableCell`,
+  `TableCaption`) ;
 - `src/components/patterns/` : `FormField` (label, aide, erreur associée via
   `aria-describedby`/`aria-invalid`, compteur), `StatusBadge` (icône + libellé +
   ton, UX-04), `DateField`, `MoneyField` (devise `USD`/`CDF`, équivalent),
-  `GradeField` (note bornée, validation immédiate) ;
+  `GradeField` (note bornée, validation immédiate), `DataTable` (tri `aria-sort`,
+  recherche et filtres de colonne réinitialisables, persistance de session
+  optionnelle via `persistKey`, pagination, sélection multiple avec compteur et
+  actions groupées, densité 44/36 px, mode lecture seule, vue cartes mobile via
+  `renderMobileCard`) ;
 - `src/lib/format.ts` : formats français des dates (`Africa/Kinshasa`), montants,
   pourcentages et notes, reconnaissance des nombres saisis avec `,` ou `.` ;
 - `src/lib/utils.ts` : `cn()` (fusion des classes avec les tailles de texte du
@@ -216,10 +222,13 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
 - **Android** : aucun test unitaire ni instrumenté encore écrit ; émulateur non
   configuré.
 - **Web** : page d'accueil de démonstration des tokens du design system
-  (`globals.css`, US-19-01) et composants de base de formulaire et badges
-  (`US-19-04.a`, testés par Vitest) ; pas encore de client API, de BFF, de
-  tableaux (US-19-04.b), de dialogues/toasts (US-19-04.c) ni d'écrans métier
-  (stories ultérieures).
+  (`globals.css`, US-19-01), composants de base de formulaire et badges
+  (`US-19-04.a`) et tableaux de données (`US-19-04.b`), testés par Vitest ;
+  pas encore de client API, de BFF, de dialogues/toasts/états transverses
+  (US-19-04.c), de validation clavier/lecteur d'écran documentée (US-19-04.d)
+  ni d'écrans métier (stories ultérieures). La pagination serveur et les totaux
+  de page du `DataTable` seront branchés avec les écrans métier (le tri, les
+  filtres et la pagination sont aujourd'hui côté client).
 - **API** : seuls les endpoints de santé sont exposés ; pas d'authentification ni
   de modules métier à ce stade.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).
