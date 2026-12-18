@@ -1,30 +1,43 @@
 //! Racine de composition HTTP (Axum) du monolithe modulaire.
 //!
-//! Sprint S1 / EN-01-01 : serveur minimal, configuration par variables
-//! d'environnement et connexion PostgreSQL. Les endpoints métier, les modules,
-//! l'observabilité complète (`/health/ready`, `request_id`, `trace_id`…) sont
-//! livrés par les stories suivantes (EN-01-04, S2, S3…).
+//! Sprint S1 : serveur minimal, configuration par variables d'environnement,
+//! connexion PostgreSQL, observabilité transversale (`request_id`, `trace_id`,
+//! logs JSON, métriques Prometheus, `/health/ready`). Les endpoints métier et
+//! les modules sont livrés par les stories suivantes.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use anyhow::Context;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header;
+use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::{Json, Router};
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use axum::{Router, middleware};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
+mod health;
+mod metrics;
+mod observability;
+mod state;
 mod version;
+
+use metrics::Metrics;
+use state::{AppState, ReadinessConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Charge `.env` depuis le répertoire courant ou un parent (voir `.env.example`).
     let _ = dotenvy::dotenv();
 
+    // Logs structurés JSON (architecture § 14.1) : aucun en-tête, corps ou
+    // secret n'est journalisé par le middleware d'observabilité.
     tracing_subscriber::fmt()
+        .json()
+        .flatten_event(true)
+        .with_current_span(false)
+        .with_span_list(false)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
@@ -46,11 +59,16 @@ async fn main() -> anyhow::Result<()> {
             "connexion PostgreSQL impossible — vérifier DATABASE_URL et `docker compose up -d`",
         )?;
 
-    let app = Router::new()
-        .route("/health/live", get(live))
-        .route("/health/live/db", get(live_with_db))
-        .route("/version", get(version::endpoint))
-        .with_state(pool);
+    let state = AppState {
+        pool,
+        readiness: ReadinessConfig {
+            redis_url: non_empty_env("REDIS_URL"),
+            s3_endpoint: non_empty_env("S3_ENDPOINT"),
+        },
+        metrics: Arc::new(Metrics::default()),
+    };
+
+    let app = build_app(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -66,32 +84,204 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sonde de vie minimale (EN-01-04 complétera `/health/live` et `/health/ready`).
-async fn live() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
-/// Sonde technique S1 : vérifie que la base répond. Ne remplace pas `/health/ready`.
-async fn live_with_db(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) {
-    match sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&pool)
-        .await
-    {
-        Ok(_) => (
-            StatusCode::OK,
-            Json(json!({ "status": "ok", "database": "ok" })),
-        ),
-        Err(err) => {
-            tracing::error!(error = %err, "échec de la vérification PostgreSQL");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "status": "error", "database": "unavailable" })),
-            )
-        }
-    }
+fn build_app(state: AppState) -> Router {
+    Router::new()
+        .route("/health/live", get(health::live))
+        .route("/health/live/db", get(health::live_with_db))
+        .route("/health/ready", get(health::ready))
+        .route("/version", get(version::endpoint))
+        .route("/metrics", get(metrics_endpoint))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            observability::observe,
+        ))
+        .with_state(state)
+}
+
+async fn metrics_endpoint(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        state.metrics.render_prometheus(),
+    )
 }
 
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("arrêt de l'API demandé");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use serde_json::Value;
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt;
+
+    fn test_state() -> AppState {
+        AppState {
+            pool: PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgres://saas:saas@127.0.0.1:1/saas")
+                .expect("pool paresseux"),
+            readiness: ReadinessConfig::default(),
+            metrics: Arc::new(Metrics::default()),
+        }
+    }
+
+    #[tokio::test]
+    async fn chaque_requete_porte_request_id_et_trace_id() {
+        let app = build_app(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health/live")
+                    .body(Body::empty())
+                    .expect("requête"),
+            )
+            .await
+            .expect("réponse");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let request_id = response
+            .headers()
+            .get(observability::HEADER_REQUEST_ID)
+            .and_then(|value| value.to_str().ok())
+            .expect("x-request-id")
+            .to_string();
+        let trace_id = response
+            .headers()
+            .get(observability::HEADER_TRACE_ID)
+            .and_then(|value| value.to_str().ok())
+            .expect("x-trace-id")
+            .to_string();
+        assert!(request_id.starts_with("req_"));
+        assert_eq!(trace_id.len(), 32);
+
+        let traceparent = response
+            .headers()
+            .get(observability::HEADER_TRACEPARENT)
+            .and_then(|value| value.to_str().ok())
+            .expect("traceparent");
+        assert!(traceparent.starts_with(&format!("00-{trace_id}-")));
+        assert!(traceparent.ends_with("-01"));
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("corps");
+        let json: Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(json["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn le_traceparent_entrant_est_propage_et_les_metriques_sont_exposees() {
+        let app = build_app(test_state());
+        let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health/live")
+                    .header(
+                        observability::HEADER_TRACEPARENT,
+                        format!("00-{trace_id}-00f067aa0ba902b7-01"),
+                    )
+                    .header(observability::HEADER_REQUEST_ID, "req_client_123")
+                    .body(Body::empty())
+                    .expect("requête"),
+            )
+            .await
+            .expect("réponse");
+        assert_eq!(
+            response
+                .headers()
+                .get(observability::HEADER_TRACE_ID)
+                .and_then(|value| value.to_str().ok()),
+            Some(trace_id)
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(observability::HEADER_REQUEST_ID)
+                .and_then(|value| value.to_str().ok()),
+            Some("req_client_123")
+        );
+
+        let metrics_response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .expect("requête"),
+            )
+            .await
+            .expect("réponse");
+        assert_eq!(metrics_response.status(), StatusCode::OK);
+        let body = to_bytes(metrics_response.into_body(), usize::MAX)
+            .await
+            .expect("corps");
+        let body = String::from_utf8(body.to_vec()).expect("UTF-8");
+        assert!(body.contains(
+            "http_requests_total{method=\"GET\",route=\"/health/live\",status=\"200\"} 1"
+        ));
+        assert!(body.contains("http_request_duration_seconds_count"));
+        assert!(!body.contains("route=\"/metrics\""));
+    }
+
+    #[tokio::test]
+    async fn un_404_est_compte_sans_route_dynamique() {
+        let app = build_app(test_state());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/inconnu/123")
+                    .body(Body::empty())
+                    .expect("requête"),
+            )
+            .await
+            .expect("réponse");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let metrics_response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .expect("requête"),
+            )
+            .await
+            .expect("réponse");
+        let body = to_bytes(metrics_response.into_body(), usize::MAX)
+            .await
+            .expect("corps");
+        let body = String::from_utf8(body.to_vec()).expect("UTF-8");
+        assert!(
+            body.contains("http_errors_total{method=\"GET\",route=\"other\",status=\"404\"} 1")
+        );
+    }
+
+    #[test]
+    fn une_erreur_serveur_est_reliee_a_la_trace() {
+        let context = observability::RequestContext {
+            request_id: "req_test".to_string(),
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+        };
+        let body = observability::internal_error_body(&context);
+        assert_eq!(body["code"], "INTERNAL_ERROR");
+        assert_eq!(body["message"], "Une erreur interne est survenue.");
+        assert_eq!(body["request_id"], "req_test");
+        assert_eq!(body["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736");
+    }
 }

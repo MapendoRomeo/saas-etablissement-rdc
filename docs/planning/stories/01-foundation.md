@@ -83,12 +83,30 @@
 - **Epic** : E-01 · **Priorité** : P0 · **Taille** : M
 - **Besoin** : diagnostiquer une erreur sans accéder aux données métier.
 - **Critères d'acceptation**
-  - [ ] Chaque requête possède un `request_id` et un `trace_id`.
-  - [ ] Les logs sont structurés en JSON et excluent secrets et PII inutiles.
-  - [ ] Les endpoints `/health/live` et `/health/ready` reflètent les dépendances.
-  - [ ] Les métriques HTTP de base (débit, latence, erreurs) sont exposées.
-  - [ ] Une erreur serveur peut être reliée à une trace.
+  - [x] Chaque requête possède un `request_id` et un `trace_id`.
+  - [x] Les logs sont structurés en JSON et excluent secrets et PII inutiles.
+  - [x] Les endpoints `/health/live` et `/health/ready` reflètent les dépendances.
+  - [x] Les métriques HTTP de base (débit, latence, erreurs) sont exposées.
+  - [x] Une erreur serveur peut être reliée à une trace.
 - **Références** : architecture § 14.
+- **Progression** : middleware `observability::observe` livré (en-têtes
+  `x-request-id`, `x-trace-id`, `traceparent` W3C propagé ou généré, événement
+  JSON `http_request` sans en-tête/corps/query/PII, log `ERROR` pour les 5xx
+  avec `request_id`/`trace_id`), logs JSON `tracing-subscriber` (`json`,
+  `flatten_event`), métriques Prometheus `/metrics`
+  (`http_requests_total`, `http_errors_total`,
+  `http_request_duration_seconds` histogramme), `/health/ready` vérifiant
+  PostgreSQL, migrations SQLx, Redis (`PING`) et stockage (TCP, timeout 2 s,
+  `not_configured` si variable absente) avec réponses sans secret incluant
+  `request_id`/`trace_id` ; runbook
+  [`docs/runbooks/observability.md`](../../../runbooks/observability.md).
+  Vérifications locales du 2026-12-18 : backend fmt/clippy verts, 20 tests verts
+  (17 api + 3 kernel) et 2 tests d'intégration PostgreSQL ignorés localement
+  (readiness avec migrations, migrations worker), exécutés en CI via
+  `--include-ignored` ; web non modifié. **Limites** : métriques en mémoire par
+  instance, pas encore d'exportateur OpenTelemetry/CloudWatch, contrôles Redis
+  et stockage légers (PING RESP / connexion TCP), collecte et alerting à
+  configurer avec l'infrastructure AWS staging.
 
 ### EN-01-05 — Secrets externalisés et images sécurisées
 

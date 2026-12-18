@@ -18,13 +18,16 @@ technique `EN-01-01` (workspace, environnement local reproductible, squelettes
 backend Rust, web Next.js, Android et iOS), le pipeline CI GitHub Actions
 `EN-01-02` (formatage, lint, tests et build backend, web, Android et iOS), le
 déploiement staging `EN-01-03` (workflow ECR/ECS avec job de migration dédié,
-rollback et endpoint `/version`), les tokens du design system web `US-19-01`
+rollback et endpoint `/version`), l'observabilité `EN-01-04` (`request_id` /
+`trace_id` W3C, logs JSON, métriques Prometheus `/metrics`, `/health/live` et
+`/health/ready`), les tokens du design system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
 clavier/lecteur d'écran) sont en place, documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
-[CI](docs/runbooks/ci.md) et [déploiement staging](docs/runbooks/deploy-staging.md)
+[CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md)
+et [observabilité](docs/runbooks/observability.md)
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -64,6 +67,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook environnement local | [`docs/runbooks/dev-setup.md`](docs/runbooks/dev-setup.md) |
 | 12 — Développement | Runbook pipeline CI de qualité | [`docs/runbooks/ci.md`](docs/runbooks/ci.md) |
 | 12 — Développement | Runbook déploiement staging et migrations | [`docs/runbooks/deploy-staging.md`](docs/runbooks/deploy-staging.md) |
+| 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
 
 ## Jalons
 

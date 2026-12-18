@@ -74,7 +74,8 @@ cargo run -p worker --bin seed-demo        # crée le tenant « demo » et le co
 cargo run -p api                           # API sur http://127.0.0.1:8081
 # dans un autre terminal :
 curl http://127.0.0.1:8081/health/live
-curl http://127.0.0.1:8081/health/live/db
+curl http://127.0.0.1:8081/health/ready
+curl http://127.0.0.1:8081/metrics
 
 # 4) Application web (autre terminal)
 cd web
@@ -126,7 +127,7 @@ Les crates métier (`module-*`) seront ajoutés au fil des stories.
 | `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + test d'intégration PostgreSQL des migrations (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
-| `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/live/db`, `GET /version` |
+| `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
 | `cargo run -p worker --bin worker` | Processus worker (démarre et attend ; aucun job au sprint S1) |
 
 Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL`,
@@ -248,8 +249,12 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
   intégrés reste à faire lors de `US-19-05`. La pagination serveur et les totaux
   de page du `DataTable` seront branchés avec les écrans métier (le tri, les
   filtres et la pagination sont aujourd'hui côté client).
-- **API** : endpoints de santé et `GET /version` (version, SHA Git, environnement) ;
-  pas d'authentification ni de modules métier à ce stade.
+- **API** : endpoints de santé (`/health/live`, `/health/ready` avec contrôles
+  PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
+  (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
+  voir [`docs/runbooks/observability.md`](observability.md)) ; pas
+  d'authentification ni de modules métier à ce stade ; métriques en mémoire et
+  pas encore d'exportateur OpenTelemetry.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3).
 - **CI** : workflow GitHub Actions livré (`EN-01-02`, `.github/workflows/ci.yml`) ;
   l'exécution sur GitHub et l'activation de la protection de branche restent à
