@@ -2,12 +2,12 @@
 # Image web Next.js en mode production (architecture § 16.2, EN-01-03).
 # Contexte de build : web/ ; cible : runner. Utilisateur non root (UID 10001).
 
-FROM node:24-alpine AS deps
+FROM node:25-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-FROM node:24-alpine AS builder
+FROM node:25-alpine AS builder
 WORKDIR /app
 ARG APP_VERSION=0.1.0
 ARG GIT_SHA=local
@@ -18,7 +18,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
-FROM node:24-alpine AS runner
+FROM node:25-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
