@@ -140,11 +140,13 @@
   - [ ] Les tableaux gèrent tri, filtres, pagination et sélection multiple.
   - [ ] Les composants sont accessibles au clavier et annoncés correctement.
 - **Progression (tranches)** : `.a` livrée (champs, sélecteurs, dates, montants,
-  boutons, bascules, badges) et `.b` livrée (primitives `Table` et `DataTable` :
+  boutons, bascules, badges), `.b` livrée (primitives `Table` et `DataTable` :
   tri, recherche et filtres persistants, pagination, sélection multiple, lecture
-  seule, densité, vue cartes ; `web/tests/unit/`). Restent `.c` (dialogues,
-  toasts, états) et `.d` (validation clavier/lecteur d'écran, documentation des
-  états).
+  seule, densité, vue cartes) et `.c` livrée (primitives `Dialog` et
+  `AlertDialog`, `ConfirmDialog` avec saisie de confirmation, `Toaster` Sonner,
+  `EmptyState`, `ErrorState` avec référence copiable, `SkeletonTable`,
+  `SkeletonCards` ; `web/tests/unit/`). Reste `.d` (validation clavier/lecteur
+  d'écran, documentation des états).
 - **Références** : UX § 9.6, § 10.1, § 10.2 ; NFR-010.
 
 ### US-19-05 — Accessibilité et responsive de base

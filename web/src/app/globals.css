@@ -76,6 +76,11 @@
   --container-reading: 1200px;
   --container-page: 1440px;
 
+  /* Largeurs des dialogues (guide § B.8) */
+  --container-dialog-sm: 400px;
+  --container-dialog-md: 560px;
+  --container-dialog-lg: 720px;
+
   /* Mouvement */
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
   --default-transition-duration: 200ms;

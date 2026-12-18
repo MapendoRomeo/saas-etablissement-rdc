@@ -16,9 +16,9 @@ du MVP est verrouillé : **140 stories P0, 704 points, 22 sprints**. Le
 développement (Phase 12) a démarré par le sprint S1, en cours : le socle
 technique `EN-01-01` (workspace, environnement local reproductible, squelettes
 backend Rust, web Next.js, Android et iOS), les tokens du design system web
-`US-19-01` et les tranches `.a` et `.b` de `US-19-04` (boutons, champs,
-sélecteurs, dates, montants, bascules, badges et tableaux de données) sont en
-place, documentés dans le
+`US-19-01` et les tranches `.a`, `.b` et `.c` de `US-19-04` (boutons, champs,
+sélecteurs, dates, montants, bascules, badges, tableaux de données, dialogues,
+toasts et états de chargement, vide et erreur) sont en place, documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md).
 
 Le MVP est défini comme la première version exploitable en production pour une

@@ -139,13 +139,18 @@ Les tokens du design system (couleurs, typographie, rayons, élévations, points
 de rupture) sont la source unique dans `src/app/globals.css` (US-19-01) ; aucun
 composant n'utilise de couleur, taille ou rayon codé en dur.
 
-Composants et utilitaires des tranches `US-19-04.a` et `US-19-04.b`
-(Radix UI + `cva` + `tailwind-merge` + TanStack Table v9) :
+Composants et utilitaires des tranches `US-19-04.a`, `US-19-04.b` et
+`US-19-04.c` (Radix UI + `cva` + `tailwind-merge` + TanStack Table v9 +
+Sonner) :
 
 - `src/components/ui/` : `Button`, `Input`, `Textarea`, `Select`, `Checkbox`,
   `RadioGroup`, `Switch`, `Table` (primitives accessibles : `TableHeader`,
   `TableBody`, `TableFooter`, `TableRow`, `TableHead`, `TableCell`,
-  `TableCaption`) ;
+  `TableCaption`), `Dialog` et `AlertDialog` (overlay `neutral.950/40`, panneau
+  `surface`/rayon `lg`/élévation 2, largeurs `sm`/`md`/`lg` via les tokens
+  `--container-dialog-*`, titre/description associés, bouton « Fermer »,
+  focus piégé et restauré), `Toaster` (Sonner : bas droite, fermeture
+  manuelle, icônes de statut, libellés français) ;
 - `src/components/patterns/` : `FormField` (label, aide, erreur associée via
   `aria-describedby`/`aria-invalid`, compteur), `StatusBadge` (icône + libellé +
   ton, UX-04), `DateField`, `MoneyField` (devise `USD`/`CDF`, équivalent),
@@ -153,7 +158,12 @@ Composants et utilitaires des tranches `US-19-04.a` et `US-19-04.b`
   recherche et filtres de colonne réinitialisables, persistance de session
   optionnelle via `persistKey`, pagination, sélection multiple avec compteur et
   actions groupées, densité 44/36 px, mode lecture seule, vue cartes mobile via
-  `renderMobileCard`) ;
+  `renderMobileCard`), `ConfirmDialog` (titre à l'infinitif, portée et
+  conséquences, variante `destructive`, chargement désactivant les boutons,
+  erreur maintenue dans le dialogue, saisie exacte obligatoire pour les actions
+  irréversibles via `confirmationText`), `EmptyState`, `ErrorState` (message
+  persistant, référence `request_id` copiable, « Réessayer »), `SkeletonTable`
+  et `SkeletonCards` (`role="status"`, `aria-busy`, `prefers-reduced-motion`) ;
 - `src/lib/format.ts` : formats français des dates (`Africa/Kinshasa`), montants,
   pourcentages et notes, reconnaissance des nombres saisis avec `,` ou `.` ;
 - `src/lib/utils.ts` : `cn()` (fusion des classes avec les tailles de texte du
@@ -223,9 +233,9 @@ Tables créées par les migrations initiales : `_sqlx_migrations`, `tenants`,
   configuré.
 - **Web** : page d'accueil de démonstration des tokens du design system
   (`globals.css`, US-19-01), composants de base de formulaire et badges
-  (`US-19-04.a`) et tableaux de données (`US-19-04.b`), testés par Vitest ;
-  pas encore de client API, de BFF, de dialogues/toasts/états transverses
-  (US-19-04.c), de validation clavier/lecteur d'écran documentée (US-19-04.d)
+  (`US-19-04.a`), tableaux de données (`US-19-04.b`) et dialogues, toasts et
+  états transverses (`US-19-04.c`), testés par Vitest ; pas encore de client
+  API, de BFF, de validation clavier/lecteur d'écran documentée (US-19-04.d)
   ni d'écrans métier (stories ultérieures). La pagination serveur et les totaux
   de page du `DataTable` seront branchés avec les écrans métier (le tri, les
   filtres et la pagination sont aujourd'hui côté client).
