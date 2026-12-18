@@ -39,10 +39,14 @@
   (`ThemeTokensTest`). Vérifications locales du 2026-12-18 : backend `fmt`,
   `clippy`, `cargo test` (test PostgreSQL ignoré, démon Docker arrêté), web
   lint/typecheck/tests/build déjà verts, Android `testDebugUnitTest` vert ; iOS
-  non compilable sous Windows (runner `macos-15` en CI). Dernier critère :
-  déclarer `backend`, `web`, `android`, `ios` comme statuts obligatoires dans la
-  protection de branche `main` sur GitHub (procédure dans le runbook § 3) — non
-  encore activée à ce jour.
+  non compilable sous Windows (runner `macos-15` en CI). Première exécution
+  GitHub Actions (PR #1) : après correction du typage `layout.tsx`, du SDK
+  Android et du bit exécutable de `gradlew`, les 4 jobs `backend`, `web`,
+  `android`, `ios` sont verts. Dernier critère : déclarer `backend`, `web`,
+  `android`, `ios` comme statuts obligatoires dans la protection de branche
+  `main` — activation tentée le 2026-12-18, refusée par GitHub (`403`,
+  fonctionnalité réservée aux dépôts publics ou aux plans GitHub Pro/Team ;
+  le dépôt est privé sur le plan gratuit). Procédure prête dans le runbook § 3.
 
 ### EN-01-03 — Déploiement staging et exécution des migrations
 

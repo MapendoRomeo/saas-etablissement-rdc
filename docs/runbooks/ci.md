@@ -67,10 +67,7 @@ gh api --method PUT \
     "contexts": ["backend", "web", "android", "ios"]
   },
   "enforce_admins": true,
-  "required_pull_request_reviews": {
-    "required_approving_review_count": 1,
-    "dismiss_stale_reviews": true
-  },
+  "required_pull_request_reviews": null,
   "restrictions": null,
   "allow_force_pushes": false,
   "allow_deletions": false
@@ -78,11 +75,20 @@ gh api --method PUT \
 JSON
 ```
 
-> **État au 2026-12-18** : le workflow est livré et les vérifications locales
-> sont vertes, mais la protection de branche n'est pas encore activée côté
-> GitHub (à faire au moment du premier push / réglage du dépôt). Le critère
-> « une PR est bloquée si une vérification obligatoire échoue » reste donc à
-> valider après activation.
+> Pour exiger une relecture par un tiers, remplacer
+> `"required_pull_request_reviews": null` par
+> `{"required_approving_review_count": 1, "dismiss_stale_reviews": true}`
+> (un propriétaire seul ne peut pas approuver sa propre PR).
+>
+> **État au 2026-12-18** : le workflow est livré, la première exécution sur
+> GitHub Actions a été corrigée et les vérifications passent (voir story
+> EN-01-02). L'activation de la protection de branche a été tentée le
+> 2026-12-18 : l'API GitHub la refuse (`403`) car le dépôt
+> `MapendoRomeo/saas-etablissement-rdc` est **privé sur un plan GitHub gratuit**
+> — la protection de branche exige un dépôt public ou un plan GitHub Pro/Team.
+> Le critère « une PR est bloquée si une vérification obligatoire échoue » reste
+> donc conditionné à ce changement de visibilité/plan ou à l'application de la
+> commande ci-dessus.
 
 ## 4. Reproduction locale
 
