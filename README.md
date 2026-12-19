@@ -82,7 +82,17 @@ réutilisation révoquant toute la famille avec audit `iam.session_revoked`
 `reason: "refresh_token_reuse"`, refus immédiat d'une session révoquée ou d'un
 compte désactivé, rafraîchissement transparent du BFF `POST /api/auth/refresh`
 et `GET /api/auth/session` avec rotation des cookies `HttpOnly` et purge sur
-refus ; voir [runbook IAM](docs/runbooks/iam-auth.md)),
+refus ; voir [runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-02-06** (sprint S2 : liste des sessions et appareils de l'utilisateur
+connecté — date, appareil, agent, adresse IP et dernière activité — via
+`GET /api/v1/auth/sessions`, révocation d'une session
+(`DELETE /api/v1/auth/sessions/{session_id}`) ou de toutes les autres
+(`POST /api/v1/auth/sessions/revoke-others`) à effet immédiat et auditée
+(`iam.session_revoked` `reason: "user_revoked"` / `"user_revoked_others"`),
+migration 0009 `sessions.ip_address`/`user_agent` et deux fonctions
+`SECURITY DEFINER` supplémentaires, page web `/compte/sessions` avec
+confirmation explicite via relais BFF ; voir
+[runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -127,7 +137,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement et rotation du rafraîchissement (US-02-01 à US-02-05) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement et gestion des appareils (US-02-01 à US-02-06) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons

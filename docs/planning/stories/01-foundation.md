@@ -793,11 +793,77 @@
 - **En tant qu'** utilisateur, **je veux** voir mes sessions, **afin de** couper un
   accès que je ne reconnais pas.
 - **Critères d'acceptation**
-  - [ ] La liste affiche date, appareil, agent et dernière activité.
-  - [ ] L'utilisateur peut révoquer une session ou toutes les autres.
-  - [ ] La révocation prend effet immédiatement.
-  - [ ] L'écran ne montre que les sessions de l'utilisateur connecté.
+  - [x] La liste affiche date, appareil, agent et dernière activité.
+  - [x] L'utilisateur peut révoquer une session ou toutes les autres.
+  - [x] La révocation prend effet immédiatement.
+  - [x] L'écran ne montre que les sessions de l'utilisateur connecté.
 - **Références** : FR-AUTH-003, FR-IAM-013 ; UX-AUTH-08.
+- **Progression** (2026-12-19) : backend — migration
+  `backend/migrations/0009_iam_sessions_appareils.sql` (colonnes
+  `sessions.ip_address` (`inet`) et `sessions.user_agent` (texte borné
+  `CHECK` 512), fonction `iam_creer_session` étendue à 8 arguments — IP et
+  agent d'appareil —, nouvelles fonctions `SECURITY DEFINER`
+  `iam_lister_sessions(p_user_id, p_session_courante)` (sessions actives de
+  l'utilisateur uniquement, drapeau de session courante) et
+  `iam_revoquer_autres_sessions(p_user_id, p_session_courante, p_raison)` ;
+  crate `iam` — module `appareil.rs` (capture de l'IP et de l'agent depuis les
+  entêtes bornés et normalisation du libellé d'appareil, valeurs invalides
+  ignorées) ; API — `GET /api/v1/auth/sessions`,
+  `DELETE /api/v1/auth/sessions/{session_id}` et
+  `POST /api/v1/auth/sessions/revoke-others` (`session::lister_sessions`,
+  `revoquer_session_utilisateur`, `revoquer_autres_sessions` dans
+  `backend/crates/api/src/session.rs`, routes dans `main.rs`), capture
+  d'appareil branchée sur `connecter`, `selectionner_etablissement` et
+  `basculer_etablissement` ; révocation immédiate (jetons refusés dès la
+  requête suivante via `iam_session_valide`), audit `iam.session_revoked`
+  `reason: "user_revoked"` / `"user_revoked_others"`, `via:
+  "account_sessions"` et `current_session_id`, audit `iam.session_created`
+  enrichi de `ip_address`/`device` ; tests — unitaires
+  `backend/crates/iam/src/appareil.rs` et
+  `backend/crates/api/src/session_tests.rs` (401 sans session valide),
+  intégration PostgreSQL `backend/crates/api/src/auth_sessions_tests.rs`
+  (3 scénarios `#[ignore]` : liste limitée à l'utilisateur, révocation ciblée
+  refusée sur la session d'un tiers et auditée, révocation de toutes les
+  autres sessions sans toucher la session courante) ; garde-fous migrations
+  `backend/crates/worker/tests/migrations_integration.rs` (colonnes
+  `ip_address`/`user_agent` et 19 fonctions `SECURITY DEFINER`, aucun
+  privilège `app_rw`) ; web — `web/src/lib/auth/bff-session.ts`
+  (`entetesAppareil`), `web/src/lib/auth/bff-sessions.ts`, routes BFF
+  `web/src/app/api/auth/sessions/route.ts`,
+  `web/src/app/api/auth/sessions/revoke/route.ts` et
+  `web/src/app/api/auth/sessions/revoke-others/route.ts`,
+  `web/src/lib/api/sessions.ts`, écran
+  `web/src/features/compte/sessions-appareils.tsx` (tableau `DataTable`
+  desktop, cartes < 768 px, confirmation `ConfirmDialog` avant toute
+  révocation, messages `role="status"`/`role="alert"`, état session expirée
+  avec retour à `/connexion`, état panne avec référence et « Réessayer ») et
+  page `web/src/app/compte/sessions/page.tsx` ; tests
+  `web/tests/unit/sessions-proxy.test.ts` (15 tests),
+  `web/tests/unit/sessions-appareils.test.tsx` (9 tests). Docs :
+  `docs/runbooks/iam-auth.md`, `dev-setup.md`, `ci.md`,
+  `multi-tenant-rls.md`, `isolation-tests.md`,
+  `docs/security/isolation-coverage.md` et `README.md` mis à jour.
+  Vérifications locales du 2026-12-19 : backend `fmt --all --check` et
+  `clippy --workspace --all-targets --offline -- -D warnings` verts, tests
+  unitaires `--offline` verts (api 25 passés / 16 ignorés, crate `iam` 26,
+  kernel 3, tenant-db 8, worker 1), tests PostgreSQL `#[ignore]` exécutés en
+  CI via `--include-ignored` (démon Docker arrêté localement) ; web `lint`,
+  `typecheck`, `test` (221 tests, 31 fichiers) et `build` verts.
+- **Limites** : la liste couvre toutes les sessions actives de l'utilisateur
+  connecté, tous établissements confondus (l'établissement de chaque session
+  est affiché), sans historique des sessions révoquées ou expirées ;
+  `last_activity_at` n'est mis à jour qu'à la création et au rafraîchissement
+  réussi (une session laissée inactive affiche l'heure de son dernier jeton de
+  rafraîchissement) ; l'IP provient des en-têtes `X-Forwarded-For`/`X-Real-IP`
+  relayés par le BFF (fiable derrière un proxy qui les écrase, forgeable en
+  accès direct, affichage indicatif seulement) ; le libellé `device` est une
+  heuristique d'affichage ; la session courante n'est pas révocable depuis
+  `/compte/sessions` (la déconnexion s'en charge ; l'API accepte néanmoins
+  `DELETE` sur sa propre session) ; les routes BFF de révocation ne font pas
+  de rafraîchissement transparent (l'écran recharge la session via
+  `GET /api/auth/session` avant la liste) ; pas de liste de révocation
+  distribuée (aucun cache de jetons) ; les sessions créées avant la migration
+  0009 affichent « — » pour l'IP et « Appareil inconnu » pour l'appareil.
 
 ### US-02-07 — Réinitialiser un mot de passe oublié
 

@@ -17,6 +17,7 @@
 
 import {
   baseApi,
+  entetesAppareil,
   reponseErreurBff,
   traiterReponseAuthentification,
 } from "@/lib/auth/bff-session";
@@ -87,6 +88,7 @@ export async function POST(request: Request): Promise<Response> {
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
+        ...entetesAppareil(request),
       },
       body: relais,
       cache: "no-store",
