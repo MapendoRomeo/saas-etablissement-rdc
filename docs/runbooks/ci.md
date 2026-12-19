@@ -6,10 +6,12 @@
 > **US-04-01** (garde-fou de couverture RLS et tests d'intégration du contexte
 > tenant `TenantDb`), **US-04-02** (garde-fou des clés et références
 > intra-tenant), **US-04-03** (suite d'isolation croisée et artefact de
-> couverture) et **US-02-01** (invitations, activation de compte, audit et page
-> web `/activation`) (architecture § 16.3).
+> couverture), **US-02-01** (invitations, activation de compte, audit et page
+> web `/activation`) et **US-02-02** (connexion e-mail et mot de passe, page
+> web `/connexion`, limitation progressive des tentatives) (architecture
+> § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
-> Dernière vérification locale : 2026-12-18.
+> Dernière vérification locale : 2026-12-19.
 
 ## 1. Déclencheurs et principes
 
@@ -30,7 +32,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
 | `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
-| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaire `/activation` et relais BFF `POST /api/invitations/accept`) ; `npm run build` (Next.js) |
+| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation` et `/connexion` et relais BFF `POST /api/invitations/accept` et `POST /api/auth/login`) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
@@ -45,23 +47,28 @@ Notes :
   `backend/crates/tenant-db/tests/tenant_isolation_integration.rs`,
   `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` et
   `backend/crates/tenant-db/tests/cross_tenant_isolation.rs`, complété par
-  `backend/crates/api/src/isolation_tests.rs` et
-  `backend/crates/api/src/iam_tests.rs` compilés en test) sont marqués
+  `backend/crates/api/src/isolation_tests.rs`, `backend/crates/api/src/iam_tests.rs`
+  et `backend/crates/api/src/auth_tests.rs` compilés en test) sont marqués
   `#[ignore]` pour que `cargo test --workspace` reste exécutable sans base
   locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL` pointant
   vers le service PostgreSQL éphémère. Ils vérifient que les migrations créent
-  `tenants`, `users`, `tenant_memberships`, `tenant_invitations` et
-  `audit_events`, restent idempotentes, couvrent toutes les tables métier par
-  RLS forcée (`verifier_couverture_rls`) et par des clés/relations composites
-  incluant le tenant (`verifier_cles_intra_tenant` : un nouveau module sans RLS
-  ou une relation métier omettant le tenant fait échouer la CI), que les
-  fonctions d'accès plateforme `iam_*` sont `SECURITY DEFINER` réservées à
-  `app_rw` (`verifier_fonctions_iam`), que `TenantDb` isole les requêtes par
-  tenant avec un contexte strictement transactionnel, que les clés étrangères
-  composites rejettent les références inter-tenant (`23503`) et que le
-  parcours d'invitation/activation respecte la politique de mot de passe,
-  l'unicité des appartenances actives, la non-énumération et l'audit
-  append-only (voir [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
+  `tenants`, `users`, `tenant_memberships`, `tenant_invitations`,
+  `audit_events` et `login_throttles`, restent idempotentes, couvrent toutes les
+  tables métier par RLS forcée (`verifier_couverture_rls`) et par des
+  clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :
+  un nouveau module sans RLS ou une relation métier omettant le tenant fait
+  échouer la CI), que les fonctions d'accès plateforme `iam_*` sont
+  `SECURITY DEFINER` réservées à `app_rw` (dix fonctions, aucun privilège
+  direct sur `login_throttles` — `verifier_fonctions_iam`), que `TenantDb`
+  isole les requêtes par tenant avec un contexte strictement transactionnel,
+  que les clés étrangères composites rejettent les références inter-tenant
+  (`23503`), que le parcours d'invitation/activation respecte la politique de
+  mot de passe, l'unicité des appartenances actives, la non-énumération et
+  l'audit append-only, et que la connexion vérifie le mot de passe (hachage
+  factice pour les adresses inconnues), refuse comptes désactivés et
+  établissements suspendus, applique la limitation progressive (`429` +
+  `Retry-After`) et audite succès et échecs (voir
+  [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
   vérifie les vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
   `job`, `contexte_db` et `role_db` (0 ligne ou `404`/`403`/`401` sans données),
   le garde-fou `verifier_modules_isoles` impose que toute table métier soit

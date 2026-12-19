@@ -1,0 +1,476 @@
+//! Endpoint d'authentification — connexion e-mail + mot de passe (US-02-02,
+//! FR-AUTH-001, FR-AUTH-009, UX-AUTH-01).
+//!
+//! `POST /api/v1/auth/login` vérifie les identifiants (Argon2id), refuse les
+//! comptes désactivés et les établissements inactifs, applique une limitation
+//! progressive des tentatives par adresse e-mail (clé hachée SHA-256, état
+//! identique pour un compte existant ou inconnu), ne révèle jamais l'existence
+//! d'un compte par ses réponses ou son temps de réponse (hachage factice) et
+//! audite les connexions et les échecs (journal `audit_events` par tenant).
+//!
+//! Limites transitoires (US-02-04/US-02-05) : la réponse en cas de succès
+//! contient l'identité et les appartenances actives (nom du tenant) mais aucun
+//! jeton de session ; l'émission des access/refresh tokens et le choix
+//! d'établissement arrivent avec ces stories.
+
+use axum::Json;
+use axum::extract::{Extension, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use iam::{login_throttle_key, normalize_email, verify_password_or_dummy};
+use kernel::{TenantId, UserId};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
+use crate::observability::RequestContext;
+use crate::state::AppState;
+
+const MESSAGE_IDENTIFIANTS_INVALIDE: &str = "Adresse e-mail ou mot de passe incorrect.";
+const MESSAGE_TROP_DE_TENTATIVES: &str =
+    "Trop de tentatives de connexion. Réessayez dans quelques instants.";
+const LONGUEUR_MAX_MOT_DE_PASSE_CONNEXION: usize = 1024;
+
+/// Compte global relu par `iam_credentials_utilisateur` :
+/// `(user_id, statut, hachage Argon2id)`.
+type Identifiants = (Uuid, String, String);
+
+/// Appartenance active relue par `iam_appartenances_utilisateur` :
+/// `(membership_id, tenant_id, nom du tenant, statut du tenant)`.
+type AppartenanceActive = (Uuid, Uuid, String, String);
+
+fn reponse_trop_de_tentatives(context: &RequestContext, secondes: i32) -> Response {
+    let mut reponse = reponse_erreur(
+        context,
+        StatusCode::TOO_MANY_REQUESTS,
+        "TOO_MANY_ATTEMPTS",
+        MESSAGE_TROP_DE_TENTATIVES,
+        vec![],
+    );
+    if let Ok(valeur) = header::HeaderValue::from_str(&secondes.max(1).to_string()) {
+        reponse.headers_mut().insert(header::RETRY_AFTER, valeur);
+    }
+    reponse
+}
+
+async fn charger_identifiants(
+    state: &AppState,
+    email: &str,
+) -> Result<Option<Identifiants>, sqlx::Error> {
+    sqlx::query_as::<_, Identifiants>(
+        "SELECT user_id, statut, password_hash
+         FROM iam_credentials_utilisateur($1)",
+    )
+    .bind(email)
+    .fetch_optional(state.pool())
+    .await
+}
+
+async fn charger_appartenances(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<Vec<AppartenanceActive>, sqlx::Error> {
+    sqlx::query_as::<_, AppartenanceActive>(
+        "SELECT membership_id, tenant_id, tenant_nom, statut_tenant
+         FROM iam_appartenances_utilisateur($1)",
+    )
+    .bind(user_id)
+    .fetch_all(state.pool())
+    .await
+}
+
+async fn auditer_evenement(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    action: &'static str,
+    metadata_json: &str,
+) -> Result<(), String> {
+    let mut tx = state
+        .tenant_db
+        .begin(
+            TenantId::from_uuid(tenant_id),
+            Some(UserId::from_uuid(user_id)),
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+    sqlx::query(
+        "INSERT INTO audit_events
+             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
+         VALUES ($1, $2, $3, $4, 'user', $5, $6::jsonb, $7)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_id)
+    .bind(user_id)
+    .bind(action)
+    .bind(user_id)
+    .bind(metadata_json)
+    .bind(&context.request_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    tx.commit().await.map_err(|err| err.to_string())
+}
+
+/// Audite un échec de connexion dans chaque tenant où l'utilisateur possède
+/// une appartenance active. Sans tenant attribuable (e-mail inconnu ou aucune
+/// appartenance active), l'échec est journalisé en log structuré sans PII :
+/// `audit_events` exige un `tenant_id` (MT-01).
+async fn auditer_echec_connexion(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    memberships: &[AppartenanceActive],
+    email_masked: &str,
+    reason: &'static str,
+) -> Result<(), String> {
+    if memberships.is_empty() {
+        tracing::warn!(
+            request_id = %context.request_id,
+            reason,
+            "iam_login_failed_sans_tenant"
+        );
+        return Ok(());
+    }
+    let metadata = json!({
+        "user_id": user_id,
+        "email_masked": email_masked,
+        "reason": reason,
+    });
+    let metadata_json = serde_json::to_string(&metadata).map_err(|err| err.to_string())?;
+    for (_, tenant_id, _, _) in memberships {
+        auditer_evenement(
+            state,
+            context,
+            user_id,
+            *tenant_id,
+            "iam.login_failed",
+            &metadata_json,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn auditer_succes_connexion(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    memberships: &[AppartenanceActive],
+    email_masked: &str,
+) -> Result<(), String> {
+    for (membership_id, tenant_id, _, _) in memberships {
+        let metadata = json!({
+            "user_id": user_id,
+            "membership_id": membership_id,
+            "email_masked": email_masked,
+            "method": "password",
+        });
+        let metadata_json = serde_json::to_string(&metadata).map_err(|err| err.to_string())?;
+        auditer_evenement(
+            state,
+            context,
+            user_id,
+            *tenant_id,
+            "iam.login_succeeded",
+            &metadata_json,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Enregistre un échec dans le compteur progressif, l'audite puis répond :
+/// `429 TOO_MANY_ATTEMPTS` avec `Retry-After` dès que le seuil est atteint,
+/// sinon l'erreur métier générique fournie.
+#[allow(clippy::too_many_arguments)]
+async fn refuser_connexion(
+    state: &AppState,
+    context: &RequestContext,
+    cle_throttle: &str,
+    utilisateur: Option<(Uuid, &[AppartenanceActive])>,
+    email_masked: &str,
+    raison: &'static str,
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+) -> Response {
+    let secondes: i32 =
+        match sqlx::query_scalar("SELECT verrou_secondes FROM iam_enregistrer_echec_connexion($1)")
+            .bind(cle_throttle)
+            .fetch_one(state.pool())
+            .await
+        {
+            Ok(secondes) => secondes,
+            Err(err) => return erreur_interne(context, &err),
+        };
+
+    match utilisateur {
+        Some((user_id, memberships)) => {
+            if let Err(err) =
+                auditer_echec_connexion(state, context, user_id, memberships, email_masked, raison)
+                    .await
+            {
+                return erreur_interne(context, &err);
+            }
+        }
+        None => {
+            tracing::warn!(
+                request_id = %context.request_id,
+                reason = raison,
+                "iam_login_failed"
+            );
+        }
+    }
+
+    if secondes > 0 {
+        return reponse_trop_de_tentatives(context, secondes);
+    }
+    reponse_erreur(context, status, code, message, vec![])
+}
+
+/// `POST /api/v1/auth/login` — connecte un utilisateur par e-mail et mot de
+/// passe et renvoie ses appartenances actives dans des établissements actifs.
+pub async fn connecter(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let mut details = Vec::new();
+    let email = match texte_obligatoire(&payload, "email") {
+        Some(brut) => match normalize_email(&brut) {
+            Ok(email) => Some(email),
+            Err(err) => {
+                details.push(format!("email : {err}"));
+                None
+            }
+        },
+        None => {
+            details.push("email : L'adresse e-mail est obligatoire.".to_string());
+            None
+        }
+    };
+    let mot_de_passe = match texte_obligatoire(&payload, "password") {
+        Some(valeur) if valeur.is_empty() => {
+            details.push("password : Le mot de passe est obligatoire.".to_string());
+            None
+        }
+        Some(valeur) if valeur.chars().count() > LONGUEUR_MAX_MOT_DE_PASSE_CONNEXION => {
+            details.push("password : Le mot de passe est trop long.".to_string());
+            None
+        }
+        Some(valeur) => Some(valeur),
+        None => {
+            details.push("password : Le mot de passe est obligatoire.".to_string());
+            None
+        }
+    };
+    if !details.is_empty() {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les identifiants de connexion sont invalides.",
+            details,
+        );
+    }
+    let (Some(email), Some(mot_de_passe)) = (email, mot_de_passe) else {
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les identifiants de connexion sont invalides.",
+            vec![],
+        );
+    };
+
+    let cle_throttle = login_throttle_key(&email);
+    let email_masked = masquer_email(&email);
+
+    let identifiants = match charger_identifiants(&state, &email).await {
+        Ok(identifiants) => identifiants,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    // Verrouillage progressif actif : refus immédiat avant toute vérification
+    // Argon2id, avec le même comportement pour un e-mail existant ou inconnu.
+    let secondes_verrou: i32 = match sqlx::query_scalar("SELECT iam_secondes_verrou_connexion($1)")
+        .bind(&cle_throttle)
+        .fetch_one(state.pool())
+        .await
+    {
+        Ok(secondes) => secondes,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+    if secondes_verrou > 0 {
+        if let Some((user_id, _, _)) = &identifiants {
+            let memberships = match charger_appartenances(&state, *user_id).await {
+                Ok(memberships) => memberships,
+                Err(err) => return erreur_interne(&context, &err),
+            };
+            if let Err(err) = auditer_echec_connexion(
+                &state,
+                &context,
+                *user_id,
+                &memberships,
+                &email_masked,
+                "rate_limited",
+            )
+            .await
+            {
+                return erreur_interne(&context, &err);
+            }
+        } else {
+            tracing::warn!(
+                request_id = %context.request_id,
+                reason = "rate_limited",
+                "iam_login_failed"
+            );
+        }
+        return reponse_trop_de_tentatives(&context, secondes_verrou);
+    }
+
+    // Vérification Argon2id ; un hachage factice est vérifié lorsque le compte
+    // est inconnu (temps de réponse équivalent, non-énumération).
+    let mot_de_passe_valide = verify_password_or_dummy(
+        &mot_de_passe,
+        identifiants.as_ref().map(|(_, _, hash)| hash.as_str()),
+    );
+
+    let (user_id, statut) = match identifiants.as_ref() {
+        Some((user_id, statut, _)) => (*user_id, statut.as_str()),
+        None => {
+            return refuser_connexion(
+                &state,
+                &context,
+                &cle_throttle,
+                None,
+                &email_masked,
+                "invalid_credentials",
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+                MESSAGE_IDENTIFIANTS_INVALIDE,
+            )
+            .await;
+        }
+    };
+
+    if !mot_de_passe_valide {
+        let memberships = match charger_appartenances(&state, user_id).await {
+            Ok(memberships) => memberships,
+            Err(err) => return erreur_interne(&context, &err),
+        };
+        return refuser_connexion(
+            &state,
+            &context,
+            &cle_throttle,
+            Some((user_id, &memberships)),
+            &email_masked,
+            "invalid_credentials",
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CREDENTIALS",
+            MESSAGE_IDENTIFIANTS_INVALIDE,
+        )
+        .await;
+    }
+
+    // Le mot de passe est prouvé : les statuts de compte et d'établissement
+    // peuvent être signalés sans permettre d'énumération par un tiers.
+    if statut != "active" {
+        let memberships = match charger_appartenances(&state, user_id).await {
+            Ok(memberships) => memberships,
+            Err(err) => return erreur_interne(&context, &err),
+        };
+        return refuser_connexion(
+            &state,
+            &context,
+            &cle_throttle,
+            Some((user_id, &memberships)),
+            &email_masked,
+            "account_disabled",
+            StatusCode::FORBIDDEN,
+            "ACCOUNT_DISABLED",
+            "Ce compte est désactivé. Contactez votre administrateur.",
+        )
+        .await;
+    }
+
+    let memberships = match charger_appartenances(&state, user_id).await {
+        Ok(memberships) => memberships,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+    let actives: Vec<AppartenanceActive> = memberships
+        .iter()
+        .filter(|(_, _, _, statut_tenant)| statut_tenant == "active")
+        .cloned()
+        .collect();
+    if actives.is_empty() {
+        let (raison, code, message) = if memberships.is_empty() {
+            (
+                "no_active_membership",
+                "NO_ACTIVE_MEMBERSHIP",
+                "Aucun établissement actif n'est associé à ce compte.",
+            )
+        } else {
+            (
+                "tenant_inactive",
+                "TENANT_INACTIVE",
+                "Cet établissement n'est pas actif. Contactez votre administrateur.",
+            )
+        };
+        return refuser_connexion(
+            &state,
+            &context,
+            &cle_throttle,
+            Some((user_id, &memberships)),
+            &email_masked,
+            raison,
+            StatusCode::FORBIDDEN,
+            code,
+            message,
+        )
+        .await;
+    }
+
+    if let Err(err) = sqlx::query("SELECT iam_marquer_connexion_utilisateur($1)")
+        .bind(user_id)
+        .execute(state.pool())
+        .await
+    {
+        return erreur_interne(&context, &err);
+    }
+    if let Err(err) =
+        auditer_succes_connexion(&state, &context, user_id, &actives, &email_masked).await
+    {
+        return erreur_interne(&context, &err);
+    }
+    if let Err(err) = sqlx::query("SELECT iam_reinitialiser_throttle_connexion($1)")
+        .bind(&cle_throttle)
+        .execute(state.pool())
+        .await
+    {
+        return erreur_interne(&context, &err);
+    }
+
+    let appartenances: Vec<Value> = actives
+        .iter()
+        .map(|(membership_id, tenant_id, tenant_nom, _)| {
+            json!({
+                "membership_id": membership_id,
+                "tenant_id": tenant_id,
+                "tenant_name": tenant_nom,
+            })
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "user_id": user_id,
+            "email": email,
+            "memberships": appartenances,
+        })),
+    )
+        .into_response()
+}

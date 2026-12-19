@@ -3,12 +3,13 @@
 > Story : **EN-01-01** — Workspace et environnement local reproductible (sprint S1),
 > complété par **US-04-01** (rôle applicatif `app_rw`, `APP_DATABASE_URL`, RLS et
 > wrapper `TenantDb`), **US-04-02** (clés et références intra-tenant),
-> **US-04-03** (suite de tests d'isolation croisée) et **US-02-01** (comptes,
-> invitations, appartenances et page web `/activation`) — voir
+> **US-04-03** (suite de tests d'isolation croisée), **US-02-01** (comptes,
+> invitations, appartenances et page web `/activation`) et **US-02-02**
+> (connexion e-mail et mot de passe, page web `/connexion`) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md) et
 > [`iam-auth.md`](iam-auth.md).
-> Dernière vérification complète : 2026-12-17, Windows 11 (Git Bash), poste de développement.
+> Dernière vérification complète : 2026-12-19, Windows 11 (Git Bash), poste de développement.
 > Aucun secret réel ne doit être présent dans ce dépôt ni dans les journaux :
 > les valeurs de `.env.example` sont réservées au développement local.
 
@@ -133,11 +134,13 @@ Notes :
 Workspace Cargo : crates `kernel` (types partagés `TenantId`, `UserId`),
 `tenant-db` (wrapper `TenantDb` à contexte tenant transactionnel et vérification
 du rôle applicatif, US-04-01), `iam` (politique de mot de passe, Argon2id,
-jetons d'invitation hachés SHA-256, normalisation d'e-mail — US-02-01), `api`
-(serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
+vérification avec hachage factice, jetons d'invitation hachés SHA-256, clé de
+limitation de connexion — US-02-01/US-02-02), `api` (serveur HTTP Axum) et
+`worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 : `POST /api/v1/invitations` et
-`POST /api/v1/invitations/accept` — voir [`iam-auth.md`](iam-auth.md).
+Endpoints IAM d'US-02-01 et US-02-02 : `POST /api/v1/invitations`,
+`POST /api/v1/invitations/accept` et `POST /api/v1/auth/login` — voir
+[`iam-auth.md`](iam-auth.md).
 
 | Commande (depuis `backend/`) | Effet |
 |---|---|
@@ -145,7 +148,7 @@ Endpoints IAM d'US-02-01 : `POST /api/v1/invitations` et
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée et des invitations/activation IAM (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation et de la connexion IAM (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -199,14 +202,23 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
 - `src/lib/password-policy.ts` : miroir client de la politique de mot de passe
   (12–128 caractères, lettre + chiffre, messages français identiques au
   backend) et indicateur de force indicatif (US-02-01) ;
+- `src/lib/email.ts` : validation et normalisation d'e-mail côté client
+  (miroir de `normalize_email`, US-02-02) ;
 - `src/lib/api/iam.ts` : appel client `accepterInvitation` via le relais BFF ;
+- `src/lib/api/auth.ts` : appel client `connecter` via le relais BFF
+  (US-02-02) ;
 - `src/features/auth/` : `activation-form.tsx` (formulaire d'activation,
-  UX-AUTH-07) et `invitation-token.ts` (lecture du jeton `?token=…`) ;
+  UX-AUTH-07), `invitation-token.ts` (lecture du jeton `?token=…`) et
+  `login-form.tsx` (formulaire de connexion, UX-AUTH-01, US-02-02) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
+- `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/api/invitations/accept/route.ts` : relais BFF same-origin qui
   transmet `{ token, password }` à l'API interne (`API_URL`, défaut
   `http://127.0.0.1:8081`) sans journaliser le corps — voir
-  [`iam-auth.md`](iam-auth.md) § 8.
+  [`iam-auth.md`](iam-auth.md) § 8 ;
+- `src/app/api/auth/login/route.ts` : relais BFF same-origin qui transmet
+  `{ email, password }` à `POST /api/v1/auth/login` et relaie `Retry-After` —
+  voir [`iam-auth.md`](iam-auth.md) § 8.2.
 
 ```bash
 cd web
@@ -290,9 +302,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   composants de base, tableaux, dialogues, toasts, états transverses,
   documentation des états et validation clavier/lecteur d'écran automatisée) et
   page `/activation` avec son relais BFF (US-02-01 : politique de mot de passe
-  miroir, formulaire d'activation accessible, états succès/erreurs/panne,
-  tests Vitest — 110 tests au total) ; pas encore de page de connexion ni
-  d'autres écrans métier (stories ultérieures). La vérification manuelle
+  miroir, formulaire d'activation accessible, états succès/erreurs/panne) et
+  page `/connexion` avec son relais BFF (US-02-02 : validation e-mail miroir,
+  messages génériques sans énumération, limitation progressive `Retry-After`,
+  tests Vitest — 132 tests au total) ; pas d'autres écrans métier
+  (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
   pagination serveur et les totaux de page du `DataTable` seront branchés avec
   les écrans métier (le tri, les filtres et la pagination sont aujourd'hui côté
@@ -301,21 +315,28 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
-  contexte appelant intermédiaire `x-tenant-id`/`x-user-id` vérifié en base —
-  voir [`iam-auth.md`](iam-auth.md)) ; connexion exclusivement avec le rôle
+  d'US-02-01 et US-02-02 (`POST /api/v1/invitations`,
+  `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`, contexte
+  appelant intermédiaire `x-tenant-id`/`x-user-id` vérifié en base — voir
+  [`iam-auth.md`](iam-auth.md)) ; connexion exclusivement avec le rôle
   applicatif `app_rw` vérifié au démarrage (US-04-01) ; pas encore de session
-  authentifiée ni d'autres modules métier ; métriques en mémoire et pas encore
-  d'exportateur OpenTelemetry.
-- **IAM (US-02-01)** : tables `tenant_invitations` et `audit_events`
-  (migration 0004, RLS forcée, audit append-only), fonctions plateforme
-  `SECURITY DEFINER` `iam_*`, crate `iam` (Argon2id, jetons hachés SHA-256),
-  endpoints d'invitation/activation, page web `/activation` — voir
-  [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites : contexte appelant par
-  en-têtes non signés avant la session d'US-02-02/US-02-05 ; rôle prévu stocké
-  mais pas encore attribué (US-03-01) ; pas d'envoi d'e-mail (jeton brut renvoyé
-  une fois à la création) ; pas de page `/connexion` ni de limitation de débit
-  (US-02-02, US-04-05) ; colonnes d'audit étendues par US-18-01.
+  authentifiée (US-02-04/US-02-05) ni d'autres modules métier ; métriques en
+  mémoire et pas encore d'exportateur OpenTelemetry.
+- **IAM (US-02-01, US-02-02)** : tables `tenant_invitations` et `audit_events`
+  (migration 0004, RLS forcée, audit append-only), table de plateforme
+  `login_throttles` (migration 0005, aucun privilège direct pour `app_rw`),
+  dix fonctions plateforme `SECURITY DEFINER` `iam_*`, crate `iam` (Argon2id,
+  hachage factice, jetons hachés SHA-256, clé de limitation SHA-256),
+  endpoints d'invitation/activation et de connexion, pages web `/activation`
+  et `/connexion` — voir [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites :
+  contexte appelant par en-têtes non signés avant la session d'US-02-05 ; rôle
+  prévu stocké mais pas encore attribué (US-03-01) ; pas d'envoi d'e-mail
+  (jeton brut renvoyé une fois à la création) ; connexion sans session ni lien
+  « Mot de passe oublié ? » (US-02-04/US-02-05, US-02-07) ; limitation des
+  tentatives en PostgreSQL uniquement (limiteur distribué/IP : US-04-05) ;
+  échecs sur adresse inconnue journalisés sans ligne d'audit tenantée ;
+  prérequis rôle de migration superutilisateur/`BYPASSRLS` en staging/prod
+  (`multi-tenant-rls.md` § 2.2) ; colonnes d'audit étendues par US-18-01.
 - **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`) : rôle `app_rw`
   sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper
   `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés

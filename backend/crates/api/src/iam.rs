@@ -49,7 +49,7 @@ type InvitationVerrouillee = (Uuid, String, String, Option<Uuid>, String, bool);
 const MESSAGE_INVITATION_INVALIDE: &str =
     "Cette invitation est invalide, expirée ou a déjà été utilisée.";
 
-fn reponse_erreur(
+pub(crate) fn reponse_erreur(
     context: &RequestContext,
     status: StatusCode,
     code: &'static str,
@@ -69,7 +69,7 @@ fn reponse_erreur(
         .into_response()
 }
 
-fn erreur_interne(context: &RequestContext, cause: &dyn std::fmt::Display) -> Response {
+pub(crate) fn erreur_interne(context: &RequestContext, cause: &dyn std::fmt::Display) -> Response {
     tracing::error!(
         request_id = %context.request_id,
         trace_id = %context.trace_id,
@@ -84,7 +84,7 @@ fn erreur_interne(context: &RequestContext, cause: &dyn std::fmt::Display) -> Re
 }
 
 /// Masque une adresse e-mail pour le journal d'audit (`a***@ecole.rdc`).
-fn masquer_email(email: &str) -> String {
+pub(crate) fn masquer_email(email: &str) -> String {
     match email.split_once('@') {
         Some((local, domaine)) => {
             let initiale = local.chars().next().map(String::from).unwrap_or_default();
@@ -101,7 +101,7 @@ fn est_violation_unique(err: &sqlx::Error) -> bool {
     )
 }
 
-fn texte_obligatoire(payload: &Value, cle: &str) -> Option<String> {
+pub(crate) fn texte_obligatoire(payload: &Value, cle: &str) -> Option<String> {
     payload
         .get(cle)
         .and_then(Value::as_str)

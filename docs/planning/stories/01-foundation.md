@@ -399,12 +399,98 @@
 - **En tant qu'** utilisateur, **je veux** me connecter, **afin d'** accéder à mon
   établissement.
 - **Critères d'acceptation**
-  - [ ] La connexion vérifie le mot de passe avec Argon2id.
-  - [ ] Les comptes désactivés et les tenants suspendus sont refusés.
-  - [ ] Les tentatives sont limitées et le délai augmente progressivement.
-  - [ ] Les messages d'erreur ne permettent pas d'énumérer les comptes.
-  - [ ] La connexion et les échecs sont audités.
+  - [x] La connexion vérifie le mot de passe avec Argon2id.
+  - [x] Les comptes désactivés et les tenants suspendus sont refusés.
+  - [x] Les tentatives sont limitées et le délai augmente progressivement.
+  - [x] Les messages d'erreur ne permettent pas d'énumérer les comptes.
+  - [x] La connexion et les échecs sont audités.
 - **Références** : FR-AUTH-001, FR-AUTH-009 ; UX-AUTH-01.
+- **Progression** : migration `backend/migrations/0005_iam_login_throttle.sql`
+  livrée (table de plateforme `login_throttles` — clé `key_hash` SHA-256 de
+  `"login:" + e-mail normalisé`, contrainte `^[0-9a-f]{64}$`, `failed_attempts`,
+  `locked_until`, `last_attempt_at`, `REVOKE ALL` pour `PUBLIC` et `app_rw` ;
+  six fonctions `SECURITY DEFINER` à `search_path` figé —
+  `iam_credentials_utilisateur`, `iam_appartenances_utilisateur`,
+  `iam_marquer_connexion_utilisateur`, `iam_secondes_verrou_connexion`,
+  `iam_enregistrer_echec_connexion` (barème : 5 s au 5e échec puis doublement
+  plafonné à 300 s, compteur réinitialisé après 1 h sans échec, plafond 1 000)
+  et `iam_reinitialiser_throttle_connexion` — `REVOKE ALL FROM PUBLIC` puis
+  `GRANT EXECUTE TO app_rw`) ; crate `iam` étendue
+  (`backend/crates/iam/src/login.rs` : `login_throttle_key` + préfixe ;
+  `password.rs` : `verify_password_or_dummy` avec hachage factice `LazyLock`
+  pour égaliser le temps de réponse d'une adresse inconnue) ; handler
+  `backend/crates/api/src/auth.rs` monté dans `build_app` :
+  `POST /api/v1/auth/login` (validation `422` avec `details` `email : …` /
+  `password : …`, verrou préalable → `429 TOO_MANY_ATTEMPTS` + `Retry-After`
+  audité `rate_limited` sans incrément, vérification Argon2id ou hachage
+  factice, échec → compteur incrémenté + audit `iam.login_failed` avec
+  `email_masked` et `reason` (`invalid_credentials`, `account_disabled`,
+  `tenant_inactive`, `no_active_membership`, `rate_limited`), `401
+  INVALID_CREDENTIALS` unique pour adresse inconnue et mot de passe erroné,
+  `403 ACCOUNT_DISABLED` sur compte non actif, `403 TENANT_INACTIVE` /
+  `403 NO_ACTIVE_MEMBERSHIP` selon les établissements, succès `200` avec
+  `{user_id, email, memberships}` des seuls établissements actifs triés par nom,
+  `last_login_at` mis à jour, audit `iam.login_succeeded` par tenant actif,
+  compteur supprimé ; tentative sur adresse inconnue sans tenant cible →
+  journal structuré `iam_login_failed_sans_tenant` sans PII) ; tests
+  d'intégration PostgreSQL `backend/crates/api/src/auth_tests.rs` (deux
+  scénarios `#[ignore]` : vérification des identifiants, non-énumération,
+  comptes désactivés, tenants suspendus, multi-établissements, audit, absence
+  de privilège direct `app_rw` sur `login_throttles` ; limitation progressive
+  5 s → 10 s → 20 s, verrou bloquant même le bon mot de passe, succès qui
+  réinitialise, adresse inconnue limitée de la même façon, réinitialisation
+  après 1 h) ; garde-fous CI `backend/crates/worker/tests/migrations_integration.rs`
+  (`login_throttles` dans la liste attendue et l'allowlist `TABLES_PLATEFORME`,
+  `verifier_fonctions_iam` étendu à 10 fonctions et contrôle d'absence de
+  privilège direct `app_rw` sur `login_throttles`) ; frontend web : page
+  `/connexion` (`web/src/app/(auth)/connexion/page.tsx`, carte centrée
+  `max-w-md`, mention accès parent), formulaire client
+  `web/src/features/auth/login-form.tsx` (Validation client via miroir
+  `web/src/lib/email.ts`, `FormField`, bascule « Afficher / Masquer le mot de
+  passe », `FormErrorSummary` focusable, bouton « Se connecter » avec état de
+  chargement « Connexion en cours… » sans double soumission, bannière générique
+  `INVALID_CREDENTIALS` sans message serveur brut, bannière `TOO_MANY_ATTEMPTS`
+  avec délai `Retry-After` en secondes, cartes `ACCOUNT_DISABLED` /
+  `TENANT_INACTIVE` / `NO_ACTIVE_MEMBERSHIP` avec « Revenir au formulaire »,
+  erreurs de validation par champ, `ErrorState` avec « Réessayer » et référence
+  `request_id`, carte de succès listant les établissements et effaçant le mot
+  de passe), appel via `web/src/lib/api/auth.ts` (`connecter`) et relais BFF
+  same-origin `web/src/app/api/auth/login/route.ts` (seuls `email`/`password`
+  relayés, corps jamais journalisé, `Cache-Control: no-store`, propagation de
+  `Retry-After`, refus corps invalide/trop volumineux, `503`/`502` génériques),
+  tests Vitest `email.test.ts`, `connexion.test.tsx`, `connexion-proxy.test.ts`
+  (22 nouveaux tests) ; docs : runbooks
+  [`docs/runbooks/iam-auth.md`](../../../runbooks/iam-auth.md),
+  `multi-tenant-rls.md` (§ 2.2 prérequis rôle de migration `BYPASSRLS`/
+  superutilisateur pour les fonctions `SECURITY DEFINER` lisant
+  `tenant_memberships`), `isolation-tests.md`, `ci.md`, `dev-setup.md`,
+  `README.md`, `docs/security/isolation-coverage.md` mis à jour. Vérifications
+  locales du 2026-12-19 : backend `fmt` et `clippy -D warnings` verts, tests
+  unitaires verts (dont 12 tests crate `iam`), tests d'intégration PostgreSQL
+  ignorés localement (démon Docker arrêté) et exécutés en CI via
+  `--include-ignored` ; web `lint`, `typecheck`, `test` (132 tests,
+  22 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #20 (run `50459736689`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les tests PostgreSQL avec `--include-ignored` (`auth_tests`
+  sérialisé avec `iam_tests`/`isolation_tests` par
+  `backend/crates/api/src/test_support.rs` via `verrouiller_provisionnement`).
+  **Limites** : la réponse `200` de connexion n'émet pas encore de session ni
+  de jeton (cookie, jetons et choix de l'établissement actif : US-02-04/
+  US-02-05) ; pas de lien « Mot de passe oublié ? » (US-02-07) ; limitation des
+  tentatives en PostgreSQL par e-mail haché uniquement, sans limiteur distribué
+  Redis ni limitation par IP/CAPTCHA (US-04-05) ; une tentative sur adresse
+  inconnue ou compte sans appartenance active n'écrit pas dans `audit_events`
+  (table tenantée, `tenant_id` non nul) et n'émet qu'un journal structuré
+  `iam_login_failed_sans_tenant` (audit plateforme à prévoir en US-18-01/
+  US-18-02) ; `audit_events` limité aux colonnes de base (US-18-01/US-18-02) ;
+  paramètres Argon2id par défaut à calibrer avant production ; en staging/
+  production le rôle de migration propriétaire des fonctions `SECURITY DEFINER`
+  doit être superutilisateur ou `BYPASSRLS` pour lire `tenant_memberships`
+  (RLS forcée ; `docs/runbooks/multi-tenant-rls.md` § 2.2) ; protection de
+  branche GitHub indisponible sur le dépôt privé en plan gratuit (API `403`,
+  voir `docs/runbooks/ci.md` § 3).
 
 ### US-02-03 — Vérifier l'e-mail et activer le compte
 
