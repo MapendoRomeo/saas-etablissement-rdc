@@ -135,10 +135,12 @@ BEGIN
     WHERE id = v_user_id;
 
     -- Tout autre jeton encore actif du compte devient définitivement invalide.
-    UPDATE public.password_reset_tokens
+    -- (Alias et colonnes qualifiées : `user_id` est aussi une colonne de
+    -- `RETURNS TABLE`, une référence non qualifiée serait ambiguë.)
+    UPDATE public.password_reset_tokens AS prt
     SET consumed_at = now()
-    WHERE user_id = v_user_id
-      AND consumed_at IS NULL;
+    WHERE prt.user_id = v_user_id
+      AND prt.consumed_at IS NULL;
 
     -- Toutes les sessions actives du compte (toutes appartenances confondues)
     -- sont révoquées immédiatement : un jeton d'accès ou de rafraîchissement
