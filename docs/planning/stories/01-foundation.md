@@ -1012,7 +1012,13 @@
   § 4.3, § 4.17–4.21, § 5.6, § 7, § 8.2, § 8.5, § 8.9–8.11, § 9, § 10 ;
   `.env.example` ; `secrets-supply-chain.md`, `multi-tenant-rls.md`,
   `isolation-tests.md`, `isolation-coverage.md`, `ci.md`, `dev-setup.md`,
-  `README.md`).
+  `README.md`). CI (PR #26, run `50498042433`, commit `83b2b7a`) : 10/10
+  statuts requis verts — job `backend` 51 tests api réussis avec
+  `--include-ignored` (dont les 5 scénarios PostgreSQL `mfa_tests`), crate
+  `iam` 38, `kernel` 3, `tenant-db` 8, `worker` 1 + 4 binaires d'intégration
+  PostgreSQL (migrations, isolation, clés intra-tenant), job `web`
+  35 fichiers / 292 tests Vitest, `secrets`, `dependencies`, `images` (api,
+  worker, web), `android`, `ios`, `backup-restore` verts.
 - **Limites** : `StepUpDialog` et le garde `valider_jeton_step_up` sont livrés
   mais aucun écran métier de production n'exige encore de step-up (à brancher
   sur les actions sensibles des stories suivantes) ; pas d'endpoint de
