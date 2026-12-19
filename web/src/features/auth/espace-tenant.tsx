@@ -22,8 +22,8 @@ import { naviguerVers } from "@/lib/navigation";
  *
  * Les modules métier de l'établissement (élèves, scolarité, finances…) seront
  * ajoutés par les épopées suivantes. L'accès à la configuration de
- * l'authentification multifacteur (US-02-08, UX-AUTH-03) est proposé depuis cet
- * écran.
+ * l'authentification multifacteur (US-02-08, UX-AUTH-03) et au catalogue des
+ * rôles système (US-03-01, FR-IAM-004) est proposé depuis cet écran.
  */
 
 type Etat =
@@ -163,6 +163,15 @@ export function EspaceTenant() {
           onClick={() => naviguerVers("/mfa/configuration")}
         >
           Authentification multifacteur
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          disabled={enDeconnexion}
+          onClick={() => naviguerVers("/roles")}
+        >
+          Rôles et permissions
         </Button>
         <Button
           type="button"

@@ -61,6 +61,11 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         "mfa_credentials",
         "mfa_recovery_codes",
         "mfa_challenges",
+        "permissions",
+        "system_roles",
+        "system_role_permissions",
+        "saas_roles",
+        "saas_role_permissions",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),
@@ -90,9 +95,10 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
 }
 
 /// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02, US-02-03,
-/// US-02-04, US-02-05, US-02-06, US-02-07) : les fonctions `SECURITY DEFINER`
-/// `iam_*` vers les tables de plateforme existent, sont exécutables par
-/// `app_rw` et jamais par `PUBLIC`.
+/// US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01) : les fonctions
+/// `SECURITY DEFINER` `iam_*` vers les tables de plateforme et le catalogue
+/// de permissions / rôles existent, sont exécutables par `app_rw` et jamais
+/// par `PUBLIC`.
 async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
     for (nom, signature) in [
         ("iam_trouver_utilisateur", "iam_trouver_utilisateur(text)"),
@@ -200,6 +206,11 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
             "iam_consommer_defi_mfa",
             "iam_consommer_defi_mfa(text, uuid)",
         ),
+        (
+            "iam_lister_permissions_tenant",
+            "iam_lister_permissions_tenant()",
+        ),
+        ("iam_lister_roles_systeme", "iam_lister_roles_systeme()"),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(
             "SELECT p.prosecdef
@@ -242,10 +253,12 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
     }
 
     // `login_throttles`, `email_verifications`, `sessions`,
-    // `session_refresh_history`, `password_reset_tokens` et les tables MFA
+    // `session_refresh_history`, `password_reset_tokens`, les tables MFA
     // (`global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
-    // `mfa_challenges`) sont des tables de plateforme : aucun privilège direct
-    // pour `app_rw`, uniquement les fonctions `iam_*` ci-dessus.
+    // `mfa_challenges`) et le catalogue de permissions / rôles (US-03-01 :
+    // `permissions`, `system_roles`, `system_role_permissions`, `saas_roles`,
+    // `saas_role_permissions`) sont des tables de plateforme : aucun privilège
+    // direct pour `app_rw`, uniquement les fonctions `iam_*` ci-dessus.
     for table in [
         "login_throttles",
         "email_verifications",
@@ -256,6 +269,11 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         "mfa_credentials",
         "mfa_recovery_codes",
         "mfa_challenges",
+        "permissions",
+        "system_roles",
+        "system_role_permissions",
+        "saas_roles",
+        "saas_role_permissions",
     ] {
         for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
             let accorde: bool = sqlx::query_scalar("SELECT has_table_privilege('app_rw', $1, $2)")
@@ -291,6 +309,11 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
         "mfa_credentials",
         "mfa_recovery_codes",
         "mfa_challenges",
+        "permissions",
+        "system_roles",
+        "system_role_permissions",
+        "saas_roles",
+        "saas_role_permissions",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -363,6 +386,11 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
         "mfa_credentials",
         "mfa_recovery_codes",
         "mfa_challenges",
+        "permissions",
+        "system_roles",
+        "system_role_permissions",
+        "saas_roles",
+        "saas_role_permissions",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -505,6 +533,11 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
         "mfa_credentials",
         "mfa_recovery_codes",
         "mfa_challenges",
+        "permissions",
+        "system_roles",
+        "system_role_permissions",
+        "saas_roles",
+        "saas_role_permissions",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(

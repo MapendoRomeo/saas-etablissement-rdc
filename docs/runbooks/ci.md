@@ -22,7 +22,10 @@
 > (MFA TOTP : enrôlement avec QR code et clé manuelle, codes de secours
 > affichés une seule fois, vérification à la connexion, MFA obligatoire pour
 > les rôles sensibles, step-up, pages `/connexion/mfa` et `/mfa/configuration`)
-> (architecture § 16.3).
+> et **US-03-01** (catalogue de permissions et rôles système : 106 permissions
+> `domaine.action` du PRD § 9.1, 12 rôles système de tenant et 2 rôles SaaS
+> séparés, lecture seule via `GET /api/v1/roles` et `GET /api/v1/permissions`,
+> page `/roles` et relais BFF `/api/roles`) (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-19.
 
@@ -45,7 +48,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
 | `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
-| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion`, `/verifier-email`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa` et `/mfa/configuration`, sélection/bascule `/connexion/etablissement`, espace `/espace`, sessions/appareils `/compte/sessions` et dialogue de step-up, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/request-password-reset`, `POST /api/auth/reset-password`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke`, `POST /api/auth/sessions/revoke-others`, `GET /api/auth/mfa`, `POST /api/auth/mfa/enroll`, `POST /api/auth/mfa/confirm`, `POST /api/auth/mfa/verify` et `POST /api/auth/step-up`) ; `npm run build` (Next.js) |
+| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion`, `/verifier-email`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa` et `/mfa/configuration`, sélection/bascule `/connexion/etablissement`, espace `/espace`, sessions/appareils `/compte/sessions` et dialogue de step-up, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/request-password-reset`, `POST /api/auth/reset-password`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke`, `POST /api/auth/sessions/revoke-others`, `GET /api/auth/mfa`, `POST /api/auth/mfa/enroll`, `POST /api/auth/mfa/confirm`, `POST /api/auth/mfa/verify`, `POST /api/auth/step-up` et `GET /api/roles`, écran `/roles`) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
@@ -66,8 +69,9 @@ Notes :
   `backend/crates/api/src/auth_session_tests.rs`,
   `backend/crates/api/src/auth_refresh_tests.rs`,
   `backend/crates/api/src/auth_sessions_tests.rs`,
-  `backend/crates/api/src/password_reset_tests.rs` et
-  `backend/crates/api/src/mfa_tests.rs` compilés en test) sont
+  `backend/crates/api/src/password_reset_tests.rs`,
+  `backend/crates/api/src/mfa_tests.rs` et
+  `backend/crates/api/src/roles_tests.rs` compilés en test) sont
   marqués `#[ignore]` pour que `cargo test --workspace` reste exécutable sans
   base locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL`
   pointant vers le service PostgreSQL éphémère. Ils vérifient que les
@@ -75,18 +79,23 @@ Notes :
   `tenant_invitations`, `audit_events`, `login_throttles`,
   `email_verifications`, `password_reset_tokens`, `sessions` (avec
   `ip_address`/`user_agent`), `session_refresh_history`,
-  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
-  `mfa_challenges`, restent
+  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
+  `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`,
+  `saas_roles` et `saas_role_permissions`, restent
   idempotentes, couvrent toutes
   les tables métier par RLS forcée (`verifier_couverture_rls`) et par des
   clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :
   un nouveau module sans RLS ou une relation métier omettant le tenant fait
   échouer la CI), que les fonctions d'accès plateforme `iam_*` sont
-  `SECURITY DEFINER` réservées à `app_rw` (trente fonctions, aucun privilège
+  `SECURITY DEFINER` réservées à `app_rw` (trente-deux fonctions, aucun privilège
   direct sur `login_throttles`, `email_verifications`, `password_reset_tokens`,
   `sessions`, `session_refresh_history`, `global_role_assignments`,
-  `mfa_credentials`, `mfa_recovery_codes` ni
-  `mfa_challenges` — `verifier_fonctions_iam`), que `TenantDb` isole
+  `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`,
+  `system_roles`, `system_role_permissions`, `saas_roles` ni
+  `saas_role_permissions` — `verifier_fonctions_iam`), que le catalogue RBAC
+  est en lecture seule (106 permissions, 12 rôles système de tenant, 2 rôles
+  SaaS séparés déclarativement, `app_rw` sans privilège direct, endpoints en
+  session `Bearer` sans exposition de `saas.*` ni de rôle SaaS), que `TenantDb` isole
   les requêtes par tenant avec
   un contexte strictement transactionnel, que les clés étrangères composites
   rejettent les références inter-tenant (`23503`), que le parcours

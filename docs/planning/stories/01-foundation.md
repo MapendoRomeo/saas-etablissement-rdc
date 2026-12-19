@@ -1052,11 +1052,79 @@
 - **En tant qu'** administrateur, **je veux** des rôles système prêts à l'emploi,
   **afin de** démarrer rapidement.
 - **Critères d'acceptation**
-  - [ ] Les permissions du PRD sont disponibles et nommées `domaine.action`.
-  - [ ] Les rôles système sont fournis avec leurs permissions.
-  - [ ] Les permissions d'un rôle système ne sont pas modifiables par un tenant.
-  - [ ] Les rôles SaaS sont totalement séparés des rôles de tenant.
+  - [x] Les permissions du PRD sont disponibles et nommées `domaine.action`.
+  - [x] Les rôles système sont fournis avec leurs permissions.
+  - [x] Les permissions d'un rôle système ne sont pas modifiables par un tenant.
+  - [x] Les rôles SaaS sont totalement séparés des rôles de tenant.
 - **Références** : FR-IAM-004, FR-IAM-012 ; PRD § 9.
+- **Progression** (2026-12-19) : backend terminé — migration 0012
+  `0012_iam_permissions_roles.sql` : cinq tables de plateforme sans privilège
+  direct pour `app_rw` (`permissions` : 106 codes uniques du PRD § 9.1, 91 de
+  tenant et 15 `saas.*`, `is_global = (split_part(code, '.', 1) = 'saas')`,
+  `domain = split_part(code, '.', 1)`, format `domaine.action` et description
+  contraints ; `system_roles` : 12 rôles système de tenant avec contrainte
+  interdisant `SUPER_ADMIN`/`SUPER_COMPTABLE` ; `system_role_permissions` :
+  matrice rôles × permissions ; `saas_roles` : `SUPER_ADMIN` et
+  `SUPER_COMPTABLE` ; `saas_role_permissions`), séparation déclarative
+  SaaS/tenant par clés étrangères composites `(permission_code,
+  permission_global)` → `permissions(code, is_global)` avec
+  `CHECK (permission_global = false)` côté tenant et `true` côté SaaS, et
+  rattachement `global_role_assignments.role_code` → `saas_roles(code)` ;
+  deux fonctions `SECURITY DEFINER` de lecture seule
+  (`iam_lister_permissions_tenant` : 91 permissions de tenant sans `saas.*` ;
+  `iam_lister_roles_systeme` : 12 rôles système avec leurs permissions,
+  `LEFT JOIN` pour `PERSONNEL` sans permission ; total 32 fonctions) ; crate
+  `iam/src/rbac.rs` (miroir `PERMISSIONS_PRD` de 106 codes, `ROLES_SYSTEME`,
+  `ROLES_SAAS`, helpers `est_permission_valide`, `est_permission_saas`,
+  `est_role_saas_reserve`, `est_role_systeme`, 3 tests unitaires) ; module API
+  `roles.rs` et routes `GET /api/v1/roles` (rôles système de tenant :
+  `code`, `name`, `description`, `secondary_only`, `permissions`) et
+  `GET /api/v1/permissions` (permissions de tenant : `code`, `domain`,
+  `description`), session `Bearer` vérifiée en base (`401 SESSION_INVALID`
+  sans jeton), aucune permission `saas.*` ni rôle SaaS exposé ;
+  `POST /api/v1/invitations` refuse les codes SaaS réservés (`422
+  VALIDATION_ERROR`, `role_code : Ce code de rôle est réservé à la plateforme
+  SaaS.`, FR-IAM-012) ; tests `roles_tests.rs` (6 scénarios PostgreSQL ignorés
+  localement faute de Docker, exécutés en CI) et garde-fous
+  `migrations_integration.rs` mis à jour (5 tables, 32 fonctions, refus de
+  privilège). Web terminé — page `/roles` et composant
+  `features/roles/roles-systeme.tsx` (catalogue en lecture seule des 12 rôles
+  système, permissions listées par rôle dans un dépliage `<details>`, badge
+  « Secondaire uniquement »), bouton secondaire « Rôles et permissions » sur
+  `/espace`, appel client `lib/api/roles.ts`, assainisseur
+  `lib/auth/bff-roles.ts`, relais BFF `GET /api/roles` ; tests
+  `roles-proxy.test.ts` (7 tests), `roles-systeme.test.tsx` (3 tests) et
+  `espace.test.tsx` (+1) — total web 37 fichiers / 303 tests. Vérifications
+  locales : `cargo fmt --all --check`, `cargo clippy --workspace --all-targets
+  --offline -- -D warnings`, `cargo test --workspace --all-targets --offline`
+  (api 27 réussis / 30 ignorés, iam 41, kernel 3, tenant-db 8, worker 1),
+  `npm run lint`, `npm run typecheck`, `npm test` et `npm run build` verts.
+  Documentation mise à jour (`docs/runbooks/iam-auth.md` § 1, § 2.9, § 3, § 4.1,
+  § 4.22–4.23, § 8.5, § 8.12, § 9, § 10 ; nouveau
+  `docs/security/roles-permissions.md` ; `multi-tenant-rls.md`,
+  `isolation-tests.md`, `isolation-coverage.md`, `ci.md`, `dev-setup.md`,
+  `README.md`). CI (PR #27, run `50501746383`, commit `7cb110e`) : 10/10
+  statuts requis verts — job `backend` 57 tests api réussis avec
+  `--include-ignored` (dont les 6 scénarios PostgreSQL `roles_tests`), crate
+  `iam` 41, `kernel` 3, `tenant-db` 8, `worker` 1 + 4 binaires d'intégration
+  PostgreSQL (migrations, isolation, clés intra-tenant), job `web`
+  37 fichiers / 303 tests Vitest, `secrets`, `dependencies`, `images` (api,
+  worker, web), `android`, `ios`, `backup-restore` verts. Un premier passage
+  (`ab1df23`) avait échoué sur un cas de test erroné (`student.read` avec
+  domaine `student` violait la clé primaire déjà seedée au lieu du CHECK de
+  domaine), corrigé en `student.test.read` / domaine `autre`.
+- **Limites** : catalogue en lecture seule (aucun écran ni endpoint de création,
+  modification ou suppression de rôle personnalisé — US-03-02 ; aucune
+  attribution de rôle ni contrôle d'accès par permission — US-03-06) ; la
+  matrice rôles × permissions est dérivée du PRD § 9.2/§ 9.3 en attendant la
+  validation de la Phase 4 ; `academic.class_subject.manage` (présent dans les
+  cas d'usage mais absent du PRD § 9.1) et `consent.manage` /
+  `privacy.request.manage` (en attente QA-11) ne sont pas seedés ; le champ
+  `role_code` de l'invitation ne valide que le format et refuse les deux codes
+  SaaS réservés (pas encore de vérification d'existence dans `system_roles`) ;
+  la page `/roles` n'affiche pas le catalogue complet des permissions ; les
+  tests PostgreSQL `roles_tests.rs` et les garde-fous de migration n'ont pas
+  été exécutés localement (Docker arrêté) et le sont en CI.
 
 ### US-03-02 — Créer et modifier un rôle personnalisé
 

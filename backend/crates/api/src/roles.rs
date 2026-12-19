@@ -1,0 +1,127 @@
+//! Catalogue de permissions et rôles système (US-03-01, FR-IAM-004,
+//! FR-IAM-012, PRD § 9).
+//!
+//! - `GET /api/v1/roles` : les rôles système de tenant fournis prêts à
+//!   l'emploi avec leurs permissions (lecture seule, non modifiables par un
+//!   tenant). Les rôles globaux SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) ne
+//!   sont jamais exposés ici : ils sont totalement séparés des rôles de tenant.
+//! - `GET /api/v1/permissions` : le catalogue des permissions de tenant
+//!   (`domaine.action`) ; le domaine global `saas.*` est exclu.
+//!
+//! Les deux endpoints exigent une session authentifiée valide
+//! (`valider_bearer`) : une session invalide renvoie `401 SESSION_INVALID`.
+//! Le filtrage par permission (`role.read`) arrivera avec l'attribution des
+//! rôles (US-03-06) : le catalogue est en lecture seule et ne contient aucune
+//! donnée d'établissement.
+
+use axum::Json;
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+
+use crate::iam::erreur_interne;
+use crate::observability::RequestContext;
+use crate::session::valider_bearer;
+use crate::state::AppState;
+
+/// Ligne renvoyée par `iam_lister_roles_systeme` : `(role_code, role_name,
+/// role_description, secondary_only, permission_code)` — une ligne par couple
+/// rôle × permission (`permission_code` NULL pour un rôle sans permission).
+type LigneRoleSysteme = (String, String, String, bool, Option<String>);
+
+/// Ligne renvoyée par `iam_lister_permissions_tenant` :
+/// `(code, domain, description)`.
+type LignePermission = (String, String, String);
+
+/// `GET /api/v1/roles` — rôles système de tenant et leurs permissions.
+pub async fn lister_roles_systeme(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reponse) = valider_bearer(&state, &context, &headers).await {
+        return reponse;
+    }
+
+    let lignes: Vec<LigneRoleSysteme> = match sqlx::query_as(
+        "SELECT role_code, role_name, role_description, secondary_only, permission_code
+         FROM iam_lister_roles_systeme()",
+    )
+    .fetch_all(state.pool())
+    .await
+    {
+        Ok(lignes) => lignes,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    let mut groupes: Vec<(String, String, String, bool, Vec<String>)> = Vec::new();
+    for (role_code, role_name, role_description, secondary_only, permission_code) in lignes {
+        let nouvelle = match groupes.last() {
+            Some(dernier) => dernier.0 != role_code,
+            None => true,
+        };
+        if nouvelle {
+            groupes.push((
+                role_code,
+                role_name,
+                role_description,
+                secondary_only,
+                Vec::new(),
+            ));
+        }
+        if let (Some(permission), Some(groupe)) = (permission_code, groupes.last_mut()) {
+            groupe.4.push(permission);
+        }
+    }
+
+    let roles: Vec<Value> = groupes
+        .into_iter()
+        .map(|(code, name, description, secondary_only, permissions)| {
+            json!({
+                "code": code,
+                "name": name,
+                "description": description,
+                "secondary_only": secondary_only,
+                "permissions": permissions,
+            })
+        })
+        .collect();
+
+    (StatusCode::OK, Json(json!({ "roles": roles }))).into_response()
+}
+
+/// `GET /api/v1/permissions` — catalogue des permissions de tenant.
+pub async fn lister_permissions_tenant(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(reponse) = valider_bearer(&state, &context, &headers).await {
+        return reponse;
+    }
+
+    let lignes: Vec<LignePermission> = match sqlx::query_as(
+        "SELECT code, domain, description
+         FROM iam_lister_permissions_tenant()",
+    )
+    .fetch_all(state.pool())
+    .await
+    {
+        Ok(lignes) => lignes,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    let permissions: Vec<Value> = lignes
+        .into_iter()
+        .map(|(code, domain, description)| {
+            json!({
+                "code": code,
+                "domain": domain,
+                "description": description,
+            })
+        })
+        .collect();
+
+    (StatusCode::OK, Json(json!({ "permissions": permissions }))).into_response()
+}

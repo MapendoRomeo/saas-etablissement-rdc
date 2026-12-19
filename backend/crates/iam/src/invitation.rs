@@ -81,7 +81,9 @@ pub fn normalize_email(email: &str) -> Result<String, EmailError> {
 /// Valide le format d'un code de rôle prévu (`ENSEIGNANT`, `DIRECTEUR`…).
 ///
 /// Le catalogue des rôles système et leurs permissions sont livrés par
-/// US-03-01 ; cette validation borne uniquement le format stocké.
+/// US-03-01 (`crate::rbac`) ; cette validation borne le format stocké. La
+/// création d'invitation refuse par ailleurs les codes réservés à la
+/// plateforme SaaS (`rbac::est_role_saas_reserve`).
 pub fn validate_role_code(role_code: &str) -> bool {
     let mut caracteres = role_code.chars();
     let Some(premier) = caracteres.next() else {

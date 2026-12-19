@@ -115,7 +115,18 @@ endpoints MFA, migration 0011 `global_role_assignments`/`mfa_credentials`/
 supplémentaires, pages web `/connexion/mfa` et `/mfa/configuration`,
 `StepUpDialog`, relais BFF `/api/auth/mfa`, `/api/auth/mfa/enroll`,
 `/api/auth/mfa/confirm`, `/api/auth/mfa/verify` et `/api/auth/step-up` ; voir
-[runbook IAM](docs/runbooks/iam-auth.md)),
+[runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-03-01** (sprint S3 : catalogue de permissions et rôles système — 106
+permissions `domaine.action` du PRD § 9.1 (91 de tenant et 15 `saas.*`), 12
+rôles système de tenant prêts à l'emploi et 2 rôles SaaS
+`SUPER_ADMIN`/`SUPER_COMPTABLE` séparés déclarativement par clés étrangères
+composites et contraintes `CHECK`, non modifiables par un tenant, migration
+0012 (`permissions`, `system_roles`, `system_role_permissions`, `saas_roles`,
+`saas_role_permissions`) et deux fonctions `SECURITY DEFINER` en lecture seule,
+`GET /api/v1/roles` et `GET /api/v1/permissions` en session `Bearer`,
+invitation refusant les codes SaaS réservés (`422`), page web `/roles` et relais
+BFF `/api/roles` ; voir [runbook IAM](docs/runbooks/iam-auth.md) et
+[catalogue des rôles et permissions](docs/security/roles-permissions.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -160,7 +171,8 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP et step-up (US-02-01 à US-02-08) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up et catalogue de rôles/permissions (US-02-01 à US-02-08, US-03-01) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Catalogue des permissions et rôles système (US-03-01) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
@@ -194,7 +206,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
-  security/        # Rapport de couverture d'isolation croisée (US-04-03)
+  security/        # Isolation croisée (US-04-03) et catalogue rôles/permissions (US-03-01)
 backend/           # Workspace Rust : crates kernel, tenant-db, iam, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/
