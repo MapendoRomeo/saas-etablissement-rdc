@@ -26,6 +26,7 @@ mod metrics;
 mod mfa;
 mod observability;
 mod password_reset;
+mod roles;
 mod session;
 mod state;
 mod version;
@@ -48,6 +49,8 @@ mod isolation_tests;
 mod mfa_tests;
 #[cfg(test)]
 mod password_reset_tests;
+#[cfg(test)]
+mod roles_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
@@ -186,6 +189,8 @@ fn build_app(state: AppState) -> Router {
         .route("/api/v1/auth/step-up", post(mfa::step_up))
         .route("/api/v1/invitations", post(iam::creer_invitation))
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
+        .route("/api/v1/roles", get(roles::lister_roles_systeme))
+        .route("/api/v1/permissions", get(roles::lister_permissions_tenant))
         .route("/metrics", get(metrics_endpoint))
         .layer(middleware::from_fn_with_state(
             state.clone(),

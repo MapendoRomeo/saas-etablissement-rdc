@@ -5,16 +5,20 @@
 > Vérifier l'e-mail et activer le compte, **US-02-04** — Choisir et basculer
 > d'établissement, **US-02-05** — Rafraîchir, révoquer et détecter la
 > réutilisation, **US-02-06** — Lister et révoquer ses appareils et
-> **US-02-07** — Réinitialiser un mot de passe oublié et **US-02-08** —
-> Configurer et utiliser le MFA TOTP (sprint S2, profil BE/Web).
+> **US-02-07** — Réinitialiser un mot de passe oublié, **US-02-08** —
+> Configurer et utiliser le MFA TOTP et **US-03-01** — Fournir le catalogue de
+> permissions et les rôles système (sprint S2, profil BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché, JWT d'accès court,
 > refresh token opaque 256 bits haché au repos, rotation à chaque usage,
 > détection de réutilisation et révocation de toute la famille), § 7.4 (MFA
 > TOTP, codes de secours, step-up), § 13.2, § 13.4 ; PRD FR-AUTH-001,
 > FR-AUTH-002, FR-AUTH-003, FR-AUTH-004, FR-AUTH-005, FR-AUTH-006,
-> FR-AUTH-008, FR-AUTH-009, FR-IAM-001, FR-IAM-002, FR-IAM-013 ; UX-AUTH-01,
+> FR-AUTH-008, FR-AUTH-009, FR-IAM-001, FR-IAM-002, FR-IAM-004, FR-IAM-012,
+> FR-IAM-013, PRD § 9 (permissions et rôles) ; UX-AUTH-01,
 > UX-AUTH-02, UX-AUTH-03, UX-AUTH-04, UX-AUTH-05, UX-AUTH-06, UX-AUTH-07,
 > UX-AUTH-08, UX-AUTH-09 ; `docs/planning/stories/01-foundation.md`.
+> Matrice des rôles et permissions :
+> [`docs/security/roles-permissions.md`](../security/roles-permissions.md).
 > Isolation multi-tenant : [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
@@ -41,7 +45,10 @@
   réinitialisation de mot de passe à usage unique, table de plateforme,
   migration `0010_iam_password_reset.sql`) + MFA TOTP (`global_role_assignments`,
   `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges` — tables de
-  plateforme, migration `0011_iam_mfa_totp.sql`). Un utilisateur global
+  plateforme, migration `0011_iam_mfa_totp.sql`) + catalogue des permissions et
+  rôles système (`permissions`, `system_roles`, `system_role_permissions`,
+  `saas_roles`, `saas_role_permissions` — tables de plateforme, migration
+  `0012_iam_permissions_roles.sql`). Un utilisateur global
   peut donc avoir **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
@@ -67,9 +74,15 @@
   de `AUTH_MFA_ENCRYPTION_KEY`, URI `otpauth://totp/…`) et types de jetons
   courts dans `backend/crates/iam/src/session.rs` (ticket de défi MFA `typ:
   mfa_challenge`, ticket d'enrôlement `typ: mfa_enrollment`, jeton de step-up
-  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min).
+  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min) ; catalogue RBAC
+  (`backend/crates/iam/src/rbac.rs` : les 106 permissions du PRD § 9.1
+  (`PERMISSIONS_PRD`), préfixe `saas.` réservé aux permissions globales,
+  rôles SaaS réservés (`SUPER_ADMIN`, `SUPER_COMPTABLE`), rôles système de
+  tenant (`ROLES_SYSTEME`), validation stricte du format `domaine.action` et
+  séparation totale SaaS / tenant).
 - **API** (`backend/crates/api/src/iam.rs`, `auth.rs`,
-  `email_verification.rs`, `password_reset.rs`, `mfa.rs` et `session.rs`) : `POST /api/v1/invitations` (créer
+  `email_verification.rs`, `password_reset.rs`, `mfa.rs`, `session.rs` et
+  `roles.rs`) : `POST /api/v1/invitations` (créer
   une invitation), `POST /api/v1/invitations/accept` (activer l'invitation et
   émettre l'e-mail de vérification), `POST /api/v1/auth/login` (connexion
   e-mail + mot de passe), `POST /api/v1/auth/verify-email` (consommer le jeton
@@ -89,11 +102,15 @@
   `GET /api/v1/auth/mfa` (état MFA de l'utilisateur connecté),
   `POST /api/v1/auth/mfa/enroll` (démarrage d'enrôlement TOTP),
   `POST /api/v1/auth/mfa/confirm` (confirmation et codes de secours),
-  `POST /api/v1/auth/mfa/verify` (second facteur à la connexion) et
-  `POST /api/v1/auth/step-up` (réauthentification pour action sensible) — la
+  `POST /api/v1/auth/mfa/verify` (second facteur à la connexion),
+  `POST /api/v1/auth/step-up` (réauthentification pour action sensible),
+  `GET /api/v1/roles` (rôles système de tenant avec leurs permissions,
+  lecture seule) et `GET /api/v1/permissions` (catalogue des permissions de
+  tenant, lecture seule) — la
   connexion `POST /api/v1/auth/login` renvoie désormais un ticket de défi MFA
   (`mfa_required`) ou un ticket d'enrôlement obligatoire
-  (`mfa_enrollment_required`) pour les rôles sensibles. Secret de
+  (`mfa_enrollment_required`) pour les rôles sensibles, et la création
+  d'invitation refuse les codes de rôle réservés à la plateforme SaaS. Secret de
   signature `AUTH_JWT_SECRET` dans `AppState.auth`
   (`backend/crates/api/src/state.rs`, fourni uniquement par l'environnement ;
   `.env.example` ne porte qu'une valeur factice de développement) ; clé
@@ -135,11 +152,13 @@
   `POST /api/auth/mfa/enroll`, `POST /api/auth/mfa/confirm`,
   `POST /api/auth/mfa/verify` et `POST /api/auth/step-up` (jeton de step-up
   conservé dans le cookie `HttpOnly` `saas_stepup`, jamais exposé au
-  JavaScript). Les jetons sont posés en cookies
+  JavaScript) ; page `/roles` (catalogue des rôles système de l'établissement
+  et de leurs permissions, lecture seule, ouverte depuis `/espace`) et relais
+  BFF same-origin `GET /api/roles` → `GET /api/v1/roles`. Les jetons sont posés en cookies
   `HttpOnly` `SameSite=Lax` par le BFF et retirés du corps JSON : le JavaScript
   navigateur ne les voit jamais.
 
-## 2. Tables et contraintes (migrations 0004 à 0011)
+## 2. Tables et contraintes (migrations 0004 à 0012)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -304,12 +323,36 @@ utilisateur à rôle sensible sans MFA actif reçoit à la connexion un ticket
 d'enrôlement **obligatoire** au lieu d'une session (§ 4.3, § 4.20) ; les
 endpoints métier futurs appliqueront ce contrôle par rôle (US-03-01).
 
+### 2.9 Catalogue des permissions et rôles système (tables de plateforme, migration 0012, US-03-01)
+
+Cinq tables de plateforme : aucune donnée métier de tenant,
+`REVOKE ALL … FROM PUBLIC` et `REVOKE ALL … FROM app_rw`. Elles ne sont
+atteintes que par les fonctions `iam_lister_*` de la migration 0012.
+
+| Table | Colonnes | Rôle |
+|---|---|---|
+| `permissions` | `code` (clé primaire), `domain`, `description`, `is_global` — `CHECK (is_global = (split_part(code, '.', 1) = 'saas'))`, `CHECK (domain = split_part(code, '.', 1))` | catalogue des **106 permissions uniques** du PRD § 9.1 : 91 permissions de tenant et 15 permissions globales `saas.*` ; nommage `domaine.action` |
+| `system_roles` | `code` (clé primaire, `CHECK` format `^[A-Z][A-Z0-9_]{1,63}$` et `code NOT IN ('SUPER_ADMIN', 'SUPER_COMPTABLE')` — un code `saas.*` est de toute façon impossible au format), `name`, `description`, `secondary_only` | les **12 rôles système de tenant** fournis prêts à l'emploi : `PROMOTEUR` (91 permissions, soit toutes les permissions de tenant), `DIRECTEUR` (74), `PREFET_ETUDES` (35), `COMPTABLE` (32), `DIRECTEUR_ETUDES` (21), `ENSEIGNANT` (16), `DIRECTEUR_DISCIPLINES` (13), `PARENT` (12), `BIBLIOTHECAIRE` (11), `ELEVE` (10), `SURVEILLANT` (7), `PERSONNEL` (0) ; `secondary_only` marque les quatre rôles réservés au secondaire |
+| `system_role_permissions` | `role_code`, `permission_code`, `permission_global` (toujours `false`) — clé primaire `(role_code, permission_code)` | permissions d'un rôle système de tenant ; **FK composite** `(permission_code, permission_global) REFERENCES permissions (code, is_global)` + `CHECK (permission_global = false)` : un rôle de tenant ne peut référencer aucune permission `saas.*` (séparation déclarative) |
+| `saas_roles` | `code` (clé primaire), `name`, `description` | rôles de plateforme **totalement séparés** des rôles de tenant : `SUPER_ADMIN` et `SUPER_COMPTABLE` — codes réservés, refusés à la création d'invitation et jamais exposés par le catalogue de tenant |
+| `saas_role_permissions` | `role_code` (FK `saas_roles.code`), `permission_code`, `permission_global` (toujours `true`) — clé primaire `(role_code, permission_code)` | permissions d'un rôle SaaS ; FK composite `(permission_code, permission_global) REFERENCES permissions (code, is_global)` + `CHECK (permission_global = true)` : un rôle SaaS ne peut référencer qu'une permission `saas.*` |
+
+La table `global_role_assignments` (migration 0011) reçoit une FK
+`role_code → saas_roles (code)` : seuls les rôles SaaS de plateforme sont
+attribuables globalement. Les rôles système de tenant ne sont pas modifiables
+par un établissement (aucune API d'écriture ; tables de plateforme sans
+privilège `app_rw`). La matrice complète rôle × permission et les règles de
+séparation sont dans
+[`docs/security/roles-permissions.md`](../security/roles-permissions.md).
+
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
 `app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users`,
 `tenants`, `login_throttles`, `email_verifications`, `password_reset_tokens`,
 `sessions`, `session_refresh_history` ainsi que `global_role_assignments`,
-`mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` (invariant vérifié
+`mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges`, ni sur
+`permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et
+`saas_role_permissions` (invariant vérifié
 par les tests). Les seuls accès
 IAM passent par des fonctions `SECURITY DEFINER`, avec
 `search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
@@ -385,14 +428,23 @@ et neuf fonctions créées par la migration 0011 pour le MFA TOTP (US-02-08) :
 | `iam_defi_mfa_valide(p_ticket_hash text, p_user_id uuid)` | `true` si le défi existe pour cet utilisateur, n'est pas consommé, n'est pas échu et que le compte est `active` |
 | `iam_consommer_defi_mfa(p_ticket_hash text, p_user_id uuid)` | marque `consumed_at = now()` sur le défi valide (usage unique) ; renvoie `true` si le défi a été consommé |
 
+et deux fonctions créées par la migration 0012 pour le catalogue RBAC
+(US-03-01) :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_lister_permissions_tenant()` | renvoie `(code, domain, description)` des **91 permissions de tenant** (`NOT is_global`), triées par code — lecture seule, les permissions `saas.*` ne sont jamais exposées à un établissement |
+| `iam_lister_roles_systeme()` | renvoie `(role_code, role_name, role_description, secondary_only, permission_code)` des **12 rôles système de tenant** et de leurs permissions (`LEFT JOIN` : `PERSONNEL` figure sans permission), triés par code de rôle puis de permission — lecture seule |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces trente fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces trente-deux fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
 (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`,
 `email_verifications`, `password_reset_tokens`, `sessions`,
 `session_refresh_history`, `global_role_assignments`, `mfa_credentials`,
-`mfa_recovery_codes` et `mfa_challenges`. Toute nouvelle
+`mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`,
+`system_role_permissions`, `saas_roles` et `saas_role_permissions`. Toute nouvelle
 fonction `SECURITY DEFINER`
 doit suivre le même modèle (privilège minimal, `search_path` figé, test
 catalogue) et être justifiée dans ce runbook.
@@ -417,7 +469,10 @@ catalogue) et être justifiée dans ce runbook.
     quel que soit l'e-mail ciblé — aucune énumération).
   - `403 TENANT_INACTIVE` : établissement non actif.
   - `422 VALIDATION_ERROR` : e-mail, `role_code` ou `expires_in_hours`
-    invalide (`details` en français).
+    invalide (`details` en français) ; depuis US-03-01, un code de rôle réservé
+    à la plateforme SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) est refusé
+    (`role_code : Ce code de rôle est réservé à la plateforme SaaS.`,
+    FR-IAM-012).
 - **Effet de bord** : une invitation `pending` antérieure pour le même couple
   (tenant, e-mail) est passée à `revoked` (avec `revoked_at`) dans la même
   transaction ; l'ancien jeton devient inutilisable.
@@ -1056,6 +1111,41 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   MFA_NOT_ENABLED`, `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`, `503
   MFA_UNAVAILABLE`.
 
+### 4.22 `GET /api/v1/roles` — rôles système de tenant (US-03-01)
+
+- **Authentification** : session vérifiée (`Authorization: Bearer`, garde
+  `valider_bearer`) — `401 SESSION_INVALID` si le jeton est absent, invalide
+  ou la session révoquée/expirée.
+- **Traitement** (`roles.rs`, `lister_roles_systeme`) : lecture de
+  `iam_lister_roles_systeme()` (fonction `SECURITY DEFINER`, tables de
+  plateforme) ; regroupement des lignes par `role_code` en une entrée par rôle
+  avec la liste ordonnée de ses permissions. Aucune donnée d'établissement,
+  lecture seule : aucun endpoint d'écriture n'existe pour un rôle système (les
+  rôles système sont non modifiables par un tenant, FR-IAM-004).
+- **Réponse** : `200 OK` `{ "roles": [ { "code", "name", "description",
+  "secondary_only", "permissions": ["domaine.action", …] } ] }` — les **12
+  rôles système de tenant** (`PERSONNEL` a `permissions: []`), les rôles SaaS
+  (`SUPER_ADMIN`, `SUPER_COMPTABLE`) sont **absents** et aucune permission
+  `saas.*` n'apparaît (FR-IAM-012).
+- **Erreurs** : `401 SESSION_INVALID`, `500 INTERNAL_ERROR` (jamais de détail
+  base au client).
+- **Limite** : le contrôle de permission `role.read` sur l'appelant relève de
+  l'attribution des rôles (US-03-06) ; tout porteur de session valide peut
+  consulter le catalogue (lecture seule).
+
+### 4.23 `GET /api/v1/permissions` — catalogue des permissions de tenant (US-03-01)
+
+- **Authentification** : session vérifiée (`Authorization: Bearer`, garde
+  `valider_bearer`) — `401 SESSION_INVALID` sinon.
+- **Traitement** (`roles.rs`, `lister_permissions_tenant`) : lecture de
+  `iam_lister_permissions_tenant()` (`WHERE NOT is_global`, `ORDER BY code`)
+  — **91 permissions de tenant** nommées `domaine.action` ; les 15 permissions
+  globales `saas.*` ne sont jamais exposées à un établissement (FR-IAM-012).
+- **Réponse** : `200 OK` `{ "permissions": [ { "code", "domain",
+  "description" } ] }`.
+- **Erreurs** : `401 SESSION_INVALID`, `500 INTERNAL_ERROR`.
+- **Limite** : même limite de contrôle par permission que § 4.22 (US-03-06).
+
 ## 5. Jetons d'invitation et non-énumération
 
 - **Format** : `{tenant_id}.{secret}` où `secret` = 64 caractères hexadécimaux
@@ -1577,7 +1667,8 @@ Précisions US-02-02 :
   en tant que {email} », note indiquant que les modules de gestion arriveront
   dans les prochaines mises à jour, bouton « Changer
   d'établissement » (→ `/connexion/etablissement`, bascule en mode session),
-  bouton « Authentification multifacteur » (→ `/mfa/configuration`, US-02-08)
+  bouton « Authentification multifacteur » (→ `/mfa/configuration`, US-02-08),
+  bouton secondaire « Rôles et permissions » (→ `/roles`, US-03-01)
   et bouton secondaire « Se déconnecter » (appel BFF + purge + `/connexion`).
 - **États** : `role="status"` « Chargement de votre espace… » ; `401
   SESSION_INVALID` → alerte « Votre session n'est pas valide. » + « Se
@@ -1879,6 +1970,41 @@ Précisions US-02-02 :
   `StepUpDialog` ni n'exige `X-Step-Up-Token` ; le composant et le garde serveur
   `valider_jeton_step_up` sont prêts pour les épopées suivantes (§ 10).
 
+### 8.12 Catalogue des rôles système (FR-IAM-004 — `/roles`, US-03-01)
+
+- **Route** : `web/src/app/roles/page.tsx` (composant serveur fin, titre
+  `Rôles système`, accroche « Administration »). **Composant client** :
+  `web/src/features/roles/roles-systeme.tsx` (`RolesSysteme`), accessible
+  depuis `/espace` par le bouton « Rôles et permissions ».
+- **Relais BFF** : `GET /api/roles` (`web/src/app/api/roles/route.ts`) lit le
+  cookie `HttpOnly` `saas_access` (sinon `401 SESSION_INVALID` sans appel),
+  appelle `GET /api/v1/roles` avec `Authorization: Bearer` (`cache: no-store`,
+  délai 10 s) et assainit la réponse (`web/src/lib/auth/bff-roles.ts`,
+  `traiterReponseRolesSysteme`) : seuls `code`, `name`, `description`,
+  `secondary_only` et `permissions` (tableau de chaînes non vides, aucune
+  commençant par `saas.`, code hors rôles SaaS réservés) sont conservés ; tout
+  rôle SaaS ou permission `saas.*` dans la réponse amont est rejeté en `502`
+  générique. `401` de l'API → `401 SESSION_INVALID` + purge des cookies ; panne
+  amont (`≥ 500`, réponse non JSON, réseau) → `503 SERVICE_UNAVAILABLE`
+  (« Le catalogue des rôles est momentanément indisponible. ») sans fuite du
+  corps brut.
+- **Écran** (`listerRolesSysteme`, `web/src/lib/api/roles.ts`) : `role="status"`
+  « Chargement des rôles système… » ; en cas de succès, phrase de synthèse
+  « {n} rôles système sont fournis prêts à l'emploi. Leurs permissions ne sont
+  pas modifiables par l'établissement. » puis une carte `article` par rôle
+  (nom `h2`, code `<code>`, badge `StatusBadge` `info` « Secondaire uniquement »
+  si `secondary_only`, description, et soit « Aucune permission implicite. »
+  pour `PERSONNEL`, soit un bloc repliable `<details>` « Permissions ({n}) »
+  listant chaque permission en `<code>`) ; bouton « Retour à mon espace »
+  (→ `/espace`).
+- **États** : `401 SESSION_INVALID` → alerte « Votre session n'est pas valide. »
+  + « Se connecter » (→ `/connexion`) ; panne → `ErrorState` + « Réessayer » +
+  référence `request_id` si fournie.
+- **Limite** : l'écran est en lecture seule (aucune édition d'un rôle système) ;
+  le catalogue des permissions de tenant (`GET /api/v1/permissions`) n'a pas
+  encore d'écran dédié (il sera utilisé par l'éditeur de rôles personnalisés,
+  US-03-02).
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -1917,7 +2043,9 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | MFA TOTP (web, écran, US-02-08) | `web/tests/unit/mfa.test.tsx` | tickets en `sessionStorage` (aller-retour, expiration/corruption purgées, défi et enrôlement) ; `VerificationMfa` : défi expiré sans appel, validation client (vide, non 6 chiffres), vérification TOTP → `/espace` + purge, sélection → `/connexion/etablissement`, bascule code de secours, `MFA_CODE_INVALID` conservé, `MFA_TICKET_INVALID` → expiration + purge, `429`+`Retry-After`, panne + réessayer, annulation ; `ConfigurationMfa` : mode session (état → intro → QR `role="img"` + clé manuelle → validation → confirmation → 10 codes de secours + avertissement → continuer → `/espace`), déjà active, session invalide, mode ticket (sans GET d'état, session ou sélection à la fin), `MFA_CODE_INVALID`/`429`/`MFA_ENROLLMENT_TICKET_INVALID`, panne + réessayer ; `StepUpDialog` : mot de passe, code TOTP, code de secours, `onVerified`, fermeture, erreurs `STEP_UP_FAILED`, `MFA_NOT_ENABLED` (retour mot de passe), `429`+`Retry-After`, panne + réessayer ; `LoginForm` : orientation `mfa_required` → `/connexion/mfa` et `mfa_enrollment_required` → `/mfa/configuration` |
 | Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **30** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe` et les neuf fonctions `iam_*` MFA), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
+| Catalogue RBAC : rôles système et permissions (unitaire, US-03-01) | `backend/crates/iam/src/rbac.rs` | les 106 permissions du PRD § 9.1 sont présentes, uniques, triées et bien formées (91 de tenant + 15 `saas.*`) ; format `domaine.action` strict (segments `[a-z][a-z0-9_]*`, ≥ 2 segments, ≤ 100 caractères, rejet des majuscules, espaces, préfixe/suffixe point, segment vide) ; séparation totale : les 12 rôles système de tenant ne sont jamais des rôles SaaS réservés, `est_role_saas_reserve` n'accepte que `SUPER_ADMIN`/`SUPER_COMPTABLE`, `est_permission_saas` vrai pour toutes les permissions `saas.*` et seulement elles |
+| Catalogue RBAC (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/roles_tests.rs` | `app_rw` sans accès direct aux 5 tables du catalogue (`42501`) ; `GET /api/v1/roles` sans session `401 SESSION_INVALID` ; liste des **12 rôles système de tenant** (codes, noms, descriptions, `secondary_only` pour exactement 4 rôles du secondaire, comptes de permissions par rôle conformes à la matrice, `PERSONNEL` avec `permissions: []`, aucun rôle SaaS `SUPER_ADMIN`/`SUPER_COMPTABLE`, aucune permission `saas.*`), cohérence avec `PERMISSIONS_PRD` ; `GET /api/v1/permissions` sans session `401`, catalogue des **91 permissions de tenant** triées, `domain` = premier segment du code, aucune permission `saas.*`, aucune doublon ; `POST /api/v1/invitations` avec `role_code` SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) → `422 VALIDATION_ERROR` sans création d'invitation (et un code de tenant valide reste accepté en `201`) ; contraintes déclaratives : un rôle système de tenant ne peut pas référencer une permission `saas.*` (FK composite + `CHECK`), un rôle SaaS ne peut pas référencer une permission de tenant, `system_roles` refuse un code réservé (`SUPER_ADMIN`/`SUPER_COMPTABLE`, code `23514`), format `permissions` et cohérence `domain`/`is_global` vérifiés (`23514`/`23503`), seules les deux fonctions de lecture `iam_lister_*` exposées au catalogue pour le préfixe `iam_…permission…`/`iam_…roles…` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **32** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA et `iam_lister_permissions_tenant`/`iam_lister_roles_systeme`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -1977,25 +2105,36 @@ jeton absent) et `tests/unit/reinitialisation-mot-de-passe-proxy.test.ts`
 `StepUpDialog`, orientation de `LoginForm`),
 `tests/unit/mfa-proxy.test.ts` (17 tests — relais BFF des cinq routes MFA,
 cookie `saas_stepup` du step-up) et `tests/unit/espace.test.tsx` complété
-(bouton « Authentification multifacteur » → `/mfa/configuration`). Total web :
-**35 fichiers / 292 tests**.
+(bouton « Authentification multifacteur » → `/mfa/configuration`). US-03-01 :
+`tests/unit/roles-systeme.test.tsx` (3 tests — rendu des rôles système, badge
+« Secondaire uniquement », `PERSONNEL` sans permission implicite, bloc
+repliable des permissions, retour à `/espace` ; session invalide → `/connexion`
+; panne `503` + « Réessayer »), `tests/unit/roles-proxy.test.ts` (7 tests —
+relais BFF assaini avec `Bearer`, refus sans cookie, purge sur `401`, panne
+`500`/réseau → `503` générique, rejet d'un rôle SaaS / d'une permission
+`saas.*` / de permissions non tableau / d'un nom vide → `502`, réponse non
+JSON → `502`) et `tests/unit/espace.test.tsx` complété (bouton « Rôles et
+permissions » → `/roles`). Total web : **37 fichiers / 303 tests**.
 
-## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01)
 
 - **Contexte appelant intermédiaire** : la **création d'invitation** s'appuie
   toujours sur les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API
   vérifie en base l'appartenance active de l'utilisateur à ce tenant et l'état
   actif de l'établissement, mais ces en-têtes ne sont pas une session. Les
-  endpoints `select-tenant`/`switch-tenant`/`session`/`logout` utilisent, eux,
-  la session vérifiée (ticket ou `Bearer`). Le remplacement des en-têtes
-  intermédiaires par la session authentifiée (création d'invitation et
-  contrôles de permission du module rôles) relève d'**US-03-01** et des écrans
-  d'invitation. Les endpoints d'acceptation, de connexion, de vérification
+  endpoints `select-tenant`/`switch-tenant`/`session`/`logout`, le catalogue
+  RBAC (`GET /api/v1/roles`, `GET /api/v1/permissions`) et la MFA utilisent,
+  eux, la session vérifiée (ticket ou `Bearer`). Le remplacement des en-têtes
+  intermédiaires par la session authentifiée (création d'invitation) et les
+  écrans d'invitation relèvent des stories d'administration des rôles et des
+  membres (US-03-xx). Les endpoints d'acceptation, de connexion, de vérification
   d'e-mail et `select-tenant` (porteur du ticket) sont publics par nature.
 - **Rôle prévu non appliqué** : `role_code` est stocké et validé sur
-  l'invitation (et repris dans l'audit), mais aucune attribution de rôle n'est
-  encore effectuée sur l'appartenance : le catalogue des rôles et permissions
-  arrive avec **US-03-01**.
+  l'invitation (et repris dans l'audit ; les codes SaaS réservés sont refusés),
+  mais aucune attribution de rôle n'est encore effectuée sur l'appartenance :
+  le catalogue des rôles et permissions est livré avec **US-03-01**, son
+  attribution aux membres (et le contrôle de permission `role.read` sur les
+  endpoints) relève d'**US-03-06**.
 - **Transport d'e-mail non branché à un fournisseur réel (US-02-03)** : aucun
   fournisseur SMTP/API n'est encore choisi (QA-04 ouvert) et aucune dépendance
   SMTP n'est ajoutée à ce lot. Le port `TransportEmail`
@@ -2109,7 +2248,7 @@ cookie `saas_stepup` du step-up) et `tests/unit/espace.test.tsx` complété
 - **Vérification d'e-mail (US-02-03)** : la vérification n'est pas encore un
   prérequis bloquant de la connexion (le compte reste utilisable avant
   vérification ; aucun garde-fou d'écran ou d'API ne l'impose tant que le
-  gating par rôle n'est pas livré — US-03-01) ;
+  gating par rôle n'est pas livré — US-03-06) ;
   l'audit des événements de vérification dépend d'un établissement actif de
   l'utilisateur (sinon journal structuré
   `iam_audit_sans_tenant`), en attendant l'audit plateforme
@@ -2133,7 +2272,7 @@ cookie `saas_stepup` du step-up) et `tests/unit/espace.test.tsx` complété
   propriétaire (`is_owner`) est le seul chemin de test d'un rôle sensible ; le
   contrôle « MFA obligatoire » s'applique à la connexion (ticket d'enrôlement
   bloquant) et non encore aux sessions déjà ouvertes avant l'octroi d'un rôle
-  sensible (à renforcer avec le gating par rôle, US-03-01). **Fenêtre TOTP**
+  sensible (à renforcer avec le gating par rôle, US-03-06). **Fenêtre TOTP**
   ±1 pas (90 s) et horloge serveur : un téléphone fortement décalé peut être
   refusé (recaler l'heure) ; pas de code par e-mail/SMS en repli. **Clé de
   chiffrement** : `AUTH_MFA_ENCRYPTION_KEY` est facultative — sans elle les
@@ -2159,6 +2298,28 @@ cookie `saas_stepup` du step-up) et `tests/unit/espace.test.tsx` complété
   (`GET /api/auth/session`) ne couvre pas encore les routes MFA si le cookie
   d'accès a expiré (l'écran affiche « session invalide » et propose de se
   reconnecter).
+- **Catalogue de permissions et rôles système (US-03-01)** : le catalogue
+  livré est un **lecture seule** — aucune API ni écran ne modifie un rôle
+  système (les tables sont de plateforme, sans privilège `app_rw`, et seules
+  deux fonctions `iam_lister_*` existent) ; les rôles système ne sont pas
+  encore **attribués à des appartenances** (`tenant_memberships` ne porte pas
+  de rôle ; le contrôle par permission `role.read`, `student.read`, etc. n'est
+  pas encore appliqué aux endpoints — **US-03-06**) ; `GET /api/v1/roles` et
+  `GET /api/v1/permissions` exigent seulement une session valide (aucun
+  contrôle de permission sur l'appelant) et ne vérifient pas l'appartenance de
+  l'appelant au tenant courant (données globales de catalogue, sans donnée
+  d'établissement) ; la **matrice rôle × permission** a été dérivée du PRD
+  § 9.2/§ 9.3 (rôles système et séparation des tâches) faute de matrice
+  rôle × permission exhaustive figée en Phase 2 (à réconcilier avec la revue
+  PO/UX avant l'attribution réelle) ; la permission `academic.class_subject.manage`
+  citée dans des cas d'usage n'apparaît pas dans le PRD § 9.1 et n'est donc
+  pas seedée ; `consent.manage` et `privacy.request.manage` ne sont pas seedées
+  (arbitrage QA-11 en attente) ; les invitations refusent seulement les deux
+  codes SaaS réservés (`SUPER_ADMIN`, `SUPER_COMPTABLE`) et continuent
+  d'accepter tout code de rôle au format valide (aucune vérification que le
+  code existe dans `system_roles` avant US-03-02) ; l'écran `/roles` n'affiche
+  que les rôles système (pas encore de rôles personnalisés, US-03-02, ni de
+  catalogue des permissions à l'écran).
 - **Abus et sessions** : limitation de débit distribuée (IP, endpoints
   publics, dont `select-tenant`, `logout` et les endpoints MFA) à venir avec
   **US-04-05** ; la limitation anti-force brute existante reste en PostgreSQL

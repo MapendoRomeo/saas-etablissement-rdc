@@ -23,7 +23,12 @@
 > `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
 > `mfa_challenges`, sans privilège direct pour `app_rw`, secret TOTP chiffré
 > au repos, codes de secours hachés, défi de vérification lié à l'utilisateur,
-> audit tenanté par établissement actif).
+> audit tenanté par établissement actif) et par **US-03-01** au catalogue de
+> permissions et rôles système (tables de plateforme `permissions`,
+> `system_roles`, `system_role_permissions`, `saas_roles` et
+> `saas_role_permissions`, sans privilège direct pour `app_rw`, catalogue
+> global en lecture seule sans donnée de tenant, aucune permission `saas.*`
+> exposée à un établissement).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -62,7 +67,8 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
   `tenants`, `users`, `login_throttles`, `email_verifications`,
   `password_reset_tokens`, `sessions`, `session_refresh_history`,
   `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
-  `mfa_challenges`)
+  `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`,
+  `saas_roles`, `saas_role_permissions`)
   n'est pas déclarée dans `MODULES_EXPOSES`.
 - **Garde-fou sur le rapport** : le test unitaire
   `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -114,7 +120,7 @@ aucun fichier de rapport.
 ## 5. Limites connues
 
 - Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02,
-  US-02-03, US-02-04, US-02-05, US-02-06, US-02-07 et US-02-08 (`POST /api/v1/invitations`,
+  US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08 et US-03-01 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
@@ -125,15 +131,17 @@ aucun fichier de rapport.
   `DELETE /api/v1/auth/sessions/{session_id}`,
   `POST /api/v1/auth/sessions/revoke-others`,
   `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
-  `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify` et
-  `POST /api/v1/auth/step-up`), couverts par
+  `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
+  `POST /api/v1/auth/step-up`, `GET /api/v1/roles` et
+  `GET /api/v1/permissions`), couverts par
   `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`,
   `backend/crates/api/src/email_verification_tests.rs`,
   `backend/crates/api/src/auth_session_tests.rs`,
   `backend/crates/api/src/auth_refresh_tests.rs`,
   `backend/crates/api/src/auth_sessions_tests.rs`,
-  `backend/crates/api/src/password_reset_tests.rs` et
-  `backend/crates/api/src/mfa_tests.rs` (pour la connexion : audit
+  `backend/crates/api/src/password_reset_tests.rs`,
+  `backend/crates/api/src/mfa_tests.rs` et
+  `backend/crates/api/src/roles_tests.rs` (pour la connexion : audit
   tenanté par établissement actif, filtrage des établissements suspendus,
   aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
   vérification d'e-mail : jeton propre au compte global, réponse générique au
@@ -157,7 +165,12 @@ aucun fichier de rapport.
   repos (AES-256-GCM), codes de secours hachés et à usage unique, aucune
   donnée d'un autre utilisateur retournée, audit tenanté par établissement
   actif, aucun privilège direct de `app_rw` sur `global_role_assignments`,
-  `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges`) ; les
+  `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges` ; pour le
+  catalogue RBAC : catalogue global en lecture seule, aucune donnée
+  d'établissement, aucun rôle SaaS ni permission `saas.*` exposé, code SaaS
+  refusé à l'invitation, aucun privilège direct de `app_rw` sur `permissions`,
+  `system_roles`, `system_role_permissions`, `saas_roles` ni
+  `saas_role_permissions`) ; les
   autres vecteurs HTTP `path` et `payload` sont exercés sur le module de test
   `isolation_tests.rs` (représentatif, jamais monté en production) ; chaque
   module métier exposé devra ajouter ses propres tests par identifiant d'un

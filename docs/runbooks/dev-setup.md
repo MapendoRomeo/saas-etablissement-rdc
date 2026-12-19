@@ -16,10 +16,15 @@
 > (réinitialisation de mot de passe oublié, pages `/mot-de-passe-oublie` et
 > `/reinitialiser-mot-de-passe`) et **US-02-08** (MFA TOTP : activation avec
 > QR code et clé manuelle, codes de secours, vérification `/connexion/mfa`,
-> configuration `/mfa/configuration`, dialogue de step-up) — voir
+> configuration `/mfa/configuration`, dialogue de step-up) et **US-03-01**
+> (catalogue de permissions et rôles système : 106 permissions
+> `domaine.action` du PRD § 9.1, 12 rôles système de tenant et 2 rôles SaaS
+> séparés, endpoints `GET /api/v1/roles` et `GET /api/v1/permissions`, page
+> `/roles` et relais BFF `/api/roles`) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
-> [`isolation-tests.md`](isolation-tests.md) et
-> [`iam-auth.md`](iam-auth.md).
+> [`isolation-tests.md`](isolation-tests.md),
+> [`iam-auth.md`](iam-auth.md) et
+> [`docs/security/roles-permissions.md`](../security/roles-permissions.md).
 > Dernière vérification complète : 2026-12-19, Windows 11 (Git Bash), poste de développement.
 > Aucun secret réel ne doit être présent dans ce dépôt ni dans les journaux :
 > les valeurs de `.env.example` sont réservées au développement local.
@@ -151,10 +156,12 @@ de session HS256, jeton de rafraîchissement opaque haché et capture
 d'appareil — US-02-01/US-02-02/US-02-03/US-02-04/US-02-05/US-02-06, jeton de
 réinitialisation de mot de passe haché SHA-256 à usage unique — US-02-07,
 TOTP/base32, codes de secours hachés SHA-256, chiffrement AES-256-GCM des
-secrets TOTP, tickets MFA/enrôlement et jeton de step-up HS256 — US-02-08), `api`
+secrets TOTP, tickets MFA/enrôlement et jeton de step-up HS256 — US-02-08,
+catalogue RBAC `rbac.rs` : 106 permissions `domaine.action`, rôles système de
+tenant et rôles SaaS réservés — US-03-01), `api`
 (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 à US-02-08 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-03-01 : `POST /api/v1/invitations`,
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
 `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
 `POST /api/v1/auth/request-password-reset`,
@@ -165,8 +172,9 @@ Endpoints IAM d'US-02-01 à US-02-08 : `POST /api/v1/invitations`,
 `DELETE /api/v1/auth/sessions/{session_id}`,
 `POST /api/v1/auth/sessions/revoke-others`,
 `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
-`POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify` et
-`POST /api/v1/auth/step-up` — voir
+`POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
+`POST /api/v1/auth/step-up`, `GET /api/v1/roles` et
+`GET /api/v1/permissions` — voir
 [`iam-auth.md`](iam-auth.md).
 `POST /refresh` attend `{ "refresh_token": "<jeton opaque>" }` (sans
 `Bearer`) et fait tourner les jetons ; `GET /session`, `GET /sessions`,
@@ -184,7 +192,7 @@ MFA_UNAVAILABLE` (US-02-08).
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe et du MFA TOTP (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe, du MFA TOTP et du catalogue de permissions et rôles système (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -263,12 +271,15 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   les relais BFF ;
   `src/lib/api/sessions.ts` : `listerSessions`, `revoquerSession` et
   `revoquerAutresSessions` (US-02-06) ;
+  `src/lib/api/roles.ts` : `listerRolesSysteme` (catalogue des rôles système de
+  tenant, US-03-01) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
   `HttpOnly`/`SameSite=Lax`/`Secure` en production, jetons retirés des corps
   JSON, cookies rotatifs et purge en cas de refus — US-02-04/US-02-05 —
   et relais des en-têtes d'appareil `entetesAppareil` — US-02-06),
   `bff-sessions.ts` (assainissement des listes de sessions et compteurs de
-  révocation — US-02-06), `selection.ts` (ticket de sélection court en
+  révocation — US-02-06), `bff-roles.ts` (assainissement du catalogue des rôles
+  système — US-03-01), `selection.ts` (ticket de sélection court en
   `sessionStorage`, `saas.selection`), `mfa.ts` (défi MFA `saas.mfa.challenge`
   et ticket d'enrôlement `saas.mfa.enrollment` en `sessionStorage` avec purge à
   l'expiration — US-02-08) et `cache-local.ts`
@@ -293,6 +304,8 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   UX-AUTH-09, US-02-08) ;
   `src/features/compte/sessions-appareils.tsx` (liste et
   révocation des sessions, UX-AUTH-08, US-02-06) ;
+  `src/features/roles/roles-systeme.tsx` (catalogue des rôles système de tenant
+  en lecture seule, US-03-01) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/(auth)/connexion/etablissement/page.tsx` : page
@@ -309,6 +322,8 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
 - `src/app/espace/page.tsx` : page `/espace` (établissement courant, US-02-04) ;
 - `src/app/compte/sessions/page.tsx` : page `/compte/sessions` (sessions et
   appareils, US-02-06) ;
+- `src/app/roles/page.tsx` : page `/roles` (catalogue des rôles système de
+  tenant, US-03-01) ;
 - `src/app/api/invitations/accept/route.ts` : relais BFF same-origin qui
   transmet `{ token, password }` à l'API interne (`API_URL`, défaut
   `http://127.0.0.1:8081`) sans journaliser le corps — voir
@@ -356,7 +371,10 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   MFA, du démarrage et de la confirmation d'enrôlement, de la vérification MFA
   (pose des cookies de session, retrait des jetons du corps) et du step-up
   (cookie `saas_stepup` `HttpOnly`, `Path=/api`, 5 min) — voir
-  [`iam-auth.md`](iam-auth.md) § 4.17 à § 4.21 et § 8.9 à § 8.11 (US-02-08).
+  [`iam-auth.md`](iam-auth.md) § 4.17 à § 4.21 et § 8.9 à § 8.11 (US-02-08) ;
+- `src/app/api/roles/route.ts` : relais BFF same-origin `GET /api/v1/roles`
+  avec le jeton d'accès du cookie (lecture seule du catalogue des rôles système
+  de tenant) — voir [`iam-auth.md`](iam-auth.md) § 8.12 (US-03-01).
 
 ```bash
 cd web
@@ -457,8 +475,9 @@ clés étrangères intra-tenant — détails et vérifications dans
   nouveau mot de passe), pages `/connexion/mfa` et `/mfa/configuration`,
   dialogue de step-up et relais BFF `mfa`/`mfa/enroll`/`mfa/confirm`/`mfa/verify`
   et `step-up` (US-02-08 : QR code et clé manuelle, codes de secours affichés
-  une seule fois, vérification TOTP ou code de secours ; tests Vitest —
-  292 tests / 35 fichiers) ;
+  une seule fois, vérification TOTP ou code de secours), page `/roles` avec son
+  relais BFF (US-03-01 : catalogue des rôles système en lecture seule, accès
+  depuis `/espace` ; tests Vitest — 303 tests / 37 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -469,7 +488,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-02-08 (`POST /api/v1/invitations`,
+  d'US-02-01 à US-03-01 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
@@ -481,46 +500,62 @@ clés étrangères intra-tenant — détails et vérifications dans
   `POST /api/v1/auth/sessions/revoke-others`,
   `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
   `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
-  `POST /api/v1/auth/step-up`, contexte appelant
+  `POST /api/v1/auth/step-up`, `GET /api/v1/roles` et
+  `GET /api/v1/permissions`, contexte appelant
   intermédiaire `x-tenant-id`/`x-user-id` vérifié en base encore utilisé pour
   la création d'invitation uniquement — voir [`iam-auth.md`](iam-auth.md)) ;
   connexion exclusivement avec le rôle applicatif `app_rw` vérifié au démarrage
   (US-04-01) ; session authentifiée par jeton d'accès `Bearer` vérifié en base,
-  sans endpoint métier protégé au-delà de `/session` et `/sessions`
-  (**US-03-01** pour les permissions) ; métriques en mémoire et pas encore
+  sans endpoint métier protégé par une permission au-delà de `/session`,
+  `/sessions`, `GET /api/v1/roles` et `GET /api/v1/permissions` (contrôle
+  d'accès par permission : US-03-06) ; métriques en mémoire et pas encore
   d'exportateur OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08)** : tables
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),
   `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
   `ip_address`/`user_agent` en migration 0009), `session_refresh_history`
   (migration 0008), `password_reset_tokens` (migration 0010),
   `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
-  `mfa_challenges` (migration 0011), aucun privilège
+  `mfa_challenges` (migration 0011), `permissions`, `system_roles`,
+  `system_role_permissions`, `saas_roles` et `saas_role_permissions`
+  (migration 0012, catalogue RBAC en lecture seule), aucun privilège
   direct pour
-  `app_rw`, trente fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
+  `app_rw`, trente-deux fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
   SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
   sélection, jeton de rafraîchissement opaque haché rotatif et validation de
   format, capture d'appareil, jeton de réinitialisation de mot de passe haché
   SHA-256 expirant en 60 min, TOTP HMAC-SHA1/base32, codes de secours hachés,
   chiffrement AES-256-GCM des secrets TOTP, tickets MFA/enrôlement et jeton de
-  step-up HS256), endpoints d'invitation/activation, de connexion,
+  step-up HS256, catalogue RBAC `rbac.rs` — US-03-01), endpoints
+  d'invitation/activation, de connexion,
   de vérification d'e-mail, de réinitialisation de mot de passe (demande et
   consommation), de sélection/bascule d'établissement, de
   rafraîchissement rotatif, de session courante, de déconnexion, de
-  sessions/appareils (liste, révocation ciblée, révocation des autres) et de
-  MFA (état, enrôlement, confirmation, vérification, step-up), pages
+  sessions/appareils (liste, révocation ciblée, révocation des autres), de
+  MFA (état, enrôlement, confirmation, vérification, step-up) et du catalogue
+  RBAC (rôles système de tenant, permissions de tenant), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
-  `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa` et
-  `/mfa/configuration`, port d'e-mail
+  `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa`,
+  `/mfa/configuration` et `/roles` (relais BFF `/api/roles`), port d'e-mail
   `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
   `MAIL_OUTBOX_DIR` en développement) — voir
-  [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites : contexte appelant par
+  [`docs/runbooks/iam-auth.md`](iam-auth.md) et
+  [`docs/security/roles-permissions.md`](../security/roles-permissions.md).
+  Limites : contexte appelant par
   en-têtes non signés encore utilisé pour la création d'invitation
-  (remplacement par la session : US-03-01) ; rôle prévu stocké mais pas encore
-  attribué (US-03-01) ; pas de fournisseur d'e-mail réel ni d'outbox (e-mail
+  (remplacement par la session : stories US-03-xx ; les endpoints du catalogue
+  RBAC exigent déjà une session `Bearer` vérifiée en base) ; rôle prévu stocké
+  mais pas encore attribué, attribution des rôles et contrôle d'accès par
+  permission non branchés (catalogue livré en US-03-01 ; attribution et garde
+  `role.read` : US-03-06) ; catalogue RBAC en lecture seule : matrice dérivée
+  du PRD § 9.2/§ 9.3 en attente de la Phase 4, `academic.class_subject.manage`
+  (cas d'usage hors PRD § 9.1) et `consent.manage`/`privacy.request.manage`
+  (en attente QA-11) non seedés, aucun écran de rôles personnalisés ni de
+  catalogue des permissions, l'invitation ne valide que le format du code et
+  refuse les deux codes SaaS réservés ; pas de fournisseur d'e-mail réel ni d'outbox (e-mail
   d'invitation toujours transmis manuellement ; vérification : port
   `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement
   rotatifs avec détection de réutilisation, mais historique non purgé,

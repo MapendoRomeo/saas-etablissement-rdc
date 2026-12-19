@@ -17,7 +17,13 @@
 > **US-02-08** (endpoints MFA et connexion en deux étapes, tables de plateforme
 > `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
 > `mfa_challenges` : secret TOTP chiffré au repos, codes de secours hachés,
-> défi lié à l'utilisateur, audit tenanté par établissement actif).
+> défi lié à l'utilisateur, audit tenanté par établissement actif) et
+> **US-03-01** (endpoints du catalogue `GET /api/v1/roles` et
+> `GET /api/v1/permissions`, tables de plateforme `permissions`,
+> `system_roles`, `system_role_permissions`, `saas_roles` et
+> `saas_role_permissions` : catalogue global en lecture seule sans donnée
+> d'établissement, aucune permission `saas.*` ni rôle SaaS exposé, séparation
+> déclarative SaaS / tenant).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -41,7 +47,7 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
 endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06,
-US-02-07 et US-02-08
+US-02-07, US-02-08 et US-03-01
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`,
@@ -52,12 +58,15 @@ US-02-07 et US-02-08
 `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{session_id}`,
 `POST /api/v1/auth/sessions/revoke-others`, `GET /api/v1/auth/mfa`,
 `POST /api/v1/auth/mfa/enroll`, `POST /api/v1/auth/mfa/confirm`,
-`POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/step-up`) existent à ce stade.
+`POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/step-up`,
+`GET /api/v1/roles`, `GET /api/v1/permissions`) existent à ce stade.
 Les tables de plateforme `login_throttles` (migration 0005),
 `email_verifications` (migration 0006), `sessions` (migrations 0007 et 0009),
 `session_refresh_history` (migration 0008), `password_reset_tokens`
 (migration 0010), `global_role_assignments`, `mfa_credentials`,
-`mfa_recovery_codes` et `mfa_challenges` (migration 0011) n'ont aucun privilège
+`mfa_recovery_codes` et `mfa_challenges` (migration 0011),
+`permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et
+`saas_role_permissions` (migration 0012) n'ont aucun privilège
 direct pour
 `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
 `MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
@@ -91,15 +100,16 @@ n'est pas déclarée et couverte.
   `login_throttles`, `email_verifications`, `sessions`,
   `session_refresh_history`, `password_reset_tokens`,
   `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
-  `mfa_challenges`) sont des fonctions
+  `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`,
+  `saas_roles`, `saas_role_permissions`) sont des fonctions
   `SECURITY DEFINER` explicites
-  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008, 0009, 0010 et 0011) ;
+  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 et 0012) ;
   `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
   `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
   `email_verification_tests.rs`, `auth_session_tests.rs`,
   `auth_refresh_tests.rs`, `auth_sessions_tests.rs`,
-  `password_reset_tests.rs`, `mfa_tests.rs` et le garde-fou catalogue
-  `verifier_fonctions_iam`).
+  `password_reset_tests.rs`, `mfa_tests.rs`, `roles_tests.rs` et le garde-fou
+  catalogue `verifier_fonctions_iam`).
   Le jeton de vérification d'e-mail n'a pas
   de préfixe de tenant (compte global) et la consommation ne renvoie que le
   statut, l'identifiant et l'adresse de l'utilisateur visé — aucune donnée
@@ -127,6 +137,13 @@ n'est pas déclarée et couverte.
   expirant) ; le secret TOTP est chiffré AES-256-GCM au repos et les codes de
   secours ne sont stockés que hachés (SHA-256) — aucune donnée d'un autre
   utilisateur ni d'un autre tenant n'est renvoyée.
+  Le catalogue RBAC (`GET /api/v1/roles`, `GET /api/v1/permissions`) est
+  global et en lecture seule : il ne contient aucune donnée d'établissement,
+  n'expose jamais de rôle SaaS ni de permission `saas.*`, et exige une session
+  `Bearer` valide (`401 SESSION_INVALID` sans jeton) ; `app_rw` n'a aucun
+  privilège direct sur les cinq tables du catalogue et seules les deux
+  fonctions de lecture `iam_lister_*` sont exposées ; la création d'invitation
+  refuse les codes SaaS réservés (`422`).
 
 ## 4. Exécution et blocage CI
 

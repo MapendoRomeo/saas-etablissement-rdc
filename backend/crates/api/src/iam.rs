@@ -27,7 +27,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    DEFAULT_EXPIRATION_HOURS, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS,
+    DEFAULT_EXPIRATION_HOURS, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS, est_role_saas_reserve,
     generate_invitation_token, hash_password, hash_token, normalize_email, token_tenant,
     validate_password, validate_role_code,
 };
@@ -149,8 +149,7 @@ pub async fn creer_invitation(
         }
     };
     let role_code = match texte_obligatoire(&payload, "role_code") {
-        Some(role) if validate_role_code(&role) => Some(role),
-        Some(_) => {
+        Some(role) if !validate_role_code(&role) => {
             details.push(
                 "role_code : Le code de rôle prévu est invalide (majuscules, chiffres et \
                  underscore, 2 à 64 caractères)."
@@ -158,6 +157,14 @@ pub async fn creer_invitation(
             );
             None
         }
+        Some(role) if est_role_saas_reserve(&role) => {
+            // FR-IAM-012 : les rôles globaux SaaS ne sont jamais des rôles de
+            // tenant et ne peuvent pas être accordés par invitation.
+            details
+                .push("role_code : Ce code de rôle est réservé à la plateforme SaaS.".to_string());
+            None
+        }
+        Some(role) => Some(role),
         None => {
             details.push("role_code : Le code de rôle prévu est obligatoire.".to_string());
             None
