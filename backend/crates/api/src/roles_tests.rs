@@ -579,7 +579,7 @@ async fn les_contraintes_interdisent_les_melanges_saas_tenant_et_les_codes_reser
     // Format et cohérence domaine / is_global des permissions.
     for requete in [
         "INSERT INTO permissions (code, domain, description) VALUES ('Student.read', 'Student', 'x')",
-        "INSERT INTO permissions (code, domain, description) VALUES ('student.read', 'student', 'x')",
+        "INSERT INTO permissions (code, domain, description) VALUES ('student.test.read', 'autre', 'x')",
         "INSERT INTO permissions (code, domain, description, is_global) VALUES ('saas.test.read', 'saas', 'x', false)",
         "INSERT INTO permissions (code, domain, description, is_global) VALUES ('student.test.read', 'student', 'x', true)",
         "INSERT INTO permissions (code, domain, description) VALUES ('saas.test.read', 'autre', 'x')",
