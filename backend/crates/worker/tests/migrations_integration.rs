@@ -85,9 +85,9 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
 }
 
 /// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02, US-02-03,
-/// US-02-04, US-02-05) : les fonctions `SECURITY DEFINER` `iam_*` vers les
-/// tables de plateforme existent, sont exécutables par `app_rw` et jamais par
-/// `PUBLIC`.
+/// US-02-04, US-02-05, US-02-06) : les fonctions `SECURITY DEFINER` `iam_*`
+/// vers les tables de plateforme existent, sont exécutables par `app_rw` et
+/// jamais par `PUBLIC`.
 async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
     for (nom, signature) in [
         ("iam_trouver_utilisateur", "iam_trouver_utilisateur(text)"),
@@ -138,7 +138,7 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         ),
         (
             "iam_creer_session",
-            "iam_creer_session(uuid, uuid, uuid, uuid, text, integer)",
+            "iam_creer_session(uuid, uuid, uuid, uuid, text, integer, text, text)",
         ),
         (
             "iam_session_valide",
@@ -151,6 +151,11 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         (
             "iam_rafraichir_session",
             "iam_rafraichir_session(text, text)",
+        ),
+        ("iam_lister_sessions", "iam_lister_sessions(uuid, uuid)"),
+        (
+            "iam_revoquer_autres_sessions",
+            "iam_revoquer_autres_sessions(uuid, uuid, text)",
         ),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(

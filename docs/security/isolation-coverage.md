@@ -6,9 +6,11 @@
 > connexion et table de plateforme `login_throttles`), **US-02-03**
 > (endpoints de vérification d'e-mail et table de plateforme
 > `email_verifications`), **US-02-04** (endpoints de sessions et de
-> choix/bascule d'établissement et table de plateforme `sessions`) et
+> choix/bascule d'établissement et table de plateforme `sessions`),
 > **US-02-05** (endpoint de rafraîchissement rotatif et table de plateforme
-> `session_refresh_history`).
+> `session_refresh_history`) et **US-02-06** (endpoints de sessions et
+> appareils : liste limitée à l'utilisateur authentifié, révocation ciblée ou
+> de toutes les autres sessions, audit dans le tenant de la session révoquée).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -31,14 +33,16 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
-endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04 et US-02-05
+endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05 et US-02-06
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`, `POST /api/v1/auth/select-tenant`,
 `POST /api/v1/auth/switch-tenant`, `POST /api/v1/auth/refresh`,
-`GET /api/v1/auth/session`, `POST /api/v1/auth/logout`) existent à ce stade.
+`GET /api/v1/auth/session`, `POST /api/v1/auth/logout`,
+`GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{session_id}`,
+`POST /api/v1/auth/sessions/revoke-others`) existent à ce stade.
 Les tables de plateforme `login_throttles` (migration 0005),
-`email_verifications` (migration 0006), `sessions` (migration 0007) et
+`email_verifications` (migration 0006), `sessions` (migrations 0007 et 0009) et
 `session_refresh_history` (migration 0008) n'ont aucun privilège direct pour
 `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
 `MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
@@ -71,11 +75,12 @@ n'est pas déclarée et couverte.
 - Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`,
   `login_throttles`, `email_verifications`, `sessions`,
   `session_refresh_history`) sont des fonctions `SECURITY DEFINER` explicites
-  `iam_*` (migrations 0004, 0005, 0006, 0007 et 0008) ;
+  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008 et 0009) ;
   `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
   `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
   `email_verification_tests.rs`, `auth_session_tests.rs`,
-  `auth_refresh_tests.rs` et le garde-fou catalogue `verifier_fonctions_iam`).
+  `auth_refresh_tests.rs`, `auth_sessions_tests.rs` et le garde-fou catalogue
+  `verifier_fonctions_iam`).
   Le jeton de vérification d'e-mail n'a pas
   de préfixe de tenant (compte global) et la consommation ne renvoie que le
   statut, l'identifiant et l'adresse de l'utilisateur visé — aucune donnée
@@ -87,7 +92,11 @@ n'est pas déclarée et couverte.
   rafraîchissement rotatif ne renvoie que les données de la session et du
   tenant de l'utilisateur (`iam_rafraichir_session`), révoque la famille en cas
   de réutilisation d'un ancien hash et n'expose que des jetons de la session
-  concernée.
+  concernée. La liste des sessions (`iam_lister_sessions`) et les révocations
+  (`iam_revoquer_session`, `iam_revoquer_autres_sessions`) reçoivent
+  l'identifiant de l'utilisateur authentifié issu du jeton vérifié, jamais un
+  identifiant fourni par le client : un utilisateur ne voit ni ne révoque les
+  sessions d'un tiers.
 
 ## 4. Exécution et blocage CI
 
@@ -101,10 +110,10 @@ n'est pas déclarée et couverte.
   produits dans le répertoire choisi.
 - **Blocage de fusion** : le statut `backend` est un statut requis déclaré dans
   le runbook [`docs/runbooks/ci.md`](../runbooks/ci.md) § 3. La protection de
-  branche GitHub reste indisponible sur le dépôt privé en plan gratuit (API
-  `403`, voir `ci.md` § 3) ; tant que ce réglage n'est pas activé côté GitHub,
-  la fusion manuelle d'une PR dont le job `backend` est rouge reste possible —
-  limite consignée dans la story.
+  branche GitHub, indisponible sur le dépôt privé en plan gratuit (API `403`),
+  a été activée le 2026-12-19 sur `main` après le passage du dépôt en public
+  (dix statuts requis, `strict`, `enforce_admins`) : une PR dont un job
+  obligatoire échoue ne peut plus être fusionnée.
 
 ## 5. Ajouter un module à la matrice
 

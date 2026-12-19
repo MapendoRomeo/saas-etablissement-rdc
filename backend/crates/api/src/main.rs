@@ -12,7 +12,7 @@ use anyhow::Context;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Router, middleware};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
@@ -32,6 +32,8 @@ mod version;
 mod auth_refresh_tests;
 #[cfg(test)]
 mod auth_session_tests;
+#[cfg(test)]
+mod auth_sessions_tests;
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -144,6 +146,15 @@ fn build_app(state: AppState) -> Router {
             post(session::basculer_etablissement),
         )
         .route("/api/v1/auth/session", get(session::session_courante))
+        .route("/api/v1/auth/sessions", get(session::lister_sessions))
+        .route(
+            "/api/v1/auth/sessions/revoke-others",
+            post(session::revoquer_autres_sessions),
+        )
+        .route(
+            "/api/v1/auth/sessions/{session_id}",
+            delete(session::revoquer_session_utilisateur),
+        )
         .route("/api/v1/auth/refresh", post(session::rafraichir_session))
         .route("/api/v1/auth/logout", post(session::deconnexion))
         .route(

@@ -9,10 +9,13 @@
 > `email_verifications`, sans privilège direct pour `app_rw`), par
 > **US-02-04** aux endpoints de sessions et de choix/bascule d'établissement
 > (table de plateforme `sessions`, sans privilège direct pour `app_rw`,
-> re-vérification d'appartenance côté serveur) et par **US-02-05** à l'endpoint
+> re-vérification d'appartenance côté serveur), par **US-02-05** à l'endpoint
 > de rafraîchissement rotatif (table de plateforme `session_refresh_history`,
 > sans privilège direct pour `app_rw`, audit de la révocation de famille dans
-> le tenant de la session).
+> le tenant de la session) et par **US-02-06** aux endpoints de sessions et
+> appareils (liste limitée aux sessions de l'utilisateur authentifié, aucune
+> session d'un tiers visible ou révocable, audit dans le tenant de la session
+> révoquée).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -58,8 +61,8 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 - **Blocage de la fusion** : le job `backend` exécute ces tests avec
   `--include-ignored` contre PostgreSQL 17 éphémère ; tout échec rend la PR
   rouge. Le statut `backend` est un statut requis déclaré dans
-  [`docs/runbooks/ci.md`](ci.md) § 3 (la protection de branche côté GitHub reste
-  indisponible sur le dépôt privé en plan gratuit — voir la limite consignée).
+  [`docs/runbooks/ci.md`](ci.md) § 3 (protection de branche activée le
+  2026-12-19 sur `main` avec les dix statuts requis).
 - **Rapport d'exécution** : les deux tests d'isolation écrivent un compte rendu
   Markdown par vecteur (`cross-tenant-isolation-db.md`,
   `cross-tenant-isolation-http.md`) lorsque `ISOLATION_REPORT_DIR` est défini.
@@ -101,16 +104,19 @@ aucun fichier de rapport.
 ## 5. Limites connues
 
 - Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02,
-  US-02-03, US-02-04 et US-02-05 (`POST /api/v1/invitations`,
+  US-02-03, US-02-04, US-02-05 et US-02-06 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
   `POST /api/v1/auth/refresh`, `GET /api/v1/auth/session`,
-  `POST /api/v1/auth/logout`), couverts par
+  `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`,
+  `DELETE /api/v1/auth/sessions/{session_id}` et
+  `POST /api/v1/auth/sessions/revoke-others`), couverts par
   `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`,
   `backend/crates/api/src/email_verification_tests.rs`,
-  `backend/crates/api/src/auth_session_tests.rs` et
-  `backend/crates/api/src/auth_refresh_tests.rs` (pour la connexion : audit
+  `backend/crates/api/src/auth_session_tests.rs`,
+  `backend/crates/api/src/auth_refresh_tests.rs` et
+  `backend/crates/api/src/auth_sessions_tests.rs` (pour la connexion : audit
   tenanté par établissement actif, filtrage des établissements suspendus,
   aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
   vérification d'e-mail : jeton propre au compte global, réponse générique au
@@ -121,7 +127,11 @@ aucun fichier de rapport.
   établissement, aucun privilège direct de `app_rw` sur `sessions` ; pour le
   rafraîchissement : jeton opaque haché, rotation et historique sans privilège
   direct de `app_rw` sur `session_refresh_history`, audit dans le tenant de la
-  session, aucune donnée d'un autre tenant) ; les
+  session, aucune donnée d'un autre tenant ; pour les sessions et appareils :
+  la liste ne renvoie que les sessions de l'utilisateur authentifié (la
+  session d'un autre utilisateur est absente), la révocation ciblée sur la
+  session d'un autre utilisateur reste sans effet, audit dans le tenant de la
+  session révoquée) ; les
   autres vecteurs HTTP `path` et `payload` sont exercés sur le module de test
   `isolation_tests.rs` (représentatif, jamais monté en production) ; chaque
   module métier exposé devra ajouter ses propres tests par identifiant d'un
@@ -130,7 +140,7 @@ aucun fichier de rapport.
   `cache`, `stockage` et `job` valident les primitives de cloisonnement
   `tenant_db::scope` (préfixes et validation) via des doubles en mémoire ; leur
   branchement effectif relève d'US-04-04.
-- La protection de branche GitHub est indisponible sur le dépôt privé en plan
-  gratuit (API `403`) : le job `backend` est bloquant dans la CI (une PR dont le
-  job échoue reste rouge) mais la fusion manuelle reste techniquement possible
-  tant que le réglage GitHub n'est pas activé — voir `docs/runbooks/ci.md` § 3.
+- La protection de branche GitHub, indisponible sur le dépôt privé en plan
+  gratuit (API `403`), a été activée le 2026-12-19 sur `main` après le passage
+  du dépôt en public (les dix statuts de la CI sont requis, poussées directes
+  et suppressions bloquées) — voir `docs/runbooks/ci.md` § 3.

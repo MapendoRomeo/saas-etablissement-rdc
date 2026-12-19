@@ -21,7 +21,7 @@
 
 use axum::Json;
 use axum::extract::{Extension, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::{
     SelectionClaims, login_throttle_key, normalize_email, sign_selection_ticket,
@@ -33,7 +33,9 @@ use uuid::Uuid;
 
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
-use crate::session::{ErreurSession, creer_session, maintenant_unix, payload_session_ouverte};
+use crate::session::{
+    ErreurSession, appareil_depuis_entetes, creer_session, maintenant_unix, payload_session_ouverte,
+};
 use crate::state::AppState;
 
 const MESSAGE_IDENTIFIANTS_INVALIDE: &str = "Adresse e-mail ou mot de passe incorrect.";
@@ -269,6 +271,7 @@ async fn refuser_connexion(
 pub async fn connecter(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
     let mut details = Vec::new();
@@ -517,9 +520,19 @@ pub async fn connecter(
 
     // Une seule appartenance active : ouverture directe du tenant et émission
     // de la session scopée.
+    let (adresse_ip, agent) = appareil_depuis_entetes(&headers);
     let appartenance = actives[0].clone();
     let (membership_id, tenant_id, _, _) = &appartenance;
-    let jetons = match creer_session(&state, user_id, *tenant_id, *membership_id).await {
+    let jetons = match creer_session(
+        &state,
+        user_id,
+        *tenant_id,
+        *membership_id,
+        adresse_ip.as_deref(),
+        agent.as_deref(),
+    )
+    .await
+    {
         Ok(jetons) => jetons,
         Err(ErreurSession::NonAutorise) => {
             return reponse_erreur(
@@ -538,6 +551,8 @@ pub async fn connecter(
         "membership_id": membership_id,
         "session_id": jetons.session_id,
         "method": "password",
+        "ip_address": adresse_ip,
+        "device": iam::libelle_appareil(agent.as_deref()),
     });
     let metadata_json = match serde_json::to_string(&metadata) {
         Ok(metadata_json) => metadata_json,

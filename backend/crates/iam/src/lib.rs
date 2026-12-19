@@ -9,12 +9,14 @@
 //! aux tables métier restent dans `api` via `tenant_db::TenantDb` (RLS,
 //! US-04-01).
 
+pub mod appareil;
 pub mod email_verification;
 pub mod invitation;
 pub mod login;
 pub mod password;
 pub mod session;
 
+pub use appareil::{LONGUEUR_MAX_AGENT, extraire_ip_client, libelle_appareil, normaliser_agent};
 pub use email_verification::{
     EMAIL_VERIFICATION_EXPIRATION_HOURS, generate_email_verification_token,
 };

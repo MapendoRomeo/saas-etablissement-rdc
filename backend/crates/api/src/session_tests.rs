@@ -113,8 +113,12 @@ async fn sans_jeton_valide_les_endpoints_proteges_refusent_401_generique() {
         Some(ticket.as_str()),
         Some(expire.as_str()),
     ] {
+        let route_revocation = format!("/api/v1/auth/sessions/{}", Uuid::now_v7());
         for (method, uri, corps) in [
             ("GET", "/api/v1/auth/session", None),
+            ("GET", "/api/v1/auth/sessions", None),
+            ("DELETE", route_revocation.as_str(), None),
+            ("POST", "/api/v1/auth/sessions/revoke-others", None),
             (
                 "POST",
                 "/api/v1/auth/switch-tenant",

@@ -22,6 +22,15 @@
 //!   courant ainsi que les établissements accessibles.
 //! * `POST /api/v1/auth/logout` : révoque la session courante si le jeton est
 //!   valide (idempotent, `204`).
+//! * `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{session_id}`
+//!   et `POST /api/v1/auth/sessions/revoke-others` (US-02-06, FR-AUTH-003,
+//!   FR-IAM-013, UX-AUTH-08) : liste les sessions actives de l'utilisateur
+//!   connecté (date, appareil, agent, adresse IP, dernière activité), révoque
+//!   une session ou toutes les autres. Seules les sessions de l'utilisateur
+//!   authentifié sont accessibles ; la révocation prend effet immédiatement
+//!   (statut `revoked`, incrément de version) et est auditée. À la création
+//!   d'une session, l'adresse IP cliente (en-têtes de proxy validés) et
+//!   l'agent utilisateur normalisé sont enregistrés pour identifier l'appareil.
 //!
 //! Un tenant non autorisé est refusé (`403 TENANT_NOT_AUTHORIZED`) même avec
 //! un identifiant UUID valide et un ticket ou une session authentique : la
@@ -30,13 +39,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    AccessClaims, SelectionClaims, est_format_jeton_de_rafraichissement_valide,
-    generate_refresh_token, hash_token, sign_access_token, verify_access_token,
-    verify_selection_ticket,
+    AccessClaims, SelectionClaims, est_format_jeton_de_rafraichissement_valide, extraire_ip_client,
+    generate_refresh_token, hash_token, libelle_appareil, normaliser_agent, sign_access_token,
+    verify_access_token, verify_selection_ticket,
 };
 use kernel::TenantId;
 use serde_json::{Value, json};
@@ -54,6 +63,43 @@ const MESSAGE_SESSION_INVALIDE: &str = "Votre session n'est pas valide. Connecte
 const MESSAGE_TICKET_INVALIDE: &str = "Votre sélection a expiré. Reconnectez-vous.";
 const MESSAGE_TENANT_NON_AUTORISE: &str = "Vous n'êtes pas autorisé à accéder à cet établissement.";
 const MESSAGE_RAFRAICHISSEMENT_INVALIDE: &str = "Le jeton de rafraîchissement est invalide.";
+const MESSAGE_SESSION_INTROUVABLE: &str = "La session demandée est introuvable.";
+const RAISON_REVOCATION_UTILISATEUR: &str = "user_revoked";
+const RAISON_REVOCATION_AUTRES: &str = "user_revoked_others";
+
+/// Ligne renvoyée par `iam_lister_sessions` : `(session_id, tenant_id,
+/// tenant_nom, membership_id, creee_le, derniere_activite_le, expire_le,
+/// adresse_ip, agent, est_courante)`.
+type LigneSessionAppareil = (
+    Uuid,
+    Uuid,
+    String,
+    Uuid,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    bool,
+);
+
+/// Extrait l'adresse IP cliente (en-têtes de proxy `X-Forwarded-For` /
+/// `X-Real-IP`, validée) et l'agent utilisateur normalisé de la requête.
+pub(crate) fn appareil_depuis_entetes(headers: &HeaderMap) -> (Option<String>, Option<String>) {
+    let lire = |nom: &str| {
+        headers
+            .get(nom)
+            .and_then(|valeur| valeur.to_str().ok())
+            .map(str::to_string)
+    };
+    let xff = lire("x-forwarded-for");
+    let xri = lire("x-real-ip");
+    let ip = extraire_ip_client(xff.as_deref(), xri.as_deref());
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|valeur| valeur.to_str().ok());
+    (ip, normaliser_agent(agent))
+}
 
 /// Ligne renvoyée par `iam_rafraichir_session` :
 /// `(resultat, famille_revoquee, session_id, user_id, tenant_id, membership_id,
@@ -143,17 +189,21 @@ pub(crate) async fn creer_session(
     user_id: Uuid,
     tenant_id: Uuid,
     membership_id: Uuid,
+    adresse_ip: Option<&str>,
+    agent: Option<&str>,
 ) -> Result<JetonsSession, ErreurSession> {
     let (refresh_token, refresh_hash) = generate_refresh_token();
     let session_id = Uuid::now_v7();
     let duree_rafraichissement = state.auth.refresh_ttl_seconds;
-    let cree: bool = sqlx::query_scalar("SELECT iam_creer_session($1, $2, $3, $4, $5, $6)")
+    let cree: bool = sqlx::query_scalar("SELECT iam_creer_session($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(session_id)
         .bind(user_id)
         .bind(tenant_id)
         .bind(membership_id)
         .bind(&refresh_hash)
         .bind(duree_rafraichissement as i32)
+        .bind(adresse_ip)
+        .bind(agent)
         .fetch_one(state.pool())
         .await
         .map_err(|err| ErreurSession::Interne(err.to_string()))?;
@@ -319,8 +369,10 @@ pub(crate) fn payload_session_ouverte(
 pub async fn selectionner_etablissement(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
+    let (adresse_ip, agent) = appareil_depuis_entetes(&headers);
     let mut details = Vec::new();
     let ticket = match texte_obligatoire(&payload, "selection_ticket") {
         Some(valeur) if !valeur.trim().is_empty() => Some(valeur.trim().to_string()),
@@ -381,7 +433,16 @@ pub async fn selectionner_etablissement(
         return reponse_tenant_non_autorise(&context);
     };
 
-    let jetons = match creer_session(&state, sub, tenant_id, membership_id).await {
+    let jetons = match creer_session(
+        &state,
+        sub,
+        tenant_id,
+        membership_id,
+        adresse_ip.as_deref(),
+        agent.as_deref(),
+    )
+    .await
+    {
         Ok(jetons) => jetons,
         Err(ErreurSession::NonAutorise) => {
             tracing::warn!(
@@ -408,6 +469,8 @@ pub async fn selectionner_etablissement(
         "session_id": jetons.session_id,
         "method": "tenant_selection",
         "selection_ticket_jti": jti,
+        "ip_address": adresse_ip,
+        "device": libelle_appareil(agent.as_deref()),
     });
     if let Err(reponse) = auditer_session(
         &state,
@@ -444,6 +507,7 @@ pub async fn basculer_etablissement(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
+    let (adresse_ip, agent) = appareil_depuis_entetes(&headers);
     let session = match valider_bearer(&state, &context, &headers).await {
         Ok(session) => session,
         Err(reponse) => return reponse,
@@ -561,7 +625,16 @@ pub async fn basculer_etablissement(
         return reponse;
     }
 
-    let jetons = match creer_session(&state, session.user_id, tenant_id, membership_id).await {
+    let jetons = match creer_session(
+        &state,
+        session.user_id,
+        tenant_id,
+        membership_id,
+        adresse_ip.as_deref(),
+        agent.as_deref(),
+    )
+    .await
+    {
         Ok(jetons) => jetons,
         Err(ErreurSession::NonAutorise) => return reponse_tenant_non_autorise(&context),
         Err(ErreurSession::Interne(err)) => return erreur_interne(&context, &err),
@@ -581,6 +654,8 @@ pub async fn basculer_etablissement(
         "method": "tenant_switch",
         "previous_tenant_id": session.tenant_id,
         "previous_session_id": session.session_id,
+        "ip_address": adresse_ip,
+        "device": libelle_appareil(agent.as_deref()),
     });
     if let Err(reponse) = auditer_session(
         &state,
@@ -882,4 +957,214 @@ pub async fn deconnexion(
     }
 
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// `GET /api/v1/auth/sessions` — liste les sessions actives de l'utilisateur
+/// connecté (tous établissements confondus, filtrées en base par
+/// `p_user_id`), avec l'indication de la session courante.
+pub async fn lister_sessions(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match valider_bearer(&state, &context, &headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
+    };
+
+    let lignes: Vec<LigneSessionAppareil> = match sqlx::query_as(
+        "SELECT session_id, tenant_id, tenant_nom, membership_id, creee_le,
+                derniere_activite_le, expire_le, adresse_ip, agent, est_courante
+         FROM iam_lister_sessions($1, $2)",
+    )
+    .bind(session.user_id)
+    .bind(session.session_id)
+    .fetch_all(state.pool())
+    .await
+    {
+        Ok(lignes) => lignes,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    let sessions: Vec<Value> = lignes
+        .into_iter()
+        .map(
+            |(
+                session_id,
+                tenant_id,
+                tenant_nom,
+                membership_id,
+                creee_le,
+                derniere_activite_le,
+                expire_le,
+                adresse_ip,
+                agent,
+                est_courante,
+            )| {
+                json!({
+                    "id": session_id,
+                    "current": est_courante,
+                    "device": libelle_appareil(agent.as_deref()),
+                    "agent": agent,
+                    "ip_address": adresse_ip,
+                    "created_at": creee_le,
+                    "last_activity_at": derniere_activite_le,
+                    "expires_at": expire_le,
+                    "tenant": {
+                        "membership_id": membership_id,
+                        "tenant_id": tenant_id,
+                        "tenant_name": tenant_nom,
+                    },
+                })
+            },
+        )
+        .collect();
+
+    (StatusCode::OK, Json(json!({ "sessions": sessions }))).into_response()
+}
+
+/// `DELETE /api/v1/auth/sessions/{session_id}` — révoque une session de
+/// l'utilisateur connecté (`204`, idempotent). Une session inconnue ou
+/// appartenant à un autre utilisateur est traitée comme introuvable sans
+/// révéler son existence (`204` sans audit ni modification).
+pub async fn revoquer_session_utilisateur(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+) -> Response {
+    let session = match valider_bearer(&state, &context, &headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
+    };
+
+    let Ok(cible) = Uuid::parse_str(session_id.trim()) else {
+        return reponse_erreur(
+            &context,
+            StatusCode::NOT_FOUND,
+            "SESSION_NOT_FOUND",
+            MESSAGE_SESSION_INTROUVABLE,
+            vec![],
+        );
+    };
+
+    let revoque: Option<(Uuid, Uuid)> = match sqlx::query_as(
+        "SELECT tenant_id, membership_id
+         FROM iam_revoquer_session($1, $2, $3)",
+    )
+    .bind(cible)
+    .bind(session.user_id)
+    .bind(RAISON_REVOCATION_UTILISATEUR)
+    .fetch_optional(state.pool())
+    .await
+    {
+        Ok(ligne) => ligne,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    if let Some((tenant_id, membership_id)) = revoque {
+        tracing::info!(
+            request_id = %context.request_id,
+            user_id = %session.user_id,
+            session_id = %cible,
+            current_session_id = %session.session_id,
+            "iam_session_revoked"
+        );
+        let metadata = json!({
+            "user_id": session.user_id,
+            "session_id": cible,
+            "membership_id": membership_id,
+            "reason": RAISON_REVOCATION_UTILISATEUR,
+            "via": "account_sessions",
+        });
+        let metadata_json = serde_json::to_string(&metadata).unwrap_or_else(|_| "{}".to_string());
+        if let Err(err) = auditer_evenement(
+            &state,
+            &context,
+            session.user_id,
+            tenant_id,
+            "iam.session_revoked",
+            &metadata_json,
+        )
+        .await
+        {
+            // La session est déjà révoquée en base : l'échec d'audit est
+            // journalisé sans empêcher la révocation.
+            tracing::error!(
+                request_id = %context.request_id,
+                error = %err,
+                "iam_session_revocation_audit_failed"
+            );
+        }
+    }
+
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /api/v1/auth/sessions/revoke-others` — révoque toutes les sessions
+/// actives de l'utilisateur connecté excepté la session courante ; retourne
+/// le nombre de sessions révoquées. Chaque révocation est auditée dans le
+/// tenant de la session concernée.
+pub async fn revoquer_autres_sessions(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match valider_bearer(&state, &context, &headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
+    };
+
+    let lignes: Vec<(Uuid, Uuid, Uuid)> = match sqlx::query_as(
+        "SELECT session_id, tenant_id, membership_id
+         FROM iam_revoquer_autres_sessions($1, $2, $3)",
+    )
+    .bind(session.user_id)
+    .bind(session.session_id)
+    .bind(RAISON_REVOCATION_AUTRES)
+    .fetch_all(state.pool())
+    .await
+    {
+        Ok(lignes) => lignes,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+
+    let mut revoquees: i64 = 0;
+    for (session_id, tenant_id, membership_id) in lignes {
+        revoquees += 1;
+        tracing::info!(
+            request_id = %context.request_id,
+            user_id = %session.user_id,
+            session_id = %session_id,
+            current_session_id = %session.session_id,
+            "iam_session_revoked"
+        );
+        let metadata = json!({
+            "user_id": session.user_id,
+            "session_id": session_id,
+            "membership_id": membership_id,
+            "reason": RAISON_REVOCATION_AUTRES,
+            "current_session_id": session.session_id,
+            "via": "account_sessions",
+        });
+        let metadata_json = serde_json::to_string(&metadata).unwrap_or_else(|_| "{}".to_string());
+        if let Err(err) = auditer_evenement(
+            &state,
+            &context,
+            session.user_id,
+            tenant_id,
+            "iam.session_revoked",
+            &metadata_json,
+        )
+        .await
+        {
+            tracing::error!(
+                request_id = %context.request_id,
+                error = %err,
+                "iam_session_revocation_audit_failed"
+            );
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "revoked_count": revoquees }))).into_response()
 }

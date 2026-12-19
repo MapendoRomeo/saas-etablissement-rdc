@@ -19,6 +19,7 @@
 import {
   COOKIE_ACCES,
   baseApi,
+  entetesAppareil,
   lireCookie,
   reponseErreurBff,
   traiterReponseAuthentification,
@@ -96,6 +97,7 @@ export async function POST(request: Request): Promise<Response> {
           "Content-Type": "application/json",
           Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
+          ...entetesAppareil(request),
         },
         body: JSON.stringify({ tenant_id: tenantId }),
         cache: "no-store",
@@ -107,6 +109,7 @@ export async function POST(request: Request): Promise<Response> {
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...entetesAppareil(request),
         },
         body: JSON.stringify({
           selection_ticket: ticket,

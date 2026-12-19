@@ -12,8 +12,10 @@
 > (vérification d'e-mail à usage unique, page web `/verifier-email`, renvoi),
 > **US-02-04** (sessions, jetons d'accès/ticket de sélection, choix et bascule
 > d'établissement `/connexion/etablissement`, espace `/espace`, BFF cookies
-> `HttpOnly`) et **US-02-05** (rotation du jeton de rafraîchissement, détection
-> de réutilisation, révocation de famille, rafraîchissement transparent BFF)
+> `HttpOnly`), **US-02-05** (rotation du jeton de rafraîchissement, détection
+> de réutilisation, révocation de famille, rafraîchissement transparent BFF) et
+> **US-02-06** (liste des sessions et appareils, révocation d'une session ou
+> de toutes les autres, page `/compte/sessions`)
 > (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-19.
@@ -37,7 +39,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
 | `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
-| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion` et `/verifier-email`, sélection/bascule `/connexion/etablissement` et espace `/espace`, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session` et `POST /api/auth/logout`) ; `npm run build` (Next.js) |
+| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion` et `/verifier-email`, sélection/bascule `/connexion/etablissement`, espace `/espace` et sessions/appareils `/compte/sessions`, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke` et `POST /api/auth/sessions/revoke-others`) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
@@ -55,20 +57,22 @@ Notes :
   `backend/crates/api/src/isolation_tests.rs`, `backend/crates/api/src/iam_tests.rs`,
   `backend/crates/api/src/auth_tests.rs`,
   `backend/crates/api/src/email_verification_tests.rs`,
-  `backend/crates/api/src/auth_session_tests.rs` et
-  `backend/crates/api/src/auth_refresh_tests.rs` compilés en test) sont
+  `backend/crates/api/src/auth_session_tests.rs`,
+  `backend/crates/api/src/auth_refresh_tests.rs` et
+  `backend/crates/api/src/auth_sessions_tests.rs` compilés en test) sont
   marqués `#[ignore]` pour que `cargo test --workspace` reste exécutable sans
   base locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL`
   pointant vers le service PostgreSQL éphémère. Ils vérifient que les
   migrations créent `tenants`, `users`, `tenant_memberships`,
   `tenant_invitations`, `audit_events`, `login_throttles`,
-  `email_verifications`, `sessions` et `session_refresh_history`, restent
+  `email_verifications`, `sessions` (avec `ip_address`/`user_agent`) et
+  `session_refresh_history`, restent
   idempotentes, couvrent toutes
   les tables métier par RLS forcée (`verifier_couverture_rls`) et par des
   clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :
   un nouveau module sans RLS ou une relation métier omettant le tenant fait
   échouer la CI), que les fonctions d'accès plateforme `iam_*` sont
-  `SECURITY DEFINER` réservées à `app_rw` (dix-sept fonctions, aucun privilège
+  `SECURITY DEFINER` réservées à `app_rw` (dix-neuf fonctions, aucun privilège
   direct sur `login_throttles`, `email_verifications`, `sessions` ni
   `session_refresh_history` — `verifier_fonctions_iam`), que `TenantDb` isole
   les requêtes par tenant avec
@@ -89,7 +93,13 @@ Notes :
   jeton de rafraîchissement (ancien hash archivé dans `session_refresh_history`,
   famille révoquée et audit `iam.session_revoked` `reason: "refresh_token_reuse"`
   à la réutilisation d'un ancien jeton, refus immédiat d'une session révoquée
-  ou d'un compte désactivé) (voir [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
+  ou d'un compte désactivé), et que la liste des sessions ne montre que celles
+  de l'utilisateur authentifié (appareil, agent, IP, drapeau de session
+  courante), que la révocation ciblée ou de toutes les autres sessions prend
+  effet immédiatement et est auditée (`reason: "user_revoked"` /
+  `"user_revoked_others"`, `via: "account_sessions"`), les entêtes d'appareil
+  étant bornés et les valeurs invalides ignorées
+  (voir [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
   vérifie les vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
   `job`, `contexte_db` et `role_db` (0 ligne ou `404`/`403`/`401` sans données),
   le garde-fou `verifier_modules_isoles` impose que toute table métier soit
@@ -163,15 +173,18 @@ JSON
 > `{"required_approving_review_count": 1, "dismiss_stale_reviews": true}`
 > (un propriétaire seul ne peut pas approuver sa propre PR).
 >
-> **État au 2026-12-18** : le workflow est livré, la première exécution sur
+> **État au 2026-12-19** : le workflow est livré, la première exécution sur
 > GitHub Actions a été corrigée et les vérifications passent (voir story
-> EN-01-02). L'activation de la protection de branche a été tentée le
-> 2026-12-18 : l'API GitHub la refuse (`403`) car le dépôt
-> `MapendoRomeo/saas-etablissement-rdc` est **privé sur un plan GitHub gratuit**
-> — la protection de branche exige un dépôt public ou un plan GitHub Pro/Team.
-> Le critère « une PR est bloquée si une vérification obligatoire échoue » reste
-> donc conditionné à ce changement de visibilité/plan ou à l'application de la
-> commande ci-dessus.
+> EN-01-02). L'activation de la protection de branche avait été refusée par
+> l'API GitHub (`403`) le 2026-12-18 car le dépôt
+> `MapendoRomeo/saas-etablissement-rdc` était **privé sur un plan GitHub
+> gratuit** — la protection de branche exige un dépôt public ou un plan
+> GitHub Pro/Team. Le 2026-12-19, le quota mensuel de minutes Actions du dépôt
+> privé (2 000 min, job `ios` macOS décompté ×10) étant épuisé — jobs refusés
+> avant démarrage —, le dépôt a été passé **public** : les runners standard
+> redeviennent gratuits, la commande ci-dessus (mêmes dix statuts requis,
+> `strict`, `enforce_admins`) a été appliquée avec succès et la protection de
+> la branche `main` est active.
 
 ## 4. Reproduction locale
 
@@ -237,4 +250,7 @@ bash -n scripts/backup/*.sh
   [`docs/runbooks/isolation-tests.md`](isolation-tests.md). Les vecteurs
   `cache`, `stockage` et `job` valident les primitives `tenant_db::scope` via
   des doubles en mémoire (Redis, S3 et file de jobs non encore branchés).
-- La protection de branche est un réglage GitHub hors dépôt : voir § 3.
+- La protection de branche est un réglage GitHub hors dépôt : activée le
+  2026-12-19 sur `main` (dix statuts requis, voir § 3) après le passage du
+  dépôt en public ; elle reste à reconfigurer si la visibilité ou le plan du
+  dépôt change.
