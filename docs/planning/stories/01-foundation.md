@@ -931,7 +931,15 @@
   -D warnings`, `cargo test --workspace --all-targets --offline` (api 25
   réussis / 19 ignorés, iam 28, kernel 3, tenant-db 8, worker 1, plus quatre
   binaires d'intégration PostgreSQL à 1 test ignoré), `npm run lint`,
-  `npm run typecheck`, `npm test` et `npm run build` verts.
+  `npm run typecheck`, `npm test` et `npm run build` verts. CI (PR #25, run
+  `50492219292`, commit `b2e6677`) : 10/10 statuts requis verts — job
+  `backend` 44 tests api réussis avec `--include-ignored` (dont les 3
+  scénarios PostgreSQL `password_reset_tests`, le premier run ayant révélé
+  une référence PL/pgSQL ambiguë à `user_id` corrigée par `b2e6677`), crate
+  `iam` 28, `kernel` 3, `tenant-db` 8, `worker` 1 + 4 binaires d'intégration
+  PostgreSQL (migrations, isolation, clés intra-tenant), job `web` 33 fichiers
+  / 247 tests Vitest, `secrets`, `dependencies`, `images` (api, worker, web),
+  `android`, `ios`, `backup-restore` verts.
 - **Limites** : l'envoi de l'e-mail de réinitialisation passe par le même port
   `TransportEmail` que la vérification d'e-mail (journal ou fichier local en
   développement, pas de fournisseur réel ni d'outbox ; US-16-02) ; aucune
