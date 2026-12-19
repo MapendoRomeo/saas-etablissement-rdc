@@ -110,10 +110,10 @@ n'est pas déclarée et couverte.
   produits dans le répertoire choisi.
 - **Blocage de fusion** : le statut `backend` est un statut requis déclaré dans
   le runbook [`docs/runbooks/ci.md`](../runbooks/ci.md) § 3. La protection de
-  branche GitHub reste indisponible sur le dépôt privé en plan gratuit (API
-  `403`, voir `ci.md` § 3) ; tant que ce réglage n'est pas activé côté GitHub,
-  la fusion manuelle d'une PR dont le job `backend` est rouge reste possible —
-  limite consignée dans la story.
+  branche GitHub, indisponible sur le dépôt privé en plan gratuit (API `403`),
+  a été activée le 2026-12-19 sur `main` après le passage du dépôt en public
+  (dix statuts requis, `strict`, `enforce_admins`) : une PR dont un job
+  obligatoire échoue ne peut plus être fusionnée.
 
 ## 5. Ajouter un module à la matrice
 

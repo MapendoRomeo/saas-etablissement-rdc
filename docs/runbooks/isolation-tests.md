@@ -61,8 +61,8 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 - **Blocage de la fusion** : le job `backend` exécute ces tests avec
   `--include-ignored` contre PostgreSQL 17 éphémère ; tout échec rend la PR
   rouge. Le statut `backend` est un statut requis déclaré dans
-  [`docs/runbooks/ci.md`](ci.md) § 3 (la protection de branche côté GitHub reste
-  indisponible sur le dépôt privé en plan gratuit — voir la limite consignée).
+  [`docs/runbooks/ci.md`](ci.md) § 3 (protection de branche activée le
+  2026-12-19 sur `main` avec les dix statuts requis).
 - **Rapport d'exécution** : les deux tests d'isolation écrivent un compte rendu
   Markdown par vecteur (`cross-tenant-isolation-db.md`,
   `cross-tenant-isolation-http.md`) lorsque `ISOLATION_REPORT_DIR` est défini.
@@ -140,7 +140,7 @@ aucun fichier de rapport.
   `cache`, `stockage` et `job` valident les primitives de cloisonnement
   `tenant_db::scope` (préfixes et validation) via des doubles en mémoire ; leur
   branchement effectif relève d'US-04-04.
-- La protection de branche GitHub est indisponible sur le dépôt privé en plan
-  gratuit (API `403`) : le job `backend` est bloquant dans la CI (une PR dont le
-  job échoue reste rouge) mais la fusion manuelle reste techniquement possible
-  tant que le réglage GitHub n'est pas activé — voir `docs/runbooks/ci.md` § 3.
+- La protection de branche GitHub, indisponible sur le dépôt privé en plan
+  gratuit (API `403`), a été activée le 2026-12-19 sur `main` après le passage
+  du dépôt en public (les dix statuts de la CI sont requis, poussées directes
+  et suppressions bloquées) — voir `docs/runbooks/ci.md` § 3.

@@ -849,6 +849,25 @@
   kernel 3, tenant-db 8, worker 1), tests PostgreSQL `#[ignore]` exécutés en
   CI via `--include-ignored` (démon Docker arrêté localement) ; web `lint`,
   `typecheck`, `test` (221 tests, 31 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #24 (run `50488608117`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les trois scénarios PostgreSQL `auth_sessions_tests`
+  (`la_liste_affiche_les_sessions_de_l_utilisateur_avec_appareil_et_activite`,
+  `la_revocation_prend_effet_immediatement_et_est_auditee`,
+  `les_entetes_d_appareil_sont_bornes_et_les_valeurs_invalides_ignorees`),
+  les tests unitaires `appareil::tests` (3 tests) et
+  `session_tests::sans_jeton_valide_les_endpoints_proteges_refusent_401_generique`
+  (41 tests api passés avec `--include-ignored`, crate `iam` 26 tests) et les
+  garde-fous de migrations (colonnes `ip_address`/`user_agent`, 19 fonctions
+  `SECURITY DEFINER`) ; le job `web` exécute 31 fichiers / 221 tests Vitest
+  (dont `tests/unit/sessions-proxy.test.ts`, 15 tests, et
+  `tests/unit/sessions-appareils.test.tsx`, 9 tests). Le premier run de la
+  PR #24 a échoué avant tout démarrage de job : quota mensuel de minutes
+  Actions du dépôt privé épuisé (2 000 min, job `ios` macOS décompté ×10) ;
+  le dépôt a été passé **public** le 2026-12-19 (runners standard gratuits)
+  et la protection de branche de `main` (dix statuts requis) a été activée à
+  cette occasion (voir `docs/runbooks/ci.md` § 3).
 - **Limites** : la liste couvre toutes les sessions actives de l'utilisateur
   connecté, tous établissements confondus (l'établissement de chaque session
   est affiché), sans historique des sessions révoquées ou expirées ;

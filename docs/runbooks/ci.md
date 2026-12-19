@@ -173,15 +173,18 @@ JSON
 > `{"required_approving_review_count": 1, "dismiss_stale_reviews": true}`
 > (un propriétaire seul ne peut pas approuver sa propre PR).
 >
-> **État au 2026-12-18** : le workflow est livré, la première exécution sur
+> **État au 2026-12-19** : le workflow est livré, la première exécution sur
 > GitHub Actions a été corrigée et les vérifications passent (voir story
-> EN-01-02). L'activation de la protection de branche a été tentée le
-> 2026-12-18 : l'API GitHub la refuse (`403`) car le dépôt
-> `MapendoRomeo/saas-etablissement-rdc` est **privé sur un plan GitHub gratuit**
-> — la protection de branche exige un dépôt public ou un plan GitHub Pro/Team.
-> Le critère « une PR est bloquée si une vérification obligatoire échoue » reste
-> donc conditionné à ce changement de visibilité/plan ou à l'application de la
-> commande ci-dessus.
+> EN-01-02). L'activation de la protection de branche avait été refusée par
+> l'API GitHub (`403`) le 2026-12-18 car le dépôt
+> `MapendoRomeo/saas-etablissement-rdc` était **privé sur un plan GitHub
+> gratuit** — la protection de branche exige un dépôt public ou un plan
+> GitHub Pro/Team. Le 2026-12-19, le quota mensuel de minutes Actions du dépôt
+> privé (2 000 min, job `ios` macOS décompté ×10) étant épuisé — jobs refusés
+> avant démarrage —, le dépôt a été passé **public** : les runners standard
+> redeviennent gratuits, la commande ci-dessus (mêmes dix statuts requis,
+> `strict`, `enforce_admins`) a été appliquée avec succès et la protection de
+> la branche `main` est active.
 
 ## 4. Reproduction locale
 
@@ -247,4 +250,7 @@ bash -n scripts/backup/*.sh
   [`docs/runbooks/isolation-tests.md`](isolation-tests.md). Les vecteurs
   `cache`, `stockage` et `job` valident les primitives `tenant_db::scope` via
   des doubles en mémoire (Redis, S3 et file de jobs non encore branchés).
-- La protection de branche est un réglage GitHub hors dépôt : voir § 3.
+- La protection de branche est un réglage GitHub hors dépôt : activée le
+  2026-12-19 sur `main` (dix statuts requis, voir § 3) après le passage du
+  dépôt en public ; elle reste à reconfigurer si la visibilité ou le plan du
+  dépôt change.
