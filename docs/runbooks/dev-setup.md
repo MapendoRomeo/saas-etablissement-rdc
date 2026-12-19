@@ -5,9 +5,11 @@
 > wrapper `TenantDb`), **US-04-02** (clés et références intra-tenant),
 > **US-04-03** (suite de tests d'isolation croisée), **US-02-01** (comptes,
 > invitations, appartenances et page web `/activation`), **US-02-02**
-> (connexion e-mail et mot de passe, page web `/connexion`) et **US-02-03**
+> (connexion e-mail et mot de passe, page web `/connexion`), **US-02-03**
 > (vérification d'e-mail, page web `/verifier-email`, transport e-mail de
-> développement) — voir
+> développement) et **US-02-04** (sessions, jetons d'accès et de sélection,
+> choix/bascule d'établissement `/connexion/etablissement` et espace
+> `/espace`) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md) et
 > [`iam-auth.md`](iam-auth.md).
@@ -137,14 +139,20 @@ Workspace Cargo : crates `kernel` (types partagés `TenantId`, `UserId`),
 `tenant-db` (wrapper `TenantDb` à contexte tenant transactionnel et vérification
 du rôle applicatif, US-04-01), `iam` (politique de mot de passe, Argon2id,
 vérification avec hachage factice, jetons d'invitation hachés SHA-256, clé de
-limitation de connexion, jeton de vérification d'e-mail haché SHA-256 —
-US-02-01/US-02-02/US-02-03), `api` (serveur HTTP Axum) et
+limitation de connexion, jeton de vérification d'e-mail haché SHA-256, jetons
+de session HS256 et jeton de rafraîchissement opaque haché —
+US-02-01/US-02-02/US-02-03/US-02-04), `api` (serveur HTTP Axum) et
 `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01, US-02-02 et US-02-03 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-02-04 : `POST /api/v1/invitations`,
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
-`POST /api/v1/auth/verify-email` et `POST /api/v1/auth/resend-verification` —
-voir [`iam-auth.md`](iam-auth.md).
+`POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
+`POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
+`GET /api/v1/auth/session` et `POST /api/v1/auth/logout` —
+voir [`iam-auth.md`](iam-auth.md). `GET /session` et
+`POST /switch-tenant`/`/logout` attendent `Authorization: Bearer <jeton
+d'accès>` ; `AUTH_JWT_SECRET` (≥ 32 caractères, valeur factice de développement
+dans `.env.example`) est requis au démarrage de l'API.
 
 | Commande (depuis `backend/`) | Effet |
 |---|---|
@@ -152,7 +160,7 @@ voir [`iam-auth.md`](iam-auth.md).
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM et de la vérification d'e-mail (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail et des sessions/choix/bascule d'établissement (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -161,11 +169,15 @@ voir [`iam-auth.md`](iam-auth.md).
 Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL` (rôle
 propriétaire : `migrate`, `seed-demo`), `APP_DATABASE_URL` (rôle applicatif
 `app_rw` sans `BYPASSRLS` : `api`, `worker`), `REDIS_URL`, `S3_*`,
-`API_BIND_ADDR`, `WEB_PUBLIC_URL` (base des liens dans les e-mails, défaut
-`http://localhost:3000`) et `MAIL_OUTBOX_DIR` (transport e-mail fichier local de
-développement — dossier ignoré par Git ; s'il est vide ou absent, aucun e-mail
-n'est écrit et l'événement est journalisé sans jeton — US-02-03). Pour lire un
-e-mail de vérification en local : consulter le fichier `.eml` créé dans
+`API_BIND_ADDR`, `AUTH_JWT_SECRET` (secret HS256 des jetons d'accès et tickets
+de sélection, **fourni uniquement par l'environnement**, ≥ 32 caractères ;
+valeur factice de développement dans `.env.example`, secret réel en
+staging/production via Secrets Manager/OIDC — US-02-04), `WEB_PUBLIC_URL` (base
+des liens dans les e-mails, défaut `http://localhost:3000`) et
+`MAIL_OUTBOX_DIR` (transport e-mail fichier local de développement — dossier
+ignoré par Git ; s'il est vide ou absent, aucun e-mail n'est écrit et
+l'événement est journalisé sans jeton — US-02-03). Pour lire un e-mail de
+vérification en local : consulter le fichier `.eml` créé dans
 `MAIL_OUTBOX_DIR`, y copier le lien `/verifier-email?token=…` et l'ouvrir dans
 le navigateur (le jeton est à usage unique).
 
@@ -215,28 +227,54 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
 - `src/lib/email.ts` : validation et normalisation d'e-mail côté client
   (miroir de `normalize_email`, US-02-02) ;
 - `src/lib/api/iam.ts` : appel client `accepterInvitation` via le relais BFF ;
-- `src/lib/api/auth.ts` : appels clients `connecter`, `verifierEmail` et
-  `renvoyerVerificationEmail` via les relais BFF (US-02-02, US-02-03) ;
+- `src/lib/api/auth.ts` : appels clients `connecter`, `verifierEmail`,
+  `renvoyerVerificationEmail` (US-02-02, US-02-03), `selectionnerEtablissement`,
+  `chargerSession` et `deconnecter` (US-02-04) via les relais BFF ;
+- `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
+  `HttpOnly`/`SameSite=Lax`/`Secure` en production, jetons retirés des corps
+  JSON), `selection.ts` (ticket de sélection court en `sessionStorage`,
+  `saas.selection`) et `cache-local.ts` (`purgerCachesLocaux` : clés `saas.` et
+  `tenant:` des deux stockages) — US-02-04 ;
+- `src/lib/navigation.ts` : `naviguerVers` (navigation pleine page après
+  connexion, choix, bascule ou déconnexion) ;
 - `src/features/auth/` : `activation-form.tsx` (formulaire d'activation,
   UX-AUTH-07), `invitation-token.ts` (lecture des jetons `?token=…`),
-  `login-form.tsx` (formulaire de connexion, UX-AUTH-01, US-02-02) et
+  `login-form.tsx` (formulaire de connexion, UX-AUTH-01, US-02-02),
   `verification-email.tsx` (vérification d'e-mail et renvoi, UX-AUTH-06,
-  US-02-03) ;
+  US-02-03), `etablissement-selector.tsx` (choix et bascule d'établissement,
+  UX-AUTH-02, US-02-04) et `espace-tenant.tsx` (espace de l'établissement
+  courant, US-02-04) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
+- `src/app/(auth)/connexion/etablissement/page.tsx` : page
+  `/connexion/etablissement` (choix/bascule, US-02-04) ;
 - `src/app/(auth)/verifier-email/page.tsx` : page `/verifier-email` ;
+- `src/app/espace/page.tsx` : page `/espace` (établissement courant, US-02-04) ;
 - `src/app/api/invitations/accept/route.ts` : relais BFF same-origin qui
   transmet `{ token, password }` à l'API interne (`API_URL`, défaut
   `http://127.0.0.1:8081`) sans journaliser le corps — voir
   [`iam-auth.md`](iam-auth.md) § 8 ;
 - `src/app/api/auth/login/route.ts` : relais BFF same-origin qui transmet
-  `{ email, password }` à `POST /api/v1/auth/login` et relaie `Retry-After` —
-  voir [`iam-auth.md`](iam-auth.md) § 8.2 ;
+  `{ email, password }` à `POST /api/v1/auth/login`, relaie `Retry-After` et,
+  depuis US-02-04, retire les jetons du corps JSON et pose les cookies de
+  session `HttpOnly` — voir [`iam-auth.md`](iam-auth.md) § 8.2 ;
 - `src/app/api/auth/verify-email/route.ts` et
   `src/app/api/auth/resend-verification/route.ts` : relais BFF same-origin qui
   transmettent `{ token }` à `POST /api/v1/auth/verify-email` et `{ email }` à
   `POST /api/v1/auth/resend-verification` — voir [`iam-auth.md`](iam-auth.md)
-  § 8.3.
+  § 8.3 ;
+- `src/app/api/auth/select-tenant/route.ts` : relais BFF same-origin qui
+  transmet `{ selection_ticket, tenant_id }` à `POST /api/v1/auth/select-tenant`
+  ou, si le cookie `saas_access` est présent, `{ tenant_id }` avec
+  `Authorization: Bearer` à `POST /api/v1/auth/switch-tenant`, pose les nouveaux
+  cookies et retire les jetons du corps — voir [`iam-auth.md`](iam-auth.md)
+  § 8.4 ;
+- `src/app/api/auth/session/route.ts` : relais BFF same-origin
+  `GET /api/v1/auth/session` avec le jeton d'accès du cookie — voir
+  [`iam-auth.md`](iam-auth.md) § 8.4 ;
+- `src/app/api/auth/logout/route.ts` : relais BFF same-origin
+  `POST /api/v1/auth/logout` (au mieux) et effacement des cookies
+  `saas_access`/`saas_refresh` — voir [`iam-auth.md`](iam-auth.md) § 8.4.
 
 ```bash
 cd web
@@ -322,11 +360,14 @@ clés étrangères intra-tenant — détails et vérifications dans
   page `/activation` avec son relais BFF (US-02-01 : politique de mot de passe
   miroir, formulaire d'activation accessible, états succès/erreurs/panne),
   page `/connexion` avec son relais BFF (US-02-02 : validation e-mail miroir,
-  messages génériques sans énumération, limitation progressive `Retry-After`)
-  et page `/verifier-email` avec ses relais BFF (US-02-03 : consommation unique
-  du jeton, états succès/expiré/invalide, formulaire de renvoi générique,
-  tests Vitest — 153 tests au total) ; pas d'autres écrans métier
-  (stories ultérieures). La vérification manuelle
+  messages génériques sans énumération, limitation progressive `Retry-After`),
+  page `/verifier-email` avec ses relais BFF (US-02-03 : consommation unique
+  du jeton, états succès/expiré/invalide, formulaire de renvoi générique) et
+  pages `/connexion/etablissement` et `/espace` avec les relais BFF
+  `select-tenant`/`session`/`logout` (US-02-04 : cookies `HttpOnly`, ticket de
+  sélection court, confirmation explicite de bascule, purge des caches locaux
+  avant chaque rechargement ; tests Vitest — 187 tests / 28 fichiers) ; pas
+  d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
   pagination serveur et les totaux de page du `DataTable` seront branchés avec
   les écrans métier (le tri, les filtres et la pagination sont aujourd'hui côté
@@ -335,36 +376,47 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01, US-02-02 et US-02-03 (`POST /api/v1/invitations`,
+  d'US-02-01 à US-02-04 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
-  contexte appelant intermédiaire `x-tenant-id`/`x-user-id` vérifié en base —
-  voir [`iam-auth.md`](iam-auth.md)) ; connexion exclusivement avec le rôle
-  applicatif `app_rw` vérifié au démarrage (US-04-01) ; pas encore de session
-  authentifiée (US-02-04/US-02-05) ni d'autres modules métier ; métriques en
-  mémoire et pas encore d'exportateur OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03)** : tables `tenant_invitations` et
-  `audit_events` (migration 0004, RLS forcée, audit append-only), tables de
-  plateforme `login_throttles` (migration 0005) et `email_verifications`
-  (migration 0006), aucun privilège direct pour `app_rw`, douze fonctions
-  plateforme `SECURITY DEFINER` `iam_*`, crate `iam` (Argon2id, hachage
-  factice, jetons hachés SHA-256, clé de limitation SHA-256, jeton de
-  vérification d'e-mail), endpoints d'invitation/activation, de connexion et
-  de vérification d'e-mail, pages web `/activation`, `/connexion` et
-  `/verifier-email`, port d'e-mail `TransportEmail` (journal par défaut sans
-  envoi réel, transport fichier local `MAIL_OUTBOX_DIR` en développement) —
-  voir [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites : contexte appelant
-  par en-têtes non signés avant la session d'US-02-05 ; rôle prévu stocké mais
-  pas encore attribué (US-03-01) ; pas de fournisseur d'e-mail réel ni
-  d'outbox (e-mail d'invitation toujours transmis manuellement ; vérification :
-  port `TransportEmail`, fournisseur QA-04/US-16-02) ; connexion sans session
-  ni lien « Mot de passe oublié ? » (US-02-04/US-02-05, US-02-07) ; la
-  vérification d'e-mail n'est pas encore bloquante à la connexion ; limitation
-  des tentatives en PostgreSQL uniquement (limiteur distribué/IP : US-04-05) ;
-  échecs et événements sans établissement actif journalisés sans ligne d'audit
-  tenantée ; prérequis rôle de migration superutilisateur/`BYPASSRLS` en
-  staging/prod (`multi-tenant-rls.md` § 2.2) ; colonnes d'audit étendues par
-  US-18-01.
+  `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
+  `GET /api/v1/auth/session`, `POST /api/v1/auth/logout`, contexte appelant
+  intermédiaire `x-tenant-id`/`x-user-id` vérifié en base encore utilisé pour
+  la création d'invitation uniquement — voir [`iam-auth.md`](iam-auth.md)) ;
+  connexion exclusivement avec le rôle applicatif `app_rw` vérifié au démarrage
+  (US-04-01) ; session authentifiée par jeton d'accès `Bearer` vérifié en base,
+  sans endpoint métier protégé au-delà de `/session` (**US-03-01** pour les
+  permissions) ; métriques en mémoire et pas encore d'exportateur
+  OpenTelemetry.
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04)** : tables
+  `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
+  append-only), tables de plateforme `login_throttles` (migration 0005),
+  `email_verifications` (migration 0006) et `sessions` (migration 0007), aucun
+  privilège direct pour `app_rw`, seize fonctions plateforme `SECURITY DEFINER`
+  `iam_*`, crate `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé
+  de limitation SHA-256, jeton de vérification d'e-mail, jetons de session
+  HS256 et ticket de sélection, jeton de rafraîchissement opaque haché),
+  endpoints d'invitation/activation, de connexion, de vérification d'e-mail,
+  de sélection/bascule d'établissement, de session courante et de déconnexion,
+  pages web `/activation`, `/connexion`, `/verifier-email`,
+  `/connexion/etablissement` et `/espace`, port d'e-mail `TransportEmail`
+  (journal par défaut sans envoi réel, transport fichier local
+  `MAIL_OUTBOX_DIR` en développement) — voir
+  [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites : contexte appelant par
+  en-têtes non signés encore utilisé pour la création d'invitation
+  (remplacement par la session : US-03-01) ; rôle prévu stocké mais pas encore
+  attribué (US-03-01) ; pas de fournisseur d'e-mail réel ni d'outbox (e-mail
+  d'invitation toujours transmis manuellement ; vérification : port
+  `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement
+  émis mais pas encore consommables (rotation, détection de réutilisation,
+  révocation de famille : US-02-05) ; ticket de sélection réutilisable 5 min ;
+  pas encore de lien « Mot de passe oublié ? » (US-02-07) ; la vérification
+  d'e-mail n'est pas encore bloquante à la connexion ; limitation des tentatives
+  en PostgreSQL uniquement (limiteur distribué/IP : US-04-05) ; échecs et
+  événements sans établissement actif journalisés sans ligne d'audit tenantée ;
+  prérequis rôle de migration superutilisateur/`BYPASSRLS` en staging/prod
+  (`multi-tenant-rls.md` § 2.2) ; `AUTH_JWT_SECRET` à provisionner via Secrets
+  Manager/OIDC en staging/production ; colonnes d'audit étendues par US-18-01.
 - **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`) : rôle `app_rw`
   sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper
   `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés

@@ -640,8 +640,10 @@ name = "iam"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "base64",
  "hex",
  "kernel",
+ "serde_json",
  "sha2",
  "uuid",
 ]

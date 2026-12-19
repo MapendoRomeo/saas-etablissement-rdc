@@ -54,6 +54,7 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         "audit_events",
         "login_throttles",
         "email_verifications",
+        "sessions",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),
@@ -82,9 +83,9 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
     Ok(())
 }
 
-/// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02, US-02-03) : les
-/// fonctions `SECURITY DEFINER` `iam_*` vers les tables de plateforme existent,
-/// sont exécutables par `app_rw` et jamais par `PUBLIC`.
+/// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02, US-02-03,
+/// US-02-04) : les fonctions `SECURITY DEFINER` `iam_*` vers les tables de
+/// plateforme existent, sont exécutables par `app_rw` et jamais par `PUBLIC`.
 async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
     for (nom, signature) in [
         ("iam_trouver_utilisateur", "iam_trouver_utilisateur(text)"),
@@ -129,6 +130,22 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
             "iam_consommer_verification_email",
             "iam_consommer_verification_email(text)",
         ),
+        (
+            "iam_autoriser_acces_tenant",
+            "iam_autoriser_acces_tenant(uuid, uuid)",
+        ),
+        (
+            "iam_creer_session",
+            "iam_creer_session(uuid, uuid, uuid, uuid, text, integer)",
+        ),
+        (
+            "iam_session_valide",
+            "iam_session_valide(uuid, uuid, uuid, bigint)",
+        ),
+        (
+            "iam_revoquer_session",
+            "iam_revoquer_session(uuid, uuid, text)",
+        ),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(
             "SELECT p.prosecdef
@@ -170,10 +187,10 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         assert!(!execute_public, "PUBLIC ne doit pas exécuter {signature}");
     }
 
-    // `login_throttles` et `email_verifications` sont des tables de plateforme :
-    // aucun privilège direct pour `app_rw`, uniquement les fonctions `iam_*`
-    // ci-dessus.
-    for table in ["login_throttles", "email_verifications"] {
+    // `login_throttles`, `email_verifications` et `sessions` sont des tables
+    // de plateforme : aucun privilège direct pour `app_rw`, uniquement les
+    // fonctions `iam_*` ci-dessus.
+    for table in ["login_throttles", "email_verifications", "sessions"] {
         for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
             let accorde: bool = sqlx::query_scalar("SELECT has_table_privilege('app_rw', $1, $2)")
                 .bind(table)
@@ -201,6 +218,7 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
         "users",
         "login_throttles",
         "email_verifications",
+        "sessions",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -266,6 +284,7 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
         "users",
         "login_throttles",
         "email_verifications",
+        "sessions",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -389,8 +408,10 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
 /// ce test en CI.
 async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
     // Tables de plateforme : `tenants` (racine), `users` (compte global),
-    // `login_throttles` (compteurs de connexion globaux, sans PII) et la table
-    // technique de SQLx. Elles ne sont jamais accordées à `app_rw` sans chemin
+    // `login_throttles` (compteurs de connexion globaux, sans PII),
+    // `email_verifications` (jetons de vérification hachés), `sessions`
+    // (sessions scopées tenant, hachage du refresh seul) et la table technique
+    // de SQLx. Elles ne sont jamais accordées à `app_rw` sans chemin
     // applicatif explicite (test d'intégration tenant-db).
     const TABLES_PLATEFORME: &[&str] = &[
         "_sqlx_migrations",
@@ -398,6 +419,7 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
         "users",
         "login_throttles",
         "email_verifications",
+        "sessions",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(

@@ -1,0 +1,343 @@
+/**
+ * Gestion serveur (BFF) des cookies de session et assainissement des réponses
+ * d'authentification (US-02-04, FR-IAM-002, FR-AUTH-008, architecture § 7.2).
+ *
+ * Le navigateur ne voit jamais les jetons d'accès ni de rafraîchissement :
+ * le BFF les place dans des cookies `HttpOnly`, `SameSite=Lax` (`Secure` en
+ * production) puis retire les jetons du corps JSON renvoyé au client. Le
+ * jeton d'accès (`saas_access`) est envoyé à toutes les routes ; le jeton de
+ * rafraîchissement (`saas_refresh`) est limité au chemin `/api/auth` afin de
+ * réduire sa surface d'exposition.
+ */
+
+export const COOKIE_ACCES = "saas_access";
+export const COOKIE_REFRESH = "saas_refresh";
+export const CHEMIN_COOKIE_ACCES = "/";
+export const CHEMIN_COOKIE_REFRESH = "/api/auth";
+
+export const MESSAGE_SESSION_INVALIDE =
+  "Votre session n'est pas valide. Connectez-vous à nouveau.";
+
+type ObjetJson = Record<string, unknown>;
+
+export type AppartenanceBff = {
+  membership_id: string;
+  tenant_id: string;
+  tenant_name: string;
+};
+
+export type JetonsBff = {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  refresh_expires_in: number;
+};
+
+/** URL interne de l'API backend (`API_URL`, repli développement local). */
+export function baseApi(): string {
+  const configuree = process.env.API_URL?.trim();
+  const base =
+    configuree && configuree.length > 0
+      ? configuree
+      : "http://127.0.0.1:8081";
+  return base.replace(/\/+$/, "");
+}
+
+export function estCookieSecurise(): boolean {
+  return process.env.NODE_ENV === "production";
+}
+
+/** Lit une valeur de cookie depuis l'en-tête `Cookie` de la requête. */
+export function lireCookie(request: Request, nom: string): string | undefined {
+  const entete = request.headers.get("cookie");
+  if (!entete) return undefined;
+  for (const morceau of entete.split(";")) {
+    const index = morceau.indexOf("=");
+    if (index === -1) continue;
+    const cle = morceau.slice(0, index).trim();
+    if (cle !== nom) continue;
+    const valeur = morceau.slice(index + 1).trim();
+    if (!valeur) return undefined;
+    try {
+      return decodeURIComponent(valeur);
+    } catch {
+      return valeur;
+    }
+  }
+  return undefined;
+}
+
+function serialiserCookie(
+  nom: string,
+  valeur: string,
+  maxAge: number,
+  chemin: string,
+): string {
+  const parties = [
+    `${nom}=${encodeURIComponent(valeur)}`,
+    `Path=${chemin}`,
+    `Max-Age=${Math.max(0, Math.floor(maxAge))}`,
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (estCookieSecurise()) {
+    parties.push("Secure");
+  }
+  return parties.join("; ");
+}
+
+/** Cookies `Set-Cookie` d'ouverture de session (access + refresh). */
+export function cookiesSession(jetons: JetonsBff): string[] {
+  return [
+    serialiserCookie(
+      COOKIE_ACCES,
+      jetons.access_token,
+      jetons.expires_in,
+      CHEMIN_COOKIE_ACCES,
+    ),
+    serialiserCookie(
+      COOKIE_REFRESH,
+      jetons.refresh_token,
+      jetons.refresh_expires_in,
+      CHEMIN_COOKIE_REFRESH,
+    ),
+  ];
+}
+
+/** Cookies `Set-Cookie` de purge de session (`Max-Age=0`, mêmes chemins). */
+export function cookiesEffacement(): string[] {
+  return [
+    serialiserCookie(COOKIE_ACCES, "", 0, CHEMIN_COOKIE_ACCES),
+    serialiserCookie(COOKIE_REFRESH, "", 0, CHEMIN_COOKIE_REFRESH),
+  ];
+}
+
+function entetesJson(setCookies: string[] = []): Headers {
+  const entetes = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  for (const cookie of setCookies) {
+    entetes.append("Set-Cookie", cookie);
+  }
+  return entetes;
+}
+
+export function reponseErreurBff(
+  status: number,
+  code: string,
+  message: string,
+  details: string[] = [],
+): Response {
+  return new Response(
+    JSON.stringify({
+      code,
+      message,
+      details,
+      request_id: null,
+      trace_id: null,
+    }),
+    { status, headers: entetesJson() },
+  );
+}
+
+export function reponseJson(
+  status: number,
+  corps: unknown,
+  setCookies: string[] = [],
+): Response {
+  return new Response(JSON.stringify(corps), {
+    status,
+    headers: entetesJson(setCookies),
+  });
+}
+
+export function reponseIndisponible(): Response {
+  return reponseErreurBff(
+    502,
+    "INTERNAL_ERROR",
+    "Le service d'authentification est momentanément indisponible.",
+  );
+}
+
+function estTexteNonVide(valeur: unknown): valeur is string {
+  return typeof valeur === "string" && valeur.trim() !== "";
+}
+
+function estNombrePositif(valeur: unknown): valeur is number {
+  return (
+    typeof valeur === "number" && Number.isFinite(valeur) && valeur > 0
+  );
+}
+
+function assainirAppartenance(valeur: unknown): AppartenanceBff | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const objet = valeur as ObjetJson;
+  if (
+    !estTexteNonVide(objet.membership_id) ||
+    !estTexteNonVide(objet.tenant_id) ||
+    !estTexteNonVide(objet.tenant_name)
+  ) {
+    return null;
+  }
+  return {
+    membership_id: objet.membership_id,
+    tenant_id: objet.tenant_id,
+    tenant_name: objet.tenant_name,
+  };
+}
+
+function assainirAppartenances(
+  valeur: unknown,
+): AppartenanceBff[] | null {
+  if (!Array.isArray(valeur)) return null;
+  const resultat: AppartenanceBff[] = [];
+  for (const element of valeur) {
+    const appartenance = assainirAppartenance(element);
+    if (!appartenance) return null;
+    resultat.push(appartenance);
+  }
+  return resultat;
+}
+
+function relayerErreurApi(
+  statusApi: number,
+  texteApi: string,
+  retryAfter?: string | null,
+): Response {
+  const entetes = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  if (retryAfter) {
+    entetes.set("Retry-After", retryAfter);
+  }
+  return new Response(texteApi, { status: statusApi, headers: entetes });
+}
+
+function analyserReponse(
+  texteApi: string,
+  statusApi: number,
+  retryAfter?: string | null,
+): { donnees: ObjetJson } | { reponse: Response } {
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteApi);
+  } catch {
+    return { reponse: reponseIndisponible() };
+  }
+  if (typeof corps !== "object" || corps === null || Array.isArray(corps)) {
+    return { reponse: reponseIndisponible() };
+  }
+  if (statusApi !== 200) {
+    return { reponse: relayerErreurApi(statusApi, texteApi, retryAfter) };
+  }
+  return { donnees: corps as ObjetJson };
+}
+
+/**
+ * Traite une réponse de `POST /api/v1/auth/login`,
+ * `POST /api/v1/auth/select-tenant` ou `POST /api/v1/auth/switch-tenant` :
+ * - `selection_required: true` → relais assaini du ticket de sélection court ;
+ * - `selection_required: false` → pose des cookies `HttpOnly` et renvoie un
+ *   corps sans aucun jeton ;
+ * - erreur API → relais du JSON d'erreur stable ;
+ * - réponse inattendue ou non JSON → `502` générique.
+ */
+export function traiterReponseAuthentification(
+  texteApi: string,
+  statusApi: number,
+  retryAfter?: string | null,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi, retryAfter);
+  if ("reponse" in analyse) return analyse.reponse;
+  const donnees = analyse.donnees;
+
+  if (
+    !estTexteNonVide(donnees.user_id) ||
+    !estTexteNonVide(donnees.email)
+  ) {
+    return reponseIndisponible();
+  }
+  const memberships = assainirAppartenances(donnees.memberships);
+  if (!memberships) return reponseIndisponible();
+
+  if (donnees.selection_required === true) {
+    if (
+      !estTexteNonVide(donnees.selection_ticket) ||
+      !estNombrePositif(donnees.selection_expires_in)
+    ) {
+      return reponseIndisponible();
+    }
+    return reponseJson(200, {
+      selection_required: true,
+      selection_ticket: donnees.selection_ticket,
+      selection_expires_in: donnees.selection_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+      memberships,
+    });
+  }
+
+  if (donnees.selection_required === false) {
+    if (
+      !estTexteNonVide(donnees.access_token) ||
+      !estTexteNonVide(donnees.refresh_token) ||
+      !estNombrePositif(donnees.expires_in) ||
+      !estNombrePositif(donnees.refresh_expires_in)
+    ) {
+      return reponseIndisponible();
+    }
+    const tenant = assainirAppartenance(donnees.tenant);
+    if (!tenant) return reponseIndisponible();
+    const cookies = cookiesSession({
+      access_token: donnees.access_token,
+      refresh_token: donnees.refresh_token,
+      expires_in: donnees.expires_in,
+      refresh_expires_in: donnees.refresh_expires_in,
+    });
+    return reponseJson(
+      200,
+      {
+        selection_required: false,
+        user_id: donnees.user_id,
+        email: donnees.email,
+        tenant,
+        memberships,
+      },
+      cookies,
+    );
+  }
+
+  return reponseIndisponible();
+}
+
+/**
+ * Traite la réponse de `GET /api/v1/auth/session` : ne renvoie que le
+ * contexte public assaini (jamais de jeton ni de champ inattendu).
+ */
+export function traiterReponseSessionCourante(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi);
+  if ("reponse" in analyse) return analyse.reponse;
+  const donnees = analyse.donnees;
+
+  if (
+    !estTexteNonVide(donnees.user_id) ||
+    !estTexteNonVide(donnees.email)
+  ) {
+    return reponseIndisponible();
+  }
+  const tenant = assainirAppartenance(donnees.tenant);
+  const memberships = assainirAppartenances(donnees.memberships);
+  if (!tenant || !memberships) return reponseIndisponible();
+
+  return reponseJson(200, {
+    user_id: donnees.user_id,
+    email: donnees.email,
+    tenant,
+    memberships,
+  });
+}

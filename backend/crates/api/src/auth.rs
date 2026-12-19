@@ -8,22 +8,32 @@
 //! d'un compte par ses réponses ou son temps de réponse (hachage factice) et
 //! audite les connexions et les échecs (journal `audit_events` par tenant).
 //!
-//! Limites transitoires (US-02-04/US-02-05) : la réponse en cas de succès
-//! contient l'identité et les appartenances actives (nom du tenant) mais aucun
-//! jeton de session ; l'émission des access/refresh tokens et le choix
-//! d'établissement arrivent avec ces stories.
+//! À la réussite (US-02-04, FR-IAM-002, FR-AUTH-008) :
+//! - une seule appartenance active : une session scopée est créée directement
+//!   et la réponse porte les jetons d'accès/rafraîchissement ;
+//! - plusieurs appartenances actives : la réponse ne contient aucun jeton de
+//!   session mais un ticket de sélection court (`selection_ticket`, 5 min)
+//!   que le client échange sur `POST /api/v1/auth/select-tenant` contre une
+//!   session scopée après re-vérification d'appartenance.
+//!
+//! La rotation des jetons de rafraîchissement, la détection de réutilisation
+//! et la révocation de masse relèvent d'US-02-05.
 
 use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use iam::{login_throttle_key, normalize_email, verify_password_or_dummy};
+use iam::{
+    SelectionClaims, login_throttle_key, normalize_email, sign_selection_ticket,
+    verify_password_or_dummy,
+};
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
+use crate::session::{ErreurSession, creer_session, maintenant_unix, payload_session_ouverte};
 use crate::state::AppState;
 
 const MESSAGE_IDENTIFIANTS_INVALIDE: &str = "Adresse e-mail ou mot de passe incorrect.";
@@ -77,6 +87,30 @@ pub(crate) async fn charger_appartenances(
     .bind(user_id)
     .fetch_all(state.pool())
     .await
+}
+
+/// Ne conserve que les appartenances dont l'établissement est actif.
+pub(crate) fn filtrer_appartenances_actives(
+    memberships: Vec<AppartenanceActive>,
+) -> Vec<AppartenanceActive> {
+    memberships
+        .into_iter()
+        .filter(|(_, _, _, statut_tenant)| statut_tenant == "active")
+        .collect()
+}
+
+/// Projection JSON publique d'une liste d'appartenances actives.
+pub(crate) fn appartenances_en_json(appartenances: &[AppartenanceActive]) -> Vec<Value> {
+    appartenances
+        .iter()
+        .map(|(membership_id, tenant_id, tenant_nom, _)| {
+            json!({
+                "membership_id": membership_id,
+                "tenant_id": tenant_id,
+                "tenant_name": tenant_nom,
+            })
+        })
+        .collect()
 }
 
 pub(crate) async fn auditer_evenement(
@@ -400,13 +434,10 @@ pub async fn connecter(
         Ok(memberships) => memberships,
         Err(err) => return erreur_interne(&context, &err),
     };
-    let actives: Vec<AppartenanceActive> = memberships
-        .iter()
-        .filter(|(_, _, _, statut_tenant)| statut_tenant == "active")
-        .cloned()
-        .collect();
+    let aucune_appartenance = memberships.is_empty();
+    let actives: Vec<AppartenanceActive> = filtrer_appartenances_actives(memberships.clone());
     if actives.is_empty() {
-        let (raison, code, message) = if memberships.is_empty() {
+        let (raison, code, message) = if aucune_appartenance {
             (
                 "no_active_membership",
                 "NO_ACTIVE_MEMBERSHIP",
@@ -453,24 +484,87 @@ pub async fn connecter(
         return erreur_interne(&context, &err);
     }
 
-    let appartenances: Vec<Value> = actives
-        .iter()
-        .map(|(membership_id, tenant_id, tenant_nom, _)| {
-            json!({
-                "membership_id": membership_id,
-                "tenant_id": tenant_id,
-                "tenant_name": tenant_nom,
-            })
-        })
-        .collect();
+    // Plusieurs appartenances : aucun jeton de session n'est émis tant que
+    // l'utilisateur n'a pas choisi d'établissement (UX-AUTH-02, FR-IAM-002).
+    if actives.len() > 1 {
+        let maintenant = maintenant_unix();
+        let claims = SelectionClaims {
+            sub: user_id,
+            jti: Uuid::now_v7(),
+            iat: maintenant,
+            exp: maintenant + state.auth.selection_ttl_seconds,
+        };
+        let selection_ticket = sign_selection_ticket(state.auth.secret(), &claims);
+        tracing::info!(
+            request_id = %context.request_id,
+            user_id = %user_id,
+            memberships = actives.len(),
+            "iam_tenant_selection_required"
+        );
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "selection_required": true,
+                "selection_ticket": selection_ticket,
+                "selection_expires_in": state.auth.selection_ttl_seconds,
+                "user_id": user_id,
+                "email": email,
+                "memberships": appartenances_en_json(&actives),
+            })),
+        )
+            .into_response();
+    }
+
+    // Une seule appartenance active : ouverture directe du tenant et émission
+    // de la session scopée.
+    let appartenance = actives[0].clone();
+    let (membership_id, tenant_id, _, _) = &appartenance;
+    let jetons = match creer_session(&state, user_id, *tenant_id, *membership_id).await {
+        Ok(jetons) => jetons,
+        Err(ErreurSession::NonAutorise) => {
+            return reponse_erreur(
+                &context,
+                StatusCode::FORBIDDEN,
+                "TENANT_NOT_AUTHORIZED",
+                "Vous n'êtes pas autorisé à accéder à cet établissement.",
+                vec![],
+            );
+        }
+        Err(ErreurSession::Interne(err)) => return erreur_interne(&context, &err),
+    };
+
+    let metadata = json!({
+        "user_id": user_id,
+        "membership_id": membership_id,
+        "session_id": jetons.session_id,
+        "method": "password",
+    });
+    let metadata_json = match serde_json::to_string(&metadata) {
+        Ok(metadata_json) => metadata_json,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+    if let Err(err) = auditer_evenement(
+        &state,
+        &context,
+        user_id,
+        *tenant_id,
+        "iam.session_created",
+        &metadata_json,
+    )
+    .await
+    {
+        return erreur_interne(&context, &err);
+    }
 
     (
         StatusCode::OK,
-        Json(json!({
-            "user_id": user_id,
-            "email": email,
-            "memberships": appartenances,
-        })),
+        Json(payload_session_ouverte(
+            user_id,
+            &email,
+            &appartenance,
+            &actives,
+            &jetons,
+        )),
     )
         .into_response()
 }

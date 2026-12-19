@@ -1,30 +1,28 @@
 /**
  * BFF — relais same-origin de connexion e-mail + mot de passe (US-02-02,
- * UX-AUTH-01).
+ * US-02-04, UX-AUTH-01, UX-AUTH-02).
  *
  * Le navigateur appelle `POST /api/auth/login` ; ce gestionnaire de route
  * relaie `{ email, password }` au backend `POST /api/v1/auth/login` (URL
  * interne `API_URL`). Objectifs :
  * - éviter tout appel cross-origin et toute exposition de l'URL interne ;
  * - ne relayer que les deux champs attendus et une réponse JSON du backend ;
+ * - poser les jetons de session en cookies `HttpOnly` et les retirer du corps
+ *   renvoyé au navigateur ; relayer le ticket de sélection court lorsque
+ *   plusieurs établissements sont accessibles ;
  * - transmettre l'en-tête `Retry-After` en cas de limitation progressive ;
  * - ne jamais journaliser le corps (il contient le mot de passe) ;
  * - poser `Cache-Control: no-store` sur toutes les réponses.
  */
 
+import {
+  baseApi,
+  reponseErreurBff,
+  traiterReponseAuthentification,
+} from "@/lib/auth/bff-session";
+
 const TAILLE_MAX_CORPS = 8_192;
 const DELAI_IMPLICITE_MS = 10_000;
-
-function entetesReponse(retryAfter?: string | null): Headers {
-  const entetes = new Headers({
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-  });
-  if (retryAfter) {
-    entetes.set("Retry-After", retryAfter);
-  }
-  return entetes;
-}
 
 function erreur(
   status: number,
@@ -32,25 +30,7 @@ function erreur(
   message: string,
   details: string[] = [],
 ): Response {
-  return new Response(
-    JSON.stringify({
-      code,
-      message,
-      details,
-      request_id: null,
-      trace_id: null,
-    }),
-    { status, headers: entetesReponse() },
-  );
-}
-
-function baseApi(): string {
-  const configuree = process.env.API_URL?.trim();
-  const base =
-    configuree && configuree.length > 0
-      ? configuree
-      : "http://127.0.0.1:8081";
-  return base.replace(/\/+$/, "");
+  return reponseErreurBff(status, code, message, details);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -131,20 +111,9 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  // Seule une réponse JSON bien formée du backend est relayée (jamais une
-  // page d'erreur HTML d'un intermédiaire).
-  try {
-    JSON.parse(texte);
-  } catch {
-    return erreur(
-      502,
-      "INTERNAL_ERROR",
-      "Le service de connexion est momentanément indisponible.",
-    );
-  }
-
-  return new Response(texte, {
-    status: reponseApi.status,
-    headers: entetesReponse(reponseApi.headers.get("Retry-After")),
-  });
+  return traiterReponseAuthentification(
+    texte,
+    reponseApi.status,
+    reponseApi.headers.get("Retry-After"),
+  );
 }

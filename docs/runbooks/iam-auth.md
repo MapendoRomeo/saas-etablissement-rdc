@@ -1,11 +1,13 @@
 # Runbook — IAM : comptes, invitations, connexion et appartenances
 
 > Stories : **US-02-01** — Créer un compte et une appartenance au tenant,
-> **US-02-02** — Se connecter par e-mail et mot de passe, et **US-02-03** —
-> Vérifier l'e-mail et activer le compte (sprint S2, profil BE/Web).
-> Références : architecture § 7.2 (Argon2id, jeton haché), § 13.2, § 13.4 ;
-> PRD FR-AUTH-001, FR-AUTH-005, FR-AUTH-009, FR-IAM-001, FR-IAM-002 ;
-> UX-AUTH-01, UX-AUTH-06, UX-AUTH-07 ; `docs/planning/stories/01-foundation.md`.
+> **US-02-02** — Se connecter par e-mail et mot de passe, **US-02-03** —
+> Vérifier l'e-mail et activer le compte et **US-02-04** — Choisir et basculer
+> d'établissement (sprint S2, profil BE/Web).
+> Références : architecture § 7.2 (Argon2id, jeton haché, JWT d'accès court),
+> § 13.2, § 13.4 ; PRD FR-AUTH-001, FR-AUTH-005, FR-AUTH-008, FR-AUTH-009,
+> FR-IAM-001, FR-IAM-002 ; UX-AUTH-01, UX-AUTH-02, UX-AUTH-06, UX-AUTH-07 ;
+> `docs/planning/stories/01-foundation.md`.
 > Isolation multi-tenant : [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
@@ -22,32 +24,54 @@
   tentatives de connexion, table de plateforme, migration
   `0005_iam_login_throttle.sql`) + `email_verifications` (jetons de
   vérification d'e-mail à usage unique, table de plateforme, migration
-  `0006_iam_email_verification.sql`). Un utilisateur global peut donc avoir
-  **plusieurs appartenances actives** (une par établissement).
+  `0006_iam_email_verification.sql`) + `sessions` (sessions serveur scopées
+  tenant, jetons d'accès et de rafraîchissement, table de plateforme, migration
+  `0007_iam_sessions.sql`). Un utilisateur global peut donc avoir **plusieurs
+  appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
   normalisation d'e-mail, validation du code de rôle prévu, génération de jeton
   d'invitation et hachage SHA-256, clé de limitation de connexion
   (`login_throttle_key`, SHA-256 de l'e-mail normalisé), génération de jeton de
-  vérification d'e-mail (secret opaque + hash SHA-256, 24 h).
-- **API** (`backend/crates/api/src/iam.rs`, `auth.rs` et
-  `email_verification.rs`) : `POST /api/v1/invitations` (créer une invitation),
-  `POST /api/v1/invitations/accept` (activer l'invitation et émettre l'e-mail
-  de vérification), `POST /api/v1/auth/login` (connexion e-mail + mot de
-  passe), `POST /api/v1/auth/verify-email` (consommer le jeton de vérification)
-  et `POST /api/v1/auth/resend-verification` (renvoyer l'e-mail de
-  vérification, réponse générique). **Port d'e-mail** : `backend/crates/api/src/mail.rs`
-  (`TransportEmail` dans `AppState.mailer` — journal par défaut sans envoi
-  réel, transport fichier local via `MAIL_OUTBOX_DIR`, capture en tests).
+  vérification d'e-mail (secret opaque + hash SHA-256, 24 h), jetons d'accès
+  JWT HS256 (`backend/crates/iam/src/session.rs` : `sub`, `sid`, `tenant_id`,
+  `ver`, `jti`, `iat`, `exp`, type `access`, 15 min), tickets de sélection
+  courts (`typ: tenant_selection`, 5 min) et jetons de rafraîchissement
+  opaques (64 hex, 30 jours, hachés SHA-256 au repos).
+- **API** (`backend/crates/api/src/iam.rs`, `auth.rs`,
+  `email_verification.rs` et `session.rs`) : `POST /api/v1/invitations` (créer
+  une invitation), `POST /api/v1/invitations/accept` (activer l'invitation et
+  émettre l'e-mail de vérification), `POST /api/v1/auth/login` (connexion
+  e-mail + mot de passe), `POST /api/v1/auth/verify-email` (consommer le jeton
+  de vérification), `POST /api/v1/auth/resend-verification` (renvoyer l'e-mail
+  de vérification, réponse générique), `POST /api/v1/auth/select-tenant`
+  (échanger un ticket de sélection contre une session scopée),
+  `POST /api/v1/auth/switch-tenant` (basculer d'établissement),
+  `GET /api/v1/auth/session` (contexte vérifié côté serveur) et
+  `POST /api/v1/auth/logout` (révocation idempotente). Secret de signature
+  `AUTH_JWT_SECRET` dans `AppState.auth` (`backend/crates/api/src/state.rs`,
+  fourni uniquement par l'environnement ; `.env.example` ne porte qu'une
+  valeur factice de développement). **Port d'e-mail** :
+  `backend/crates/api/src/mail.rs` (`TransportEmail` dans `AppState.mailer` —
+  journal par défaut sans envoi réel, transport fichier local via
+  `MAIL_OUTBOX_DIR`, capture en tests).
 - **Web** (`web/`) : page `/activation` (UX-AUTH-07) et relais BFF
   same-origin `POST /api/invitations/accept` → API interne
   `POST /api/v1/invitations/accept` ; page `/connexion` (UX-AUTH-01) et relais
   BFF same-origin `POST /api/auth/login` → API interne
   `POST /api/v1/auth/login` ; page `/verifier-email` (UX-AUTH-06) et relais
   BFF same-origin `POST /api/auth/verify-email` et
-  `POST /api/auth/resend-verification` → API interne.
+  `POST /api/auth/resend-verification` → API interne ; page
+  `/connexion/etablissement` (UX-AUTH-02, choix et bascule), page `/espace`
+  (établissement courant) et relais BFF same-origin
+  `POST /api/auth/select-tenant` → `POST /api/v1/auth/select-tenant` ou
+  `POST /api/v1/auth/switch-tenant`, `GET /api/auth/session` →
+  `GET /api/v1/auth/session` et `POST /api/auth/logout` →
+  `POST /api/v1/auth/logout`. Les jetons sont posés en cookies `HttpOnly`
+  `SameSite=Lax` par le BFF et retirés du corps JSON : le JavaScript navigateur
+  ne les voit jamais.
 
-## 2. Tables et contraintes (migrations 0004 à 0006)
+## 2. Tables et contraintes (migrations 0004 à 0007)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -126,13 +150,36 @@ Table de plateforme : aucune donnée de tenant, `REVOKE ALL … FROM PUBLIC` et
 `consumed_at = now()` sur les jetons non consommés précédents (le lien ancien
 devient immédiatement inutilisable).
 
+### 2.5 `sessions` (table de plateforme, migration 0007, US-02-04)
+
+| Colonne | Rôle |
+|---|---|
+| `id` | clé primaire (UUIDv7) |
+| `user_id` | compte global (`users.id`, `ON DELETE CASCADE`) |
+| `tenant_id` | établissement de la session (`tenants.id`) |
+| `membership_id` | appartenance active au moment de l'ouverture |
+| `refresh_token_hash` | SHA-256 hexadécimal (64 caractères, **unique**) du jeton de rafraîchissement — **jamais le jeton en clair** |
+| `expires_at`, `refresh_expires_at` | échéances (`refresh_expires_at > created_at` et `expires_at >= refresh_expires_at`) ; l'API pose les deux à `now() + 30 jours` (TTL de rafraîchissement) |
+| `status` | `active` ou `revoked` (cohérence avec `revoked_at`) |
+| `revoked_at`, `revoked_reason` | révocation (`logout`, `tenant_switch`…) — format `^[a-z][a-z0-9_]{1,63}$` |
+| `created_at`, `last_activity_at` | traçabilité |
+| `version` | version de session (défaut 1, incrémentée à la révocation) confrontée au claim `ver` du JWT d'accès |
+
+Index : `sessions_user_idx (user_id, created_at DESC)`,
+`sessions_tenant_idx (tenant_id)`, `sessions_membership_idx (membership_id)`.
+
+Table de plateforme : aucune donnée métier de tenant, `REVOKE ALL … FROM
+PUBLIC` et `REVOKE ALL … FROM app_rw`. Elle n'est atteinte que par les quatre
+fonctions `iam_*` de session ci-dessous.
+
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
 `app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users`,
-`tenants`, `login_throttles` et `email_verifications` (invariant vérifié par
-les tests). Les seuls accès IAM passent par des fonctions `SECURITY DEFINER`,
-avec `search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
-`GRANT EXECUTE … TO app_rw` : quatre fonctions créées par la migration 0004
+`tenants`, `login_throttles`, `email_verifications` et `sessions` (invariant
+vérifié par les tests). Les seuls accès IAM passent par des fonctions
+`SECURITY DEFINER`, avec `search_path = public, pg_temp`, `REVOKE ALL … FROM
+PUBLIC` puis `GRANT EXECUTE … TO app_rw` : quatre fonctions créées par la
+migration 0004
 
 | Fonction | Rôle |
 |---|---|
@@ -159,14 +206,23 @@ et deux fonctions créées par la migration 0006 pour la vérification d'e-mail 
 | `iam_preparer_verification_email(p_user_id uuid, p_token_hash text, p_expiration_heures integer)` | si le compte est `active` et `email_verified_at IS NULL` (et `p_expiration_heures >= 1`) : invalide les jetons non consommés précédents, insère le nouveau jeton avec `expires_at = now() + p_expiration_heures` et renvoie `true` ; sinon `false` sans rien écrire |
 | `iam_consommer_verification_email(p_token_hash text)` | verrouille la ligne du jeton (`FOR UPDATE OF ev`), renvoie `(statut, user_id, email)` : `invalide` si inconnu, déjà consommé ou compte non `active` (aucun état modifié) ; sinon marque le jeton consommé puis renvoie `expire` s'il était échu, ou met à jour `users.email_verified_at` (idempotent via `COALESCE`), `updated_at` et `version` puis renvoie `verifie` |
 
+et quatre fonctions créées par la migration 0007 pour les sessions (US-02-04) :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_autoriser_acces_tenant(p_user_id uuid, p_tenant_id uuid)` | re-vérifie côté serveur qu'un utilisateur `active` détient une appartenance `active` dans un établissement `active` ; renvoie `(membership_id, tenant_nom, email)` ou aucune ligne (sélection et bascule d'établissement, UX-AUTH-02) |
+| `iam_creer_session(p_session_id uuid, p_user_id uuid, p_tenant_id uuid, p_membership_id uuid, p_refresh_token_hash text, p_duree_secondes integer)` | crée une session `active` (`version = 1`) uniquement si la durée est ≥ 1 et que compte, appartenance et établissement sont tous `active` (sinon `false` sans écriture) ; échéances posées à `now() + p_duree_secondes` |
+| `iam_session_valide(p_session_id uuid, p_user_id uuid, p_tenant_id uuid, p_version bigint)` | valide un jeton d'accès à chaque requête protégée : session `active` non expirée, `version` inchangée, compte actif, établissement actif et appartenance toujours active (jointure `tenant_memberships`) ; renvoie `(membership_id, tenant_nom, email)` ou aucune ligne — toute révocation d'appartenance ou suspension est donc refusée immédiatement, sans attendre l'expiration du jeton (FR-AUTH-008) |
+| `iam_revoquer_session(p_session_id uuid, p_user_id uuid, p_raison text)` | passe une session `active` à `revoked` (`revoked_at = now()`, `revoked_reason`, `version + 1`) et renvoie `(tenant_id, membership_id)` ; idempotente (aucune ligne si la session est déjà révoquée ou inconnue) |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces douze fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces seize fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
-(`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles` et
-`email_verifications`. Toute nouvelle fonction `SECURITY DEFINER` doit suivre
-le même modèle (privilège minimal, `search_path` figé, test catalogue) et être
-justifiée dans ce runbook.
+(`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`,
+`email_verifications` et `sessions`. Toute nouvelle fonction `SECURITY DEFINER`
+doit suivre le même modèle (privilège minimal, `search_path` figé, test
+catalogue) et être justifiée dans ce runbook.
 
 ## 4. Endpoints API
 
@@ -272,12 +328,30 @@ justifiée dans ce runbook.
      établissement suspendu ;
   6. succès → `iam_marquer_connexion_utilisateur` (`last_login_at`), audit
      `iam.login_succeeded` dans chaque tenant actif, compteur supprimé par
-     `iam_reinitialiser_throttle_connexion`.
+     `iam_reinitialiser_throttle_connexion` ;
+  7. **plusieurs appartenances actives** → aucun jeton de session n'est émis :
+     signature d'un **ticket de sélection** court (5 min, `typ:
+     tenant_selection`, `sub` = utilisateur, `jti`), journal
+     `iam_tenant_selection_required`, réponse `selection_required: true`
+     (UX-AUTH-02) — l'utilisateur choisit ensuite son établissement via
+     `POST /api/v1/auth/select-tenant` (§ 4.6) ;
+  8. **une seule appartenance active** → ouverture directe du tenant
+     (`creer_session`, § 5.3) : jeton de rafraîchissement opaque (hash SHA-256
+     stocké par `iam_creer_session`) et jeton d'accès JWT HS256 (`ver: 1`),
+     audit `iam.session_created` (`method: "password"`), réponse
+     `selection_required: false` avec les jetons.
 - **Réponses** :
-  - `200 OK` :
-    `{ "user_id", "email", "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
-    (uniquement les établissements actifs — **pas encore de session ni de
-    jeton** : US-02-04/US-02-05).
+  - `200 OK` (plusieurs appartenances) :
+    `{ "selection_required": true, "selection_ticket", "selection_expires_in": 300, "user_id", "email", "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
+    — uniquement les établissements actifs ; **aucun** `access_token` ni
+    `refresh_token`, aucune ligne `sessions` créée.
+  - `200 OK` (une seule appartenance — même forme que `select-tenant` et
+    `switch-tenant`) :
+    `{ "selection_required": false, "access_token", "refresh_token", "token_type": "Bearer", "expires_in": 900, "refresh_expires_in": 2592000, "user_id", "email", "tenant": { "membership_id", "tenant_id", "tenant_name" }, "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
+    — uniquement les établissements actifs.
+  - `403 TENANT_NOT_AUTHORIZED` : échec inattendu de `iam_creer_session`
+    (appartenance ou établissement devenu inactif entre la lecture et la
+    création).
   - `422 VALIDATION_ERROR` : e-mail ou mot de passe absent/invalide.
   - `401 INVALID_CREDENTIALS` : message unique « Adresse e-mail ou mot de passe
     incorrect. » pour une adresse inconnue comme pour un mot de passe erroné
@@ -341,7 +415,94 @@ justifiée dans ce runbook.
   `iam_email_verification_send_failed`, aucun jeton ni e-mail complet dans les
   logs) ; la réponse générique reste inchangée (voir § 10).
 
-### 4.6 Format des erreurs
+### 4.6 `POST /api/v1/auth/select-tenant` — choisir un établissement (US-02-04)
+
+- **Corps** : `{ "selection_ticket": "<ticket>", "tenant_id": "<uuid>" }`.
+- **Traitement** (`backend/crates/api/src/session.rs`) :
+  1. validation : `selection_ticket` non vide et `tenant_id` UUID valide → sinon
+     `422 VALIDATION_ERROR` (`details` `selection_ticket : …`, `tenant_id : …`) ;
+  2. vérification du ticket : signature HS256, type `tenant_selection`,
+     expiration (5 min) → sinon `401 SELECTION_TICKET_INVALID` (« Votre sélection
+     a expiré. Reconnectez-vous. ») ; un jeton d'accès n'est pas accepté comme
+     ticket et réciproquement ;
+  3. **re-vérification d'appartenance côté serveur** par
+     `iam_autoriser_acces_tenant(sub, tenant_id)` : compte `active`, appartenance
+     `active` dans ce tenant et établissement `active` — sinon
+     `403 TENANT_NOT_AUTHORIZED` (« Vous n'êtes pas autorisé à accéder à cet
+     établissement. »), **même avec un `tenant_id` valide** (journal
+     `iam_tenant_access_denied`) ;
+  4. création de la session scopée sur le tenant choisi (`creer_session`,
+     § 5.3), audit `iam.session_created` (`method: "tenant_selection"`,
+     `selection_ticket_jti`) ;
+  5. réponse : même forme que la connexion « une seule appartenance »
+     (`selection_required: false` + jetons + `tenant` + `memberships` actifs).
+- **Réponses** : `200 OK` (voir § 4.3), `422 VALIDATION_ERROR`,
+  `401 SELECTION_TICKET_INVALID`, `403 TENANT_NOT_AUTHORIZED`.
+- **Audit** : `iam.session_created` (§ 7).
+
+### 4.7 `POST /api/v1/auth/switch-tenant` — basculer d'établissement (US-02-04)
+
+- **Authentification** : en-tête `Authorization: Bearer <jeton d'accès>`
+  (session vérifiée par `valider_bearer`, § 5.3) ; absent, invalide, expiré ou
+  session révoquée → `401 SESSION_INVALID` (« Votre session n'est pas valide.
+  Connectez-vous à nouveau. »).
+- **Corps** : `{ "tenant_id": "<uuid>" }`.
+- **Traitement** :
+  1. `tenant_id` absent ou non UUID → `422 VALIDATION_ERROR` ;
+  2. cible identique au tenant courant → `422 VALIDATION_ERROR` (« Vous
+     travaillez déjà dans cet établissement. ») ;
+  3. `iam_autoriser_acces_tenant(user_id, tenant_id)` : cible non autorisée →
+     audit `iam.tenant_switch_refused` dans le tenant **courant**
+     (`target_tenant_id`, `reason: "tenant_not_authorized"`), journal
+     `iam_tenant_access_denied` puis `403 TENANT_NOT_AUTHORIZED` — la session
+     courante reste active ;
+  4. l'ancienne session est **révoquée avant** toute création :
+     `iam_revoquer_session(session_id, user_id, 'tenant_switch')` (statut
+     `revoked`, version + 1) — si la session n'est plus active,
+     `401 SESSION_INVALID` ; journal `iam_session_revoked` et audit
+     `iam.session_revoked` dans l'ancien tenant (`reason: "tenant_switch"`) ;
+  5. nouvelle session créée dans le tenant cible (`creer_session`), audit
+     `iam.session_created` dans le nouveau tenant (`method: "tenant_switch"`,
+     `previous_tenant_id`, `previous_session_id`) ;
+  6. réponse : nouvelles paires de jetons scopées sur le tenant cible, même
+     forme que § 4.3 ; l'ancien jeton d'accès est désormais refusé
+     (`version` ≠ 1 et session `revoked`).
+- **Réponses** : `200 OK`, `401 SESSION_INVALID`, `403 TENANT_NOT_AUTHORIZED`,
+  `422 VALIDATION_ERROR`.
+- **Effet de bord** : l'ancienne session est fermée côté serveur ; en cas
+  d'échec de la création de la nouvelle session, l'utilisateur doit se
+  reconnecter (aucune session concurrente dans deux établissements).
+
+### 4.8 `GET /api/v1/auth/session` — contexte de la session courante (US-02-04)
+
+- **Authentification** : `Authorization: Bearer <jeton d'accès>`.
+- **Traitement** : `valider_bearer` vérifie signature/type/expiration du JWT
+  puis appelle `iam_session_valide(sid, sub, tenant_id, ver)` : session
+  `active`, version inchangée, non expirée, compte actif, établissement actif
+  et **appartenance toujours active** (jointure `tenant_memberships`). Toute
+  anomalie → `401 SESSION_INVALID` générique. Les appartenances actives sont
+  ensuite relues (`iam_appartenances_utilisateur`).
+- **Réponse** : `200 OK`
+  `{ "user_id", "email", "tenant": { "membership_id", "tenant_id", "tenant_name" }, "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`.
+- **Effet** : aucune écriture ; une révocation d'appartenance ou une
+  désactivation de compte ou d'établissement est ainsi refusée immédiatement,
+  sans attendre l'expiration du jeton d'accès (FR-AUTH-008).
+
+### 4.9 `POST /api/v1/auth/logout` — se déconnecter (US-02-04)
+
+- **Authentification** : `Authorization: Bearer <jeton d'accès>` facultatif.
+- **Traitement** : sans jeton, jeton illisible, signature invalide ou expiré →
+  `204 No Content` immédiat (idempotent). Sinon `iam_revoquer_session(sid, sub, 'logout')` :
+  si la session était active, passage à `revoked` (`version + 1`), journal
+  `iam_session_revoked`, audit `iam.session_revoked` (`reason: "logout"`) dans
+  le tenant de la session ; un échec d'audit est journalisé
+  (`iam_session_revocation_audit_failed`) sans empêcher le `204`. Une session
+  déjà révoquée reste `204` sans second audit.
+- **Réponse** : `204 No Content` (aucun corps).
+- **Note** : la rotation des jetons de rafraîchissement et la révocation de
+  toutes les sessions relèvent d'US-02-05.
+
+### 4.10 Format des erreurs
 
 Toutes les erreurs suivent `{ "code", "message", "details", "request_id",
 "trace_id" }` ; le frontend ne s'appuie que sur `code` (et `details` pour les
@@ -424,6 +585,42 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   événement structuré `tracing::warn!` `iam_login_failed_sans_tenant` sans
   e-mail ni mot de passe.
 
+### 5.3 Jetons de session et de sélection (US-02-04)
+
+- **Jeton d'accès** : JWT **HS256** signé avec `AUTH_JWT_SECRET` (variable
+  d'environnement uniquement, ≥ 32 caractères après `trim`, refus au démarrage
+  si absent ou trop court — jamais dans le dépôt ni dans les journaux).
+  Champs : `typ: "access"`, `sub` (utilisateur), `sid` (session), `tenant_id`,
+  `ver` (version de la session, 1 à la création), `jti`, `iat`, `exp`.
+  Durée de vie **15 min** (`ACCESS_TOKEN_TTL_SECONDS = 900`),
+  `backend/crates/iam/src/session.rs`.
+- **Vérification de session** : chaque requête authentifiée vérifie signature,
+  type et expiration du JWT puis appelle `iam_session_valide(sid, sub,
+  tenant_id, ver)` : session `active`, version inchangée, non expirée, compte
+  `active`, établissement `active` et **appartenance `active`** à cet
+  instant. Le tenant ne vient jamais uniquement du jeton : une révocation ou
+  désactivation est opposée immédiatement (FR-AUTH-008). Toute anomalie renvoie
+  `401 SESSION_INVALID` sans détail.
+- **Ticket de sélection** : JWT HS256 même secret, `typ: "tenant_selection"`,
+  `sub`, `jti`, `iat`, `exp`, durée **5 min**
+  (`SELECTION_TICKET_TTL_SECONDS = 300`). Émis seulement à la connexion quand
+  l'utilisateur a plusieurs appartenances actives ; il ne donne accès à aucune
+  ressource et n'est échangé que par `POST /api/v1/auth/select-tenant`, avec
+  **re-vérification d'appartenance** en base. Les deux types de jetons ne sont
+  pas interchangeables. Non stocké en base ; **réutilisable pendant sa durée
+  de vie** (limitation, § 10).
+- **Jeton de rafraîchissement** : opaque, 64 caractères hexadécimaux aléatoires
+  (256 bits, `generate_refresh_token`), seule l'empreinte `SHA-256` est stockée
+  (`sessions.refresh_token_hash`, contrainte `UNIQUE` et format hex 64),
+  expiration **30 jours** (`REFRESH_TOKEN_TTL_SECONDS = 2592000`). Émis et
+  déposé dans le cookie HttpOnly du BFF (§ 8.4), mais **pas encore consommable** :
+  l'endpoint de rafraîchissement, la rotation, la détection de réutilisation et
+  la révocation de famille relèvent d'**US-02-05**.
+- **Côté navigateur** : les deux jetons ne sont **jamais** exposés au
+  JavaScript applicatif — le BFF les place dans des cookies `HttpOnly`,
+  `SameSite=Lax`, `Secure` en production (`NODE_ENV === "production"`), et
+  retire les jetons du corps JSON (§ 8.4). Aucun jeton n'est journalisé.
+
 ## 6. Politique de mot de passe
 
 - 12 à 128 caractères (comptage Unicode), au moins une lettre et au moins un
@@ -447,7 +644,7 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02, US-02-03)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04)
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
@@ -457,6 +654,9 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
 | `iam.login_failed` (US-02-02) | utilisateur visé (si compte existant) | `user` (user_id) | `user_id`, `email_masked`, `reason` = `invalid_credentials`, `account_disabled`, `tenant_inactive`, `no_active_membership` ou `rate_limited` (+ `request_id`) |
 | `iam.email_verification_sent` (US-02-03) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason` = `activation` ou `resend` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.email_verified` (US-02-03) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method: "token"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
+| `iam.session_created` (US-02-04) | utilisateur authentifié | `user` (user_id) | `user_id`, `membership_id`, `session_id`, `method` = `password` \| `tenant_selection` \| `tenant_switch`, `selection_ticket_jti` (sélection) ou `previous_tenant_id` + `previous_session_id` (bascule) (+ `request_id`) — écrite dans le **tenant nouvellement ouvert** |
+| `iam.session_revoked` (US-02-04) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `membership_id`, `reason` = `logout` ou `tenant_switch` (+ `request_id`) — écrite dans le tenant de la **session révoquée** ; un échec d'audit est journalisé `iam_session_revocation_audit_failed` (`tracing::error!`) sans annuler la révocation |
+| `iam.tenant_switch_refused` (US-02-04) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `target_tenant_id`, `reason: "tenant_not_authorized"` (+ `request_id`) — écrite dans le tenant **courant**, la session restant active |
 
 Aucun mot de passe, jeton brut, hachage de jeton ou e-mail complet n'est écrit
 dans `metadata`. La journalisation est dans la même transaction que l'action
@@ -546,12 +746,28 @@ Précisions US-02-02 :
   journaliser le corps, avec `Cache-Control: no-store` ; il relaie le statut,
   le corps JSON et l'en-tête `Retry-After`, et refuse corps non JSON (`400`),
   corps > 8 Kio (`413`), API injoignable (`503 SERVICE_UNAVAILABLE`), réponse
-  non JSON (`502`).
+  non JSON (`502`). Depuis US-02-04, le BFF (`traiterReponseAuthentification`,
+  `web/src/lib/auth/bff-session.ts`) retire les jetons du corps JSON :
+  - réponse **multi-appartenances** (`selection_required: true`) : le ticket
+    de sélection court est renvoyé au navigateur, enregistré en
+    `sessionStorage` (`saas.selection`, avec `expire_le`) puis navigation vers
+    `/connexion/etablissement` ; aucun cookie de session n'est posé ;
+  - réponse **session ouverte** (`selection_required: false`) : `saas_access`
+    (`Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` en production,
+    `Max-Age = expires_in`) et `saas_refresh` (`Path=/api/auth`, mêmes
+    attributs, `Max-Age = refresh_expires_in`) sont posés en `Set-Cookie`, le
+    corps JSON est limité à `{ selection_required: false, user_id, email,
+    tenant, memberships }`, puis navigation vers `/espace`.
+- **Purge des caches locaux** : avant chaque navigation pleine page (connexion,
+  choix, bascule, déconnexion), `purgerCachesLocaux`
+  (`web/src/lib/auth/cache-local.ts`) supprime de `localStorage` et
+  `sessionStorage` toutes les clés préfixées `saas.` ou `tenant:` ; les autres
+  clés de l'application hôte sont conservées.
 - **Messages** (jamais de message serveur brut à l'écran) :
 
 | Situation | Message affiché |
 |---|---|
-| `200` | « Connexion réussie. » + liste des établissements accessibles ; le mot de passe est effacé de l'état ; mention provisoire (session et choix d'établissement à venir) |
+| `200` | « Connexion réussie. » — une seule appartenance : session ouverte, purge des caches puis `/espace` ; plusieurs appartenances : ticket court en `sessionStorage`, purge puis `/connexion/etablissement` ; le mot de passe est effacé de l'état |
 | `INVALID_CREDENTIALS` (401) | « Adresse e-mail ou mot de passe incorrect. » — formulaire et adresse conservés |
 | `TOO_MANY_ATTEMPTS` (429) | « Trop de tentatives de connexion. Réessayez dans quelques instants. » + délai `Retry-After` en secondes lorsqu'il est fourni |
 | `ACCOUNT_DISABLED` (403) | « Ce compte est désactivé. » — « Contactez votre établissement pour réactiver votre accès. » + « Revenir au formulaire » (adresse conservée, mot de passe effacé) |
@@ -605,6 +821,82 @@ Précisions US-02-02 :
 | `422 VALIDATION_ERROR` au renvoi | erreur sur le champ e-mail (message client ou `details` serveur) |
 | réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
 
+### 8.4 Choix et bascule d'établissement (UX-AUTH-02 — `/connexion/etablissement`, US-02-04)
+
+- **Route** : `web/src/app/(auth)/connexion/etablissement/page.tsx` (composant
+  serveur fin, titre `Choisissez votre établissement`, une colonne, cartes
+  pleine largeur). **Composant client** :
+  `web/src/features/auth/etablissement-selector.tsx`.
+- **Deux modes** déterminés au montage (rendu initial identique serveur/client :
+  « Chargement de votre espace… », puis lecture après montage pour éviter toute
+  divergence d'hydratation) :
+  - **sélection** : un ticket en `sessionStorage` (`saas.selection`, non expiré
+    et bien formé — `web/src/lib/auth/selection.ts`) est présent ; chaque carte
+    est un bouton « Choisir cet établissement » ;
+  - **bascule** : aucune sélection valide ; la session courante est lue via
+    `GET /api/auth/session` ; la carte de l'établissement courant est
+    désactivée (`aria-current="true"`, badge « Établissement actuel ») et les
+    autres proposent « Basculer vers cet établissement », ce qui ouvre un
+    `ConfirmDialog` (titre « Changer d'établissement ? », confirmation
+    explicite, UX § 5.4 / B.11) avant tout appel.
+- **Cartes** : `<ul aria-label="Établissements accessibles">`, une carte par
+  appartenance (`nom`, libellé d'action ou « Ouverture en cours… », `aria-busy`
+  pendant l'appel) ; `role="status"` pendant le chargement initial.
+  « Se déconnecter » (bouton secondaire, chargement « Déconnexion… ») est
+  toujours disponible.
+- **Appels** : `web/src/lib/api/auth.ts` (`selectionnerEtablissement`,
+  `chargerSession`, `deconnecter`) vers les relais BFF same-origin, tous en
+  `Cache-Control: no-store` et sans journalisation :
+  - `POST /api/auth/select-tenant` (`web/src/app/api/auth/select-tenant/route.ts`) :
+    si le cookie `saas_access` est présent, transmet `{ tenant_id }` à
+    `POST /api/v1/auth/switch-tenant` avec `Authorization: Bearer` ; sinon
+    transmet `{ selection_ticket, tenant_id }` à `POST /api/v1/auth/select-tenant`.
+    Ni cookie ni ticket → `401 SESSION_INVALID` immédiat ; corps invalide
+    `400` ; API injoignable `503` ; réponse non JSON `502` ; sur `200`, pose
+    les nouveaux cookies `saas_access`/`saas_refresh` et retire les jetons du
+    corps (`{ selection_required: false, user_id, email, tenant, memberships }`) ;
+    les erreurs API (`403 TENANT_NOT_AUTHORIZED`, `401 SELECTION_TICKET_INVALID`,
+    `401 SESSION_INVALID`, `422 VALIDATION_ERROR`) sont relayées sans cookie ;
+  - `GET /api/auth/session` (`web/src/app/api/auth/session/route.ts`) : sans
+    cookie `saas_access` → `401 SESSION_INVALID` ; sinon appelle
+    `GET /api/v1/auth/session` avec `Bearer` et renvoie
+    `{ user_id, email, tenant, memberships }` (champs superflus et jetons
+    éliminés) ;
+  - `POST /api/auth/logout` (`web/src/app/api/auth/logout/route.ts`) : appelle
+    au mieux `POST /api/v1/auth/logout` avec le jeton du cookie, puis renvoie
+    toujours `200 { deconnecte: true }` avec les cookies `saas_access` et
+    `saas_refresh` effacés (`Max-Age=0`) — même si l'API est injoignable.
+- **Succès d'un choix ou d'une bascule** : la réponse 200 du BFF a posé les
+  cookies ; le composant **purge les caches locaux** puis navigue en pleine
+  page vers `/espace` (rechargement complet, aucune donnée de l'ancien
+  établissement conservée en mémoire).
+- **Messages** (jamais de message serveur brut à l'écran) :
+
+| Situation | Message affiché |
+|---|---|
+| choix/bascule `200` | purge des caches puis navigation vers `/espace` |
+| `TENANT_NOT_AUTHORIZED` (403) | bannière `role="alert"` « Vous n'êtes pas autorisé à accéder à cet établissement. » — on reste sur l'écran ; en bascule la session courante est conservée |
+| `SELECTION_TICKET_INVALID` (401) | sélection effacée ; « Votre sélection a expiré. » + « Se reconnecter » (→ `/connexion`) |
+| `SESSION_INVALID` (401) | « Votre session n'est pas valide. » + « Se reconnecter » (→ `/connexion`) |
+| `VALIDATION_ERROR` (422) | bannière « Vérifiez l'établissement choisi et réessayez. » |
+| session expirée ou absente au chargement | « Votre session n'est pas valide. » + « Se reconnecter » |
+| réseau / 5xx / code inconnu | `ErrorState` « L'action n'a pas pu aboutir. » + « Réessayer » (rejoue l'action) + référence `request_id` si fournie |
+| « Se déconnecter » | appel BFF, purge des caches puis navigation vers `/connexion` (même si l'API est injoignable) |
+
+### 8.5 Espace de l'établissement (UX-AUTH-02 / B.11 — `/espace`, US-02-04)
+
+- **Route** : `web/src/app/espace/page.tsx` (composant serveur fin, titre `Votre
+  espace`). **Composant client** : `web/src/features/auth/espace-tenant.tsx`.
+- **Contenu** : au montage, `GET /api/auth/session` (garde `useRef`) ; en cas
+  de succès, carte « Établissement actuel » (`tenant_name`), mention « Connecté
+  en tant que {email} », note indiquant que les modules de gestion arriveront
+  dans les prochaines mises à jour, bouton principal « Changer
+  d'établissement » (→ `/connexion/etablissement`, bascule en mode session) et
+  bouton secondaire « Se déconnecter » (appel BFF + purge + `/connexion`).
+- **États** : `role="status"` « Chargement de votre espace… » ; `401
+  SESSION_INVALID` → alerte « Votre session n'est pas valide. » + « Se
+  connecter » (→ `/connexion`) ; panne → `ErrorState` + « Réessayer ».
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -621,12 +913,14 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
 | Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2), jeton de vérification d'e-mail (1), vérification avec hachage factice (1) | `backend/crates/iam/src/{password,invitation,login,email_verification}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), jeton de vérification opaque (64 hex, hash SHA-256 distinct du brut, distinct à chaque émission), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide |
+| Jetons de session et de sélection (unitaire) | `backend/crates/iam/src/session.rs`, `backend/crates/api/src/session_tests.rs` | jeton d'accès HS256 (champs `typ: "access"`, `sub`, `sid`, `tenant_id`, `ver`, `jti`, `iat`, `exp`), ticket de sélection (`typ: "tenant_selection"`, `sub`, `jti`, `exp`), jetons de types différents non interchangeables, altération/expiration rejetées, jeton de rafraîchissement opaque 64 hex + hash SHA-256 distinct du brut ; configuration `AuthConfig` (secret ≥ 32 caractères, secret trop court refusé) |
 | Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/api/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants`/`login_throttles` (`42501`) |
 | Connexion e-mail + mot de passe (HTTP + PostgreSQL) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; validation `422` ; adresse inconnue et mot de passe erroné → **même** `401 INVALID_CREDENTIALS` (même code et même message) ; audit `iam.login_failed` avec `email_masked` sans e-mail en clair ni mot de passe ; compte `disabled` (mot de passe erroné → `401`, correct → `403 ACCOUNT_DISABLED`) sans mise à jour de `last_login_at` ; établissement suspendu seul → `403 TENANT_INACTIVE` ; compte sans appartenance → `403 NO_ACTIVE_MEMBERSHIP` sans ligne d'audit ; succès multi-établissements `200` (seuls les établissements **actifs**, triés par nom, aucun hash ni jeton dans la réponse), `iam.login_succeeded` dans chaque tenant actif et pas dans le suspendu, `last_login_at` renseigné, compteur supprimé ; barème : 4 échecs → `401` sans verrou, 5e → `429` + `Retry-After` 1–5 s, bon mot de passe pendant le verrou → `429` audité `rate_limited` sans incrément, 6e échec → `Retry-After` 6–10 s, 7e → 11–20 s, succès après déverrouillage ; adresse inconnue limitée de la même façon (clé hachée, sans e-mail en clair) ; compteur réinitialisé après 1 h sans échec |
 | Vérification d'e-mail (HTTP + PostgreSQL) | `backend/crates/api/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; l'acceptation d'une invitation émet un e-mail de vérification (capture en mémoire du port `TransportEmail`, un message vers l'adresse normalisée, lien `/verifier-email?token=` avec jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, non consommé, expiration à 24 h (± 1 h), `email_verified_at IS NULL` ; audit `iam.email_verification_sent` (`reason: "activation"`, `email_masked`, sans jeton ni e-mail en clair) ; jeton absent `422`, jeton inconnu `404 EMAIL_VERIFICATION_TOKEN_INVALID`, jeton valide `200 { verified: true }` (compte vérifié + jeton consommé + audit `iam.email_verified`), rejeu `404` ; jeton échu `410 EMAIL_VERIFICATION_TOKEN_EXPIRED` sans vérification, rejeu `404` ; renvoi sur adresse normalisée `202` + nouvel e-mail + audit `reason: "resend"` ; un second renvoi invalide le jeton précédent (`404`) et le nouveau vérifie ; adresse inconnue, compte déjà vérifié ou désactivé → `202` au même message et **aucun** nouvel e-mail ; adresses invalides `422` ; acceptation par un compte existant déjà vérifié → `account_created: false`, `verification_email_sent: false`, aucun e-mail |
+| Sessions, choix et bascule (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/auth_session_tests.rs` | `app_rw` sans accès direct à `sessions` (`42501`) ; connexion multi-appartenances → `selection_required: true`, ticket court, aucun jeton de session, aucune ligne `sessions` ; connexion mono-appartenance → session ouverte (`access_token`, `refresh_token`), ligne `sessions` (`status active`, `version = 1`, `refresh_token_hash = SHA-256(refresh)`), audit `iam.session_created` (`method: "password"`) ; `select-tenant` avec ticket valide → session scopée sur le tenant choisi, audit `method: "tenant_selection"` + `selection_ticket_jti` ; `select-tenant` vers un tenant non autorisé → `403 TENANT_NOT_AUTHORIZED` même avec un `tenant_id` valide et un ticket valide, aucune session créée ; ticket expiré/invalide ou jeton d'accès utilisé comme ticket → `401 SELECTION_TICKET_INVALID` ; `GET /session` avec le jeton d'accès → contexte du tenant ; `switch-tenant` → ancienne session `revoked` (`revoked_reason: "tenant_switch"`, version + 1) et nouvelle session dans le tenant cible, ancien jeton refusé en `401 SESSION_INVALID`, audit `iam.session_revoked` dans l'ancien tenant et `iam.session_created` (`method: "tenant_switch"`, `previous_tenant_id`, `previous_session_id`) dans le nouveau ; bascule vers le même tenant `422` ; bascule non autorisée `403` + audit `iam.tenant_switch_refused` dans le tenant courant, session courante toujours active ; `logout` → `204`, session `revoked` (`reason: "logout"`), audit `iam.session_revoked`, rejeu `204` sans second audit, jeton refusé ensuite ; appartenance ou compte ou établissement désactivé → jeton refusé immédiatement (`401 SESSION_INVALID`) sans attendre l'expiration ; `verifier_fonctions_iam` couvre les quatre fonctions de session |
 | Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles` et `email_verifications` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : 12 fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles` ni `email_verifications` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications` et `sessions` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **16** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications` ni `sessions` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -655,17 +949,35 @@ validation serveur, reprise après panne du renvoi),
 `tests/unit/verification-email-proxy.test.ts` (relais BFF des deux routes,
 champs uniques, passthrough, corps invalide/trop volumineux, 503 générique) ;
 `tests/unit/activation.test.tsx` complété (mention de l'e-mail de vérification
-envoyé).
+envoyé). US-02-04 : `tests/unit/connexion.test.tsx` complété (connexion mono →
+purge des caches et `/espace` ; connexion multi → ticket en `sessionStorage`,
+purge et `/connexion/etablissement`), `tests/unit/connexion-proxy.test.ts`
+complété (réponse mono : jetons retirés du corps et posés en cookies
+`HttpOnly`/`SameSite=Lax` sans `Secure` en test ; multi : ticket relayé sans
+cookie ; réponse malformée → `502`), `tests/unit/selection-etablissement.test.tsx`
+(échange du ticket, `403` sans quitter l'écran, ticket expiré → reconnexion,
+panne + réessayer, bascule avec confirmation explicite et corps réduit à
+`{ tenant_id }`, annulation sans appel, refus conservant la session, session
+invalide, déconnexion + purge, panne de chargement + réessayer),
+`tests/unit/selection-proxy.test.ts` (routes BFF `select-tenant` ticket vs
+cookie `Bearer`, `session`), `tests/unit/session-locale.test.ts` (selection.ts :
+enregistrement, lecture, expiration, corruption ; purge `saas.`/`tenant:` des
+deux stockages en conservant les autres clés), `tests/unit/espace.test.tsx`
+(contexte courant, changement d'établissement, session invalide, panne +
+réessayer, déconnexion + purge). Total web : **28 fichiers / 187 tests**.
 
-## 10. Limites connues (US-02-01, US-02-02, US-02-03)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04)
 
-- **Contexte appelant intermédiaire** : la création d'invitation s'appuie sur
-  les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API vérifie en
-  base l'appartenance active de l'utilisateur à ce tenant et l'état actif de
-  l'établissement, mais ces en-têtes ne sont pas une session. Ils seront
-  remplacés par la session authentifiée d'**US-02-04/US-02-05** et par les
-  contrôles de permission du module rôles (**US-03-01**). Les endpoints
-  d'acceptation et de connexion sont publics par nature.
+- **Contexte appelant intermédiaire** : la **création d'invitation** s'appuie
+  toujours sur les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API
+  vérifie en base l'appartenance active de l'utilisateur à ce tenant et l'état
+  actif de l'établissement, mais ces en-têtes ne sont pas une session. Les
+  endpoints `select-tenant`/`switch-tenant`/`session`/`logout` utilisent, eux,
+  la session vérifiée (ticket ou `Bearer`). Le remplacement des en-têtes
+  intermédiaires par la session authentifiée (création d'invitation et
+  contrôles de permission du module rôles) relève d'**US-03-01** et des écrans
+  d'invitation. Les endpoints d'acceptation, de connexion, de vérification
+  d'e-mail et `select-tenant` (porteur du ticket) sont publics par nature.
 - **Rôle prévu non appliqué** : `role_code` est stocké et validé sur
   l'invitation (et repris dans l'audit), mais aucune attribution de rôle n'est
   encore effectuée sur l'appartenance : le catalogue des rôles et permissions
@@ -689,12 +1001,31 @@ envoyé).
   `…/activation?token=…`) reste toujours transmis manuellement pour la même
   raison : le jeton brut n'est renvoyé qu'une fois dans la réponse `201` et ne
   doit jamais être journalisé ni collé dans un ticket.
-- **Connexion sans session (interim, US-02-02)** : la réponse `200` de
-  `POST /api/v1/auth/login` prouve les identifiants et liste les établissements
-  actifs, mais **n'émet ni cookie ni jeton de session** ; la page `/connexion`
-  l'indique explicitement. Session, jetons et choix de l'établissement actif
-  arrivent avec **US-02-04/US-02-05**. Le lien « Mot de passe oublié ? » de
-  UX-AUTH-01 sera ajouté avec **US-02-07**.
+- **Sessions (US-02-04)** : les jetons de rafraîchissement sont émis et stockés
+  hachés mais **pas encore consommables** — aucun endpoint de rafraîchissement,
+  pas de rotation, pas de détection de réutilisation ni de révocation de
+  famille : ils relèvent d'**US-02-05**. Le cookie `saas_refresh` est posé dès
+  maintenant (durée 30 jours) ; en attendant US-02-05 il ne sert à rien et une
+  session expirée (jeton d'accès échu) impose de se reconnecter. Le **ticket de
+  sélection** est un JWT **réutilisable pendant ses 5 minutes** (chaque usage
+  re-vérifie l'appartenance en base) ; sa consommation à usage unique pourra
+  être ajoutée avec US-02-05. La bascule révoque l'ancienne session **avant**
+  de créer la nouvelle (aucune session concurrente dans deux établissements) :
+  en cas d'échec de la création, l'utilisateur doit se reconnecter. La
+  vérification d'existence de session étant en base (`iam_session_valide` à
+  chaque requête authentifiée), une révocation est opposée immédiatement, mais
+  aucun endpoint protégé par rôle n'existe encore au-delà de `/session`
+  (**US-03-01**). Les cartes de sélection n'affichent que le **nom** de
+  l'établissement : le schéma ne porte pas encore de rôle applicatif par
+  appartenance (`role_code` vit sur l'invitation, catalogue en US-03-01), ni
+  ville ni date de dernière ouverture (`tenants` sans ville ;
+  `last_login_at` est par utilisateur, pas par établissement). Le parcours
+  mobile (Keychain/Keystore) reste à venir. `AUTH_JWT_SECRET` doit être
+  provisionné par l'environnement en staging/production (Secrets Manager /
+  OIDC, runbook `secrets-supply-chain.md`) ; la valeur d'`.env.example` est
+  factice et réservée au développement local.
+- **Mot de passe oublié** : le lien « Mot de passe oublié ? » de UX-AUTH-01
+  sera ajouté avec **US-02-07**.
 - **Limitation de connexion** : compteur et verrous en PostgreSQL
   (`login_throttles`), par e-mail normalisé haché uniquement (pas encore de
   limitation par IP ni de limiteur distribué Redis ni de capture CAPTCHA —
@@ -719,17 +1050,19 @@ envoyé).
   au provisioning RDS (runbook `multi-tenant-rls.md` § 2.2).
 - **Vérification d'e-mail (US-02-03)** : la vérification n'est pas encore un
   prérequis bloquant de la connexion (le compte reste utilisable avant
-  vérification ; aucun garde-fou d'écran ou d'API ne l'impose tant que la
-  session et le gating par rôle ne sont pas livrés — US-02-04/US-02-05) ;
+  vérification ; aucun garde-fou d'écran ou d'API ne l'impose tant que le
+  gating par rôle n'est pas livré — US-03-01) ;
   l'audit des événements de vérification dépend d'un établissement actif de
   l'utilisateur (sinon journal structuré
   `iam_email_verification_sans_tenant`), en attendant l'audit plateforme
   US-18-01/US-18-02. Le jeton de vérification n'a pas de préfixe de tenant
   (compte global) et le renvoi n'est pas encore soumis à une limitation de
   débit dédiée (US-04-05).
-- **Abus et sessions** : pas encore de MFA, ni session serveur ; limitation de
-  débit distribuée (IP, endpoints publics) à venir avec **US-04-05** ;
-  paramètres Argon2id par défaut à calibrer sur le matériel cible avant mise en
+- **Abus et sessions** : pas encore de MFA ni de limitation de débit
+  distribuée (IP, endpoints publics, dont `select-tenant` et `logout`) à venir
+  avec **US-04-05** ; la session de l'utilisateur (jeton d'accès 15 min + jeton
+  opaque 30 jours haché) est vérifiée en base à chaque requête ; paramètres
+  Argon2id par défaut à calibrer sur le matériel cible avant mise en
   production.
 - **Branche protégée** : la protection de branche GitHub reste indisponible
   sur le dépôt privé en plan gratuit (API `403`) — voir `ci.md` § 3.

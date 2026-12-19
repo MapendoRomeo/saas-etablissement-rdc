@@ -91,6 +91,7 @@ async fn preparer_contexte() -> anyhow::Result<(sqlx::PgPool, sqlx::PgPool, axum
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(crate::mail::TransportJournal),
+        auth: crate::state::AuthConfig::pour_tests(),
     };
     Ok((admin, app_pool, crate::build_app(state)))
 }
@@ -405,6 +406,22 @@ async fn connexion_verifie_identifiants_et_audite_les_evenements() -> anyhow::Re
     .await;
     assert_eq!(status, StatusCode::OK, "corps : {corps}");
     assert!(retry_after.is_none());
+    // US-02-04 : plusieurs appartenances → ticket de sélection court, aucun
+    // jeton de session tant que l'établissement n'est pas choisi.
+    assert_eq!(corps["selection_required"], true);
+    assert_eq!(corps["selection_expires_in"], 300);
+    assert!(corps["selection_ticket"].is_string());
+    assert!(corps.get("access_token").is_none());
+    assert!(corps.get("refresh_token").is_none());
+    let sessions_multi: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+            .bind(multi)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(
+        sessions_multi, 0,
+        "aucune session créée avant le choix d'établissement"
+    );
     assert_eq!(corps["user_id"], multi.to_string());
     assert_eq!(corps["email"], email_multi);
     let appartenances = corps["memberships"].as_array().expect("memberships");

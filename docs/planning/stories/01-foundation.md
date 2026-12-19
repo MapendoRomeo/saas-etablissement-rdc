@@ -600,12 +600,111 @@
 - **En tant qu'** utilisateur multi-tenant, **je veux** choisir un établissement,
   **afin de** travailler dans le bon contexte sans mélange de données.
 - **Critères d'acceptation**
-  - [ ] Une seule appartenance ouvre directement le tenant.
-  - [ ] Plusieurs appartenances affichent l'écran de sélection.
-  - [ ] Les tokens sont émis pour le tenant choisi et vérifiés côté serveur.
-  - [ ] Le changement purge les caches locaux et recharge les données.
-  - [ ] Un tenant non autorisé est refusé, même avec un identifiant valide.
+  - [x] Une seule appartenance ouvre directement le tenant.
+  - [x] Plusieurs appartenances affichent l'écran de sélection.
+  - [x] Les tokens sont émis pour le tenant choisi et vérifiés côté serveur.
+  - [x] Le changement purge les caches locaux et recharge les données.
+  - [x] Un tenant non autorisé est refusé, même avec un identifiant valide.
 - **Références** : FR-IAM-002, FR-AUTH-008 ; UX-AUTH-02.
+- **Progression** : migration `backend/migrations/0007_iam_sessions.sql`
+  livrée (table de plateforme `sessions` — clé `id`, `user_id`,
+  `tenant_id`, `membership_id`, `refresh_token_hash` `UNIQUE`
+  `^[0-9a-f]{64}$`, `refresh_expires_at`, `expires_at`, `status`
+  `active`/`revoked`, `revoked_at`/`revoked_reason` cohérents,
+  `last_activity_at`, `version` `bigint`, contrôles d'expiration ; index
+  `(user_id, created_at DESC)`, `(tenant_id)`, `(membership_id)` ;
+  `REVOKE ALL` pour `PUBLIC` et `app_rw` ; quatre fonctions `SECURITY DEFINER`
+  à `search_path` figé — `iam_autoriser_acces_tenant`,
+  `iam_creer_session`, `iam_session_valide`, `iam_revoquer_session` —
+  `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) ; crate `iam`
+  étendue (`backend/crates/iam/src/session.rs` : JWT d'accès HS256 15 min
+  `typ: "access"` `sub`/`sid`/`tenant_id`/`ver`/`jti`/`iat`/`exp`, ticket de
+  sélection HS256 5 min `typ: "tenant_selection"` non interchangeable avec le
+  jeton d'accès, jeton de rafraîchissement opaque 64 hex + hash SHA-256) ;
+  API (`backend/crates/api/src/session.rs`, `auth.rs`, `AuthConfig` depuis
+  `AUTH_JWT_SECRET` ≥ 32 caractères, `.env.example` valeur factice) :
+  connexion `POST /api/v1/auth/login` (plusieurs appartenances → ticket de
+  sélection, `selection_required: true`, aucun jeton de session ; une seule →
+  session ouverte `selection_required: false` + jetons + tenant) et nouveaux
+  endpoints `POST /api/v1/auth/select-tenant` (échange du ticket, revérification
+  d'appartenance, `401 SELECTION_TICKET_INVALID`, `403 TENANT_NOT_AUTHORIZED`),
+  `POST /api/v1/auth/switch-tenant` (Bearer, refus `403` + audit
+  `iam.tenant_switch_refused` si cible non autorisée, révocation de l'ancienne
+  session avant création de la nouvelle, même tenant `422`),
+  `GET /api/v1/auth/session` (contexte vérifié en base),
+  `POST /api/v1/auth/logout` (`204` idempotent, révocation auditée, échec
+  d'audit journalisé sans annuler la réponse) ; audit `iam.session_created`,
+  `iam.session_revoked`, `iam.tenant_switch_refused` ; frontend web : BFF
+  `web/src/lib/auth/bff-session.ts` (jetons retirés des corps JSON, cookies
+  `saas_access`/`saas_refresh` `HttpOnly`/`SameSite=Lax`/`Secure` en
+  production), routes `POST /api/auth/select-tenant`, `GET /api/auth/session`,
+  `POST /api/auth/logout`, `POST /api/auth/login` mise à jour ;
+  `web/src/lib/api/auth.ts` (`selectionnerEtablissement`, `chargerSession`,
+  `deconnecter`), `web/src/lib/auth/selection.ts` (ticket court en
+  `sessionStorage`, `saas.selection`), `web/src/lib/auth/cache-local.ts`
+  (`purgerCachesLocaux` : clés `saas.` et `tenant:` des deux stockages),
+  `web/src/lib/navigation.ts` ; pages `/connexion/etablissement`
+  (`web/src/features/auth/etablissement-selector.tsx` : cartes pleine largeur,
+  mode sélection par ticket ou mode bascule avec session courante et
+  `ConfirmDialog` de confirmation explicite, déconnexion) et `/espace`
+  (`web/src/features/auth/espace-tenant.tsx` : établissement courant,
+  « Changer d'établissement », « Se déconnecter »), formulaire de connexion
+  mis à jour (mono → purge + `/espace` ; multi → purge + ticket +
+  `/connexion/etablissement`) ; tests backend `backend/crates/api/src/session_tests.rs`
+  (3 unitaires) et `backend/crates/api/src/auth_session_tests.rs` (3 scénarios
+  PostgreSQL `#[ignore]`), `auth_tests.rs` adapté (connexion mono → session
+  ouverte, multi → ticket sans session), garde-fous
+  `backend/crates/worker/tests/migrations_integration.rs` (`sessions` dans la
+  liste attendue, `verifier_fonctions_iam` étendu à 16 fonctions, aucun
+  privilège direct `app_rw` sur `sessions`) ; tests Vitest
+  `selection-etablissement.test.tsx`, `selection-proxy.test.ts`,
+  `session-locale.test.ts`, `espace.test.tsx` et `connexion.test.tsx` /
+  `connexion-proxy.test.ts` complétés (28 fichiers, 187 tests) ; docs :
+  `docs/runbooks/iam-auth.md`, `dev-setup.md`, `multi-tenant-rls.md`,
+  `isolation-tests.md`, `ci.md`, `secrets-supply-chain.md`,
+  `docs/security/isolation-coverage.md` et `README.md` mis à jour.
+  Vérifications locales du 2026-12-19 : backend `fmt --all --check` et
+  `clippy --workspace --all-targets -- -D warnings` verts, tests unitaires
+  `--offline` verts (api 24 tests binaires dont 3 de session, 10 ignorés ;
+  crate `iam` 22 tests), tests PostgreSQL `#[ignore]` exécutés en CI via
+  `--include-ignored` (démon Docker arrêté localement) ; web `lint`,
+  `typecheck`, `test` (187 tests, 28 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #22 (run `50470703391`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les trois scénarios PostgreSQL `auth_session_tests`
+  (`plusieurs_appartenances_exigent_le_choix_puis_reverifient_l_autorisation`,
+  `bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenants_non_autorises`,
+  `une_seule_appartenance_ouvre_le_tenant_et_emet_des_jetons_verifies`) et les
+  trois unitaires `session_tests` (34 tests api passés avec
+  `--include-ignored`, 22 tests crate `iam`) ; le job `web` exécute 28 fichiers
+  / 187 tests Vitest.
+- **Limites** : les jetons de rafraîchissement sont émis et stockés hachés
+  (`sessions.refresh_token_hash`) mais ne sont pas encore consommables — aucun
+  endpoint de rafraîchissement, pas de rotation, pas de détection de
+  réutilisation ni de révocation de famille (US-02-05) ; le cookie
+  `saas_refresh` est posé dès maintenant (30 jours) mais inutilisé jusqu'à
+  US-02-05, une session expirée imposant une reconnexion ; le ticket de
+  sélection est un JWT réutilisable pendant 5 minutes (chaque usage
+  revérifie l'appartenance en base ; consommation à usage unique à envisager
+  avec US-02-05) ; la bascule révoque l'ancienne session avant de créer la
+  nouvelle (aucune session concurrente dans deux établissements — en cas
+  d'échec de création, reconnexion nécessaire) ; les cartes de sélection
+  n'affichent que le nom de l'établissement (pas de rôle, ville ni dernière
+  ouverture : `role_code` vit sur l'invitation, catalogue en US-03-01 ;
+  `tenants` sans ville ; `last_login_at` par utilisateur) ; aucun endpoint
+  métier protégé par rôle au-delà de `/session` (permissions : US-03-01) ; la
+  création d'invitation s'appuie toujours sur les en-têtes intermédiaires
+  `x-tenant-id`/`x-user-id` non signés (remplacement par la session :
+  US-03-01) ; pas encore de limitation de débit dédiée sur `select-tenant`,
+  `switch-tenant` et `logout` (US-04-05) ; l'écran `/espace` est une coquille
+  minimale en attendant les modules métier ; parcours mobile (Keychain/
+  Keystore) à venir ; `AUTH_JWT_SECRET` doit être provisionné par Secrets
+  Manager/OIDC en staging/production (la valeur d'`.env.example` est factice) ;
+  cookies `Secure` seulement lorsque `NODE_ENV === "production"` ; échec
+  d'audit à la déconnexion journalisé (`iam_session_revocation_audit_failed`)
+  sans annuler le `204` ; protection de branche GitHub indisponible sur le
+  dépôt privé en plan gratuit (API `403`, voir `docs/runbooks/ci.md` § 3).
 
 ### US-02-05 — Rafraîchir, révoquer et détecter la réutilisation
 
