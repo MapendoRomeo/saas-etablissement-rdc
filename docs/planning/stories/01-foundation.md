@@ -759,7 +759,19 @@
   kernel 3, tenant-db 8, worker 1), tests PostgreSQL `#[ignore]` exécutés en
   CI via `--include-ignored` (démon Docker arrêté localement) ; web `lint`,
   `typecheck`, `test` (197 tests, 29 fichiers) et `build` verts.
-  **CI** : en attente de l'exécution sur la PR.
+  **CI** : workflow `CI` vert sur la PR #23 (run `50485590013`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les trois scénarios PostgreSQL `auth_refresh_tests`
+  (`le_rafraichissement_fait_tourner_le_jeton_et_emet_un_acces_court`,
+  `la_reutilisation_d_un_ancien_jeton_revoque_la_famille_et_est_auditee`,
+  `une_session_revoquee_ou_un_compte_desactive_refuse_immediatement_le_rafraichissement`),
+  le test unitaire `session_tests::le_rafraichissement_valide_le_corps_et_le_format_avant_toute_base`
+  (38 tests api passés avec `--include-ignored`, crate `iam` 23 tests dont
+  `session::tests::le_format_du_jeton_de_rafraichissement_est_verifie`) et les
+  garde-fous de migrations (17 fonctions, `session_refresh_history`) ; le job
+  `web` exécute 29 fichiers / 197 tests Vitest (dont
+  `tests/unit/refresh-proxy.test.ts`, 10 tests).
 - **Limites** : la famille révoquée est la session (les autres appareils de
   l'utilisateur restent actifs) ; la détection de réutilisation est stricte —
   deux rafraîchissements strictement concurrents avec le même jeton (deux
