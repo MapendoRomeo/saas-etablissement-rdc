@@ -669,6 +669,16 @@
   crate `iam` 22 tests), tests PostgreSQL `#[ignore]` exécutés en CI via
   `--include-ignored` (démon Docker arrêté localement) ; web `lint`,
   `typecheck`, `test` (187 tests, 28 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #22 (run `50470703391`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les trois scénarios PostgreSQL `auth_session_tests`
+  (`plusieurs_appartenances_exigent_le_choix_puis_reverifient_l_autorisation`,
+  `bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenants_non_autorises`,
+  `une_seule_appartenance_ouvre_le_tenant_et_emet_des_jetons_verifies`) et les
+  trois unitaires `session_tests` (34 tests api passés avec
+  `--include-ignored`, 22 tests crate `iam`) ; le job `web` exécute 28 fichiers
+  / 187 tests Vitest.
 - **Limites** : les jetons de rafraîchissement sont émis et stockés hachés
   (`sessions.refresh_token_hash`) mais ne sont pas encore consommables — aucun
   endpoint de rafraîchissement, pas de rotation, pas de détection de
