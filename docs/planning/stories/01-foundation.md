@@ -570,6 +570,14 @@
   13 tests), tests d'intégration PostgreSQL ignorés localement (démon Docker
   arrêté) et exécutés en CI via `--include-ignored` ; web `lint`, `typecheck`
   et `test` (153 tests, 24 fichiers) verts.
+  **CI** : workflow `CI` vert sur la PR #21 (run `50463574925`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les deux scénarios PostgreSQL `email_verification_tests`
+  (`activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant`,
+  `renvoi_sans_enumeration_et_invalidation_du_jeton_precedent` — 28 tests api
+  passés avec `--include-ignored`, dont le refus `permission denied` pour
+  `app_rw` sur `email_verifications`, et 13 tests crate `iam`).
   **Limites** : aucun fournisseur d'e-mail réel n'est branché (QA-04 ouvert,
   aucune dépendance SMTP ajoutée) — le port `TransportEmail` n'envoie rien par
   défaut (`TransportJournal`), le transport fichier `MAIL_OUTBOX_DIR` est
