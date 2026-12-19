@@ -14,3 +14,14 @@ export function extraireJetonInvitation(params: ParametresRecherche): string {
   const brut = params.token;
   return typeof brut === "string" ? brut.trim() : "";
 }
+
+/**
+ * Extraction du jeton de vérification d'e-mail depuis les paramètres d'URL de
+ * `/verifier-email` (UX-AUTH-06). Le jeton n'est jamais affiché ni journalisé.
+ */
+export function extraireJetonVerification(
+  params: ParametresRecherche,
+): string {
+  const brut = params.token;
+  return typeof brut === "string" ? brut.trim() : "";
+}

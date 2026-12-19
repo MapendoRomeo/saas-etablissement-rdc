@@ -11,6 +11,12 @@
 /** Route BFF same-origin de connexion (relais `route.ts`). */
 export const ROUTE_BFF_CONNEXION = "/api/auth/login";
 
+/** Route BFF same-origin de vérification d'e-mail (US-02-03, UX-AUTH-06). */
+export const ROUTE_BFF_VERIFICATION_EMAIL = "/api/auth/verify-email";
+
+/** Route BFF same-origin de renvoi de l'e-mail de vérification. */
+export const ROUTE_BFF_RENVOI_VERIFICATION = "/api/auth/resend-verification";
+
 /** Établissement actif auquel l'utilisateur est rattaché. */
 export type AppartenanceActive = {
   membership_id: string;
@@ -140,5 +146,124 @@ export async function connecter(
     details: detailsTexte(erreur.details),
     requestId: texteOuIndefini(erreur.request_id),
     retryAfterSeconds: secondesRetryAfter(reponse),
+  };
+}
+
+/** Résultat normalisé d'une vérification d'e-mail (jamais d'exception). */
+export type ResultatVerificationEmail =
+  | { ok: true }
+  | { ok: false; code: string; details: string[]; requestId?: string };
+
+/** Résultat normalisé d'une demande de renvoi (jamais d'exception). */
+export type ResultatRenvoiVerification =
+  | { ok: true }
+  | { ok: false; code: string; details: string[]; requestId?: string };
+
+/**
+ * Vérifie une adresse e-mail au moyen du jeton reçu par e-mail : envoie
+ * `{ token }` au BFF et normalise la réponse. Le jeton n'est jamais journalisé
+ * ni conservé après l'appel.
+ */
+export async function verifierEmail(
+  token: string,
+): Promise<ResultatVerificationEmail> {
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_VERIFICATION_EMAIL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ token }),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  let corps: unknown = null;
+  try {
+    corps = await reponse.json();
+  } catch {
+    corps = null;
+  }
+
+  if (reponse.ok) {
+    const donnees =
+      typeof corps === "object" && corps !== null
+        ? (corps as Record<string, unknown>)
+        : {};
+    if (donnees.verified === true) {
+      return { ok: true };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+
+  const erreur =
+    typeof corps === "object" && corps !== null
+      ? (corps as Record<string, unknown>)
+      : {};
+  const code =
+    texteOuIndefini(erreur.code) ??
+    (reponse.status >= 500 ? "INTERNAL_ERROR" : "UNKNOWN_ERROR");
+
+  return {
+    ok: false,
+    code,
+    details: detailsTexte(erreur.details),
+    requestId: texteOuIndefini(erreur.request_id),
+  };
+}
+
+/**
+ * Demande le renvoi de l'e-mail de vérification pour une adresse e-mail.
+ * La réponse du serveur est volontairement générique (aucune énumération de
+ * comptes) : tout succès HTTP significatif est normalisé en `{ ok: true }`.
+ */
+export async function renvoyerVerificationEmail(
+  email: string,
+): Promise<ResultatRenvoiVerification> {
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_RENVOI_VERIFICATION, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ email }),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  let corps: unknown = null;
+  try {
+    corps = await reponse.json();
+  } catch {
+    corps = null;
+  }
+
+  if (reponse.ok) {
+    return { ok: true };
+  }
+
+  const erreur =
+    typeof corps === "object" && corps !== null
+      ? (corps as Record<string, unknown>)
+      : {};
+  const code =
+    texteOuIndefini(erreur.code) ??
+    (reponse.status >= 500 ? "INTERNAL_ERROR" : "UNKNOWN_ERROR");
+
+  return {
+    ok: false,
+    code,
+    details: detailsTexte(erreur.details),
+    requestId: texteOuIndefini(erreur.request_id),
   };
 }

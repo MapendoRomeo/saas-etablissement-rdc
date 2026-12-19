@@ -17,6 +17,8 @@ export type ActivationReussie = {
   membership_id: string;
   role_code: string;
   account_created: boolean;
+  /** Un e-mail de vérification a été émis (US-02-03) ; absent si non fourni. */
+  verification_email_sent?: boolean;
 };
 
 /** Résultat normalisé d'un appel d'activation (jamais d'exception). */
@@ -44,7 +46,9 @@ function estActivationReussie(corps: unknown): corps is ActivationReussie {
     typeof donnees.tenant_id === "string" &&
     typeof donnees.membership_id === "string" &&
     typeof donnees.role_code === "string" &&
-    typeof donnees.account_created === "boolean"
+    typeof donnees.account_created === "boolean" &&
+    (donnees.verification_email_sent === undefined ||
+      typeof donnees.verification_email_sent === "boolean")
   );
 }
 
@@ -90,6 +94,8 @@ export async function accepterInvitation(
           membership_id: corps.membership_id,
           role_code: corps.role_code,
           account_created: corps.account_created,
+          verification_email_sent:
+            corps.verification_email_sent === true ? true : undefined,
         },
       };
     }

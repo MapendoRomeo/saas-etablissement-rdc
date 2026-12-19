@@ -1,16 +1,22 @@
-//! Domaine IAM — socle d'authentification (US-02-01) : politique de mot de
-//! passe, hachage Argon2id, jetons d'invitation, normalisation d'e-mail et
-//! codes de rôle prévu.
+//! Domaine IAM — socle d'authentification : politique de mot de passe,
+//! hachage Argon2id, jetons d'invitation (US-02-01), clé de limitation de
+//! connexion (US-02-02), jeton de vérification d'e-mail (US-02-03),
+//! normalisation d'e-mail et codes de rôle prévu.
 //!
 //! Le module est volontairement pur (aucune I/O, aucun accès base) : il est
-//! partagé par l'API (endpoints d'invitation et d'activation) et testable
-//! sans dépendance externe. Les accès aux tables métier restent dans `api`
-//! via `tenant_db::TenantDb` (RLS, US-04-01).
+//! partagé par l'API (endpoints d'invitation, d'activation, de connexion et
+//! de vérification d'e-mail) et testable sans dépendance externe. Les accès
+//! aux tables métier restent dans `api` via `tenant_db::TenantDb` (RLS,
+//! US-04-01).
 
+pub mod email_verification;
 pub mod invitation;
 pub mod login;
 pub mod password;
 
+pub use email_verification::{
+    EMAIL_VERIFICATION_EXPIRATION_HOURS, generate_email_verification_token,
+};
 pub use invitation::{
     DEFAULT_EXPIRATION_HOURS, EmailError, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS,
     generate_invitation_token, hash_token, normalize_email, token_tenant, validate_role_code,

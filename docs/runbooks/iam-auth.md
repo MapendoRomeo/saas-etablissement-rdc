@@ -1,11 +1,11 @@
 # Runbook — IAM : comptes, invitations, connexion et appartenances
 
-> Stories : **US-02-01** — Créer un compte et une appartenance au tenant, et
-> **US-02-02** — Se connecter par e-mail et mot de passe (sprint S2, profil
-> BE/Web).
+> Stories : **US-02-01** — Créer un compte et une appartenance au tenant,
+> **US-02-02** — Se connecter par e-mail et mot de passe, et **US-02-03** —
+> Vérifier l'e-mail et activer le compte (sprint S2, profil BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché), § 13.2, § 13.4 ;
-> PRD FR-AUTH-001, FR-AUTH-009, FR-IAM-001, FR-IAM-002 ; UX-AUTH-01,
-> UX-AUTH-07 ; `docs/planning/stories/01-foundation.md`.
+> PRD FR-AUTH-001, FR-AUTH-005, FR-AUTH-009, FR-IAM-001, FR-IAM-002 ;
+> UX-AUTH-01, UX-AUTH-06, UX-AUTH-07 ; `docs/planning/stories/01-foundation.md`.
 > Isolation multi-tenant : [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
@@ -14,29 +14,40 @@
 
 ## 1. Périmètre livré
 
-- **Modèle** : `users` (compte global, table de plateforme) +
-  `tenant_memberships` (appartenance d'un utilisateur à un établissement, table
-  métier sous RLS, migration 0002/0003) + `tenant_invitations` et `audit_events`
-  (tables métier sous RLS, migration `0004_iam_invitations_audit.sql`) +
-  `login_throttles` (compteurs de tentatives de connexion, table de plateforme,
-  migration `0005_iam_login_throttle.sql`). Un utilisateur global peut donc
-  avoir **plusieurs appartenances actives** (une par établissement).
+- **Modèle** : `users` (compte global, table de plateforme, colonne
+  `email_verified_at`) + `tenant_memberships` (appartenance d'un utilisateur à
+  un établissement, table métier sous RLS, migration 0002/0003) +
+  `tenant_invitations` et `audit_events` (tables métier sous RLS, migration
+  `0004_iam_invitations_audit.sql`) + `login_throttles` (compteurs de
+  tentatives de connexion, table de plateforme, migration
+  `0005_iam_login_throttle.sql`) + `email_verifications` (jetons de
+  vérification d'e-mail à usage unique, table de plateforme, migration
+  `0006_iam_email_verification.sql`). Un utilisateur global peut donc avoir
+  **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
   normalisation d'e-mail, validation du code de rôle prévu, génération de jeton
   d'invitation et hachage SHA-256, clé de limitation de connexion
-  (`login_throttle_key`, SHA-256 de l'e-mail normalisé).
-- **API** (`backend/crates/api/src/iam.rs` et `auth.rs`) :
-  `POST /api/v1/invitations` (créer une invitation),
-  `POST /api/v1/invitations/accept` (activer l'invitation) et
-  `POST /api/v1/auth/login` (connexion e-mail + mot de passe).
+  (`login_throttle_key`, SHA-256 de l'e-mail normalisé), génération de jeton de
+  vérification d'e-mail (secret opaque + hash SHA-256, 24 h).
+- **API** (`backend/crates/api/src/iam.rs`, `auth.rs` et
+  `email_verification.rs`) : `POST /api/v1/invitations` (créer une invitation),
+  `POST /api/v1/invitations/accept` (activer l'invitation et émettre l'e-mail
+  de vérification), `POST /api/v1/auth/login` (connexion e-mail + mot de
+  passe), `POST /api/v1/auth/verify-email` (consommer le jeton de vérification)
+  et `POST /api/v1/auth/resend-verification` (renvoyer l'e-mail de
+  vérification, réponse générique). **Port d'e-mail** : `backend/crates/api/src/mail.rs`
+  (`TransportEmail` dans `AppState.mailer` — journal par défaut sans envoi
+  réel, transport fichier local via `MAIL_OUTBOX_DIR`, capture en tests).
 - **Web** (`web/`) : page `/activation` (UX-AUTH-07) et relais BFF
   same-origin `POST /api/invitations/accept` → API interne
   `POST /api/v1/invitations/accept` ; page `/connexion` (UX-AUTH-01) et relais
   BFF same-origin `POST /api/auth/login` → API interne
-  `POST /api/v1/auth/login`.
+  `POST /api/v1/auth/login` ; page `/verifier-email` (UX-AUTH-06) et relais
+  BFF same-origin `POST /api/auth/verify-email` et
+  `POST /api/auth/resend-verification` → API interne.
 
-## 2. Tables et contraintes (migration 0004)
+## 2. Tables et contraintes (migrations 0004 à 0006)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -96,12 +107,31 @@ Table de plateforme (comme `users` et `tenants`) : aucune donnée de tenant,
 `REVOKE ALL … FROM PUBLIC` et `REVOKE ALL … FROM app_rw`. Elle n'est atteinte
 que par les fonctions `iam_*_connexion` ci-dessous.
 
+### 2.4 `email_verifications` (table de plateforme, migration 0006, US-02-03)
+
+| Colonne | Rôle |
+|---|---|
+| `token_hash` | clé primaire : SHA-256 hexadécimal (64 caractères, contrainte `CHECK ^[0-9a-f]{64}$`) du jeton brut — **jamais le jeton en clair** |
+| `user_id` | compte global visé (`users.id`, `ON DELETE CASCADE`) |
+| `expires_at` | expiration (`> created_at`), fixée à `now() + 24 h` par l'API |
+| `consumed_at` | date de consommation ou d'invalidation (NULL = jeton encore actif) |
+| `created_at` | date d'émission |
+
+Index : `email_verifications_user_idx (user_id, created_at DESC)`.
+
+Table de plateforme : aucune donnée de tenant, `REVOKE ALL … FROM PUBLIC` et
+`REVOKE ALL … FROM app_rw`. Elle n'est atteinte que par les fonctions
+`iam_preparer_verification_email` et `iam_consommer_verification_email`.
+**Un seul jeton actif par utilisateur** : l'émission d'un nouveau jeton pose
+`consumed_at = now()` sur les jetons non consommés précédents (le lien ancien
+devient immédiatement inutilisable).
+
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
 `app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users`,
-`tenants` et `login_throttles` (invariant vérifié par les tests). Les seuls
-accès IAM passent par des fonctions `SECURITY DEFINER`, avec
-`search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
+`tenants`, `login_throttles` et `email_verifications` (invariant vérifié par
+les tests). Les seuls accès IAM passent par des fonctions `SECURITY DEFINER`,
+avec `search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
 `GRANT EXECUTE … TO app_rw` : quatre fonctions créées par la migration 0004
 
 | Fonction | Rôle |
@@ -122,13 +152,21 @@ et six fonctions créées par la migration 0005 pour la connexion :
 | `iam_enregistrer_echec_connexion(p_key_hash text)` | incrémente le compteur (réinitialisé après 1 h sans échec), pose `locked_until` à partir du 5e échec et renvoie `(tentatives, verrou_secondes)` |
 | `iam_reinitialiser_throttle_connexion(p_key_hash text)` | supprime la ligne de compteur (appelée après un succès) |
 
+et deux fonctions créées par la migration 0006 pour la vérification d'e-mail :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_preparer_verification_email(p_user_id uuid, p_token_hash text, p_expiration_heures integer)` | si le compte est `active` et `email_verified_at IS NULL` (et `p_expiration_heures >= 1`) : invalide les jetons non consommés précédents, insère le nouveau jeton avec `expires_at = now() + p_expiration_heures` et renvoie `true` ; sinon `false` sans rien écrire |
+| `iam_consommer_verification_email(p_token_hash text)` | verrouille la ligne du jeton (`FOR UPDATE OF ev`), renvoie `(statut, user_id, email)` : `invalide` si inconnu, déjà consommé ou compte non `active` (aucun état modifié) ; sinon marque le jeton consommé puis renvoie `expire` s'il était échu, ou met à jour `users.email_verified_at` (idempotent via `COALESCE`), `updated_at` et `version` puis renvoie `verifie` |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces dix fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces douze fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
-(`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`. Toute nouvelle
-fonction `SECURITY DEFINER` doit suivre le même modèle (privilège minimal,
-`search_path` figé, test catalogue) et être justifiée dans ce runbook.
+(`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles` et
+`email_verifications`. Toute nouvelle fonction `SECURITY DEFINER` doit suivre
+le même modèle (privilège minimal, `search_path` figé, test catalogue) et être
+justifiée dans ce runbook.
 
 ## 4. Endpoints API
 
@@ -184,9 +222,18 @@ fonction `SECURITY DEFINER` doit suivre le même modèle (privilège minimal,
      l'invitation) ;
   9. invitation marquée `accepted` (`accepted_at`, `accepted_by`) ;
   10. audit `iam.invitation_accepted` (acteur = utilisateur activé, métadonnées
-      `user_id`, `membership_id`, `role_code`, `account_created`).
+      `user_id`, `membership_id`, `role_code`, `account_created`) ;
+  11. après `commit` de la transaction (aucun appel externe dans une
+      transaction, architecture § 4.3 — US-02-03) : si un **compte vient**
+      d'être créé (`account_created: true`), émission d'un jeton de
+      vérification d'e-mail (24 h) par
+      `iam_preparer_verification_email`, envoi via le port
+      `TransportEmail` puis audit `iam.email_verification_sent` ; le résultat
+      est renvoyé dans `verification_email_sent`. Un échec d'envoi ou d'audit
+      est journalisé (`iam_email_verification_send_failed`,
+      `iam_email_verification_audit_failed`) sans annuler l'activation.
 - **Réponses** :
-  - `200 OK` : `{ "user_id", "tenant_id", "membership_id", "role_code", "account_created" }`
+  - `200 OK` : `{ "user_id", "tenant_id", "membership_id", "role_code", "account_created", "verification_email_sent" }`
   - `404 INVITATION_INVALID` : même message générique que l'invitation
     n'existe pas, soit expirée, soit déjà utilisée, soit révoquée, soit d'un
     autre tenant (aucune distinction).
@@ -244,7 +291,57 @@ fonction `SECURITY DEFINER` doit suivre le même modèle (privilège minimal,
     un échec de compte verrouillé (§ 5).
 - **Audit** : voir § 7.
 
-### 4.4 Format des erreurs
+### 4.4 `POST /api/v1/auth/verify-email` — vérifier l'adresse e-mail (US-02-03)
+
+- **Corps** : `{ "token": "<jeton brut>" }` (64 caractères hexadécimaux ;
+  le jeton n'est jamais journalisé).
+- **Traitement** (`backend/crates/api/src/email_verification.rs`) :
+  1. jeton absent ou vide → `422 VALIDATION_ERROR` ;
+  2. `token_hash = SHA-256(token)` puis
+     `iam_consommer_verification_email(token_hash)` : la ligne est verrouillée,
+     le jeton est marqué consommé (usage unique — un rejeu renvoie `invalide`) ;
+  3. statut `verifie` : `users.email_verified_at` renseigné (idempotent),
+     audit `iam.email_verified` dans chaque établissement **actif** de
+     l'utilisateur → `200 OK` ;
+  4. statut `expire` : `410 GONE` ;
+  5. statut `invalide` (inconnu, déjà utilisé, invalidé ou compte non actif) :
+     `404 NOT_FOUND`.
+- **Réponses** :
+  - `200 OK` : `{ "verified": true }`.
+  - `422 VALIDATION_ERROR` : jeton absent.
+  - `404 EMAIL_VERIFICATION_TOKEN_INVALID` : « Ce lien de vérification est
+    invalide ou a déjà été utilisé. » (même réponse pour inconnu, rejoué,
+    invalidé par un renvoi ou compte désactivé).
+  - `410 EMAIL_VERIFICATION_TOKEN_EXPIRED` : « Ce lien de vérification a
+    expiré. Demandez un nouvel e-mail de vérification. »
+- **Audit** : `iam.email_verified` (acteur = utilisateur vérifié, ressource =
+  `user`, métadonnées `user_id`, `email_masked`, `method: "token"`).
+
+### 4.5 `POST /api/v1/auth/resend-verification` — renvoyer l'e-mail de vérification
+
+- **Corps** : `{ "email": "…" }` (normalisé puis validé par `normalize_email`).
+- **Traitement** :
+  1. adresse invalide → `422 VALIDATION_ERROR` (`details` en français) ;
+  2. `iam_trouver_utilisateur(email)` ; compte inconnu ou non `active` →
+     journal structuré `iam_email_verification_renvoi_sans_compte` (sans PII) et
+     même réponse générique, **sans** émission ;
+  3. compte `active` : nouveau jeton (24 h) par
+     `iam_preparer_verification_email` — les jetons non consommés précédents
+     sont invalidés, aucun e-mail n'est réémis si `email_verified_at` est déjà
+     renseigné (`false`) — envoi via `TransportEmail`, audit
+     `iam.email_verification_sent` avec `reason: "resend"`.
+- **Réponses** :
+  - `202 ACCEPTED` :
+    `{ "message": "Si un compte non vérifié correspond à cette adresse, un e-mail de vérification a été envoyé." }`
+    — **identique** pour un compte inconnu, déjà vérifié, désactivé ou
+    éligible (aucune énumération).
+  - `422 VALIDATION_ERROR` : adresse e-mail invalide.
+- **Note transport** : sans transport réel configuré (`MAIL_OUTBOX_DIR`
+  absent), le jeton est créé puis l'envoi échoue côté port (journal
+  `iam_email_verification_send_failed`, aucun jeton ni e-mail complet dans les
+  logs) ; la réponse générique reste inchangée (voir § 10).
+
+### 4.6 Format des erreurs
 
 Toutes les erreurs suivent `{ "code", "message", "details", "request_id",
 "trace_id" }` ; le frontend ne s'appuie que sur `code` (et `details` pour les
@@ -274,7 +371,29 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   le tenant ni l'e-mail d'origine ; le contexte RLS du tenant préfixé empêche
   toute lecture hors tenant.
 
-### 5.1 Limitation des tentatives de connexion (US-02-02)
+### 5.1 Jetons de vérification d'e-mail (US-02-03)
+
+- **Format** : 64 caractères hexadécimaux issus de deux UUIDv4
+  (`generate_email_verification_token`, `backend/crates/iam/src/email_verification.rs`)
+  — ≈ 244 bits d'entropie, sans préfixe de tenant (la vérification d'e-mail est
+  propre au compte global).
+- **Au repos** : seul `SHA-256(jeton)` est stocké (`email_verifications.token_hash`) ;
+  le jeton brut n'apparaît que dans l'e-mail, jamais en base, dans les logs ni
+  dans l'audit.
+- **Usage unique** : consommé par `iam_consommer_verification_email` (mise à
+  jour atomique sous verrou `FOR UPDATE`), y compris lorsque le jeton est échu
+  ou invalide ; toute relecture renvoie `404` générique.
+- **Expiration** : 24 h (`EMAIL_VERIFICATION_EXPIRATION_HOURS`) → `410` sans
+  modification de `email_verified_at`.
+- **Invalidation** : un renvoi remplace tout jeton non consommé antérieur ;
+  un compte non `active` ne peut ni recevoir ni consommer de jeton
+  (`iam_preparer_verification_email` renvoie `false`,
+  `iam_consommer_verification_email` renvoie `invalide`).
+- **Non-énumération** : la demande de renvoi renvoie toujours `202` avec le
+  même message, que le compte existe, soit vérifié, désactivé ou inconnu ; les
+  métadonnées d'audit masquent l'e-mail (`a***@domaine`).
+
+### 5.2 Limitation des tentatives de connexion (US-02-02)
 
 - **Clé** : `login_throttle_key(email)` = SHA-256 hexadécimal de
   `"login:" + e-mail normalisé` (`backend/crates/iam/src/login.rs`) ; la clé
@@ -328,7 +447,7 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03)
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
@@ -336,10 +455,16 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
 | `iam.invitation_accepted` | utilisateur activé | `tenant_invitation` (id) | `user_id`, `membership_id`, `role_code`, `account_created` (+ `request_id`) |
 | `iam.login_succeeded` (US-02-02) | utilisateur connecté | `user` (user_id) | `user_id`, `membership_id`, `email_masked`, `method: "password"` (+ `request_id`) — une ligne par **établissement actif** accessible |
 | `iam.login_failed` (US-02-02) | utilisateur visé (si compte existant) | `user` (user_id) | `user_id`, `email_masked`, `reason` = `invalid_credentials`, `account_disabled`, `tenant_inactive`, `no_active_membership` ou `rate_limited` (+ `request_id`) |
+| `iam.email_verification_sent` (US-02-03) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason` = `activation` ou `resend` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
+| `iam.email_verified` (US-02-03) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method: "token"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 
 Aucun mot de passe, jeton brut, hachage de jeton ou e-mail complet n'est écrit
 dans `metadata`. La journalisation est dans la même transaction que l'action
-métier (pas d'action sans trace ni trace sans action). Les événements
+métier pour les actions tenantées ; les événements de vérification d'e-mail
+sont émis **hors transaction** (après le commit de l'acceptation ou de la
+consommation, aucun appel externe dans une transaction — architecture § 4.3) et
+un utilisateur sans établissement actif n'écrit qu'un journal structuré
+(`iam_email_verification_sans_tenant`, `tracing::warn!`). Les événements
 `pending → revoked` (remplacement) et `pending → expired` sont des transitions
 d'état de l'invitation non auditées séparément à ce stade (l'acceptation et la
 création le sont) — à compléter avec la matrice d'audit d'**US-18-02**.
@@ -389,7 +514,7 @@ Précisions US-02-02 :
 
 | Situation | Message affiché |
 |---|---|
-| `account_created: true` | « Votre compte est activé. » — peut se connecter avec son e-mail et le mot de passe défini |
+| `account_created: true` | « Votre compte est activé. » — si `verification_email_sent: true`, mentionne l'e-mail de vérification envoyé à ouvrir ; peut se connecter avec son e-mail et le mot de passe défini |
 | `account_created: false` | « Votre accès à cet établissement est activé. » — compte existant conservé, mot de passe inchangé |
 | `INVITATION_INVALID` (404) | « Cette invitation n'est pas valide. » — demander une nouvelle invitation |
 | `PASSWORD_POLICY_VIOLATION` (422) | violations listées dans le résumé et sous le champ ; formulaire conservé |
@@ -435,6 +560,51 @@ Précisions US-02-02 :
 | `VALIDATION_ERROR` (422) | erreurs éventuellement mappées par champ (préfixes `email :`, `password :`) ou message générique « Vérifiez les champs saisis et réessayez. » |
 | réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
 
+### 8.3 Vérification d'e-mail (UX-AUTH-06 — `/verifier-email`, US-02-03)
+
+- **Route** : `web/src/app/(auth)/verifier-email/page.tsx` (composant serveur
+  fin, titre `Vérifier votre adresse e-mail`, contenu dynamique sous
+  `<Suspense>`). Jeton lu depuis `?token=…`
+  (`extraireJetonVerification`, `web/src/features/auth/invitation-token.ts`),
+  jamais stocké ni journalisé.
+- **Composant client** : `web/src/features/auth/verification-email.tsx` —
+  consomme le jeton **une seule fois** au montage (garde `useRef`, y compris
+  en mode StrictMode) et ne le rejoue pas automatiquement après une panne
+  (`ErrorState` + « Réessayer »). États :
+  - vérification en cours (`role="status"`, « Vérification de votre adresse
+    e-mail… ») ;
+  - succès (`role="status"`, « Votre adresse e-mail est vérifiée. ») + bouton
+    « Se connecter » vers `/connexion` ;
+  - lien expiré (`410`) ou invalide (`404`, `422` ou jeton absent dans l'URL) :
+    carte `role="alert"` (« Ce lien de vérification a expiré. » / « Ce lien de
+    vérification n'est pas valide. ») **et formulaire de renvoi** (champ
+    « Adresse e-mail », validation client miroir `validateEmail`, bouton
+    « Renvoyer l'e-mail » avec état de chargement, aucune double soumission,
+    `FormErrorSummary` focusable, `ErrorState` + « Réessayer » en cas de
+    panne) ;
+  - renvoi accepté : confirmation générique `role="status"` « E-mail de
+    vérification renvoyé. » — jamais de fuite sur l'existence du compte.
+  Styles : tokens uniquement (`globals.css`), une colonne, focus visible.
+- **Appels** : `web/src/lib/api/auth.ts` (`verifierEmail`,
+  `renvoyerVerificationEmail`) appelle les relais same-origin
+  `POST /api/auth/verify-email` (`web/src/app/api/auth/verify-email/route.ts`)
+  et `POST /api/auth/resend-verification`
+  (`web/src/app/api/auth/resend-verification/route.ts`), qui ne relaient que
+  `{ token }` ou `{ email }` à l'API interne (`API_URL`, défaut
+  `http://127.0.0.1:8081`), sans journaliser le corps, avec
+  `Cache-Control: no-store`, et refusent corps non JSON (`400`), corps > 8 Kio
+  (`413`), API injoignable (`503 SERVICE_UNAVAILABLE`) et réponse non JSON
+  (`502`).
+
+| Situation | Message affiché |
+|---|---|
+| `200 { verified: true }` | « Votre adresse e-mail est vérifiée. » + « Se connecter » |
+| `EMAIL_VERIFICATION_TOKEN_EXPIRED` (410) | « Ce lien de vérification a expiré. » + formulaire de renvoi |
+| `EMAIL_VERIFICATION_TOKEN_INVALID` (404), `VALIDATION_ERROR` (422), jeton absent | « Ce lien de vérification n'est pas valide. » + formulaire de renvoi |
+| `202` au renvoi | « E-mail de vérification renvoyé. » (message générique) |
+| `422 VALIDATION_ERROR` au renvoi | erreur sur le champ e-mail (message client ou `details` serveur) |
+| réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -450,11 +620,13 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2) et vérification avec hachage factice (1) | `backend/crates/iam/src/{password,invitation,login}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide |
+| Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2), jeton de vérification d'e-mail (1), vérification avec hachage factice (1) | `backend/crates/iam/src/{password,invitation,login,email_verification}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), jeton de vérification opaque (64 hex, hash SHA-256 distinct du brut, distinct à chaque émission), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide |
 | Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/api/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants`/`login_throttles` (`42501`) |
 | Connexion e-mail + mot de passe (HTTP + PostgreSQL) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; validation `422` ; adresse inconnue et mot de passe erroné → **même** `401 INVALID_CREDENTIALS` (même code et même message) ; audit `iam.login_failed` avec `email_masked` sans e-mail en clair ni mot de passe ; compte `disabled` (mot de passe erroné → `401`, correct → `403 ACCOUNT_DISABLED`) sans mise à jour de `last_login_at` ; établissement suspendu seul → `403 TENANT_INACTIVE` ; compte sans appartenance → `403 NO_ACTIVE_MEMBERSHIP` sans ligne d'audit ; succès multi-établissements `200` (seuls les établissements **actifs**, triés par nom, aucun hash ni jeton dans la réponse), `iam.login_succeeded` dans chaque tenant actif et pas dans le suspendu, `last_login_at` renseigné, compteur supprimé ; barème : 4 échecs → `401` sans verrou, 5e → `429` + `Retry-After` 1–5 s, bon mot de passe pendant le verrou → `429` audité `rate_limited` sans incrément, 6e échec → `Retry-After` 6–10 s, 7e → 11–20 s, succès après déverrouillage ; adresse inconnue limitée de la même façon (clé hachée, sans e-mail en clair) ; compteur réinitialisé après 1 h sans échec |
+| Vérification d'e-mail (HTTP + PostgreSQL) | `backend/crates/api/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; l'acceptation d'une invitation émet un e-mail de vérification (capture en mémoire du port `TransportEmail`, un message vers l'adresse normalisée, lien `/verifier-email?token=` avec jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, non consommé, expiration à 24 h (± 1 h), `email_verified_at IS NULL` ; audit `iam.email_verification_sent` (`reason: "activation"`, `email_masked`, sans jeton ni e-mail en clair) ; jeton absent `422`, jeton inconnu `404 EMAIL_VERIFICATION_TOKEN_INVALID`, jeton valide `200 { verified: true }` (compte vérifié + jeton consommé + audit `iam.email_verified`), rejeu `404` ; jeton échu `410 EMAIL_VERIFICATION_TOKEN_EXPIRED` sans vérification, rejeu `404` ; renvoi sur adresse normalisée `202` + nouvel e-mail + audit `reason: "resend"` ; un second renvoi invalide le jeton précédent (`404`) et le nouveau vérifie ; adresse inconnue, compte déjà vérifié ou désactivé → `202` au même message et **aucun** nouvel e-mail ; adresses invalides `422` ; acceptation par un compte existant déjà vérifié → `account_created: false`, `verification_email_sent: false`, aucun e-mail |
+| Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles` présente avec contrainte `key_hash` ; `verifier_fonctions_iam` : 10 fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles` ; `verifier_modules_isoles` : les deux tables déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles` et `email_verifications` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : 12 fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles` ni `email_verifications` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -474,9 +646,18 @@ d'établissements, double soumission, messages génériques sans énumération,
 `Retry-After`, compte désactivé + retour au formulaire, établissement inactif /
 absence d'appartenance, `VALIDATION_ERROR` par champ, panne réseau + réessayer,
 référence), `tests/unit/connexion-proxy.test.ts` (relais BFF, propagation de
-`Retry-After`, corps invalide/trop volumineux, 503/502 génériques).
+`Retry-After`, corps invalide/trop volumineux, 503/502 génériques) ;
+`tests/unit/verification-email.test.tsx` (extraction du jeton, consommation
+unique au montage, succès + lien de connexion, lien expiré / invalide / absent
+avec formulaire de renvoi, panne + réessayer sans rejeu automatique, validation
+et normalisation de l'adresse au renvoi, confirmation générique, erreur de
+validation serveur, reprise après panne du renvoi),
+`tests/unit/verification-email-proxy.test.ts` (relais BFF des deux routes,
+champs uniques, passthrough, corps invalide/trop volumineux, 503 générique) ;
+`tests/unit/activation.test.tsx` complété (mention de l'e-mail de vérification
+envoyé).
 
-## 10. Limites connues (US-02-01, US-02-02)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03)
 
 - **Contexte appelant intermédiaire** : la création d'invitation s'appuie sur
   les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API vérifie en
@@ -489,10 +670,25 @@ référence), `tests/unit/connexion-proxy.test.ts` (relais BFF, propagation de
   l'invitation (et repris dans l'audit), mais aucune attribution de rôle n'est
   encore effectuée sur l'appartenance : le catalogue des rôles et permissions
   arrive avec **US-03-01**.
-- **Pas d'envoi d'e-mail** : le jeton brut est renvoyé une seule fois dans la
-  réponse `201` de création pour permettre la transmission manuelle du lien
-  `…/activation?token=…` en attendant le module de notifications. Il ne doit
-  jamais être journalisé ni collé dans un ticket.
+- **Transport d'e-mail non branché à un fournisseur réel (US-02-03)** : aucun
+  fournisseur SMTP/API n'est encore choisi (QA-04 ouvert) et aucune dépendance
+  SMTP n'est ajoutée à ce lot. Le port `TransportEmail`
+  (`backend/crates/api/src/mail.rs`, dans `AppState.mailer`) est une abstraction
+  synchrone : par défaut `TransportJournal` **n'envoie rien** (journal
+  `iam_email_non_envoye_transport_non_configure` avec destinataire masqué, et
+  l'émission renvoie `false`), en développement `TransportFichier` écrit les
+  messages dans le répertoire `MAIL_OUTBOX_DIR` (dossier ignoré par Git,
+  en-têtes `À:`/`Sujet:` et lien `/verifier-email?token=…` construit avec
+  `WEB_PUBLIC_URL`, défaut `http://localhost:3000`), et les tests utilisent une
+  capture en mémoire. L'envoi est fait **hors transaction** après l'activation
+  (architecture § 4.3) ; l'envoi réel asynchrone/outbox (architecture § 5.5,
+  ADR-004) et la livraison via le module notifications relèvent d'**US-16-02**
+  (et du choix de fournisseur QA-04). Un échec d'envoi n'annule jamais
+  l'activation : `verification_email_sent: false` est renvoyé et l'événement
+  est journalisé sans jeton. L'e-mail d'**invitation** (jeton d'activation
+  `…/activation?token=…`) reste toujours transmis manuellement pour la même
+  raison : le jeton brut n'est renvoyé qu'une fois dans la réponse `201` et ne
+  doit jamais être journalisé ni collé dans un ticket.
 - **Connexion sans session (interim, US-02-02)** : la réponse `200` de
   `POST /api/v1/auth/login` prouve les identifiants et liste les établissements
   actifs, mais **n'émet ni cookie ni jeton de session** ; la page `/connexion`
@@ -520,7 +716,17 @@ référence), `tests/unit/connexion-proxy.test.ts` (relais BFF, propagation de
   production, le rôle qui exécute les migrations (propriétaire des fonctions)
   doit disposer de `BYPASSRLS` ou être superutilisateur**, sinon
   `iam_appartenances_utilisateur` ne verrait aucune appartenance. À vérifier
-  au provisioning RDS (runbook `multi-tenant-rls.md` § 2.1).
+  au provisioning RDS (runbook `multi-tenant-rls.md` § 2.2).
+- **Vérification d'e-mail (US-02-03)** : la vérification n'est pas encore un
+  prérequis bloquant de la connexion (le compte reste utilisable avant
+  vérification ; aucun garde-fou d'écran ou d'API ne l'impose tant que la
+  session et le gating par rôle ne sont pas livrés — US-02-04/US-02-05) ;
+  l'audit des événements de vérification dépend d'un établissement actif de
+  l'utilisateur (sinon journal structuré
+  `iam_email_verification_sans_tenant`), en attendant l'audit plateforme
+  US-18-01/US-18-02. Le jeton de vérification n'a pas de préfixe de tenant
+  (compte global) et le renvoi n'est pas encore soumis à une limitation de
+  débit dédiée (US-04-05).
 - **Abus et sessions** : pas encore de MFA, ni session serveur ; limitation de
   débit distribuée (IP, endpoints publics) à venir avec **US-04-05** ;
   paramètres Argon2id par défaut à calibrer sur le matériel cible avant mise en

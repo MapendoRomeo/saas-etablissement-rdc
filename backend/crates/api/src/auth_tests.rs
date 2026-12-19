@@ -90,6 +90,7 @@ async fn preparer_contexte() -> anyhow::Result<(sqlx::PgPool, sqlx::PgPool, axum
         tenant_db: TenantDb::new(app_pool.clone()),
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
+        mailer: Arc::new(crate::mail::TransportJournal),
     };
     Ok((admin, app_pool, crate::build_app(state)))
 }

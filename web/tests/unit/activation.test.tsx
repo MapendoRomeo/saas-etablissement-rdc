@@ -188,6 +188,27 @@ describe("ActivationForm — succès", () => {
     ).toBeInTheDocument();
   });
 
+  it("mentionne l'e-mail de vérification envoyé lors de l'activation", async () => {
+    installerFetch(
+      reponse(200, {
+        ...BASE,
+        account_created: true,
+        verification_email_sent: true,
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ActivationForm token={JETON} />);
+
+    await soumettreMotDePasse(user, MOT_DE_PASSE);
+
+    expect(
+      await screen.findByText("Votre compte est activé."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Un e-mail de vérification vous a été envoyé/),
+    ).toBeInTheDocument();
+  });
+
   it("empêche toute double soumission pendant l'envoi", async () => {
     let resoudre!: (valeur: Response) => void;
     const attente = new Promise<Response>((resolve) => {

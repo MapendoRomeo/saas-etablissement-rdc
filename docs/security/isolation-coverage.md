@@ -2,8 +2,10 @@
 
 > Story : **US-04-03** — Exécuter la suite de tests d'isolation croisée (sprint
 > S2, tranches `.a` à `.d`) ; étendue par **US-02-01** (tables
-> `tenant_invitations` et `audit_events`) et **US-02-02** (endpoint de
-> connexion et table de plateforme `login_throttles`).
+> `tenant_invitations` et `audit_events`), **US-02-02** (endpoint de
+> connexion et table de plateforme `login_throttles`) et **US-02-03**
+> (endpoints de vérification d'e-mail et table de plateforme
+> `email_verifications`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -26,10 +28,12 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
-endpoints IAM d'US-02-01 et US-02-02 (`POST /api/v1/invitations`, `POST
-/api/v1/invitations/accept`, `POST /api/v1/auth/login`) existent à ce stade.
-La table de plateforme `login_throttles` (migration 0005) n'a aucun privilège
-direct pour `app_rw` (comme `users`/`tenants`) et n'entre donc pas dans
+endpoints IAM d'US-02-01, US-02-02 et US-02-03 (`POST /api/v1/invitations`,
+`POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
+`POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`)
+existent à ce stade. Les tables de plateforme `login_throttles` (migration
+0005) et `email_verifications` (migration 0006) n'ont aucun privilège direct
+pour `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
 `MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
 n'est pas déclarée et couverte.
 
@@ -58,10 +62,15 @@ n'est pas déclarée et couverte.
   `SELECT` et `INSERT` sur `audit_events` ; toute tentative d'`UPDATE` ou de
   `DELETE` échoue en `42501` (vérifié par la suite d'isolation).
 - Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`,
-  `login_throttles`) sont des fonctions `SECURITY DEFINER` explicites `iam_*`
-  (migrations 0004 et 0005) ; `app_rw` conserve zéro privilège direct sur ces
-  tables (vérifié par `cross_tenant_isolation.rs`, `iam_tests.rs`,
-  `auth_tests.rs` et le garde-fou catalogue `verifier_fonctions_iam`).
+  `login_throttles`, `email_verifications`) sont des fonctions
+  `SECURITY DEFINER` explicites `iam_*` (migrations 0004, 0005 et 0006) ;
+  `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
+  `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
+  `email_verification_tests.rs` et le garde-fou catalogue
+  `verifier_fonctions_iam`). Le jeton de vérification d'e-mail n'a pas de
+  préfixe de tenant (compte global) et la consommation ne renvoie que le
+  statut, l'identifiant et l'adresse de l'utilisateur visé — aucune donnée
+  d'un autre tenant.
 
 ## 4. Exécution et blocage CI
 

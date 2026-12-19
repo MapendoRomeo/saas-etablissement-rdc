@@ -23,6 +23,9 @@ Thumbs.db
 # Backend Rust
 backend/target/
 
+# Transport e-mail fichier local (développement, US-02-03) — peut contenir des jetons
+backend/.mail-outbox/
+
 # Frontend web (Next.js)
 web/node_modules/
 web/.next/

@@ -692,6 +692,30 @@ pub async fn accepter_invitation(
         return erreur_interne(&context, &err);
     }
 
+    // US-02-03 : e-mail de vérification émis après le commit (aucun appel
+    // externe dans une transaction ouverte, architecture § 4.3). Un compte
+    // déjà vérifié ou un échec d'envoi n'annule pas l'activation : le renvoi
+    // reste possible depuis `/verifier-email`.
+    let verification_email_sent = match crate::email_verification::emettre_verification_email(
+        &state,
+        &context,
+        user_id,
+        &email,
+        "activation",
+    )
+    .await
+    {
+        Ok(envoye) => envoye,
+        Err(err) => {
+            tracing::error!(
+                request_id = %context.request_id,
+                error = %err,
+                "iam_email_verification_post_activation_error"
+            );
+            false
+        }
+    };
+
     (
         StatusCode::OK,
         Json(json!({
@@ -700,6 +724,7 @@ pub async fn accepter_invitation(
             "membership_id": membership_id,
             "role_code": role_code,
             "account_created": account_created,
+            "verification_email_sent": verification_email_sent,
         })),
     )
         .into_response()
