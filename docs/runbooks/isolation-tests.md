@@ -4,9 +4,12 @@
 > (sprint S2, tranches `.a` à `.d`), étendue par **US-02-01** aux tables
 > `tenant_invitations` et `audit_events` (invitations et journal d'audit),
 > par **US-02-02** à l'endpoint de connexion (table de plateforme
-> `login_throttles`, sans privilège direct pour `app_rw`) et par **US-02-03**
+> `login_throttles`, sans privilège direct pour `app_rw`), par **US-02-03**
 > aux endpoints de vérification d'e-mail (table de plateforme
-> `email_verifications`, sans privilège direct pour `app_rw`).
+> `email_verifications`, sans privilège direct pour `app_rw`) et par
+> **US-02-04** aux endpoints de sessions et de choix/bascule d'établissement
+> (table de plateforme `sessions`, sans privilège direct pour `app_rw`,
+> re-vérification d'appartenance côté serveur).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -42,8 +45,8 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 - **Garde-fou sur les tables** : `verifier_modules_isoles`
   (`backend/crates/worker/tests/migrations_integration.rs`) échoue si une table
   métier de `public` (hors allowlist `TABLES_PLATEFORME` : `_sqlx_migrations`,
-  `tenants`, `users`, `login_throttles`, `email_verifications`) n'est pas
-  déclarée dans `MODULES_EXPOSES`.
+  `tenants`, `users`, `login_throttles`, `email_verifications`, `sessions`)
+  n'est pas déclarée dans `MODULES_EXPOSES`.
 - **Garde-fou sur le rapport** : le test unitaire
   `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
   échoue si un module ou un vecteur n'est pas mentionné dans
@@ -93,21 +96,27 @@ aucun fichier de rapport.
 
 ## 5. Limites connues
 
-- Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02
-  et US-02-03 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
-  `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`, `POST
-  /api/v1/auth/resend-verification`), couverts par
-  `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`
-  et `backend/crates/api/src/email_verification_tests.rs` (pour la connexion :
-  audit tenanté par établissement actif, filtrage des établissements
-  suspendus, aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
+- Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02,
+  US-02-03 et US-02-04 (`POST /api/v1/invitations`,
+  `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
+  `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
+  `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
+  `GET /api/v1/auth/session`, `POST /api/v1/auth/logout`), couverts par
+  `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`,
+  `backend/crates/api/src/email_verification_tests.rs` et
+  `backend/crates/api/src/auth_session_tests.rs` (pour la connexion : audit
+  tenanté par établissement actif, filtrage des établissements suspendus,
+  aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
   vérification d'e-mail : jeton propre au compte global, réponse générique au
   renvoi, audit tenanté par établissement actif, aucun privilège direct de
-  `app_rw` sur `email_verifications`) ; les autres vecteurs HTTP `path`
-  et `payload` sont exercés sur le module de test `isolation_tests.rs`
-  (représentatif, jamais monté en production) ; chaque module métier exposé
-  devra ajouter ses propres tests par identifiant d'un autre tenant (le
-  garde-fou sur les tables et le rapport l'imposent).
+  `app_rw` sur `email_verifications` ; pour les sessions : jeton d'accès scopé
+  tenant vérifié en base, `select-tenant`/`switch-tenant` refusant en `403` un
+  tenant non autorisé même avec un `tenant_id` valide, audit tenanté par
+  établissement, aucun privilège direct de `app_rw` sur `sessions`) ; les
+  autres vecteurs HTTP `path` et `payload` sont exercés sur le module de test
+  `isolation_tests.rs` (représentatif, jamais monté en production) ; chaque
+  module métier exposé devra ajouter ses propres tests par identifiant d'un
+  autre tenant (le garde-fou sur les tables et le rapport l'imposent).
 - Redis, S3 et la file de jobs ne sont pas encore branchés : les vecteurs
   `cache`, `stockage` et `job` valident les primitives de cloisonnement
   `tenant_db::scope` (préfixes et validation) via des doubles en mémoire ; leur

@@ -1,11 +1,13 @@
 /**
  * Appels client du domaine authentification via le BFF Next.js (guide
- * frontend § C.5).
+ * frontend § C.5, US-02-02, US-02-03, US-02-04).
  *
- * Aucun composant de présentation n'appelle `fetch` directement : le relais
- * same-origin `/api/auth/login` transmet au backend `POST /api/v1/auth/login`.
- * Les erreurs sont traduites à partir de leur code stable ; le message brut
- * du serveur n'est jamais affiché.
+ * Aucun composant de présentation n'appelle `fetch` directement : les relais
+ * same-origin `/api/auth/*` transmettent aux endpoints `/api/v1/auth/*`. Les
+ * jetons de session ne transitent jamais par le JavaScript navigateur : le
+ * BFF les conserve dans des cookies `HttpOnly` et retire les jetons du corps
+ * JSON. Les erreurs sont traduites à partir de leur code stable ; le message
+ * brut du serveur n'est jamais affiché.
  */
 
 /** Route BFF same-origin de connexion (relais `route.ts`). */
@@ -17,6 +19,15 @@ export const ROUTE_BFF_VERIFICATION_EMAIL = "/api/auth/verify-email";
 /** Route BFF same-origin de renvoi de l'e-mail de vérification. */
 export const ROUTE_BFF_RENVOI_VERIFICATION = "/api/auth/resend-verification";
 
+/** Route BFF same-origin de sélection / bascule d'établissement (US-02-04). */
+export const ROUTE_BFF_SELECTION = "/api/auth/select-tenant";
+
+/** Route BFF same-origin de session courante (US-02-04). */
+export const ROUTE_BFF_SESSION = "/api/auth/session";
+
+/** Route BFF same-origin de déconnexion (US-02-04). */
+export const ROUTE_BFF_DECONNEXION = "/api/auth/logout";
+
 /** Établissement actif auquel l'utilisateur est rattaché. */
 export type AppartenanceActive = {
   membership_id: string;
@@ -24,23 +35,63 @@ export type AppartenanceActive = {
   tenant_name: string;
 };
 
-/** Réponse de l'API lors d'une connexion réussie (sans jeton à ce stade). */
-export type ConnexionReussie = {
+/** Connexion réussie exigeant le choix d'un établissement (plusieurs
+ * appartenances) : aucun jeton de session n'est émis à ce stade, seul un
+ * ticket de sélection court est remis au client. */
+export type ConnexionMultiEtablissements = {
+  selection_required: true;
+  selection_ticket: string;
+  selection_expires_in: number;
   user_id: string;
   email: string;
   memberships: AppartenanceActive[];
 };
 
+/** Session ouverte pour un établissement déterminé (une seule appartenance ou
+ * après sélection / bascule) : les jetons sont dans des cookies `HttpOnly`. */
+export type SessionOuverte = {
+  selection_required: false;
+  user_id: string;
+  email: string;
+  tenant: AppartenanceActive;
+  memberships: AppartenanceActive[];
+};
+
+/** Réponse d'une connexion réussie : choix d'établissement ou session ouverte. */
+export type ConnexionReussie =
+  | ConnexionMultiEtablissements
+  | SessionOuverte;
+
+/** Contexte de session courante renvoyé par `GET /api/auth/session`. */
+export type SessionCourante = {
+  user_id: string;
+  email: string;
+  tenant: AppartenanceActive;
+  memberships: AppartenanceActive[];
+};
+
+type EchecAppel = {
+  ok: false;
+  code: string;
+  details: string[];
+  requestId?: string;
+  retryAfterSeconds?: number;
+};
+
 /** Résultat normalisé d'un appel de connexion (jamais d'exception). */
 export type ResultatConnexion =
   | { ok: true; donnees: ConnexionReussie }
-  | {
-      ok: false;
-      code: string;
-      details: string[];
-      requestId?: string;
-      retryAfterSeconds?: number;
-    };
+  | EchecAppel;
+
+/** Résultat normalisé d'une sélection / bascule d'établissement. */
+export type ResultatSelection =
+  | { ok: true; donnees: SessionOuverte }
+  | EchecAppel;
+
+/** Résultat normalisé de la lecture de la session courante. */
+export type ResultatSession =
+  | { ok: true; donnees: SessionCourante }
+  | EchecAppel;
 
 function texteOuIndefini(valeur: unknown): string | undefined {
   return typeof valeur === "string" && valeur.trim() !== ""
@@ -64,15 +115,97 @@ function estAppartenance(valeur: unknown): valeur is AppartenanceActive {
   );
 }
 
-function estConnexionReussie(corps: unknown): corps is ConnexionReussie {
-  if (typeof corps !== "object" || corps === null) return false;
+function normaliserAppartenance(
+  valeur: unknown,
+): AppartenanceActive | null {
+  if (!estAppartenance(valeur)) return null;
+  return {
+    membership_id: valeur.membership_id,
+    tenant_id: valeur.tenant_id,
+    tenant_name: valeur.tenant_name,
+  };
+}
+
+function normaliserAppartenances(
+  valeur: unknown,
+): AppartenanceActive[] | null {
+  if (!Array.isArray(valeur)) return null;
+  const resultat: AppartenanceActive[] = [];
+  for (const element of valeur) {
+    const appartenance = normaliserAppartenance(element);
+    if (!appartenance) return null;
+    resultat.push(appartenance);
+  }
+  return resultat;
+}
+
+function normaliserConnexion(corps: unknown): ConnexionReussie | null {
+  if (typeof corps !== "object" || corps === null) return null;
   const donnees = corps as Record<string, unknown>;
-  return (
-    typeof donnees.user_id === "string" &&
-    typeof donnees.email === "string" &&
-    Array.isArray(donnees.memberships) &&
-    donnees.memberships.every(estAppartenance)
-  );
+  if (
+    typeof donnees.user_id !== "string" ||
+    typeof donnees.email !== "string"
+  ) {
+    return null;
+  }
+  const memberships = normaliserAppartenances(donnees.memberships);
+  if (!memberships) return null;
+
+  if (donnees.selection_required === true) {
+    if (
+      typeof donnees.selection_ticket !== "string" ||
+      donnees.selection_ticket.trim() === "" ||
+      typeof donnees.selection_expires_in !== "number" ||
+      !Number.isFinite(donnees.selection_expires_in) ||
+      donnees.selection_expires_in <= 0
+    ) {
+      return null;
+    }
+    return {
+      selection_required: true,
+      selection_ticket: donnees.selection_ticket,
+      selection_expires_in: donnees.selection_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+      memberships,
+    };
+  }
+
+  if (donnees.selection_required === false) {
+    const tenant = normaliserAppartenance(donnees.tenant);
+    if (!tenant) return null;
+    return {
+      selection_required: false,
+      user_id: donnees.user_id,
+      email: donnees.email,
+      tenant,
+      memberships,
+    };
+  }
+
+  return null;
+}
+
+function normaliserSessionCourante(
+  corps: unknown,
+): SessionCourante | null {
+  if (typeof corps !== "object" || corps === null) return null;
+  const donnees = corps as Record<string, unknown>;
+  if (
+    typeof donnees.user_id !== "string" ||
+    typeof donnees.email !== "string"
+  ) {
+    return null;
+  }
+  const tenant = normaliserAppartenance(donnees.tenant);
+  const memberships = normaliserAppartenances(donnees.memberships);
+  if (!tenant || !memberships) return null;
+  return {
+    user_id: donnees.user_id,
+    email: donnees.email,
+    tenant,
+    memberships,
+  };
 }
 
 function secondesRetryAfter(reponse: Response): number | undefined {
@@ -82,10 +215,39 @@ function secondesRetryAfter(reponse: Response): number | undefined {
   return Number.isFinite(secondes) && secondes > 0 ? secondes : undefined;
 }
 
+function resultatEchec(
+  reponse: Response,
+  corps: unknown,
+): EchecAppel {
+  const erreur =
+    typeof corps === "object" && corps !== null
+      ? (corps as Record<string, unknown>)
+      : {};
+  const code =
+    texteOuIndefini(erreur.code) ??
+    (reponse.status >= 500 ? "INTERNAL_ERROR" : "UNKNOWN_ERROR");
+
+  return {
+    ok: false,
+    code,
+    details: detailsTexte(erreur.details),
+    requestId: texteOuIndefini(erreur.request_id),
+    retryAfterSeconds: secondesRetryAfter(reponse),
+  };
+}
+
+async function lireCorpsJson(reponse: Response): Promise<unknown> {
+  try {
+    return await reponse.json();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Connecte un utilisateur : envoie `{ email, password }` au BFF et normalise
- * la réponse (succès typé ou code d'erreur stable). Le mot de passe n'est
- * jamais journalisé ni conservé après succès.
+ * la réponse (choix d'établissement ou session ouverte, ou code d'erreur
+ * stable). Le mot de passe n'est jamais journalisé ni conservé après succès.
  */
 export async function connecter(
   email: string,
@@ -107,46 +269,106 @@ export async function connecter(
     return { ok: false, code: "NETWORK_ERROR", details: [] };
   }
 
-  let corps: unknown = null;
-  try {
-    corps = await reponse.json();
-  } catch {
-    corps = null;
-  }
+  const corps = await lireCorpsJson(reponse);
 
   if (reponse.ok) {
-    if (estConnexionReussie(corps)) {
-      return {
-        ok: true,
-        donnees: {
-          user_id: corps.user_id,
-          email: corps.email,
-          memberships: corps.memberships.map((appartenance) => ({
-            membership_id: appartenance.membership_id,
-            tenant_id: appartenance.tenant_id,
-            tenant_name: appartenance.tenant_name,
-          })),
-        },
-      };
+    const connexion = normaliserConnexion(corps);
+    if (connexion) {
+      return { ok: true, donnees: connexion };
     }
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
   }
 
-  const erreur =
-    typeof corps === "object" && corps !== null
-      ? (corps as Record<string, unknown>)
-      : {};
-  const code =
-    texteOuIndefini(erreur.code) ??
-    (reponse.status >= 500 ? "INTERNAL_ERROR" : "UNKNOWN_ERROR");
+  return resultatEchec(reponse, corps);
+}
 
-  return {
-    ok: false,
-    code,
-    details: detailsTexte(erreur.details),
-    requestId: texteOuIndefini(erreur.request_id),
-    retryAfterSeconds: secondesRetryAfter(reponse),
-  };
+/**
+ * Choisit un établissement (phase de sélection avec `selectionTicket`) ou
+ * bascule vers un autre établissement autorisé (session déjà ouverte : le BFF
+ * envoie le cookie de session, aucun jeton n'est manipulé côté navigateur).
+ */
+export async function selectionnerEtablissement(
+  tenantId: string,
+  selectionTicket?: string,
+): Promise<ResultatSelection> {
+  const corpsRequete: Record<string, string> = { tenant_id: tenantId };
+  if (selectionTicket) {
+    corpsRequete.selection_ticket = selectionTicket;
+  }
+
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_SELECTION, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(corpsRequete),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+
+  if (reponse.ok) {
+    const connexion = normaliserConnexion(corps);
+    if (connexion && connexion.selection_required === false) {
+      return { ok: true, donnees: connexion };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+
+  return resultatEchec(reponse, corps);
+}
+
+/** Charge le contexte de la session courante (vérifié côté serveur). */
+export async function chargerSession(): Promise<ResultatSession> {
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_SESSION, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+
+  if (reponse.ok) {
+    const session = normaliserSessionCourante(corps);
+    if (session) {
+      return { ok: true, donnees: session };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+
+  return resultatEchec(reponse, corps);
+}
+
+/**
+ * Déconnecte la session courante : le BFF tente la révocation serveur puis
+ * purge les cookies `HttpOnly`. Le résultat (succès ou panne) n'empêche jamais
+ * l'écran appelant de purger ses caches locaux et de revenir à la connexion.
+ */
+export async function deconnecter(): Promise<boolean> {
+  try {
+    const reponse = await fetch(ROUTE_BFF_DECONNEXION, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    return reponse.ok;
+  } catch {
+    return false;
+  }
 }
 
 /** Résultat normalisé d'une vérification d'e-mail (jamais d'exception). */
@@ -183,12 +405,7 @@ export async function verifierEmail(
     return { ok: false, code: "NETWORK_ERROR", details: [] };
   }
 
-  let corps: unknown = null;
-  try {
-    corps = await reponse.json();
-  } catch {
-    corps = null;
-  }
+  const corps = await lireCorpsJson(reponse);
 
   if (reponse.ok) {
     const donnees =
@@ -241,12 +458,7 @@ export async function renvoyerVerificationEmail(
     return { ok: false, code: "NETWORK_ERROR", details: [] };
   }
 
-  let corps: unknown = null;
-  try {
-    corps = await reponse.json();
-  } catch {
-    corps = null;
-  }
+  const corps = await lireCorpsJson(reponse);
 
   if (reponse.ok) {
     return { ok: true };

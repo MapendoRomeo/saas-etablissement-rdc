@@ -375,6 +375,7 @@ mod tests {
             readiness: Default::default(),
             metrics: Default::default(),
             mailer: std::sync::Arc::new(crate::mail::TransportJournal),
+            auth: crate::state::AuthConfig::pour_tests(),
         };
         let (status, body) = ready(State(state), Extension(context())).await;
         assert_eq!(status, StatusCode::OK, "corps : {body:?}");

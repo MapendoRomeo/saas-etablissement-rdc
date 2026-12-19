@@ -24,9 +24,12 @@ mod iam;
 mod mail;
 mod metrics;
 mod observability;
+mod session;
 mod state;
 mod version;
 
+#[cfg(test)]
+mod auth_session_tests;
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -36,10 +39,12 @@ mod iam_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod session_tests;
+#[cfg(test)]
 mod test_support;
 
 use metrics::Metrics;
-use state::{AppState, ReadinessConfig};
+use state::{AppState, AuthConfig, ReadinessConfig};
 use tenant_db::TenantDb;
 
 #[tokio::main]
@@ -95,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
         },
         metrics: Arc::new(Metrics::default()),
         mailer: mail::transport_depuis_env(),
+        auth: AuthConfig::depuis_env()?,
     };
 
     let app = build_app(state);
@@ -127,6 +133,16 @@ fn build_app(state: AppState) -> Router {
         .route("/health/ready", get(health::ready))
         .route("/version", get(version::endpoint))
         .route("/api/v1/auth/login", post(auth::connecter))
+        .route(
+            "/api/v1/auth/select-tenant",
+            post(session::selectionner_etablissement),
+        )
+        .route(
+            "/api/v1/auth/switch-tenant",
+            post(session::basculer_etablissement),
+        )
+        .route("/api/v1/auth/session", get(session::session_courante))
+        .route("/api/v1/auth/logout", post(session::deconnexion))
         .route(
             "/api/v1/auth/verify-email",
             post(email_verification::verifier),
@@ -181,6 +197,7 @@ mod tests {
             readiness: ReadinessConfig::default(),
             metrics: Arc::new(Metrics::default()),
             mailer: Arc::new(mail::TransportJournal),
+            auth: AuthConfig::pour_tests(),
         }
     }
 

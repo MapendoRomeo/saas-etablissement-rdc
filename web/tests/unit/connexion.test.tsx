@@ -5,22 +5,51 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoginForm } from "@/features/auth/login-form";
 
 /**
- * Connexion e-mail + mot de passe (US-02-02, UX-AUTH-01) : validation client,
- * appel du BFF same-origin, messages génériques sans énumération, limitation
- * progressive (429 + Retry-After), comptes désactivés/établissements inactifs,
- * pannes de service. Aucune donnée réelle ; identifiants synthétiques.
+ * Connexion e-mail + mot de passe (US-02-02, US-02-04, UX-AUTH-01) :
+ * validation client, appel du BFF same-origin, messages génériques sans
+ * énumération, limitation progressive (429 + Retry-After), comptes
+ * désactivés/établissements inactifs, pannes de service, puis orientation
+ * vers l'espace (une appartenance) ou l'écran de choix (plusieurs
+ * appartenances) avec purge des caches locaux. Aucune donnée réelle ;
+ * identifiants synthétiques.
  */
+
+const { naviguerMock } = vi.hoisted(() => ({ naviguerMock: vi.fn() }));
+
+vi.mock("@/lib/navigation", () => ({
+  naviguerVers: naviguerMock,
+}));
 
 const EMAIL = "eleve@ecole.rdc";
 const MOT_DE_PASSE = "MotDePasse2026!";
 
-const SUCCES = {
+const APPARTENANCE_ALPHA = {
+  membership_id: "m-1",
+  tenant_id: "t-1",
+  tenant_name: "École Alpha",
+};
+
+const APPARTENANCE_BETA = {
+  membership_id: "m-2",
+  tenant_id: "t-2",
+  tenant_name: "École Bêta",
+};
+
+const SUCCES_SESSION_UNIQUE = {
+  selection_required: false,
   user_id: "u-1",
   email: EMAIL,
-  memberships: [
-    { membership_id: "m-1", tenant_id: "t-1", tenant_name: "École Alpha" },
-    { membership_id: "m-2", tenant_id: "t-2", tenant_name: "École Bêta" },
-  ],
+  tenant: APPARTENANCE_ALPHA,
+  memberships: [APPARTENANCE_ALPHA],
+};
+
+const SUCCES_CHOIX = {
+  selection_required: true,
+  selection_ticket: "ticket-selection-test",
+  selection_expires_in: 300,
+  user_id: "u-1",
+  email: EMAIL,
+  memberships: [APPARTENANCE_ALPHA, APPARTENANCE_BETA],
 };
 
 function reponse(
@@ -85,6 +114,9 @@ async function saisirEtSoumettre(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  naviguerMock.mockReset();
+  window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
 describe("LoginForm — validation client", () => {
@@ -138,23 +170,24 @@ describe("LoginForm — validation client", () => {
 });
 
 describe("LoginForm — succès", () => {
-  it("envoie normalisé au BFF et annonce les établissements accessibles", async () => {
-    const fetchMock = installerFetch(reponse(200, SUCCES));
+  it("envoie normalisé au BFF et ouvre directement l'espace pour une seule appartenance", async () => {
+    window.localStorage.setItem("saas.brouillon", "ancien");
+    window.localStorage.setItem("tenant:caches", "ancien-tenant");
+    window.localStorage.setItem("autre.outil", "conserve");
+    window.sessionStorage.setItem(
+      "saas.selection",
+      JSON.stringify({ ancien: true }),
+    );
+    const fetchMock = installerFetch(reponse(200, SUCCES_SESSION_UNIQUE));
     const user = userEvent.setup();
     render(<LoginForm />);
 
     await saisirEtSoumettre(user, `  ${EMAIL}  `, MOT_DE_PASSE);
 
-    expect(
-      await screen.findByText("Connexion réussie."),
-    ).toBeInTheDocument();
-    expect(screen.getByText("École Alpha")).toBeInTheDocument();
-    expect(screen.getByText("École Bêta")).toBeInTheDocument();
-    expect(screen.queryByLabelText(/^Mot de passe/)).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/La session sécurisée et le choix de l'établissement/),
-    ).toBeInTheDocument();
-
+    await waitFor(() =>
+      expect(naviguerMock).toHaveBeenCalledWith("/espace"),
+    );
+    expect(naviguerMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/auth/login");
@@ -164,6 +197,39 @@ describe("LoginForm — succès", () => {
       password: MOT_DE_PASSE,
     });
     expect(String(init.cache)).toBe("no-store");
+
+    // Purge des caches applicatifs locaux avant la navigation.
+    expect(window.localStorage.getItem("saas.brouillon")).toBeNull();
+    expect(window.localStorage.getItem("tenant:caches")).toBeNull();
+    expect(window.localStorage.getItem("autre.outil")).toBe("conserve");
+    expect(window.sessionStorage.getItem("saas.selection")).toBeNull();
+  });
+
+  it("conserve un ticket de sélection court et ouvre l'écran de choix pour plusieurs appartenances", async () => {
+    const fetchMock = installerFetch(reponse(200, SUCCES_CHOIX));
+    const user = userEvent.setup();
+    render(<LoginForm />);
+
+    await saisirEtSoumettre(user);
+
+    await waitFor(() =>
+      expect(naviguerMock).toHaveBeenCalledWith("/connexion/etablissement"),
+    );
+    expect(naviguerMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const brut = window.sessionStorage.getItem("saas.selection");
+    expect(brut).not.toBeNull();
+    const selection = JSON.parse(brut ?? "{}");
+    expect(selection.selection_ticket).toBe("ticket-selection-test");
+    expect(selection.user_id).toBe("u-1");
+    expect(selection.email).toBe(EMAIL);
+    expect(selection.memberships).toEqual([
+      APPARTENANCE_ALPHA,
+      APPARTENANCE_BETA,
+    ]);
+    expect(typeof selection.expire_le).toBe("number");
+    expect(selection.expire_le).toBeGreaterThan(Date.now());
   });
 
   it("empêche toute double soumission pendant l'envoi", async () => {
@@ -191,10 +257,10 @@ describe("LoginForm — succès", () => {
     await user.click(boutonChargement);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    resoudre(reponse(200, SUCCES));
-    expect(
-      await screen.findByText("Connexion réussie."),
-    ).toBeInTheDocument();
+    resoudre(reponse(200, SUCCES_SESSION_UNIQUE));
+    await waitFor(() =>
+      expect(naviguerMock).toHaveBeenCalledWith("/espace"),
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
@@ -311,7 +377,7 @@ describe("LoginForm — pannes de service", () => {
   it("propose de réessayer après une erreur réseau puis réussit", async () => {
     const fetchMock = installerFetch(
       new Error("hors ligne"),
-      reponse(200, SUCCES),
+      reponse(200, SUCCES_SESSION_UNIQUE),
     );
     const user = userEvent.setup();
     render(<LoginForm />);
@@ -325,9 +391,9 @@ describe("LoginForm — pannes de service", () => {
 
     await user.click(screen.getByRole("button", { name: "Réessayer" }));
 
-    expect(
-      await screen.findByText("Connexion réussie."),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(naviguerMock).toHaveBeenCalledWith("/espace"),
+    );
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 

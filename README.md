@@ -65,7 +65,16 @@ usage unique haché SHA-256 expirant en 24 h, renvoi non énumératif, audit
 `iam.email_verification_sent`/`iam.email_verified`, page web `/verifier-email`
 avec états succès/expiré/invalide et renvoi via relais BFF ; transport e-mail
 abstrait `TransportEmail` — fournisseur réel à venir, voir
-[runbook IAM](docs/runbooks/iam-auth.md)),
+[runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-02-04** (sprint S2 : sessions scopées tenant — jeton d'accès JWT HS256
+15 min vérifié en base à chaque requête, jeton de rafraîchissement opaque
+haché SHA-256, ticket de sélection court 5 min —, table plateforme `sessions`
+et quatre fonctions `SECURITY DEFINER` supplémentaires, choix d'établissement
+multi-appartenances et bascule avec confirmation explicite et révocation de
+l'ancienne session, refus `403` d'un tenant non autorisé même avec un
+identifiant valide, purge des caches locaux avant rechargement, pages web
+`/connexion/etablissement` et `/espace` via relais BFF à cookies `HttpOnly` ;
+voir [runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -110,7 +119,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail et appartenances (US-02-01, US-02-02, US-02-03) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions et choix/bascule d'établissement (US-02-01 à US-02-04) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons

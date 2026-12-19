@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { ErrorState } from "@/components/patterns/error-state";
 import {
   FormErrorSummary,
@@ -10,11 +10,15 @@ import {
 import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { connecter, type ConnexionReussie } from "@/lib/api/auth";
+import { connecter } from "@/lib/api/auth";
+import { purgerCachesLocaux } from "@/lib/auth/cache-local";
+import { enregistrerSelection } from "@/lib/auth/selection";
 import { validateEmail } from "@/lib/email";
+import { naviguerVers } from "@/lib/navigation";
 
 /**
- * Formulaire de connexion e-mail + mot de passe (US-02-02, UX-AUTH-01).
+ * Formulaire de connexion e-mail + mot de passe (US-02-02, US-02-04,
+ * UX-AUTH-01).
  *
  * Validation client miroir de l'API (format d'e-mail, présence du mot de
  * passe), puis appel du BFF same-origin. Les messages d'erreur sont génériques
@@ -23,8 +27,10 @@ import { validateEmail } from "@/lib/email";
  * le délai `Retry-After`. Les comptes désactivés et les établissements
  * inactifs ne sont révélés qu'après preuve du mot de passe.
  *
- * Limite transitoire (US-02-04/US-02-05) : le succès affiche les
- * établissements accessibles mais n'ouvre pas encore de session.
+ * Au succès, les caches locaux sont purgés puis la navigation se fait en
+ * pleine page : vers l'écran de sélection (UX-AUTH-02) si plusieurs
+ * appartenances exigent un choix (ticket court conservé en `sessionStorage`),
+ * sinon directement vers l'espace de l'établissement unique.
  */
 
 type ErreursChamp = {
@@ -61,7 +67,6 @@ type ErreurBanniere = {
 type Etat =
   | { phase: "saisie" }
   | { phase: "envoi" }
-  | { phase: "succes"; connexion: ConnexionReussie }
   | { phase: "refus"; issue: IssueFinale };
 
 function analyserDetailsValidation(details: string[]): ErreursChamp {
@@ -113,46 +118,6 @@ function IssueFinaleCard({ issue }: { issue: IssueFinale }) {
           {issue.titre}
         </p>
         <p className="text-small text-neutral-700">{issue.description}</p>
-      </div>
-    </div>
-  );
-}
-
-function ConnexionReussieCard({
-  connexion,
-}: {
-  connexion: ConnexionReussie;
-}) {
-  return (
-    <div
-      role="status"
-      data-slot="connexion-reussie"
-      className="flex items-start gap-3 rounded-md border border-success-600 bg-success-bg px-4 py-4"
-    >
-      <CircleCheck
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-success-600"
-      />
-      <div className="flex flex-1 flex-col gap-2">
-        <p className="text-small font-semibold text-neutral-950">
-          Connexion réussie.
-        </p>
-        <div className="flex flex-col gap-1">
-          <p className="text-small text-neutral-700">
-            Établissements accessibles :
-          </p>
-          <ul className="flex flex-col gap-1 text-small text-neutral-950">
-            {connexion.memberships.map((appartenance) => (
-              <li key={appartenance.membership_id} className="font-medium">
-                {appartenance.tenant_name}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <p className="text-caption text-neutral-700">
-          La session sécurisée et le choix de l&apos;établissement seront
-          disponibles dans une prochaine mise à jour.
-        </p>
       </div>
     </div>
   );
@@ -222,7 +187,21 @@ export function LoginForm() {
 
       if (resultat.ok) {
         setMotDePasse("");
-        setEtat({ phase: "succes", connexion: resultat.donnees });
+        purgerCachesLocaux();
+        if (resultat.donnees.selection_required) {
+          enregistrerSelection({
+            selection_ticket: resultat.donnees.selection_ticket,
+            selection_expires_in: resultat.donnees.selection_expires_in,
+            user_id: resultat.donnees.user_id,
+            email: resultat.donnees.email,
+            memberships: resultat.donnees.memberships,
+          });
+          naviguerVers("/connexion/etablissement");
+        } else {
+          naviguerVers("/espace");
+        }
+        // L'état reste « envoi » pendant la navigation pleine page : aucun
+        // second appel ne peut être déclenché.
         return;
       }
 
@@ -276,10 +255,6 @@ export function LoginForm() {
   function soumettre(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void envoyer();
-  }
-
-  if (etat.phase === "succes") {
-    return <ConnexionReussieCard connexion={etat.connexion} />;
   }
 
   if (etat.phase === "refus") {

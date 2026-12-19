@@ -12,6 +12,7 @@ license = "proprietary"
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = "0.8.9"
+base64 = "0.22.1"
 dotenvy = "0.15.7"
 hex = "0.4.3"
 iam = { path = "crates/iam" }

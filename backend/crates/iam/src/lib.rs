@@ -13,6 +13,7 @@ pub mod email_verification;
 pub mod invitation;
 pub mod login;
 pub mod password;
+pub mod session;
 
 pub use email_verification::{
     EMAIL_VERIFICATION_EXPIRATION_HOURS, generate_email_verification_token,
@@ -25,4 +26,9 @@ pub use login::{LOGIN_THROTTLE_KEY_PREFIX, login_throttle_key};
 pub use password::{
     MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordViolation, hash_password, validate_password,
     verify_password, verify_password_or_dummy,
+};
+pub use session::{
+    ACCESS_TOKEN_TTL_SECONDS, AccessClaims, REFRESH_TOKEN_TTL_SECONDS,
+    SELECTION_TICKET_TTL_SECONDS, SelectionClaims, TokenError, generate_refresh_token,
+    sign_access_token, sign_selection_ticket, verify_access_token, verify_selection_ticket,
 };

@@ -249,6 +249,7 @@ async fn les_routes_exposees_ne_fuient_pas_entre_tenants() -> anyhow::Result<()>
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(crate::mail::TransportJournal),
+        auth: crate::state::AuthConfig::pour_tests(),
     };
     let app = crate::build_app(state.clone()).merge(route_isolation(state));
 

@@ -130,6 +130,7 @@ async fn preparer_contexte() -> anyhow::Result<(
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
         mailer,
+        auth: crate::state::AuthConfig::pour_tests(),
     };
     Ok((admin, app_pool, capture, crate::build_app(state)))
 }
