@@ -470,6 +470,12 @@
   ignorés localement (démon Docker arrêté) et exécutés en CI via
   `--include-ignored` ; web `lint`, `typecheck`, `test` (132 tests,
   22 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #20 (run `50459736689`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les tests PostgreSQL avec `--include-ignored` (`auth_tests`
+  sérialisé avec `iam_tests`/`isolation_tests` par
+  `backend/crates/api/src/test_support.rs` via `verrouiller_provisionnement`).
   **Limites** : la réponse `200` de connexion n'émet pas encore de session ni
   de jeton (cookie, jetons et choix de l'établissement actif : US-02-04/
   US-02-05) ; pas de lien « Mot de passe oublié ? » (US-02-07) ; limitation des
