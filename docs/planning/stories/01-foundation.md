@@ -1103,7 +1103,16 @@
   § 4.22–4.23, § 8.5, § 8.12, § 9, § 10 ; nouveau
   `docs/security/roles-permissions.md` ; `multi-tenant-rls.md`,
   `isolation-tests.md`, `isolation-coverage.md`, `ci.md`, `dev-setup.md`,
-  `README.md`).
+  `README.md`). CI (PR #27, run `50501746383`, commit `7cb110e`) : 10/10
+  statuts requis verts — job `backend` 57 tests api réussis avec
+  `--include-ignored` (dont les 6 scénarios PostgreSQL `roles_tests`), crate
+  `iam` 41, `kernel` 3, `tenant-db` 8, `worker` 1 + 4 binaires d'intégration
+  PostgreSQL (migrations, isolation, clés intra-tenant), job `web`
+  37 fichiers / 303 tests Vitest, `secrets`, `dependencies`, `images` (api,
+  worker, web), `android`, `ios`, `backup-restore` verts. Un premier passage
+  (`ab1df23`) avait échoué sur un cas de test erroné (`student.read` avec
+  domaine `student` violait la clé primaire déjà seedée au lieu du CHECK de
+  domaine), corrigé en `student.test.read` / domaine `autre`.
 - **Limites** : catalogue en lecture seule (aucun écran ni endpoint de création,
   modification ou suppression de rôle personnalisé — US-03-02 ; aucune
   attribution de rôle ni contrôle d'accès par permission — US-03-06) ; la
