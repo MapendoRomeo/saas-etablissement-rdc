@@ -19,6 +19,14 @@ export const ROUTE_BFF_VERIFICATION_EMAIL = "/api/auth/verify-email";
 /** Route BFF same-origin de renvoi de l'e-mail de vérification. */
 export const ROUTE_BFF_RENVOI_VERIFICATION = "/api/auth/resend-verification";
 
+/** Route BFF same-origin de demande de réinitialisation de mot de passe
+ * (US-02-07, UX-AUTH-05). */
+export const ROUTE_BFF_DEMANDE_REINITIALISATION =
+  "/api/auth/request-password-reset";
+
+/** Route BFF same-origin de réinitialisation effective du mot de passe. */
+export const ROUTE_BFF_REINITIALISATION = "/api/auth/reset-password";
+
 /** Route BFF same-origin de sélection / bascule d'établissement (US-02-04). */
 export const ROUTE_BFF_SELECTION = "/api/auth/select-tenant";
 
@@ -464,6 +472,23 @@ export async function renvoyerVerificationEmail(
     return { ok: true };
   }
 
+  return resultatEchecSimple(reponse, corps);
+}
+
+/** Résultat normalisé d'une demande de réinitialisation (jamais d'exception). */
+export type ResultatDemandeReinitialisation =
+  | { ok: true }
+  | { ok: false; code: string; details: string[]; requestId?: string };
+
+/** Résultat normalisé d'une réinitialisation de mot de passe. */
+export type ResultatReinitialisation =
+  | { ok: true }
+  | { ok: false; code: string; details: string[]; requestId?: string };
+
+function resultatEchecSimple(
+  reponse: Response,
+  corps: unknown,
+): Extract<ResultatReinitialisation, { ok: false }> {
   const erreur =
     typeof corps === "object" && corps !== null
       ? (corps as Record<string, unknown>)
@@ -478,4 +503,79 @@ export async function renvoyerVerificationEmail(
     details: detailsTexte(erreur.details),
     requestId: texteOuIndefini(erreur.request_id),
   };
+}
+
+/**
+ * Demande l'envoi d'un lien de réinitialisation de mot de passe (US-02-07,
+ * UX-AUTH-05). La réponse du serveur est volontairement générique (aucune
+ * énumération de comptes) : tout succès HTTP significatif est normalisé en
+ * `{ ok: true }`. L'adresse n'est jamais journalisée.
+ */
+export async function demanderReinitialisationMotDePasse(
+  email: string,
+): Promise<ResultatDemandeReinitialisation> {
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_DEMANDE_REINITIALISATION, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ email }),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+
+  if (reponse.ok) {
+    return { ok: true };
+  }
+
+  return resultatEchecSimple(reponse, corps);
+}
+
+/**
+ * Réinitialise le mot de passe au moyen du jeton reçu par e-mail : envoie
+ * `{ token, password }` au BFF same-origin et normalise la réponse. Le jeton
+ * et le mot de passe ne sont jamais journalisés ni conservés après l'appel.
+ */
+export async function reinitialiserMotDePasse(
+  token: string,
+  password: string,
+): Promise<ResultatReinitialisation> {
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_REINITIALISATION, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ token, password }),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+
+  if (reponse.ok) {
+    const donnees =
+      typeof corps === "object" && corps !== null
+        ? (corps as Record<string, unknown>)
+        : {};
+    if (donnees.reset === true) {
+      return { ok: true };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+
+  return resultatEchecSimple(reponse, corps);
 }

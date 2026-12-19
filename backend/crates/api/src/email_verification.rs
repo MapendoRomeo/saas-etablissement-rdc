@@ -40,9 +40,9 @@ const MESSAGE_JETON_EXPIRE: &str =
 const MESSAGE_RENVOI_GENERIQUE: &str =
     "Si un compte non vérifié correspond à cette adresse, un e-mail de vérification a été envoyé.";
 
-/// Base publique du frontend utilisée dans le lien de vérification
+/// Base publique du frontend utilisée dans les liens envoyés par e-mail
 /// (`WEB_PUBLIC_URL`, ex. `https://app.exemple.rdc` ; défaut développement).
-fn url_web_publique() -> String {
+pub(crate) fn url_web_publique() -> String {
     std::env::var("WEB_PUBLIC_URL")
         .ok()
         .map(|valeur| valeur.trim().to_string())
@@ -68,10 +68,11 @@ pub(crate) fn construire_message_verification(destinataire: &str, jeton: &str) -
     }
 }
 
-/// Audite un événement de vérification dans chaque établissement actif de
+/// Audite un événement de compte global (vérification d'e-mail,
+/// réinitialisation de mot de passe) dans chaque établissement actif de
 /// l'utilisateur (même règle que `iam.login_succeeded` : les tenants inactifs
 /// ne sont pas audités). Sans établissement actif, journal structuré sans PII.
-async fn auditer_verification(
+pub(crate) async fn auditer_dans_tenants_actifs(
     state: &AppState,
     context: &RequestContext,
     user_id: Uuid,
@@ -88,7 +89,7 @@ async fn auditer_verification(
             request_id = %context.request_id,
             action,
             user_id = %user_id,
-            "iam_email_verification_sans_tenant"
+            "iam_audit_sans_tenant"
         );
         return Ok(());
     }
@@ -141,7 +142,7 @@ pub(crate) async fn emettre_verification_email(
         "email_masked": masquer_email(email),
         "reason": raison,
     });
-    if let Err(err) = auditer_verification(
+    if let Err(err) = auditer_dans_tenants_actifs(
         state,
         context,
         user_id,
@@ -210,7 +211,7 @@ pub async fn verifier(
                 "email_masked": masquer_email(&email),
                 "method": "token",
             });
-            if let Err(err) = auditer_verification(
+            if let Err(err) = auditer_dans_tenants_actifs(
                 &state,
                 &context,
                 user_id,

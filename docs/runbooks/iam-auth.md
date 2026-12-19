@@ -4,14 +4,15 @@
 > **US-02-02** — Se connecter par e-mail et mot de passe, **US-02-03** —
 > Vérifier l'e-mail et activer le compte, **US-02-04** — Choisir et basculer
 > d'établissement, **US-02-05** — Rafraîchir, révoquer et détecter la
-> réutilisation et **US-02-06** — Lister et révoquer ses appareils (sprint S2,
+> réutilisation, **US-02-06** — Lister et révoquer ses appareils et
+> **US-02-07** — Réinitialiser un mot de passe oublié (sprint S2,
 > profil BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché, JWT d'accès court,
 > refresh token opaque 256 bits haché au repos, rotation à chaque usage,
 > détection de réutilisation et révocation de toute la famille), § 13.2,
-> § 13.4 ; PRD FR-AUTH-001, FR-AUTH-002, FR-AUTH-003, FR-AUTH-005, FR-AUTH-008,
-> FR-AUTH-009, FR-IAM-001, FR-IAM-002, FR-IAM-013 ; UX-AUTH-01, UX-AUTH-02,
-> UX-AUTH-06, UX-AUTH-07, UX-AUTH-08 ;
+> § 13.4 ; PRD FR-AUTH-001, FR-AUTH-002, FR-AUTH-003, FR-AUTH-004, FR-AUTH-005,
+> FR-AUTH-008, FR-AUTH-009, FR-IAM-001, FR-IAM-002, FR-IAM-013 ; UX-AUTH-01,
+> UX-AUTH-02, UX-AUTH-05, UX-AUTH-06, UX-AUTH-07, UX-AUTH-08 ;
 > `docs/planning/stories/01-foundation.md`.
 > Isolation multi-tenant : [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
@@ -35,14 +36,18 @@
   la migration `0009_iam_sessions_appareils.sql`) + `session_refresh_history`
   (historique des jetons de rafraîchissement consommés pour la détection de
   réutilisation, table de plateforme, migration
-  `0008_iam_refresh_rotation.sql`). Un utilisateur global
+  `0008_iam_refresh_rotation.sql`) + `password_reset_tokens` (jetons de
+  réinitialisation de mot de passe à usage unique, table de plateforme,
+  migration `0010_iam_password_reset.sql`). Un utilisateur global
   peut donc avoir **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
   normalisation d'e-mail, validation du code de rôle prévu, génération de jeton
   d'invitation et hachage SHA-256, clé de limitation de connexion
   (`login_throttle_key`, SHA-256 de l'e-mail normalisé), génération de jeton de
-  vérification d'e-mail (secret opaque + hash SHA-256, 24 h), jetons d'accès
+  vérification d'e-mail (secret opaque + hash SHA-256, 24 h), génération de
+  jeton de réinitialisation de mot de passe (secret opaque + hash SHA-256,
+  60 min), jetons d'accès
   JWT HS256 (`backend/crates/iam/src/session.rs` : `sub`, `sid`, `tenant_id`,
   `ver`, `jti`, `iat`, `exp`, type `access`, 15 min), tickets de sélection
   courts (`typ: tenant_selection`, 5 min), jetons de rafraîchissement opaques
@@ -53,7 +58,7 @@
   d'une adresse IP valide depuis `X-Forwarded-For`/`X-Real-IP` et libellé
   lisible `Navigateur · Système`).
 - **API** (`backend/crates/api/src/iam.rs`, `auth.rs`,
-  `email_verification.rs` et `session.rs`) : `POST /api/v1/invitations` (créer
+  `email_verification.rs`, `password_reset.rs` et `session.rs`) : `POST /api/v1/invitations` (créer
   une invitation), `POST /api/v1/invitations/accept` (activer l'invitation et
   émettre l'e-mail de vérification), `POST /api/v1/auth/login` (connexion
   e-mail + mot de passe), `POST /api/v1/auth/verify-email` (consommer le jeton
@@ -65,9 +70,12 @@
   de réutilisation et révocation de la famille), `GET /api/v1/auth/session`
   (contexte vérifié côté serveur), `POST /api/v1/auth/logout` (révocation
   idempotente), `GET /api/v1/auth/sessions` (lister ses sessions actives),
-  `DELETE /api/v1/auth/sessions/{session_id}` (révoquer une session) et
+  `DELETE /api/v1/auth/sessions/{session_id}` (révoquer une session),
   `POST /api/v1/auth/sessions/revoke-others` (révoquer toutes les autres
-  sessions). Secret de signature `AUTH_JWT_SECRET` dans `AppState.auth`
+  sessions), `POST /api/v1/auth/request-password-reset` (demander un lien de
+  réinitialisation, réponse générique) et `POST /api/v1/auth/reset-password`
+  (définir un nouveau mot de passe, révoque toutes les sessions). Secret de
+  signature `AUTH_JWT_SECRET` dans `AppState.auth`
   (`backend/crates/api/src/state.rs`, fourni uniquement par l'environnement ;
   `.env.example` ne porte qu'une valeur factice de développement). **Port
   d'e-mail** : `backend/crates/api/src/mail.rs` (`TransportEmail` dans
@@ -92,11 +100,17 @@
   `GET /api/auth/sessions` → `GET /api/v1/auth/sessions`,
   `POST /api/auth/sessions/revoke` → `DELETE /api/v1/auth/sessions/{id}` et
   `POST /api/auth/sessions/revoke-others` →
-  `POST /api/v1/auth/sessions/revoke-others`. Les jetons sont posés en cookies
+  `POST /api/v1/auth/sessions/revoke-others` ; pages `/mot-de-passe-oublie` et
+  `/reinitialiser-mot-de-passe` (UX-AUTH-05, demande générique et nouveau mot
+  de passe) avec les relais BFF same-origin
+  `POST /api/auth/request-password-reset` →
+  `POST /api/v1/auth/request-password-reset` et `POST /api/auth/reset-password`
+  → `POST /api/v1/auth/reset-password` (le lien « Mot de passe oublié ? » est
+  affiché sur `/connexion`). Les jetons sont posés en cookies
   `HttpOnly` `SameSite=Lax` par le BFF et retirés du corps JSON : le JavaScript
   navigateur ne les voit jamais.
 
-## 2. Tables et contraintes (migrations 0004 à 0009)
+## 2. Tables et contraintes (migrations 0004 à 0010)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -218,11 +232,31 @@ PUBLIC` et `REVOKE ALL … FROM app_rw`. Elle n'est atteinte que par
 sessions ouvertes avant la migration 0008 conservent uniquement leur jeton
 courant (le premier rafraîchissement les fait entrer dans le mécanisme).
 
+### 2.7 `password_reset_tokens` (table de plateforme, migration 0010, US-02-07)
+
+| Colonne | Rôle |
+|---|---|
+| `token_hash` | clé primaire : SHA-256 hexadécimal (64 caractères, contrainte `CHECK ^[0-9a-f]{64}$`) du jeton brut — **jamais le jeton en clair** |
+| `user_id` | compte global visé (`users.id`, `ON DELETE CASCADE`) |
+| `expires_at` | expiration (`> created_at`), fixée à `now() + 60 min` par l'API (`PASSWORD_RESET_EXPIRATION_MINUTES`) |
+| `consumed_at` | date de consommation ou d'invalidation (NULL = jeton encore actif) |
+| `created_at` | date d'émission |
+
+Index : `password_reset_tokens_user_idx (user_id, created_at DESC)`.
+
+Table de plateforme : aucune donnée de tenant, `REVOKE ALL … FROM PUBLIC` et
+`REVOKE ALL … FROM app_rw`. Elle n'est atteinte que par les fonctions
+`iam_preparer_reinitialisation_mot_de_passe` et
+`iam_consommer_reinitialisation_mot_de_passe`. **Un seul jeton actif par
+utilisateur** : l'émission d'un nouveau jeton pose `consumed_at = now()` sur
+les jetons non consommés précédents, et une réinitialisation réussie invalide
+les autres jetons non consommés du compte.
+
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
 `app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users`,
-`tenants`, `login_throttles`, `email_verifications`, `sessions` et
-`session_refresh_history` (invariant vérifié par les tests). Les seuls accès
+`tenants`, `login_throttles`, `email_verifications`, `password_reset_tokens`,
+`sessions` et `session_refresh_history` (invariant vérifié par les tests). Les seuls accès
 IAM passent par des fonctions `SECURITY DEFINER`, avec
 `search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
 `GRANT EXECUTE … TO app_rw` : quatre fonctions créées par la
@@ -275,12 +309,21 @@ et deux fonctions créées par la migration 0009 pour les appareils (US-02-06) :
 | `iam_lister_sessions(p_user_id uuid, p_session_courante uuid)` | renvoie les sessions **actives et non expirées** de l'utilisateur (jointure `tenants`, `tenant_memberships` et `users` : établissement, appartenance et compte `active`), triées par dernière activité décroissante : `(session_id, tenant_id, tenant_nom, membership_id, creee_le, derniere_activite_le, expire_le, adresse_ip, agent, est_courante)` — horodatages texte UTC ISO 8601, `host(ip_address)`, `est_courante` positionné sur la session qui porte le jeton appelant ; `p_user_id` est le `sub` du jeton vérifié, depuis lequel la session courante est confiée à la fonction (seules les sessions de l'utilisateur connecté sont lisibles) |
 | `iam_revoquer_autres_sessions(p_user_id uuid, p_session_courante uuid, p_raison text)` | révoque en une requête **toutes les sessions actives non expirées** de l'utilisateur sauf `p_session_courante` (`status = 'revoked'`, `revoked_at = now()`, `revoked_reason = p_raison`, `version + 1`) et renvoie `(session_id, tenant_id, membership_id)` pour chacune ; garde-fou : utilisateur ou session courante nuls, raison absente ou hors format → aucune ligne ; `p_raison` doit respecter `^[a-z][a-z0-9_]{1,63}$` |
 
+et deux fonctions créées par la migration 0010 pour la réinitialisation de mot
+de passe (US-02-07) :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_preparer_reinitialisation_mot_de_passe(p_user_id uuid, p_token_hash text, p_expiration_minutes integer)` | si le compte est `active` et `p_expiration_minutes >= 1` : invalide les jetons non consommés précédents (`consumed_at = now()`), insère le nouveau jeton avec `expires_at = now() + p_expiration_minutes` et renvoie `true` ; sinon `false` sans rien écrire |
+| `iam_consommer_reinitialisation_mot_de_passe(p_token_hash text, p_password_hash text)` | verrouille la ligne du jeton (`FOR UPDATE OF prt`), renvoie `(statut, user_id, email, sessions_revoquees)` : `invalide` si jeton inconnu, déjà consommé, hash vide ou compte non `active` (aucune écriture) ; sinon marque le jeton consommé puis renvoie `expire` s'il était échu (mot de passe inchangé), ou remplace `users.password_hash` (`updated_at`, `version + 1`), invalide les autres jetons non consommés du compte et révoque **toutes les sessions actives de l'utilisateur** (`status = 'revoked'`, `revoked_at = now()`, `revoked_reason = 'password_reset'`, `version + 1`) ; `sessions_revoquees` est un tableau JSON `{ session_id, tenant_id, membership_id }` trié par identifiant et renvoie `reinitialise` |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces dix-neuf fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces vingt-et-une fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
 (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`,
-`email_verifications`, `sessions` et `session_refresh_history`. Toute nouvelle
+`email_verifications`, `password_reset_tokens`, `sessions` et
+`session_refresh_history`. Toute nouvelle
 fonction `SECURITY DEFINER`
 doit suivre le même modèle (privilège minimal, `search_path` figé, test
 catalogue) et être justifiée dans ce runbook.
@@ -676,7 +719,74 @@ catalogue) et être justifiée dans ce runbook.
 - **Effet** : la session courante reste active ; les autres appareils devront
   se reconnecter immédiatement.
 
-### 4.14 Format des erreurs
+### 4.14 `POST /api/v1/auth/request-password-reset` — demander un lien de réinitialisation (US-02-07)
+
+- **Corps** : `{ "email": "…" }`.
+- **Traitement** (`backend/crates/api/src/password_reset.rs`,
+  `demander_reinitialisation`) :
+  1. corps manquant, non JSON, e-mail non chaîne ou format invalide →
+     `422 VALIDATION_ERROR` ;
+  2. e-mail normalisé, recherche du compte via `iam_trouver_utilisateur` ;
+  3. compte **inconnu ou non `active`** : aucun jeton, aucun e-mail, pas de
+     ligne d'audit (journal structuré `iam_password_reset_demande_sans_compte`) ;
+  4. compte `active` : jeton opaque de 64 caractères hexadécimaux (deux UUIDv4,
+     `generate_password_reset_token`, crate `iam`), seul `SHA-256(jeton)` est
+     transmis à `iam_preparer_reinitialisation_mot_de_passe(user_id, hash, 60)`
+     (invalide les jetons antérieurs non consommés, insère le nouveau avec
+     expiration à 60 min), envoi de l'e-mail (`construire_message_reinitialisation`,
+     lien `${WEB_PUBLIC_URL}/reinitialiser-mot-de-passe?token=<jeton>`, sujet
+     « Réinitialisez votre mot de passe »), puis audit
+     `iam.password_reset_requested` dans chaque établissement actif de
+     l'utilisateur (`user_id`, `email_masked`, `reason: "forgot_password"`).
+     Un échec d'émission ou d'audit est journalisé
+     (`iam_password_reset_emission_failed`, `iam_password_reset_audit_failed`,
+     sans jeton) sans modifier la réponse.
+- **Réponse** : `202 Accepted`
+  `{ "message": "Si un compte correspond à cette adresse, un e-mail de réinitialisation a été envoyé." }`
+  — **identique** pour un compte existant, désactivé ou inconnu (aucune
+  énumération). `422 VALIDATION_ERROR` pour une saisie invalide.
+- **Effet de bord** : l'émission d'un nouveau lien rend inutilisable tout lien
+  antérieur non consommé. Aucun jeton brut n'est journalisé ni audité.
+
+### 4.15 `POST /api/v1/auth/reset-password` — définir un nouveau mot de passe (US-02-07)
+
+- **Corps** : `{ "token": "<jeton brut>", "password": "<nouveau mot de passe>" }`.
+- **Traitement** (`backend/crates/api/src/password_reset.rs`, `reinitialiser`) :
+  1. `token` ou `password` absent, vide ou non chaîne → `422 VALIDATION_ERROR` ;
+  2. politique de mot de passe (`validate_password`) →
+     `422 PASSWORD_POLICY_VIOLATION` avec toutes les violations en `details` ;
+  3. hachage Argon2id du nouveau mot de passe puis appel atomique
+     `iam_consommer_reinitialisation_mot_de_passe(SHA-256(token), hash)` ;
+  4. `statut = 'invalide'` (jeton inconnu, déjà consommé, mal formé ou compte
+     non `active`) → `404 PASSWORD_RESET_TOKEN_INVALID` (« Ce lien de
+     réinitialisation est invalide ou a déjà été utilisé. »), aucune écriture ;
+  5. `statut = 'expire'` (jeton échu, marqué consommé) →
+     `410 PASSWORD_RESET_TOKEN_EXPIRED` (« Ce lien de réinitialisation a expiré.
+     Demandez un nouveau lien. »), mot de passe inchangé ;
+  6. `statut = 'reinitialise'` : le mot de passe est remplacé
+     (`users.password_hash`, `version + 1`), les autres jetons non consommés du
+     compte sont invalidés et **toutes les sessions actives de l'utilisateur,
+     tous établissements confondus**, sont révoquées
+     (`revoked_reason = 'password_reset'`, `version + 1`) dans la même
+     transaction ; audit `iam.password_reset_completed` dans chaque
+     établissement actif (`user_id`, `email_masked`, `method: "token"`,
+     `sessions_revoked`) — un échec d'audit renvoie `500` — puis, pour chaque
+     session révoquée, journal `iam_session_revoked` et audit
+     `iam.session_revoked` (`user_id`, `session_id`, `membership_id`,
+     `reason: "password_reset"`, `via: "password_reset"`) dans le tenant de la
+     session révoquée (un échec d'audit est journalisé
+     `iam_session_revocation_audit_failed` sans annuler la réinitialisation).
+- **Réponse** : `200 OK` `{ "reset": true }` (un rejeu du même jeton renvoie
+  `404 PASSWORD_RESET_TOKEN_INVALID`).
+- **Erreurs** : `404 PASSWORD_RESET_TOKEN_INVALID`,
+  `410 PASSWORD_RESET_TOKEN_EXPIRED`, `422 VALIDATION_ERROR`,
+  `422 PASSWORD_POLICY_VIOLATION`.
+- **Effet de bord** : les jetons d'accès et de rafraîchissement de toutes les
+  sessions révoquées sont refusés dès la requête suivante
+  (`iam_session_valide`/`iam_rafraichir_session`) ; l'utilisateur doit se
+  reconnecter avec son nouveau mot de passe.
+
+### 4.16 Format des erreurs
 
 Toutes les erreurs suivent `{ "code", "message", "details", "request_id",
 "trace_id" }` ; le frontend ne s'appuie que sur `code` (et `details` pour les
@@ -828,6 +938,29 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   aux métadonnées de l'audit `iam.session_created` (§ 7). Aucune de ces
   valeurs n'est journalisée en clair dans les logs techniques.
 
+### 5.5 Jetons de réinitialisation de mot de passe (US-02-07)
+
+- **Format** : 64 caractères hexadécimaux issus de deux UUIDv4
+  (`generate_password_reset_token`, `backend/crates/iam/src/password_reset.rs`)
+  — ≈ 244 bits d'entropie, sans préfixe de tenant (compte global).
+- **Au repos** : seul `SHA-256(jeton)` est stocké
+  (`password_reset_tokens.token_hash`) ; le jeton brut n'apparaît que dans
+  l'e-mail, jamais en base, dans les logs ni dans l'audit.
+- **Usage unique** : consommé par `iam_consommer_reinitialisation_mot_de_passe`
+  (verrou `FOR UPDATE`, mise à jour atomique) ; un rejeu renvoie `404`
+  générique.
+- **Expiration** : 60 minutes (`PASSWORD_RESET_EXPIRATION_MINUTES`) → `410`
+  sans modification du mot de passe.
+- **Invalidation** : une nouvelle demande remplace tout jeton non consommé
+  antérieur ; une réinitialisation réussie invalide les autres jetons du
+  compte ; un compte non `active` ne peut ni recevoir ni consommer de jeton.
+- **Non-énumération** : la demande renvoie toujours `202` avec le même message,
+  que le compte existe, soit désactivé ou inconnu ; les métadonnées d'audit
+  masquent l'e-mail (`a***@domaine`).
+- **Révocation des sessions** : toutes les sessions actives de l'utilisateur
+  (tous établissements confondus) sont révoquées avec
+  `revoked_reason = 'password_reset'` et auditées dans leur tenant respectif.
+
 ## 6. Politique de mot de passe
 
 - 12 à 128 caractères (comptage Unicode), au moins une lettre et au moins un
@@ -851,7 +984,7 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07)
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
@@ -861,17 +994,20 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
 | `iam.login_failed` (US-02-02) | utilisateur visé (si compte existant) | `user` (user_id) | `user_id`, `email_masked`, `reason` = `invalid_credentials`, `account_disabled`, `tenant_inactive`, `no_active_membership` ou `rate_limited` (+ `request_id`) |
 | `iam.email_verification_sent` (US-02-03) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason` = `activation` ou `resend` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.email_verified` (US-02-03) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method: "token"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
+| `iam.password_reset_requested` (US-02-07) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason: "forgot_password"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
+| `iam.password_reset_completed` (US-02-07) | utilisateur | `user` (user_id) | `user_id`, `email_masked`, `method: "token"`, `sessions_revoked` (nombre de sessions révoquées) (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.session_created` (US-02-04, US-02-06) | utilisateur authentifié | `user` (user_id) | `user_id`, `membership_id`, `session_id`, `method` = `password` \| `tenant_selection` \| `tenant_switch`, `selection_ticket_jti` (sélection) ou `previous_tenant_id` + `previous_session_id` (bascule), `ip_address`, `device` (libellé lisible) (+ `request_id`) — écrite dans le **tenant nouvellement ouvert** |
-| `iam.session_revoked` (US-02-04, US-02-05, US-02-06) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `membership_id`, `reason` = `logout`, `tenant_switch`, `refresh_token_reuse`, `user_revoked` (révocation ciblée) ou `user_revoked_others` (toutes les autres) ; pour les révocations depuis `/compte/sessions` : `via: "account_sessions"` et `current_session_id` ; (+ `request_id`) — écrite dans le tenant de la **session révoquée** ; un échec d'audit est journalisé `iam_session_revocation_audit_failed` (`tracing::error!`) sans annuler la révocation ; pour `refresh_token_reuse`, aucun doublon n'est écrit si la famille était déjà révoquée (réutilisation répétée ou jeton inconnu) |
+| `iam.session_revoked` (US-02-04, US-02-05, US-02-06, US-02-07) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `membership_id`, `reason` = `logout`, `tenant_switch`, `refresh_token_reuse`, `password_reset`, `user_revoked` (révocation ciblée) ou `user_revoked_others` (toutes les autres) ; pour les révocations depuis `/compte/sessions` : `via: "account_sessions"` et `current_session_id` ; pour la réinitialisation de mot de passe : `via: "password_reset"` ; (+ `request_id`) — écrite dans le tenant de la **session révoquée** ; un échec d'audit est journalisé `iam_session_revocation_audit_failed` (`tracing::error!`) sans annuler la révocation ; pour `refresh_token_reuse`, aucun doublon n'est écrit si la famille était déjà révoquée (réutilisation répétée ou jeton inconnu) |
 | `iam.tenant_switch_refused` (US-02-04) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `target_tenant_id`, `reason: "tenant_not_authorized"` (+ `request_id`) — écrite dans le tenant **courant**, la session restant active |
 
 Aucun mot de passe, jeton brut, hachage de jeton ou e-mail complet n'est écrit
 dans `metadata`. La journalisation est dans la même transaction que l'action
 métier pour les actions tenantées ; les événements de vérification d'e-mail
-sont émis **hors transaction** (après le commit de l'acceptation ou de la
-consommation, aucun appel externe dans une transaction — architecture § 4.3) et
-un utilisateur sans établissement actif n'écrit qu'un journal structuré
-(`iam_email_verification_sans_tenant`, `tracing::warn!`). Les événements
+et de réinitialisation de mot de passe sont émis **hors transaction** (après
+le commit de l'acceptation, de la consommation ou de la réinitialisation,
+aucun appel externe dans une transaction — architecture § 4.3) et un
+utilisateur sans établissement actif n'écrit qu'un journal structuré
+(`iam_audit_sans_tenant`, `tracing::warn!`). Les événements
 `pending → revoked` (remplacement) et `pending → expired` sont des transitions
 d'état de l'invitation non auditées séparément à ce stade (l'acceptation et la
 création le sont) — à compléter avec la matrice d'audit d'**US-18-02**.
@@ -936,12 +1072,13 @@ Précisions US-02-02 :
 - **Route** : `web/src/app/(auth)/connexion/page.tsx` (composant serveur fin,
   carte centrée, une seule colonne sur mobile, titre `Bienvenue`, mention
   « Accès parent : demandez votre invitation à l'école. »). Le lien
-  « Mot de passe oublié ? » n'est pas encore affiché (parcours livré par
-  US-02-07).
+  « Mot de passe oublié ? » mène au parcours de réinitialisation
+  (US-02-07, UX-AUTH-05 — § 8.8).
 - **Formulaire client** : `web/src/features/auth/login-form.tsx` — champs
   adresse e-mail (`type="email"`, `autoComplete="email"`) et mot de passe
   (`autoComplete="current-password"`, bascule « Afficher / Masquer le mot de
-  passe »), validation client miroir de `normalize_email`
+  passe », lien « Mot de passe oublié ? » vers `/mot-de-passe-oublie`),
+  validation client miroir de `normalize_email`
   (`web/src/lib/email.ts`), `FormErrorSummary` focusable, bouton « Se connecter »
   avec état de chargement « Connexion en cours… » (aucune double soumission),
   `ErrorState` avec « Réessayer » et référence copiable en cas de panne.
@@ -1209,6 +1346,61 @@ Précisions US-02-02 :
   valide. » + « Se connecter » (→ `/connexion`) ; panne → `ErrorState` +
   « Réessayer » + référence `request_id`.
 
+### 8.8 Mot de passe oublié et réinitialisation (UX-AUTH-05 — `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe`, US-02-07)
+
+- **Routes** : `web/src/app/(auth)/mot-de-passe-oublie/page.tsx` (composant
+  serveur fin, titre « Mot de passe oublié », une colonne, lien « Retour à la
+  connexion ») et `web/src/app/(auth)/reinitialiser-mot-de-passe/page.tsx`
+  (titre « Réinitialiser votre mot de passe », contenu dynamique sous
+  `<Suspense>`). Le jeton est lu depuis `?token=…`
+  (`extraireJetonReinitialisation`, `web/src/features/auth/invitation-token.ts`),
+  jamais affiché ni journalisé.
+- **Demande** (`web/src/features/auth/mot-de-passe-oublie.tsx`,
+  `MotDePasseOublieForm`) : champ « Adresse e-mail » (`type="email"`,
+  `autoComplete="email"`, validation client miroir `validateEmail`),
+  `FormErrorSummary` focusable, bouton « Envoyer le lien » avec état de
+  chargement « Envoi en cours… » (aucune double soumission), `ErrorState` +
+  « Réessayer » en cas de panne ; succès : carte `role="status"` « Demande
+  envoyée. » avec le message générique (« Si un compte correspond à cette
+  adresse, un e-mail de réinitialisation a été envoyé. Le lien qu'il contient
+  est valable 60 minutes et ne peut être utilisé qu'une seule fois. ») et
+  bouton « Retour à la connexion ».
+- **Réinitialisation** (`web/src/features/auth/reinitialisation-mot-de-passe.tsx`,
+  `ReinitialisationMotDePasse`) : champ « Nouveau mot de passe »
+  (`autoComplete="new-password"`, aide `PASSWORD_RULES_HELP`, bascule
+  « Afficher / Masquer le mot de passe », indicateur de force indicatif
+  `Faible`/`Moyenne`/`Forte`), validation client miroir `validatePassword`,
+  bouton « Définir le mot de passe » avec état de chargement « Enregistrement
+  en cours… ». États terminaux : succès (`role="status"`, « Votre mot de passe
+  est réinitialisé. » + « Se connecter » → `/connexion`), lien expiré
+  (`410 PASSWORD_RESET_TOKEN_EXPIRED`, « Ce lien de réinitialisation a
+  expiré. »), lien invalide (`404`, jeton absent : « Ce lien de réinitialisation
+  n'est pas valide. ») ; les états d'erreur proposent « Demander un nouveau
+  lien » (→ `/mot-de-passe-oublie`) et « Retour à la connexion ».
+- **Appels** : `web/src/lib/api/auth.ts` (`demanderReinitialisationMotDePasse`,
+  `reinitialiserMotDePasse`) vers les relais BFF same-origin
+  `POST /api/auth/request-password-reset`
+  (`web/src/app/api/auth/request-password-reset/route.ts`) et
+  `POST /api/auth/reset-password`
+  (`web/src/app/api/auth/reset-password/route.ts`), qui ne relaient que
+  `{ email }` ou `{ token, password }` à l'API interne (`API_URL`, défaut
+  `http://127.0.0.1:8081`), sans journaliser le corps, avec
+  `Cache-Control: no-store`, et refusent corps non JSON (`400`), corps > 8 Kio
+  (`413`), API injoignable (`503 SERVICE_UNAVAILABLE`) et réponse non JSON
+  (`502`).
+- **Lien de connexion** : le formulaire `/connexion` affiche « Mot de passe
+  oublié ? » (→ `/mot-de-passe-oublie`).
+
+| Situation | Message affiché |
+|---|---|
+| `202` à la demande | « Demande envoyée. » (message générique, jamais de fuite d'existence) |
+| `200 { reset: true }` | « Votre mot de passe est réinitialisé. » + « Se connecter » (toutes les sessions ont été déconnectées) |
+| `PASSWORD_RESET_TOKEN_EXPIRED` (410) | « Ce lien de réinitialisation a expiré. » + « Demander un nouveau lien » |
+| `PASSWORD_RESET_TOKEN_INVALID` (404), `VALIDATION_ERROR` (422), jeton absent | « Ce lien de réinitialisation n'est pas valide. » + « Demander un nouveau lien » |
+| `PASSWORD_POLICY_VIOLATION` (422) | violations listées dans le résumé et sous le champ ; formulaire et saisie conservés |
+| `VALIDATION_ERROR` (422) à la demande ou à la réinitialisation | erreur sur le champ concerné |
+| réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -1236,9 +1428,13 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | Sessions et appareils (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/auth_sessions_tests.rs` | liste : deux utilisateurs — seules les sessions actives de l'utilisateur authentifié sont renvoyées (celle d'un autre utilisateur absente), appareil, agent, IP (`host(ip_address)`), dates et drapeau `current` conformes au jeton porteur, aucun jeton ni hash dans la réponse, aucune fuite inter-utilisateurs ; révocation ciblée : `204`, session `revoked` (`reason: user_revoked`, `version + 1`), jeton d'accès de la session révoquée et son rafraîchissement refusés immédiatement, liste réduite, audit unique `iam.session_revoked` (`via: account_sessions`) sans jeton ni e-mail, idempotence, tentative sur la session d'un autre utilisateur `204` sans effet, UUID malformé `404 SESSION_NOT_FOUND` ; révocation des autres : `200 { revoked_count: 1 }`, `revoked_reason: user_revoked_others`, session courante toujours valide, audit avec `current_session_id`, second appel `0` ; révocation de sa propre session courante → jeton refusé ensuite ; nouvelle connexion → seule la nouvelle session listée ; entêtes bornés (agent de 1 000 caractères tronqué à 512, `device: "Chrome"`), `X-Forwarded-For` invalide ignoré (`ip_address` nul), agent absent → « Appareil inconnu », repli `X-Real-IP` |
 | Sessions et appareils (web, BFF) | `web/tests/unit/sessions-proxy.test.ts` | `GET /api/auth/sessions` : liste assainie (champs superflus et hash éliminés), `Authorization: Bearer` issu du cookie, sans cookie → `401` sans appel, `401` de l'API → purge, panne → `503` générique, réponse inexploitable → `502` ; `POST /api/auth/sessions/revoke` : `DELETE` relayé avec `Bearer`, `204`, corps invalide/`session_id` vide → `400`/`422` sans appel, sans cookie → `401`, `401` de l'API → purge, `404 SESSION_NOT_FOUND` relayé ; `POST /api/auth/sessions/revoke-others` : `{ revoked_count }` assaini, sans cookie → `401`, `401` de l'API → purge, compteur inexploitable → `502` |
 | Sessions et appareils (web, écran) | `web/tests/unit/sessions-appareils.test.tsx` | liste de l'utilisateur uniquement (2 lignes, aucune session tierce), date/appareil/agent/IP/dernière activité et badge « Session actuelle » (une seule ligne révocable), révocation d'une session après confirmation (corps `{ session_id }`, succès, rechargement, liste à jour, bouton global désactivé), révocation de toutes les autres après confirmation (compteur et message), échec de révocation → dialogue conservé, message générique sans fuite, annulation, révocation globale désactivée sans autre session, session invalide → « Se connecter », liste refusée `401` → session invalide, panne → référence + « Réessayer », retour à `/espace` |
+| Jeton de réinitialisation de mot de passe (unitaire, US-02-07) | `backend/crates/iam/src/password_reset.rs` | jeton opaque de 64 hexadécimaux distinct du hash SHA-256 et distinct à chaque émission ; expiration courte (60 min, inférieure à celle du jeton de vérification d'e-mail) |
+| Réinitialisation de mot de passe (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/password_reset_tests.rs` | `app_rw` sans accès direct à `password_reset_tokens` (`42501`) ; demande `202` générique et sans énumération (adresse inconnue, compte désactivé) ; e-mail capturé avec lien `/reinitialiser-mot-de-passe?token=` (jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, expiration 60 min (± 5 min) ; audit `iam.password_reset_requested` (`email_masked`, `reason: "forgot_password"`) ; validation `422`, jeton inconnu `404`, mot de passe faible `422` sans consommer le jeton ; réinitialisation `200 { reset: true }` (hash Argon2id vérifiable, session révoquée `revoked_reason = 'password_reset'`, audits `iam.password_reset_completed` et `iam.session_revoked` avec `via: "password_reset"`), rejeu `404` ; nouvelle demande invalidant le jeton précédent ; jeton échu `410` sans modification du mot de passe puis `404` au rejeu ; deux établissements actifs et un suspendu → les deux sessions actives révoquées et auditées dans leur tenant (`sessions_revoked: 2`), aucune ligne dans le tenant suspendu, session déjà révoquée non touchée |
+| Réinitialisation de mot de passe (web, écran) | `web/tests/unit/reinitialisation-mot-de-passe.test.tsx` | extraction du jeton, demande : validation client, e-mail normalisé, confirmation générique, erreur de validation serveur, panne + réessayer ; réinitialisation : jeton absent → lien invalide sans appel, validation client (résumé + champ), bascule d'affichage + force, succès `{ reset: true }` + lien de connexion, `410` expiré, `404` invalide, `PASSWORD_POLICY_VIOLATION` conservant la saisie, panne + réessayer sans perte de saisie |
+| Réinitialisation de mot de passe (web, BFF) | `web/tests/unit/reinitialisation-mot-de-passe-proxy.test.ts` | `POST /api/auth/request-password-reset` : relais de `{ email }` seul, `no-store`, corps invalide/trop volumineux, `503`/`502` génériques ; `POST /api/auth/reset-password` : relais de `{ token, password }` seul, erreurs métier relayées, corps invalide/trop volumineux, `503`/`502` génériques |
 | Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009) et `session_refresh_history` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **19** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions` et `iam_revoquer_autres_sessions`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `sessions` ni `session_refresh_history` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009) et `session_refresh_history` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **21** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe` et `iam_consommer_reinitialisation_mot_de_passe`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` ni `session_refresh_history` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -1287,9 +1483,14 @@ réessayer, déconnexion + purge). US-02-05 :
 rafraîchissement transparent de la session). US-02-06 :
 `tests/unit/sessions-proxy.test.ts` (routes BFF des sessions, révocation,
 révocation des autres sessions) et `tests/unit/sessions-appareils.test.tsx`
-(écran `/compte/sessions`). Total web : **31 fichiers / 221 tests**.
+(écran `/compte/sessions`). US-02-07 :
+`tests/unit/reinitialisation-mot-de-passe.test.tsx` (demande générique,
+validation client, succès, lien expiré/invalide, politique, panne + réessayer,
+jeton absent) et `tests/unit/reinitialisation-mot-de-passe-proxy.test.ts`
+(relais BFF des deux routes) ; `tests/unit/connexion.test.tsx` complété (lien
+« Mot de passe oublié ? »). Total web : **33 fichiers / 247 tests**.
 
-## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07)
 
 - **Contexte appelant intermédiaire** : la **création d'invitation** s'appuie
   toujours sur les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API
@@ -1377,8 +1578,22 @@ révocation des autres sessions) et `tests/unit/sessions-appareils.test.tsx`
   (aucun cache de jetons). Enfin, les sessions créées avant la migration 0009
   n'ont ni `ip_address` ni `user_agent` (affichés « — » et « Appareil
   inconnu »).
-- **Mot de passe oublié** : le lien « Mot de passe oublié ? » de UX-AUTH-01
-  sera ajouté avec **US-02-07**.
+- **Réinitialisation de mot de passe (US-02-07)** : le transport d'e-mail est
+  le même que pour la vérification (`TransportJournal` par défaut n'envoie
+  rien, `TransportFichier` en développement, livraison réelle en US-16-02) ;
+  la demande n'est pas encore soumise à une limitation de débit dédiée
+  (US-04-05 : limiteur distribué par IP, identifiant et tenant) et la
+  temporisation de la réponse générique suit le chemin existant (recherche du
+  compte puis émission) ; l'audit `iam.password_reset_requested` et
+  `iam.password_reset_completed` dépend d'un établissement actif de
+  l'utilisateur (sinon journal structuré `iam_audit_sans_tenant`, en attendant
+  l'audit plateforme US-18-01/US-18-02) ; un échec d'audit de
+  `iam.password_reset_completed` renvoie `500` alors que le mot de passe a déjà
+  été changé et les sessions révoquées (le jeton est consommé ; l'utilisateur
+  peut se reconnecter avec son nouveau mot de passe ou redemander un lien) ;
+  les jetons de réinitialisation expirés ou consommés ne sont pas encore
+  purgés (rétention à définir avec le ménage des sessions, US-18) ; l'e-mail
+  de réinitialisation n'est envoyé qu'aux comptes `active`.
 - **Limitation de connexion** : compteur et verrous en PostgreSQL
   (`login_throttles`), par e-mail normalisé haché uniquement (pas encore de
   limitation par IP ni de limiteur distribué Redis ni de capture CAPTCHA —
@@ -1407,15 +1622,16 @@ révocation des autres sessions) et `tests/unit/sessions-appareils.test.tsx`
   gating par rôle n'est pas livré — US-03-01) ;
   l'audit des événements de vérification dépend d'un établissement actif de
   l'utilisateur (sinon journal structuré
-  `iam_email_verification_sans_tenant`), en attendant l'audit plateforme
+  `iam_audit_sans_tenant`), en attendant l'audit plateforme
   US-18-01/US-18-02. Le jeton de vérification n'a pas de préfixe de tenant
-  (compte global) et le renvoi n'est pas encore soumis à une limitation de
-  débit dédiée (US-04-05).
+  (compte global) et le renvoi (comme la demande de réinitialisation) n'est
+  pas encore soumis à une limitation de débit dédiée (US-04-05).
 - **Abus et sessions** : pas encore de MFA ni de limitation de débit
   distribuée (IP, endpoints publics, dont `select-tenant` et `logout`) à venir
   avec **US-04-05** ; la session de l'utilisateur (jeton d'accès 15 min + jeton
   opaque 30 jours haché) est vérifiée en base à chaque requête ; paramètres
   Argon2id par défaut à calibrer sur le matériel cible avant mise en
   production.
-- **Branche protégée** : la protection de branche GitHub reste indisponible
-  sur le dépôt privé en plan gratuit (API `403`) — voir `ci.md` § 3.
+- **Branche protégée** : la protection de branche GitHub est active sur `main`
+  depuis le passage du dépôt en public le 2026-12-19 (dix statuts requis) —
+  voir `ci.md` § 3.

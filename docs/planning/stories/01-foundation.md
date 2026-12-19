@@ -890,11 +890,67 @@
 - **En tant qu'** utilisateur, **je veux** réinitialiser mon mot de passe, **afin de**
   retrouver l'accès.
 - **Critères d'acceptation**
-  - [ ] La demande ne révèle pas si l'adresse existe.
-  - [ ] Le jeton est à usage unique, haché et expire rapidement.
-  - [ ] Le nouveau mot de passe respecte les règles et révoque les sessions.
-  - [ ] La réinitialisation est auditée.
+  - [x] La demande ne révèle pas si l'adresse existe.
+  - [x] Le jeton est à usage unique, haché et expire rapidement.
+  - [x] Le nouveau mot de passe respecte les règles et révoque les sessions.
+  - [x] La réinitialisation est auditée.
 - **Références** : FR-AUTH-004 ; UX-AUTH-05.
+- **Progression** (2026-12-19) : backend terminé — migration 0010
+  `password_reset_tokens` (table de plateforme, aucun privilège pour `app_rw`,
+  jeton 64 hexadécimaux haché SHA-256, un seul jeton actif par utilisateur,
+  index `(user_id, created_at DESC)`) et deux fonctions `SECURITY DEFINER`
+  (`iam_preparer_reinitialisation_mot_de_passe`,
+  `iam_consommer_reinitialisation_mot_de_passe`, total 21 fonctions) ; crate
+  `iam/src/password_reset.rs` (génération du jeton, hachage, expiration
+  60 min) ; module API `password_reset.rs` et routes
+  `POST /api/v1/auth/request-password-reset` (202 générique sans énumération,
+  lien `${WEB_PUBLIC_URL}/reinitialiser-mot-de-passe?token=…` sur le port
+  `TransportEmail`, audits `iam.password_reset_requested` et
+  `iam.session_revoked` par session révoquée) et
+  `POST /api/v1/auth/reset-password` (200 `{ "reset": true }`, 422 politique,
+  410 `PASSWORD_RESET_TOKEN_EXPIRED`, 404 `PASSWORD_RESET_TOKEN_INVALID`,
+  consommation atomique `FOR UPDATE`, révocation de toutes les sessions de
+  l'utilisateur `reason: "password_reset"`, audit
+  `iam.password_reset_completed` par établissement actif) ;
+  `password_reset_tests.rs` (3 scénarios PostgreSQL, ignorés localement faute
+  de Docker, exécutés en CI) et garde-fous `migrations_integration.rs` mis à
+  jour (table, 21 fonctions, refus de privilège) ; documentation mise à jour
+  (`docs/runbooks/iam-auth.md` § 2.7, § 3, § 4.14–4.15, § 5.5, § 7, § 8.8,
+  § 9, § 10 ; `ci.md`, `dev-setup.md`, `multi-tenant-rls.md`,
+  `isolation-tests.md`, `isolation-coverage.md`, `README.md`). Web terminé —
+  pages `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe` (lien
+  `?token=…` lu via `extraireJetonReinitialisation`), composants
+  `mot-de-passe-oublie.tsx` et `reinitialisation-mot-de-passe.tsx`, appels
+  client `demanderReinitialisation`/`reinitialiserMotDePasse`, relais BFF
+  `POST /api/auth/request-password-reset` et `POST /api/auth/reset-password`,
+  lien « Mot de passe oublié ? » sur `/connexion` ; tests
+  `reinitialisation-mot-de-passe.test.tsx` (14 tests),
+  `reinitialisation-mot-de-passe-proxy.test.ts` (11 tests) et test du lien
+  dans `connexion.test.tsx` (total web 33 fichiers / 247 tests). Vérifications
+  locales : `cargo fmt --check`, `cargo clippy --workspace --all-targets --
+  -D warnings`, `cargo test --workspace --all-targets --offline` (api 25
+  réussis / 19 ignorés, iam 28, kernel 3, tenant-db 8, worker 1, plus quatre
+  binaires d'intégration PostgreSQL à 1 test ignoré), `npm run lint`,
+  `npm run typecheck`, `npm test` et `npm run build` verts. CI (PR #25, run
+  `50492219292`, commit `b2e6677`) : 10/10 statuts requis verts — job
+  `backend` 44 tests api réussis avec `--include-ignored` (dont les 3
+  scénarios PostgreSQL `password_reset_tests`, le premier run ayant révélé
+  une référence PL/pgSQL ambiguë à `user_id` corrigée par `b2e6677`), crate
+  `iam` 28, `kernel` 3, `tenant-db` 8, `worker` 1 + 4 binaires d'intégration
+  PostgreSQL (migrations, isolation, clés intra-tenant), job `web` 33 fichiers
+  / 247 tests Vitest, `secrets`, `dependencies`, `images` (api, worker, web),
+  `android`, `ios`, `backup-restore` verts.
+- **Limites** : l'envoi de l'e-mail de réinitialisation passe par le même port
+  `TransportEmail` que la vérification d'e-mail (journal ou fichier local en
+  développement, pas de fournisseur réel ni d'outbox ; US-16-02) ; aucune
+  limitation dédiée des demandes de réinitialisation (limiteur distribué/IP :
+  US-04-05) ; l'audit dépend des établissements actifs de l'utilisateur (sans
+  établissement actif, `iam_audit_sans_tenant` est journalisé sans ligne
+  d'audit tenantée) ; l'échec d'écriture de l'audit `password_reset_completed`
+  renvoie 500 alors que le mot de passe a déjà été modifié ; jetons
+  `password_reset_tokens` non purgés (rétention à définir avec US-18-01) ; la
+  demande ne crée de jeton que pour un compte actif (compte inconnu ou
+  désactivé : même réponse 202 sans jeton émis).
 
 ### US-02-08 — Configurer et utiliser le MFA TOTP
 

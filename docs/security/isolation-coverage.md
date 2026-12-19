@@ -8,9 +8,12 @@
 > `email_verifications`), **US-02-04** (endpoints de sessions et de
 > choix/bascule d'établissement et table de plateforme `sessions`),
 > **US-02-05** (endpoint de rafraîchissement rotatif et table de plateforme
-> `session_refresh_history`) et **US-02-06** (endpoints de sessions et
+> `session_refresh_history`), **US-02-06** (endpoints de sessions et
 > appareils : liste limitée à l'utilisateur authentifié, révocation ciblée ou
-> de toutes les autres sessions, audit dans le tenant de la session révoquée).
+> de toutes les autres sessions, audit dans le tenant de la session révoquée)
+> et **US-02-07** (endpoints de réinitialisation de mot de passe et table de
+> plateforme `password_reset_tokens` : jeton global propre au compte, réponse
+> générique sans énumération, révocation des sessions, audit tenanté).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -33,17 +36,21 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
-endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05 et US-02-06
+endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06 et
+US-02-07
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
-`POST /api/v1/auth/resend-verification`, `POST /api/v1/auth/select-tenant`,
+`POST /api/v1/auth/resend-verification`,
+`POST /api/v1/auth/request-password-reset`,
+`POST /api/v1/auth/reset-password`, `POST /api/v1/auth/select-tenant`,
 `POST /api/v1/auth/switch-tenant`, `POST /api/v1/auth/refresh`,
 `GET /api/v1/auth/session`, `POST /api/v1/auth/logout`,
 `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{session_id}`,
 `POST /api/v1/auth/sessions/revoke-others`) existent à ce stade.
 Les tables de plateforme `login_throttles` (migration 0005),
-`email_verifications` (migration 0006), `sessions` (migrations 0007 et 0009) et
-`session_refresh_history` (migration 0008) n'ont aucun privilège direct pour
+`email_verifications` (migration 0006), `sessions` (migrations 0007 et 0009),
+`session_refresh_history` (migration 0008) et `password_reset_tokens`
+(migration 0010) n'ont aucun privilège direct pour
 `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
 `MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
 n'est pas déclarée et couverte.
@@ -74,12 +81,14 @@ n'est pas déclarée et couverte.
   `DELETE` échoue en `42501` (vérifié par la suite d'isolation).
 - Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`,
   `login_throttles`, `email_verifications`, `sessions`,
-  `session_refresh_history`) sont des fonctions `SECURITY DEFINER` explicites
-  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008 et 0009) ;
+  `session_refresh_history`, `password_reset_tokens`) sont des fonctions
+  `SECURITY DEFINER` explicites
+  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008, 0009 et 0010) ;
   `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
   `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
   `email_verification_tests.rs`, `auth_session_tests.rs`,
-  `auth_refresh_tests.rs`, `auth_sessions_tests.rs` et le garde-fou catalogue
+  `auth_refresh_tests.rs`, `auth_sessions_tests.rs`,
+  `password_reset_tests.rs` et le garde-fou catalogue
   `verifier_fonctions_iam`).
   Le jeton de vérification d'e-mail n'a pas
   de préfixe de tenant (compte global) et la consommation ne renvoie que le
@@ -97,6 +106,11 @@ n'est pas déclarée et couverte.
   l'identifiant de l'utilisateur authentifié issu du jeton vérifié, jamais un
   identifiant fourni par le client : un utilisateur ne voit ni ne révoque les
   sessions d'un tiers.
+  Le jeton de réinitialisation de mot de passe n'a pas de préfixe de tenant
+  (compte global) et sa consommation ne renvoie que le statut, l'identifiant,
+  l'adresse de l'utilisateur visé et les sessions révoquées de ce seul
+  utilisateur — aucune donnée d'un autre tenant ; la réponse à la demande est
+  générique (`202`) quelle que soit l'existence du compte.
 
 ## 4. Exécution et blocage CI
 

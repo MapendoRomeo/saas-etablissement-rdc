@@ -25,3 +25,15 @@ export function extraireJetonVerification(
   const brut = params.token;
   return typeof brut === "string" ? brut.trim() : "";
 }
+
+/**
+ * Extraction du jeton de réinitialisation de mot de passe depuis les
+ * paramètres d'URL de `/reinitialiser-mot-de-passe` (UX-AUTH-05). Le jeton
+ * n'est jamais affiché ni journalisé.
+ */
+export function extraireJetonReinitialisation(
+  params: ParametresRecherche,
+): string {
+  const brut = params.token;
+  return typeof brut === "string" ? brut.trim() : "";
+}

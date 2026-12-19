@@ -12,10 +12,13 @@
 > re-vérification d'appartenance côté serveur), par **US-02-05** à l'endpoint
 > de rafraîchissement rotatif (table de plateforme `session_refresh_history`,
 > sans privilège direct pour `app_rw`, audit de la révocation de famille dans
-> le tenant de la session) et par **US-02-06** aux endpoints de sessions et
+> le tenant de la session), par **US-02-06** aux endpoints de sessions et
 > appareils (liste limitée aux sessions de l'utilisateur authentifié, aucune
 > session d'un tiers visible ou révocable, audit dans le tenant de la session
-> révoquée).
+> révoquée) et par **US-02-07** aux endpoints de réinitialisation de mot de
+> passe (table de plateforme `password_reset_tokens`, sans privilège direct
+> pour `app_rw`, jeton global propre au compte, réponse 202 générique sans
+> énumération, audit tenanté par établissement actif).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -51,8 +54,8 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 - **Garde-fou sur les tables** : `verifier_modules_isoles`
   (`backend/crates/worker/tests/migrations_integration.rs`) échoue si une table
   métier de `public` (hors allowlist `TABLES_PLATEFORME` : `_sqlx_migrations`,
-  `tenants`, `users`, `login_throttles`, `email_verifications`, `sessions`,
-  `session_refresh_history`)
+  `tenants`, `users`, `login_throttles`, `email_verifications`,
+  `password_reset_tokens`, `sessions`, `session_refresh_history`)
   n'est pas déclarée dans `MODULES_EXPOSES`.
 - **Garde-fou sur le rapport** : le test unitaire
   `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -104,9 +107,11 @@ aucun fichier de rapport.
 ## 5. Limites connues
 
 - Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02,
-  US-02-03, US-02-04, US-02-05 et US-02-06 (`POST /api/v1/invitations`,
+  US-02-03, US-02-04, US-02-05, US-02-06 et US-02-07 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
+  `POST /api/v1/auth/request-password-reset`,
+  `POST /api/v1/auth/reset-password`,
   `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
   `POST /api/v1/auth/refresh`, `GET /api/v1/auth/session`,
   `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`,
@@ -115,8 +120,9 @@ aucun fichier de rapport.
   `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`,
   `backend/crates/api/src/email_verification_tests.rs`,
   `backend/crates/api/src/auth_session_tests.rs`,
-  `backend/crates/api/src/auth_refresh_tests.rs` et
-  `backend/crates/api/src/auth_sessions_tests.rs` (pour la connexion : audit
+  `backend/crates/api/src/auth_refresh_tests.rs`,
+  `backend/crates/api/src/auth_sessions_tests.rs` et
+  `backend/crates/api/src/password_reset_tests.rs` (pour la connexion : audit
   tenanté par établissement actif, filtrage des établissements suspendus,
   aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
   vérification d'e-mail : jeton propre au compte global, réponse générique au
@@ -131,7 +137,11 @@ aucun fichier de rapport.
   la liste ne renvoie que les sessions de l'utilisateur authentifié (la
   session d'un autre utilisateur est absente), la révocation ciblée sur la
   session d'un autre utilisateur reste sans effet, audit dans le tenant de la
-  session révoquée) ; les
+  session révoquée ; pour la réinitialisation de mot de passe : jeton propre
+  au compte global, réponse 202 générique sans énumération, aucune donnée
+  d'un autre utilisateur ou tenant retournée, révocation de toutes les sessions
+  de l'utilisateur, audit tenanté par établissement actif, aucun privilège
+  direct de `app_rw` sur `password_reset_tokens`) ; les
   autres vecteurs HTTP `path` et `payload` sont exercés sur le module de test
   `isolation_tests.rs` (représentatif, jamais monté en production) ; chaque
   module métier exposé devra ajouter ses propres tests par identifiant d'un

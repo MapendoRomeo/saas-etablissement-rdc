@@ -24,6 +24,7 @@ mod iam;
 mod mail;
 mod metrics;
 mod observability;
+mod password_reset;
 mod session;
 mod state;
 mod version;
@@ -42,6 +43,8 @@ mod email_verification_tests;
 mod iam_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod password_reset_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
@@ -164,6 +167,14 @@ fn build_app(state: AppState) -> Router {
         .route(
             "/api/v1/auth/resend-verification",
             post(email_verification::renvoyer),
+        )
+        .route(
+            "/api/v1/auth/request-password-reset",
+            post(password_reset::demander_reinitialisation),
+        )
+        .route(
+            "/api/v1/auth/reset-password",
+            post(password_reset::reinitialiser),
         )
         .route("/api/v1/invitations", post(iam::creer_invitation))
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
