@@ -147,6 +147,15 @@ describe("LoginForm — validation client", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("propose le lien vers le parcours Mot de passe oublié", () => {
+    installerFetch();
+    render(<LoginForm />);
+
+    expect(
+      screen.getByRole("link", { name: "Mot de passe oublié ?" }),
+    ).toHaveAttribute("href", "/mot-de-passe-oublie");
+  });
+
   it("bascule l'affichage du mot de passe", async () => {
     installerFetch();
     const user = userEvent.setup();

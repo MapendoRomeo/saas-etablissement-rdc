@@ -12,7 +12,9 @@
 > `/espace`), **US-02-05** (rotation du jeton de rafraîchissement, détection
 > de réutilisation, révocation de famille et rafraîchissement transparent BFF)
 > et **US-02-06** (liste des sessions et appareils, révocation d'une session
-> ou de toutes les autres depuis `/compte/sessions`) — voir
+> ou de toutes les autres depuis `/compte/sessions`), **US-02-07**
+> (réinitialisation de mot de passe oublié, pages `/mot-de-passe-oublie` et
+> `/reinitialiser-mot-de-passe`) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md) et
 > [`iam-auth.md`](iam-auth.md).
@@ -144,12 +146,15 @@ du rôle applicatif, US-04-01), `iam` (politique de mot de passe, Argon2id,
 vérification avec hachage factice, jetons d'invitation hachés SHA-256, clé de
 limitation de connexion, jeton de vérification d'e-mail haché SHA-256, jetons
 de session HS256, jeton de rafraîchissement opaque haché et capture
-d'appareil — US-02-01/US-02-02/US-02-03/US-02-04/US-02-05/US-02-06), `api`
+d'appareil — US-02-01/US-02-02/US-02-03/US-02-04/US-02-05/US-02-06, jeton de
+réinitialisation de mot de passe haché SHA-256 à usage unique — US-02-07), `api`
 (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 à US-02-06 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-02-07 : `POST /api/v1/invitations`,
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
 `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
+`POST /api/v1/auth/request-password-reset`,
+`POST /api/v1/auth/reset-password`,
 `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
 `POST /api/v1/auth/refresh`, `GET /api/v1/auth/session`,
 `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`,
@@ -169,7 +174,7 @@ dans `.env.example`) est requis au démarrage de l'API.
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif et des sessions/appareils (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils et de la réinitialisation de mot de passe (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -238,7 +243,8 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
 - `src/lib/api/iam.ts` : appel client `accepterInvitation` via le relais BFF ;
 - `src/lib/api/auth.ts` : appels clients `connecter`, `verifierEmail`,
   `renvoyerVerificationEmail` (US-02-02, US-02-03), `selectionnerEtablissement`,
-  `chargerSession` et `deconnecter` (US-02-04) via les relais BFF ;
+  `chargerSession` et `deconnecter` (US-02-04), `demanderReinitialisation` et
+  `reinitialiserMotDePasse` (US-02-07) via les relais BFF ;
   `src/lib/api/sessions.ts` : `listerSessions`, `revoquerSession` et
   `revoquerAutresSessions` (US-02-06) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
@@ -258,13 +264,20 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   `verification-email.tsx` (vérification d'e-mail et renvoi, UX-AUTH-06,
   US-02-03), `etablissement-selector.tsx` (choix et bascule d'établissement,
   UX-AUTH-02, US-02-04) et `espace-tenant.tsx` (espace de l'établissement
-  courant, US-02-04) ; `src/features/compte/sessions-appareils.tsx` (liste et
+  courant, US-02-04), `mot-de-passe-oublie.tsx` (demande de lien, UX-AUTH-05,
+  US-02-07) et `reinitialisation-mot-de-passe.tsx` (définition du nouveau mot
+  de passe, UX-AUTH-05, US-02-07) ;
+  `src/features/compte/sessions-appareils.tsx` (liste et
   révocation des sessions, UX-AUTH-08, US-02-06) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/(auth)/connexion/etablissement/page.tsx` : page
   `/connexion/etablissement` (choix/bascule, US-02-04) ;
 - `src/app/(auth)/verifier-email/page.tsx` : page `/verifier-email` ;
+- `src/app/(auth)/mot-de-passe-oublie/page.tsx` : page `/mot-de-passe-oublie`
+  (demande de lien de réinitialisation, US-02-07) ;
+- `src/app/(auth)/reinitialiser-mot-de-passe/page.tsx` : page
+  `/reinitialiser-mot-de-passe` (jeton `?token=…`, US-02-07) ;
 - `src/app/espace/page.tsx` : page `/espace` (établissement courant, US-02-04) ;
 - `src/app/compte/sessions/page.tsx` : page `/compte/sessions` (sessions et
   appareils, US-02-06) ;
@@ -303,7 +316,12 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   `src/app/api/auth/sessions/revoke/route.ts` et
   `src/app/api/auth/sessions/revoke-others/route.ts` : relais BFF same-origin
   de la liste des sessions, de la révocation d'une session et de la révocation
-  des autres sessions (US-02-06) — voir [`iam-auth.md`](iam-auth.md) § 8.7.
+  des autres sessions (US-02-06) — voir [`iam-auth.md`](iam-auth.md) § 8.7 ;
+- `src/app/api/auth/request-password-reset/route.ts` et
+  `src/app/api/auth/reset-password/route.ts` : relais BFF same-origin qui
+  transmettent `{ email }` à `POST /api/v1/auth/request-password-reset` et
+  `{ token, password }` à `POST /api/v1/auth/reset-password` — voir
+  [`iam-auth.md`](iam-auth.md) § 8.8 (US-02-07).
 
 ```bash
 cd web
@@ -396,9 +414,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   `select-tenant`/`session`/`logout` (US-02-04 : cookies `HttpOnly`, ticket de
   sélection court, confirmation explicite de bascule, purge des caches locaux
   avant chaque rechargement), relais `refresh`/rafraîchissement transparent
-  (US-02-05 : rotation des jetons, purge sur refus) et page `/compte/sessions`
+  (US-02-05 : rotation des jetons, purge sur refus), page `/compte/sessions`
   avec ses relais BFF (US-02-06 : liste des sessions, révocation ciblée et
-  révocation des autres sessions ; tests Vitest — 221 tests / 31 fichiers) ;
+  révocation des autres sessions) et pages `/mot-de-passe-oublie` et
+  `/reinitialiser-mot-de-passe` avec leurs relais BFF `request-password-reset`
+  et `reset-password` (US-02-07 : demande générique, jeton expiré/invalide,
+  nouveau mot de passe ; tests Vitest — 247 tests / 33 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -409,9 +430,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-02-06 (`POST /api/v1/invitations`,
+  d'US-02-01 à US-02-07 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
+  `POST /api/v1/auth/request-password-reset`,
+  `POST /api/v1/auth/reset-password`,
   `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
   `POST /api/v1/auth/refresh`, `GET /api/v1/auth/session`,
   `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`,
@@ -424,22 +447,26 @@ clés étrangères intra-tenant — détails et vérifications dans
   sans endpoint métier protégé au-delà de `/session` et `/sessions`
   (**US-03-01** pour les permissions) ; métriques en mémoire et pas encore
   d'exportateur OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06)** : tables
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),
   `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
-  `ip_address`/`user_agent` en migration 0009) et `session_refresh_history`
-  (migration 0008), aucun privilège direct pour
-  `app_rw`, dix-neuf fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
+  `ip_address`/`user_agent` en migration 0009), `session_refresh_history`
+  (migration 0008) et `password_reset_tokens` (migration 0010), aucun privilège
+  direct pour
+  `app_rw`, vingt-et-une fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
   SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
   sélection, jeton de rafraîchissement opaque haché rotatif et validation de
-  format, capture d'appareil), endpoints d'invitation/activation, de connexion,
-  de vérification d'e-mail, de sélection/bascule d'établissement, de
+  format, capture d'appareil, jeton de réinitialisation de mot de passe haché
+  SHA-256 expirant en 60 min), endpoints d'invitation/activation, de connexion,
+  de vérification d'e-mail, de réinitialisation de mot de passe (demande et
+  consommation), de sélection/bascule d'établissement, de
   rafraîchissement rotatif, de session courante, de déconnexion et de
   sessions/appareils (liste, révocation ciblée, révocation des autres), pages
   web `/activation`, `/connexion`, `/verifier-email`,
-  `/connexion/etablissement`, `/espace` et `/compte/sessions`, port d'e-mail
+  `/connexion/etablissement`, `/espace`, `/compte/sessions`,
+  `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe`, port d'e-mail
   `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
   `MAIL_OUTBOX_DIR` en développement) — voir
   [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites : contexte appelant par
@@ -449,10 +476,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   d'invitation toujours transmis manuellement ; vérification : port
   `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement
   rotatifs avec détection de réutilisation, mais historique non purgé,
-  révocation de toutes les sessions/appareils à venir (US-02-06) et
   rafraîchissement concurrent strict détectant la réutilisation comme une
-  attaque ; ticket de sélection réutilisable 5 min ;
-  pas encore de lien « Mot de passe oublié ? » (US-02-07) ; la vérification
+  attaque ; ticket de sélection réutilisable 5 min ; jeton de réinitialisation
+  de mot de passe transmis par le même port e-mail sans envoi réel en
+  développement, sans limitation dédiée des demandes de réinitialisation
+  (limiteur distribué/IP : US-04-05) et non purgé ; la vérification
   d'e-mail n'est pas encore bloquante à la connexion ; limitation des tentatives
   en PostgreSQL uniquement (limiteur distribué/IP : US-04-05) ; échecs et
   événements sans établissement actif journalisés sans ligne d'audit tenantée ;

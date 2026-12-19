@@ -13,9 +13,12 @@
 > **US-02-04** (sessions, jetons d'accès/ticket de sélection, choix et bascule
 > d'établissement `/connexion/etablissement`, espace `/espace`, BFF cookies
 > `HttpOnly`), **US-02-05** (rotation du jeton de rafraîchissement, détection
-> de réutilisation, révocation de famille, rafraîchissement transparent BFF) et
+> de réutilisation, révocation de famille, rafraîchissement transparent BFF),
 > **US-02-06** (liste des sessions et appareils, révocation d'une session ou
-> de toutes les autres, page `/compte/sessions`)
+> de toutes les autres, page `/compte/sessions`) et **US-02-07**
+> (réinitialisation de mot de passe oublié : demande générique, jeton à usage
+> unique haché expirant en 60 min, révocation des sessions, pages
+> `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe`)
 > (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-19.
@@ -39,7 +42,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
 | `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
-| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion` et `/verifier-email`, sélection/bascule `/connexion/etablissement`, espace `/espace` et sessions/appareils `/compte/sessions`, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke` et `POST /api/auth/sessions/revoke-others`) ; `npm run build` (Next.js) |
+| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion`, `/verifier-email`, `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe`, sélection/bascule `/connexion/etablissement`, espace `/espace` et sessions/appareils `/compte/sessions`, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/request-password-reset`, `POST /api/auth/reset-password`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke` et `POST /api/auth/sessions/revoke-others`) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
@@ -58,22 +61,25 @@ Notes :
   `backend/crates/api/src/auth_tests.rs`,
   `backend/crates/api/src/email_verification_tests.rs`,
   `backend/crates/api/src/auth_session_tests.rs`,
-  `backend/crates/api/src/auth_refresh_tests.rs` et
-  `backend/crates/api/src/auth_sessions_tests.rs` compilés en test) sont
+  `backend/crates/api/src/auth_refresh_tests.rs`,
+  `backend/crates/api/src/auth_sessions_tests.rs` et
+  `backend/crates/api/src/password_reset_tests.rs` compilés en test) sont
   marqués `#[ignore]` pour que `cargo test --workspace` reste exécutable sans
   base locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL`
   pointant vers le service PostgreSQL éphémère. Ils vérifient que les
   migrations créent `tenants`, `users`, `tenant_memberships`,
   `tenant_invitations`, `audit_events`, `login_throttles`,
-  `email_verifications`, `sessions` (avec `ip_address`/`user_agent`) et
+  `email_verifications`, `password_reset_tokens`, `sessions` (avec
+  `ip_address`/`user_agent`) et
   `session_refresh_history`, restent
   idempotentes, couvrent toutes
   les tables métier par RLS forcée (`verifier_couverture_rls`) et par des
   clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :
   un nouveau module sans RLS ou une relation métier omettant le tenant fait
   échouer la CI), que les fonctions d'accès plateforme `iam_*` sont
-  `SECURITY DEFINER` réservées à `app_rw` (dix-neuf fonctions, aucun privilège
-  direct sur `login_throttles`, `email_verifications`, `sessions` ni
+  `SECURITY DEFINER` réservées à `app_rw` (vingt-et-une fonctions, aucun privilège
+  direct sur `login_throttles`, `email_verifications`, `password_reset_tokens`,
+  `sessions` ni
   `session_refresh_history` — `verifier_fonctions_iam`), que `TenantDb` isole
   les requêtes par tenant avec
   un contexte strictement transactionnel, que les clés étrangères composites
@@ -98,7 +104,12 @@ Notes :
   courante), que la révocation ciblée ou de toutes les autres sessions prend
   effet immédiatement et est auditée (`reason: "user_revoked"` /
   `"user_revoked_others"`, `via: "account_sessions"`), les entêtes d'appareil
-  étant bornés et les valeurs invalides ignorées
+  étant bornés et les valeurs invalides ignorées, et que la réinitialisation de
+  mot de passe émet un jeton haché à usage unique (60 min), répond de façon
+  générique à la demande (sans énumération), invalide le jeton précédent au
+  renvoi suivant, révoque toutes les sessions de l'utilisateur
+  (`revoked_reason: "password_reset"`) et audite demande, réinitialisation et
+  révocations par établissement
   (voir [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
   vérifie les vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
   `job`, `contexte_db` et `role_db` (0 ligne ou `404`/`403`/`401` sans données),

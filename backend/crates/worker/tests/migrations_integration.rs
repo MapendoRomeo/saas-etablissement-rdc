@@ -56,6 +56,7 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         "email_verifications",
         "sessions",
         "session_refresh_history",
+        "password_reset_tokens",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),
@@ -85,9 +86,9 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
 }
 
 /// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02, US-02-03,
-/// US-02-04, US-02-05, US-02-06) : les fonctions `SECURITY DEFINER` `iam_*`
-/// vers les tables de plateforme existent, sont exécutables par `app_rw` et
-/// jamais par `PUBLIC`.
+/// US-02-04, US-02-05, US-02-06, US-02-07) : les fonctions `SECURITY DEFINER`
+/// `iam_*` vers les tables de plateforme existent, sont exécutables par
+/// `app_rw` et jamais par `PUBLIC`.
 async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
     for (nom, signature) in [
         ("iam_trouver_utilisateur", "iam_trouver_utilisateur(text)"),
@@ -157,6 +158,14 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
             "iam_revoquer_autres_sessions",
             "iam_revoquer_autres_sessions(uuid, uuid, text)",
         ),
+        (
+            "iam_preparer_reinitialisation_mot_de_passe",
+            "iam_preparer_reinitialisation_mot_de_passe(uuid, text, integer)",
+        ),
+        (
+            "iam_consommer_reinitialisation_mot_de_passe",
+            "iam_consommer_reinitialisation_mot_de_passe(text, text)",
+        ),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(
             "SELECT p.prosecdef
@@ -198,15 +207,16 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         assert!(!execute_public, "PUBLIC ne doit pas exécuter {signature}");
     }
 
-    // `login_throttles`, `email_verifications`, `sessions` et
-    // `session_refresh_history` sont des tables de plateforme : aucun
-    // privilège direct pour `app_rw`, uniquement les fonctions `iam_*`
-    // ci-dessus.
+    // `login_throttles`, `email_verifications`, `sessions`,
+    // `session_refresh_history` et `password_reset_tokens` sont des tables de
+    // plateforme : aucun privilège direct pour `app_rw`, uniquement les
+    // fonctions `iam_*` ci-dessus.
     for table in [
         "login_throttles",
         "email_verifications",
         "sessions",
         "session_refresh_history",
+        "password_reset_tokens",
     ] {
         for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
             let accorde: bool = sqlx::query_scalar("SELECT has_table_privilege('app_rw', $1, $2)")
@@ -237,6 +247,7 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
         "email_verifications",
         "sessions",
         "session_refresh_history",
+        "password_reset_tokens",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -304,6 +315,7 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
         "email_verifications",
         "sessions",
         "session_refresh_history",
+        "password_reset_tokens",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -428,7 +440,8 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
 async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
     // Tables de plateforme : `tenants` (racine), `users` (compte global),
     // `login_throttles` (compteurs de connexion globaux, sans PII),
-    // `email_verifications` (jetons de vérification hachés), `sessions`
+    // `email_verifications` (jetons de vérification hachés),
+    // `password_reset_tokens` (jetons de réinitialisation hachés), `sessions`
     // (sessions scopées tenant, hachage du refresh seul) et la table technique
     // de SQLx. Elles ne sont jamais accordées à `app_rw` sans chemin
     // applicatif explicite (test d'intégration tenant-db).
@@ -440,6 +453,7 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
         "email_verifications",
         "sessions",
         "session_refresh_history",
+        "password_reset_tokens",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(

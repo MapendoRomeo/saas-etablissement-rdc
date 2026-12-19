@@ -92,6 +92,17 @@ connecté — date, appareil, agent, adresse IP et dernière activité — via
 migration 0009 `sessions.ip_address`/`user_agent` et deux fonctions
 `SECURITY DEFINER` supplémentaires, page web `/compte/sessions` avec
 confirmation explicite via relais BFF ; voir
+[runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-02-07** (sprint S2 : réinitialisation de mot de passe oublié —
+`POST /api/v1/auth/request-password-reset` à réponse 202 générique sans
+énumération, jeton 64 hexadécimaux haché SHA-256 à usage unique expirant en
+60 min, `POST /api/v1/auth/reset-password` appliquant la politique de mot de
+passe et révoquant toutes les sessions de l'utilisateur, migration 0010
+`password_reset_tokens` et deux fonctions `SECURITY DEFINER` supplémentaires,
+audits `iam.password_reset_requested`/`iam.password_reset_completed` et
+`iam.session_revoked` `reason: "password_reset"`, pages web
+`/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe` avec relais BFF et lien
+« Mot de passe oublié ? » sur `/connexion` ; voir
 [runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -137,7 +148,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement et gestion des appareils (US-02-01 à US-02-06) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils et réinitialisation de mot de passe (US-02-01 à US-02-07) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons

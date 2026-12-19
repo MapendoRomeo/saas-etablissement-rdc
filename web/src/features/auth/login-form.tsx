@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { CircleAlert } from "lucide-react";
 import { ErrorState } from "@/components/patterns/error-state";
 import {
@@ -371,6 +372,12 @@ export function LoginForm() {
               >
                 {visible ? "Masquer le mot de passe" : "Afficher le mot de passe"}
               </Button>
+              <Link
+                href="/mot-de-passe-oublie"
+                className="text-small font-medium text-brand-700 underline-offset-4 hover:underline focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus"
+              >
+                Mot de passe oublié ?
+              </Link>
             </div>
           </div>
         )}
