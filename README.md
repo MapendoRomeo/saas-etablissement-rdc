@@ -103,6 +103,18 @@ audits `iam.password_reset_requested`/`iam.password_reset_completed` et
 `iam.session_revoked` `reason: "password_reset"`, pages web
 `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe` avec relais BFF et lien
 « Mot de passe oublié ? » sur `/connexion` ; voir
+[runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-02-08** (sprint S2 : MFA TOTP — activation avec QR code et clé manuelle,
+secret TOTP chiffré AES-256-GCM au repos, codes de secours hachés SHA-256
+affichés une seule fois, vérification à la connexion par code à 6 chiffres ou
+code de secours avec défi à usage unique et anti-rejeu, MFA obligatoire pour
+les rôles sensibles sans MFA avant l'enrôlement, step-up mot de passe/TOTP/code
+de secours pour action sensible, `AUTH_MFA_ENCRYPTION_KEY` requise pour les
+endpoints MFA, migration 0011 `global_role_assignments`/`mfa_credentials`/
+`mfa_recovery_codes`/`mfa_challenges` et neuf fonctions `SECURITY DEFINER`
+supplémentaires, pages web `/connexion/mfa` et `/mfa/configuration`,
+`StepUpDialog`, relais BFF `/api/auth/mfa`, `/api/auth/mfa/enroll`,
+`/api/auth/mfa/confirm`, `/api/auth/mfa/verify` et `/api/auth/step-up` ; voir
 [runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -148,7 +160,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils et réinitialisation de mot de passe (US-02-01 à US-02-07) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP et step-up (US-02-01 à US-02-08) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons

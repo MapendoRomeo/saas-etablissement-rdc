@@ -958,12 +958,89 @@
 - **En tant qu'** utilisateur à rôle sensible, **je veux** activer le MFA, **afin de**
   protéger les actions critiques.
 - **Critères d'acceptation**
-  - [ ] L'activation propose un QR code et une clé manuelle.
-  - [ ] Des codes de secours sont générés et affichés une seule fois.
-  - [ ] La vérification refuse un code invalide ou expiré.
-  - [ ] Le MFA est obligatoire pour les rôles sensibles au MVP.
-  - [ ] Une action sensible peut exiger un step-up.
+  - [x] L'activation propose un QR code et une clé manuelle.
+  - [x] Des codes de secours sont générés et affichés une seule fois.
+  - [x] La vérification refuse un code invalide ou expiré.
+  - [x] Le MFA est obligatoire pour les rôles sensibles au MVP.
+  - [x] Une action sensible peut exiger un step-up.
 - **Références** : FR-AUTH-006 ; UX-AUTH-03/04/09 ; architecture § 7.4.
+- **Progression** (2026-12-19) : backend terminé — migration 0011
+  `0011_iam_mfa_totp.sql` : quatre tables de plateforme sans privilège pour
+  `app_rw` (`global_role_assignments` `SUPER_ADMIN`/`SUPER_COMPTABLE`,
+  `mfa_credentials` secret chiffré `v1:<nonce>:<chiffré+tag>` et
+  `last_used_step`, `mfa_recovery_codes` hachés SHA-256 à usage unique,
+  `mfa_challenges` hachés avec expiration et index `(user_id, created_at DESC)`)
+  et neuf fonctions `SECURITY DEFINER`
+  (`iam_etat_mfa_utilisateur`, `iam_preparer_enrolement_mfa`,
+  `iam_confirmer_enrolement_mfa`, `iam_charger_mfa_utilisateur`,
+  `iam_consommer_step_mfa`, `iam_consommer_code_secours`,
+  `iam_creer_defi_mfa`, `iam_defi_mfa_valide`, `iam_consommer_defi_mfa`,
+  total 30 fonctions) ; crate `iam/src/mfa.rs` (base32, TOTP HMAC-SHA1
+  fenêtre ±1 pas de 30 s, comparaison à temps constant, URI `otpauth://`,
+  dix codes de secours `XXXXX-XXXXX` hachés SHA-256, chiffrement AES-256-GCM
+  via `ring` avec clé dérivée SHA-256 de `AUTH_MFA_ENCRYPTION_KEY`) et
+  `session.rs` (tickets MFA/enrôlement et jeton de step-up HS256 cloisonnés par
+  type) ; `AuthConfig` lit `AUTH_MFA_ENCRYPTION_KEY` facultative ; module API
+  `mfa.rs` et routes `GET /api/v1/auth/mfa`,
+  `POST /api/v1/auth/mfa/enroll`, `POST /api/v1/auth/mfa/confirm`,
+  `POST /api/v1/auth/mfa/verify` et `POST /api/v1/auth/step-up` (+ garde
+  `valider_jeton_step_up`), réponse de connexion `mfa_required`/défi ou
+  `mfa_enrollment_required`/ticket pour les rôles sensibles sans MFA,
+  limitation partagée par utilisateur dans `login_throttles`, audits
+  `iam.mfa_enrollment_started`/`iam.mfa_enabled`/`iam.mfa_verified`/
+  `iam.mfa_failed`/`iam.step_up_granted`/`iam.step_up_failed` ; tests
+  unitaires `mfa.rs` (8), `session.rs`, `mfa_tests.rs` (2 unitaires HTTP + 5
+  scénarios PostgreSQL ignorés localement faute de Docker, exécutés en CI) et
+  garde-fous `migrations_integration.rs` mis à jour (4 tables, 30 fonctions,
+  refus de privilège). Web terminé — pages `/connexion/mfa` et
+  `/mfa/configuration`, composants `verification-mfa.tsx`,
+  `configuration-mfa.tsx` (QR code SVG généré côté client et clé manuelle,
+  codes de secours affichés une seule fois avec téléchargement
+  `codes-secours.txt`), `step-up-dialog.tsx`, bouton « Authentification
+  multifacteur » sur `/espace`, appels client `auth.ts`, `lib/auth/mfa.ts`
+  (`saas.mfa.challenge`/`saas.mfa.enrollment`), relais BFF `GET /api/auth/mfa`,
+  `POST /api/auth/mfa/enroll`, `POST /api/auth/mfa/confirm`,
+  `POST /api/auth/mfa/verify` et `POST /api/auth/step-up` (cookie
+  `saas_stepup` `HttpOnly`, `Path=/api`, 5 min) ; tests
+  `mfa-proxy.test.ts` (17 tests), `mfa.test.tsx` (27 tests) et
+  `espace.test.tsx` (+1) — total web 35 fichiers / 292 tests. Vérifications
+  locales : `cargo fmt --all --check`, `cargo clippy --workspace --all-targets
+  --offline -- -D warnings`, `cargo test --workspace --all-targets --offline`
+  (api 27 réussis / 24 ignorés, iam 38, kernel 3, tenant-db 8, worker 1),
+  `npm run lint`, `npm run typecheck`, `npm test` et `npm run build` verts.
+  Documentation mise à jour (`docs/runbooks/iam-auth.md` § 1, § 2.8, § 3,
+  § 4.3, § 4.17–4.21, § 5.6, § 7, § 8.2, § 8.5, § 8.9–8.11, § 9, § 10 ;
+  `.env.example` ; `secrets-supply-chain.md`, `multi-tenant-rls.md`,
+  `isolation-tests.md`, `isolation-coverage.md`, `ci.md`, `dev-setup.md`,
+  `README.md`). CI (PR #26, run `50498042433`, commit `83b2b7a`) : 10/10
+  statuts requis verts — job `backend` 51 tests api réussis avec
+  `--include-ignored` (dont les 5 scénarios PostgreSQL `mfa_tests`), crate
+  `iam` 38, `kernel` 3, `tenant-db` 8, `worker` 1 + 4 binaires d'intégration
+  PostgreSQL (migrations, isolation, clés intra-tenant), job `web`
+  35 fichiers / 292 tests Vitest, `secrets`, `dependencies`, `images` (api,
+  worker, web), `android`, `ios`, `backup-restore` verts.
+- **Limites** : `StepUpDialog` et le garde `valider_jeton_step_up` sont livrés
+  mais aucun écran métier de production n'exige encore de step-up (à brancher
+  sur les actions sensibles des stories suivantes) ; pas d'endpoint de
+  désactivation du MFA ni de régénération des codes de secours ; pas de
+  parcours administrateur de récupération (compte bloqué sans code de secours
+  → support manuel) ; `global_role_assignments` n'a pas d'API d'attribution à
+  ce stade (le propriétaire actif d'un établissement et les rôles globaux
+  insérés manuellement en base déclenchent `mfa_requis`) ; `mfa_requis` est
+  imposé à la connexion (ticket d'enrôlement) et non aux sessions déjà
+  ouvertes ; fenêtre TOTP ±1 pas (30 s) ; `AUTH_MFA_ENCRYPTION_KEY` requise
+  pour les endpoints MFA (`503 MFA_UNAVAILABLE` sinon) et rotation de clé non
+  outillée (changer la clé rend les secrets TOTP existants illisibles) ;
+  `mfa_challenges` purgés par utilisateur seulement à la création d'un nouveau
+  défi (rétention globale à traiter avec US-18-01) ; limitation MFA partagée
+  par utilisateur dans `login_throttles` (limiteur distribué/IP : US-04-05) ;
+  audit écrit par établissement actif (sans établissement actif, événement
+  journalisé sans ligne tenantée ; échec d'audit `mfa_verified` → 500 alors que
+  le défi est déjà consommé) ; cookie `saas_stepup` `Path=/api` valable 5 min
+  sans rafraîchissement ; les routes BFF MFA n'effectuent pas de
+  rafraîchissement transparent ; le QR code est généré côté client
+  (`qrcode-generator`) à partir de l'URI `otpauth://` ; `/mfa/configuration`
+  n'affiche pas le nombre de codes de secours restants.
 
 ---
 

@@ -13,13 +13,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { connecter } from "@/lib/api/auth";
 import { purgerCachesLocaux } from "@/lib/auth/cache-local";
+import {
+  enregistrerDefiMfa,
+  enregistrerEnrolementMfa,
+} from "@/lib/auth/mfa";
 import { enregistrerSelection } from "@/lib/auth/selection";
 import { validateEmail } from "@/lib/email";
 import { naviguerVers } from "@/lib/navigation";
 
 /**
  * Formulaire de connexion e-mail + mot de passe (US-02-02, US-02-04,
- * UX-AUTH-01).
+ * US-02-08, UX-AUTH-01).
  *
  * Validation client miroir de l'API (format d'e-mail, présence du mot de
  * passe), puis appel du BFF same-origin. Les messages d'erreur sont génériques
@@ -29,9 +33,12 @@ import { naviguerVers } from "@/lib/navigation";
  * inactifs ne sont révélés qu'après preuve du mot de passe.
  *
  * Au succès, les caches locaux sont purgés puis la navigation se fait en
- * pleine page : vers l'écran de sélection (UX-AUTH-02) si plusieurs
- * appartenances exigent un choix (ticket court conservé en `sessionStorage`),
- * sinon directement vers l'espace de l'établissement unique.
+ * pleine page : vers la vérification du second facteur (UX-AUTH-04) si le MFA
+ * est actif (ticket de défi court conservé en `sessionStorage`), vers
+ * l'enrôlement MFA obligatoire (UX-AUTH-03) pour un rôle sensible sans MFA
+ * (ticket d'enrôlement court), vers l'écran de sélection (UX-AUTH-02) si
+ * plusieurs appartenances exigent un choix, sinon directement vers l'espace de
+ * l'établissement unique.
  */
 
 type ErreursChamp = {
@@ -189,6 +196,27 @@ export function LoginForm() {
       if (resultat.ok) {
         setMotDePasse("");
         purgerCachesLocaux();
+        if ("mfa_required" in resultat.donnees) {
+          enregistrerDefiMfa({
+            mfa_ticket: resultat.donnees.mfa_ticket,
+            mfa_expires_in: resultat.donnees.mfa_expires_in,
+            user_id: resultat.donnees.user_id,
+            email: resultat.donnees.email,
+          });
+          naviguerVers("/connexion/mfa");
+          return;
+        }
+        if ("mfa_enrollment_required" in resultat.donnees) {
+          enregistrerEnrolementMfa({
+            mfa_enrollment_ticket: resultat.donnees.mfa_enrollment_ticket,
+            mfa_enrollment_expires_in:
+              resultat.donnees.mfa_enrollment_expires_in,
+            user_id: resultat.donnees.user_id,
+            email: resultat.donnees.email,
+          });
+          naviguerVers("/mfa/configuration");
+          return;
+        }
         if (resultat.donnees.selection_required) {
           enregistrerSelection({
             selection_ticket: resultat.donnees.selection_ticket,

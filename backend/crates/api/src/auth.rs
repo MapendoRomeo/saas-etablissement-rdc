@@ -24,7 +24,8 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    SelectionClaims, login_throttle_key, normalize_email, sign_selection_ticket,
+    MfaTicketClaims, SelectionClaims, hash_token, login_throttle_key, normalize_email,
+    sign_mfa_challenge_ticket, sign_mfa_enrollment_ticket, sign_selection_ticket,
     verify_password_or_dummy,
 };
 use kernel::{TenantId, UserId};
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
+use crate::mfa::charger_etat_mfa;
 use crate::observability::RequestContext;
 use crate::session::{
     ErreurSession, appareil_depuis_entetes, creer_session, maintenant_unix, payload_session_ouverte,
@@ -51,7 +53,7 @@ type Identifiants = (Uuid, String, String);
 /// `(membership_id, tenant_id, nom du tenant, statut du tenant)`.
 pub(crate) type AppartenanceActive = (Uuid, Uuid, String, String);
 
-fn reponse_trop_de_tentatives(context: &RequestContext, secondes: i32) -> Response {
+pub(crate) fn reponse_trop_de_tentatives(context: &RequestContext, secondes: i32) -> Response {
     let mut reponse = reponse_erreur(
         context,
         StatusCode::TOO_MANY_REQUESTS,
@@ -65,7 +67,7 @@ fn reponse_trop_de_tentatives(context: &RequestContext, secondes: i32) -> Respon
     reponse
 }
 
-async fn charger_identifiants(
+pub(crate) async fn charger_identifiants(
     state: &AppState,
     email: &str,
 ) -> Result<Option<Identifiants>, sqlx::Error> {
@@ -195,14 +197,20 @@ async fn auditer_succes_connexion(
     user_id: Uuid,
     memberships: &[AppartenanceActive],
     email_masked: &str,
+    mfa_methode: Option<&'static str>,
 ) -> Result<(), String> {
     for (membership_id, tenant_id, _, _) in memberships {
-        let metadata = json!({
+        let mut metadata = json!({
             "user_id": user_id,
             "membership_id": membership_id,
             "email_masked": email_masked,
             "method": "password",
         });
+        if let Some(methode) = mfa_methode
+            && let Value::Object(carte) = &mut metadata
+        {
+            carte.insert("mfa".to_string(), json!(methode));
+        }
         let metadata_json = serde_json::to_string(&metadata).map_err(|err| err.to_string())?;
         auditer_evenement(
             state,
@@ -433,38 +441,192 @@ pub async fn connecter(
         .await;
     }
 
+    // Appartenances vérifiées avant toute émission : le MFA (US-02-08) n'est
+    // déclenché que pour un compte actif rattaché à au moins un établissement
+    // actif, comme la connexion simple.
     let memberships = match charger_appartenances(&state, user_id).await {
         Ok(memberships) => memberships,
         Err(err) => return erreur_interne(&context, &err),
     };
-    let aucune_appartenance = memberships.is_empty();
     let actives: Vec<AppartenanceActive> = filtrer_appartenances_actives(memberships.clone());
     if actives.is_empty() {
-        let (raison, code, message) = if aucune_appartenance {
-            (
-                "no_active_membership",
-                "NO_ACTIVE_MEMBERSHIP",
-                "Aucun établissement actif n'est associé à ce compte.",
-            )
-        } else {
-            (
-                "tenant_inactive",
-                "TENANT_INACTIVE",
-                "Cet établissement n'est pas actif. Contactez votre administrateur.",
-            )
-        };
-        return refuser_connexion(
+        return refuser_sans_appartenance_active(
             &state,
             &context,
             &cle_throttle,
-            Some((user_id, &memberships)),
+            user_id,
+            &memberships,
             &email_masked,
-            raison,
-            StatusCode::FORBIDDEN,
-            code,
-            message,
         )
         .await;
+    }
+
+    let etat_mfa = match charger_etat_mfa(&state, &context, user_id).await {
+        Ok(etat) => etat,
+        Err(reponse) => return reponse,
+    };
+
+    // MFA actif : aucun jeton de session ni de sélection n'est émis tant que
+    // le second facteur n'est pas vérifié (`POST /api/v1/auth/mfa/verify`).
+    if etat_mfa.as_ref().is_some_and(|etat| etat.mfa_active) {
+        let maintenant = maintenant_unix();
+        let claims = MfaTicketClaims {
+            sub: user_id,
+            jti: Uuid::now_v7(),
+            iat: maintenant,
+            exp: maintenant + state.auth.mfa_challenge_ttl_seconds,
+        };
+        let mfa_ticket = sign_mfa_challenge_ticket(state.auth.secret(), &claims);
+        let ticket_hash = hash_token(&mfa_ticket);
+        let cree: bool = match sqlx::query_scalar("SELECT iam_creer_defi_mfa($1, $2, $3)")
+            .bind(&ticket_hash)
+            .bind(user_id)
+            .bind(state.auth.mfa_challenge_ttl_seconds as i32)
+            .fetch_one(state.pool())
+            .await
+        {
+            Ok(cree) => cree,
+            Err(err) => return erreur_interne(&context, &err),
+        };
+        if !cree {
+            return erreur_interne(&context, &"création du défi MFA refusée");
+        }
+        tracing::info!(
+            request_id = %context.request_id,
+            user_id = %user_id,
+            "iam_mfa_challenge_issued"
+        );
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "mfa_required": true,
+                "mfa_ticket": mfa_ticket,
+                "mfa_expires_in": state.auth.mfa_challenge_ttl_seconds,
+                "user_id": user_id,
+                "email": email,
+            })),
+        )
+            .into_response();
+    }
+
+    // Rôle sensible sans MFA actif : le MFA est obligatoire au MVP — aucun
+    // jeton de session n'est émis avant l'enrôlement confirmé
+    // (`POST /api/v1/auth/mfa/enroll` puis `/mfa/confirm`).
+    if etat_mfa.as_ref().is_some_and(|etat| etat.mfa_requis) {
+        let maintenant = maintenant_unix();
+        let claims = MfaTicketClaims {
+            sub: user_id,
+            jti: Uuid::now_v7(),
+            iat: maintenant,
+            exp: maintenant + state.auth.mfa_enrollment_ttl_seconds,
+        };
+        let mfa_enrollment_ticket = sign_mfa_enrollment_ticket(state.auth.secret(), &claims);
+        tracing::info!(
+            request_id = %context.request_id,
+            user_id = %user_id,
+            "iam_mfa_enrollment_required"
+        );
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "mfa_enrollment_required": true,
+                "mfa_enrollment_ticket": mfa_enrollment_ticket,
+                "mfa_enrollment_expires_in": state.auth.mfa_enrollment_ttl_seconds,
+                "user_id": user_id,
+                "email": email,
+            })),
+        )
+            .into_response();
+    }
+
+    match finaliser_connexion(
+        &state,
+        &context,
+        &headers,
+        user_id,
+        &email,
+        &cle_throttle,
+        None,
+    )
+    .await
+    {
+        Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
+        Err(reponse) => reponse,
+    }
+}
+
+/// Refuse une connexion d'un compte actif sans établissement actif :
+/// `403 NO_ACTIVE_MEMBERSHIP` (aucune appartenance) ou `403 TENANT_INACTIVE`
+/// (appartenances toutes dans des établissements inactifs), avec comptage de
+/// l'échec et audit par tenant.
+async fn refuser_sans_appartenance_active(
+    state: &AppState,
+    context: &RequestContext,
+    cle_throttle: &str,
+    user_id: Uuid,
+    memberships: &[AppartenanceActive],
+    email_masked: &str,
+) -> Response {
+    let (raison, code, message) = if memberships.is_empty() {
+        (
+            "no_active_membership",
+            "NO_ACTIVE_MEMBERSHIP",
+            "Aucun établissement actif n'est associé à ce compte.",
+        )
+    } else {
+        (
+            "tenant_inactive",
+            "TENANT_INACTIVE",
+            "Cet établissement n'est pas actif. Contactez votre administrateur.",
+        )
+    };
+    refuser_connexion(
+        state,
+        context,
+        cle_throttle,
+        Some((user_id, memberships)),
+        email_masked,
+        raison,
+        StatusCode::FORBIDDEN,
+        code,
+        message,
+    )
+    .await
+}
+
+/// Termine une connexion authentifiée (mot de passe seul ou après MFA
+/// vérifié, US-02-02 / US-02-04 / US-02-08) : marque la connexion, audite
+/// `iam.login_succeeded` (avec la méthode MFA le cas échéant), réinitialise la
+/// limitation des tentatives, puis renvoie soit la proposition de choix
+/// d'établissement (plusieurs appartenances actives, ticket de sélection
+/// court), soit une session scopée avec jetons.
+///
+/// Retourne `Err(response)` en cas de refus ou de panne ; `Ok(payload)` est le
+/// corps JSON 200 prêt à émettre.
+pub(crate) async fn finaliser_connexion(
+    state: &AppState,
+    context: &RequestContext,
+    headers: &HeaderMap,
+    user_id: Uuid,
+    email: &str,
+    cle_throttle: &str,
+    mfa_methode: Option<&'static str>,
+) -> Result<Value, Response> {
+    let email_masked = masquer_email(email);
+    let memberships = charger_appartenances(state, user_id)
+        .await
+        .map_err(|err| erreur_interne(context, &err))?;
+    let actives: Vec<AppartenanceActive> = filtrer_appartenances_actives(memberships.clone());
+    if actives.is_empty() {
+        return Err(refuser_sans_appartenance_active(
+            state,
+            context,
+            cle_throttle,
+            user_id,
+            &memberships,
+            &email_masked,
+        )
+        .await);
     }
 
     if let Err(err) = sqlx::query("SELECT iam_marquer_connexion_utilisateur($1)")
@@ -472,19 +634,26 @@ pub async fn connecter(
         .execute(state.pool())
         .await
     {
-        return erreur_interne(&context, &err);
+        return Err(erreur_interne(context, &err));
     }
-    if let Err(err) =
-        auditer_succes_connexion(&state, &context, user_id, &actives, &email_masked).await
+    if let Err(err) = auditer_succes_connexion(
+        state,
+        context,
+        user_id,
+        &actives,
+        &email_masked,
+        mfa_methode,
+    )
+    .await
     {
-        return erreur_interne(&context, &err);
+        return Err(erreur_interne(context, &err));
     }
     if let Err(err) = sqlx::query("SELECT iam_reinitialiser_throttle_connexion($1)")
-        .bind(&cle_throttle)
+        .bind(cle_throttle)
         .execute(state.pool())
         .await
     {
-        return erreur_interne(&context, &err);
+        return Err(erreur_interne(context, &err));
     }
 
     // Plusieurs appartenances : aucun jeton de session n'est émis tant que
@@ -504,27 +673,23 @@ pub async fn connecter(
             memberships = actives.len(),
             "iam_tenant_selection_required"
         );
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "selection_required": true,
-                "selection_ticket": selection_ticket,
-                "selection_expires_in": state.auth.selection_ttl_seconds,
-                "user_id": user_id,
-                "email": email,
-                "memberships": appartenances_en_json(&actives),
-            })),
-        )
-            .into_response();
+        return Ok(json!({
+            "selection_required": true,
+            "selection_ticket": selection_ticket,
+            "selection_expires_in": state.auth.selection_ttl_seconds,
+            "user_id": user_id,
+            "email": email,
+            "memberships": appartenances_en_json(&actives),
+        }));
     }
 
     // Une seule appartenance active : ouverture directe du tenant et émission
     // de la session scopée.
-    let (adresse_ip, agent) = appareil_depuis_entetes(&headers);
+    let (adresse_ip, agent) = appareil_depuis_entetes(headers);
     let appartenance = actives[0].clone();
     let (membership_id, tenant_id, _, _) = &appartenance;
     let jetons = match creer_session(
-        &state,
+        state,
         user_id,
         *tenant_id,
         *membership_id,
@@ -535,18 +700,18 @@ pub async fn connecter(
     {
         Ok(jetons) => jetons,
         Err(ErreurSession::NonAutorise) => {
-            return reponse_erreur(
-                &context,
+            return Err(reponse_erreur(
+                context,
                 StatusCode::FORBIDDEN,
                 "TENANT_NOT_AUTHORIZED",
                 "Vous n'êtes pas autorisé à accéder à cet établissement.",
                 vec![],
-            );
+            ));
         }
-        Err(ErreurSession::Interne(err)) => return erreur_interne(&context, &err),
+        Err(ErreurSession::Interne(err)) => return Err(erreur_interne(context, &err)),
     };
 
-    let metadata = json!({
+    let mut metadata = json!({
         "user_id": user_id,
         "membership_id": membership_id,
         "session_id": jetons.session_id,
@@ -554,32 +719,29 @@ pub async fn connecter(
         "ip_address": adresse_ip,
         "device": iam::libelle_appareil(agent.as_deref()),
     });
-    let metadata_json = match serde_json::to_string(&metadata) {
-        Ok(metadata_json) => metadata_json,
-        Err(err) => return erreur_interne(&context, &err),
-    };
-    if let Err(err) = auditer_evenement(
-        &state,
-        &context,
+    if let Some(methode) = mfa_methode
+        && let Value::Object(carte) = &mut metadata
+    {
+        carte.insert("mfa".to_string(), json!(methode));
+    }
+    let metadata_json =
+        serde_json::to_string(&metadata).map_err(|err| erreur_interne(context, &err))?;
+    auditer_evenement(
+        state,
+        context,
         user_id,
         *tenant_id,
         "iam.session_created",
         &metadata_json,
     )
     .await
-    {
-        return erreur_interne(&context, &err);
-    }
+    .map_err(|err| erreur_interne(context, &err))?;
 
-    (
-        StatusCode::OK,
-        Json(payload_session_ouverte(
-            user_id,
-            &email,
-            &appartenance,
-            &actives,
-            &jetons,
-        )),
-    )
-        .into_response()
+    Ok(payload_session_ouverte(
+        user_id,
+        email,
+        &appartenance,
+        &actives,
+        &jetons,
+    ))
 }

@@ -34,6 +34,14 @@ pub const ACCESS_TOKEN_TTL_SECONDS: i64 = 15 * 60;
 pub const SELECTION_TICKET_TTL_SECONDS: i64 = 5 * 60;
 /// Durée de vie d'un jeton de rafraîchissement (session absolue) : 30 jours.
 pub const REFRESH_TOKEN_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Durée de vie d'un ticket de défi MFA (connexion) : 5 minutes.
+pub const MFA_CHALLENGE_TTL_SECONDS: i64 = 5 * 60;
+/// Durée de vie d'un ticket d'enrôlement MFA forcé (rôle sensible sans MFA) :
+/// 10 minutes (le temps de scanner le QR code et de confirmer un code).
+pub const MFA_ENROLLMENT_TTL_SECONDS: i64 = 10 * 60;
+/// Durée de vie d'un jeton de step-up (réauthentification pour une action
+/// sensible, UX-AUTH-09, architecture § 7.4) : 5 minutes.
+pub const STEP_UP_TTL_SECONDS: i64 = 5 * 60;
 
 const TAILLE_MINIMALE_SECRET: usize = 32;
 
@@ -62,6 +70,42 @@ pub struct SelectionClaims {
     /// Identifiant de l'utilisateur (`sub`).
     pub sub: Uuid,
     /// Identifiant unique du ticket (`jti`).
+    pub jti: Uuid,
+    /// Émission (secondes Unix).
+    pub iat: i64,
+    /// Expiration (secondes Unix).
+    pub exp: i64,
+}
+
+/// Claims d'un ticket MFA court (`typ = mfa_challenge` ou `mfa_enrollment`),
+/// remis après la vérification du mot de passe avant la validation du second
+/// facteur ou l'enrôlement forcé. Le ticket n'ouvre aucune session : il est
+/// consommé une seule fois côté serveur (`mfa_challenges` pour le défi).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MfaTicketClaims {
+    /// Identifiant de l'utilisateur (`sub`).
+    pub sub: Uuid,
+    /// Identifiant unique du ticket (`jti`).
+    pub jti: Uuid,
+    /// Émission (secondes Unix).
+    pub iat: i64,
+    /// Expiration (secondes Unix).
+    pub exp: i64,
+}
+
+/// Claims d'un jeton de step-up (`typ = step_up`) : réauthentification
+/// récente (mot de passe ou MFA) liée à une session, un établissement et un
+/// utilisateur précis, transmise en en-tête `X-Step-Up-Token` pour une action
+/// sensible (UX-AUTH-09, architecture § 7.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepUpClaims {
+    /// Identifiant de l'utilisateur (`sub`).
+    pub sub: Uuid,
+    /// Identifiant de la session serveur (`sid`).
+    pub sid: Uuid,
+    /// Établissement actif de la session (`tenant_id`).
+    pub tenant_id: TenantId,
+    /// Identifiant unique du jeton (`jti`).
     pub jti: Uuid,
     /// Émission (secondes Unix).
     pub iat: i64,
@@ -310,6 +354,111 @@ pub fn verify_selection_ticket(
     Ok(SelectionClaims { sub, jti, iat, exp })
 }
 
+fn sign_mfa_ticket(secret: &[u8], type_ticket: &str, claims: &MfaTicketClaims) -> String {
+    let payload = json!({
+        "typ": type_ticket,
+        "sub": claims.sub.to_string(),
+        "jti": claims.jti.to_string(),
+        "iat": claims.iat,
+        "exp": claims.exp,
+    });
+    signer(secret, &payload)
+}
+
+fn verify_mfa_ticket(
+    secret: &[u8],
+    ticket: &str,
+    type_attendu: &str,
+    now: i64,
+) -> Result<MfaTicketClaims, TokenError> {
+    let charge = verifier(secret, ticket, type_attendu, now)?;
+    let sub = uuid_champ(&charge, "sub")?;
+    let jti = uuid_champ(&charge, "jti")?;
+    let iat = charge
+        .get("iat")
+        .and_then(Value::as_i64)
+        .ok_or(TokenError::Format)?;
+    let exp = charge
+        .get("exp")
+        .and_then(Value::as_i64)
+        .ok_or(TokenError::Format)?;
+    Ok(MfaTicketClaims { sub, jti, iat, exp })
+}
+
+/// Signe un ticket de défi MFA (`typ = mfa_challenge`) émis après mot de passe
+/// valide lorsque le compte a le MFA actif.
+pub fn sign_mfa_challenge_ticket(secret: &[u8], claims: &MfaTicketClaims) -> String {
+    sign_mfa_ticket(secret, "mfa_challenge", claims)
+}
+
+/// Vérifie la signature, le type et l'expiration d'un ticket de défi MFA.
+pub fn verify_mfa_challenge_ticket(
+    secret: &[u8],
+    ticket: &str,
+    now: i64,
+) -> Result<MfaTicketClaims, TokenError> {
+    verify_mfa_ticket(secret, ticket, "mfa_challenge", now)
+}
+
+/// Signe un ticket d'enrôlement MFA forcé (`typ = mfa_enrollment`) émis après
+/// mot de passe valide lorsqu'un rôle sensible exige le MFA et qu'il n'est pas
+/// encore actif.
+pub fn sign_mfa_enrollment_ticket(secret: &[u8], claims: &MfaTicketClaims) -> String {
+    sign_mfa_ticket(secret, "mfa_enrollment", claims)
+}
+
+/// Vérifie la signature, le type et l'expiration d'un ticket d'enrôlement MFA.
+pub fn verify_mfa_enrollment_ticket(
+    secret: &[u8],
+    ticket: &str,
+    now: i64,
+) -> Result<MfaTicketClaims, TokenError> {
+    verify_mfa_ticket(secret, ticket, "mfa_enrollment", now)
+}
+
+/// Signe un jeton de step-up (`typ = step_up`) lié à une session.
+pub fn sign_step_up_token(secret: &[u8], claims: &StepUpClaims) -> String {
+    let payload = json!({
+        "typ": "step_up",
+        "sub": claims.sub.to_string(),
+        "sid": claims.sid.to_string(),
+        "tenant_id": claims.tenant_id.as_uuid().to_string(),
+        "jti": claims.jti.to_string(),
+        "iat": claims.iat,
+        "exp": claims.exp,
+    });
+    signer(secret, &payload)
+}
+
+/// Vérifie la signature, le type et l'expiration d'un jeton de step-up.
+pub fn verify_step_up_token(
+    secret: &[u8],
+    token: &str,
+    now: i64,
+) -> Result<StepUpClaims, TokenError> {
+    let charge = verifier(secret, token, "step_up", now)?;
+    let sub = uuid_champ(&charge, "sub")?;
+    let sid = uuid_champ(&charge, "sid")?;
+    let tenant_uuid = uuid_champ(&charge, "tenant_id")?;
+    let jti = uuid_champ(&charge, "jti")?;
+    let iat = charge
+        .get("iat")
+        .and_then(Value::as_i64)
+        .ok_or(TokenError::Format)?;
+    let exp = charge
+        .get("exp")
+        .and_then(Value::as_i64)
+        .ok_or(TokenError::Format)?;
+    Ok(StepUpClaims {
+        sub,
+        sid,
+        tenant_id: TenantId::from_uuid(tenant_uuid),
+        jti,
+        iat,
+        exp,
+    })
+}
+
 /// Génère un jeton de rafraîchissement opaque et son hachage SHA-256.
 ///
 /// Retourne `(jeton_brut, hachage)` : le jeton brut n'est remis qu'au client,
@@ -467,6 +616,124 @@ mod tests {
         let ticket = sign_selection_ticket(SECRET, &claims_selection());
         assert_eq!(
             verify_access_token(SECRET, &ticket, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+    }
+
+    fn claims_mfa() -> MfaTicketClaims {
+        MfaTicketClaims {
+            sub: Uuid::from_u128(1),
+            jti: Uuid::from_u128(6),
+            iat: 1_800_000_000,
+            exp: 1_800_000_300,
+        }
+    }
+
+    fn claims_step_up() -> StepUpClaims {
+        StepUpClaims {
+            sub: Uuid::from_u128(1),
+            sid: Uuid::from_u128(2),
+            tenant_id: TenantId::from_uuid(Uuid::from_u128(3)),
+            jti: Uuid::from_u128(7),
+            iat: 1_800_000_000,
+            exp: 1_800_000_300,
+        }
+    }
+
+    #[test]
+    fn les_tickets_mfa_et_step_up_sont_signes_et_verifiables() {
+        let claims = claims_mfa();
+        let defi = sign_mfa_challenge_ticket(SECRET, &claims);
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &defi, 1_800_000_100).expect("défi valide"),
+            claims
+        );
+        let enrolement = sign_mfa_enrollment_ticket(SECRET, &claims);
+        assert_eq!(
+            verify_mfa_enrollment_ticket(SECRET, &enrolement, 1_800_000_100)
+                .expect("enrôlement valide"),
+            claims
+        );
+
+        let step_up_claims = claims_step_up();
+        let step_up = sign_step_up_token(SECRET, &step_up_claims);
+        let relu = verify_step_up_token(SECRET, &step_up, 1_800_000_100).expect("step-up valide");
+        assert_eq!(relu, step_up_claims);
+        assert_eq!(relu.tenant_id, step_up_claims.tenant_id);
+
+        // Expiration et signature altérée.
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &defi, claims.exp),
+            Err(TokenError::Expired)
+        );
+        assert_eq!(
+            verify_step_up_token(SECRET, &step_up, step_up_claims.exp + 1),
+            Err(TokenError::Expired)
+        );
+        let autre_secret = b"autre-secret-de-test-uniquement-non-produit-9876543210";
+        assert_eq!(
+            verify_mfa_challenge_ticket(autre_secret, &defi, 1_800_000_100),
+            Err(TokenError::Signature)
+        );
+        assert_eq!(
+            verify_step_up_token(autre_secret, &step_up, 1_800_000_100),
+            Err(TokenError::Signature)
+        );
+    }
+
+    #[test]
+    fn les_tickets_mfa_les_jetons_d_acces_et_le_step_up_sont_cloisonnes() {
+        let acces = sign_access_token(SECRET, &claims_acces());
+        let selection = sign_selection_ticket(SECRET, &claims_selection());
+        let defi = sign_mfa_challenge_ticket(SECRET, &claims_mfa());
+        let enrolement = sign_mfa_enrollment_ticket(SECRET, &claims_mfa());
+        let step_up = sign_step_up_token(SECRET, &claims_step_up());
+
+        // Un ticket de défi n'ouvre pas une session, ni ne sert d'enrôlement
+        // ou de step-up.
+        assert_eq!(
+            verify_access_token(SECRET, &defi, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_selection_ticket(SECRET, &defi, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_mfa_enrollment_ticket(SECRET, &defi, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_step_up_token(SECRET, &defi, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &enrolement, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        // Un jeton d'accès, de sélection ou de step-up ne vaut pas ticket MFA.
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &acces, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &selection, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &step_up, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_mfa_enrollment_ticket(SECRET, &acces, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_step_up_token(SECRET, &acces, 1_800_000_100),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_step_up_token(SECRET, &defi, 1_800_000_100),
             Err(TokenError::Type)
         );
     }

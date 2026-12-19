@@ -15,8 +15,10 @@
 
 export const COOKIE_ACCES = "saas_access";
 export const COOKIE_REFRESH = "saas_refresh";
+export const COOKIE_STEP_UP = "saas_stepup";
 export const CHEMIN_COOKIE_ACCES = "/";
 export const CHEMIN_COOKIE_REFRESH = "/api/auth";
+export const CHEMIN_COOKIE_STEP_UP = "/api";
 
 export const MESSAGE_SESSION_INVALIDE =
   "Votre session n'est pas valide. Connectez-vous à nouveau.";
@@ -127,6 +129,21 @@ export function cookiesSession(jetons: JetonsBff): string[] {
       CHEMIN_COOKIE_REFRESH,
     ),
   ];
+}
+
+/**
+ * Cookie `Set-Cookie` du jeton de step-up (réauthentification récente pour
+ * une action sensible, US-02-08, UX-AUTH-09) : `HttpOnly`, limité au préfixe
+ * `/api` (les futurs relais d'actions sensibles le convertissent en en-tête
+ * `x-step-up-token` côté serveur) et à courte durée (5 minutes).
+ */
+export function cookieStepUp(jeton: string, expiresIn: number): string {
+  return serialiserCookie(
+    COOKIE_STEP_UP,
+    jeton,
+    expiresIn,
+    CHEMIN_COOKIE_STEP_UP,
+  );
 }
 
 /** Cookies `Set-Cookie` de purge de session (`Max-Age=0`, mêmes chemins). */
@@ -287,7 +304,12 @@ function analyserReponse(
 
 /**
  * Traite une réponse de `POST /api/v1/auth/login`,
- * `POST /api/v1/auth/select-tenant` ou `POST /api/v1/auth/switch-tenant` :
+ * `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant` ou
+ * `POST /api/v1/auth/mfa/verify` :
+ * - `mfa_required: true` → relais assaini du ticket de défi MFA court
+ *   (aucun jeton de session, US-02-08) ;
+ * - `mfa_enrollment_required: true` → relais assaini du ticket d'enrôlement
+ *   MFA court (rôle sensible sans MFA, US-02-08) ;
  * - `selection_required: true` → relais assaini du ticket de sélection court ;
  * - `selection_required: false` → pose des cookies `HttpOnly` et renvoie un
  *   corps sans aucun jeton ;
@@ -302,6 +324,42 @@ export function traiterReponseAuthentification(
   const analyse = analyserReponse(texteApi, statusApi, retryAfter);
   if ("reponse" in analyse) return analyse.reponse;
   const donnees = analyse.donnees;
+
+  if (donnees.mfa_required === true) {
+    if (
+      !estTexteNonVide(donnees.mfa_ticket) ||
+      !estNombrePositif(donnees.mfa_expires_in) ||
+      !estTexteNonVide(donnees.user_id) ||
+      !estTexteNonVide(donnees.email)
+    ) {
+      return reponseIndisponible();
+    }
+    return reponseJson(200, {
+      mfa_required: true,
+      mfa_ticket: donnees.mfa_ticket,
+      mfa_expires_in: donnees.mfa_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+    });
+  }
+
+  if (donnees.mfa_enrollment_required === true) {
+    if (
+      !estTexteNonVide(donnees.mfa_enrollment_ticket) ||
+      !estNombrePositif(donnees.mfa_enrollment_expires_in) ||
+      !estTexteNonVide(donnees.user_id) ||
+      !estTexteNonVide(donnees.email)
+    ) {
+      return reponseIndisponible();
+    }
+    return reponseJson(200, {
+      mfa_enrollment_required: true,
+      mfa_enrollment_ticket: donnees.mfa_enrollment_ticket,
+      mfa_enrollment_expires_in: donnees.mfa_enrollment_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+    });
+  }
 
   if (
     !estTexteNonVide(donnees.user_id) ||
@@ -398,5 +456,184 @@ export function traiterReponseSessionCourante(
       memberships,
     },
     setCookies,
+  );
+}
+
+/**
+ * Traite la réponse de `GET /api/v1/auth/mfa` : relais assaini de l'état MFA
+ * du compte connecté (jamais de champ inattendu).
+ */
+export function traiterReponseEtatMfa(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi);
+  if ("reponse" in analyse) return analyse.reponse;
+  const donnees = analyse.donnees;
+  if (
+    typeof donnees.mfa_enabled !== "boolean" ||
+    typeof donnees.mfa_required !== "boolean" ||
+    typeof donnees.recovery_codes_remaining !== "number" ||
+    !Number.isFinite(donnees.recovery_codes_remaining) ||
+    donnees.recovery_codes_remaining < 0
+  ) {
+    return reponseIndisponible();
+  }
+  return reponseJson(200, {
+    mfa_enabled: donnees.mfa_enabled,
+    mfa_required: donnees.mfa_required,
+    recovery_codes_remaining: donnees.recovery_codes_remaining,
+  });
+}
+
+/**
+ * Traite la réponse de `POST /api/v1/auth/mfa/enroll` : relais assaini de la
+ * clé manuelle et de l'URI `otpauth://` (jamais d'autre champ).
+ */
+export function traiterReponseEnrolementMfa(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi);
+  if ("reponse" in analyse) return analyse.reponse;
+  const donnees = analyse.donnees;
+  if (
+    !estTexteNonVide(donnees.manual_key) ||
+    !estTexteNonVide(donnees.otpauth_uri) ||
+    !estTexteNonVide(donnees.issuer) ||
+    !estTexteNonVide(donnees.account_name)
+  ) {
+    return reponseIndisponible();
+  }
+  return reponseJson(200, {
+    manual_key: donnees.manual_key,
+    otpauth_uri: donnees.otpauth_uri,
+    issuer: donnees.issuer,
+    account_name: donnees.account_name,
+  });
+}
+
+function assainirCodesSecours(valeur: unknown): string[] | null {
+  if (!Array.isArray(valeur) || valeur.length === 0) return null;
+  const codes: string[] = [];
+  for (const element of valeur) {
+    if (!estTexteNonVide(element)) return null;
+    codes.push(element);
+  }
+  return codes;
+}
+
+/**
+ * Traite la réponse de `POST /api/v1/auth/mfa/confirm` :
+ * - `selection_required: true` → codes de secours + ticket de sélection court ;
+ * - `selection_required: false` → codes de secours, pose des cookies
+ *   `HttpOnly` de session et renvoie un corps sans aucun jeton ;
+ * - `selection_required` absent (confirmation par session) → codes de secours ;
+ * - erreur API → relais du JSON d'erreur stable ;
+ * - réponse inattendue ou non JSON → `502` générique.
+ */
+export function traiterReponseConfirmationMfa(
+  texteApi: string,
+  statusApi: number,
+  retryAfter?: string | null,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi, retryAfter);
+  if ("reponse" in analyse) return analyse.reponse;
+  const donnees = analyse.donnees;
+
+  if (donnees.enabled !== true) return reponseIndisponible();
+  const recoveryCodes = assainirCodesSecours(donnees.recovery_codes);
+  if (!recoveryCodes) return reponseIndisponible();
+
+  if (donnees.selection_required === undefined) {
+    return reponseJson(200, { enabled: true, recovery_codes: recoveryCodes });
+  }
+
+  if (
+    !estTexteNonVide(donnees.user_id) ||
+    !estTexteNonVide(donnees.email)
+  ) {
+    return reponseIndisponible();
+  }
+  const memberships = assainirAppartenances(donnees.memberships);
+  if (!memberships) return reponseIndisponible();
+
+  if (donnees.selection_required === true) {
+    if (
+      !estTexteNonVide(donnees.selection_ticket) ||
+      !estNombrePositif(donnees.selection_expires_in)
+    ) {
+      return reponseIndisponible();
+    }
+    return reponseJson(200, {
+      enabled: true,
+      recovery_codes: recoveryCodes,
+      selection_required: true,
+      selection_ticket: donnees.selection_ticket,
+      selection_expires_in: donnees.selection_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+      memberships,
+    });
+  }
+
+  if (donnees.selection_required === false) {
+    if (
+      !estTexteNonVide(donnees.access_token) ||
+      !estTexteNonVide(donnees.refresh_token) ||
+      !estNombrePositif(donnees.expires_in) ||
+      !estNombrePositif(donnees.refresh_expires_in)
+    ) {
+      return reponseIndisponible();
+    }
+    const tenant = assainirAppartenance(donnees.tenant);
+    if (!tenant) return reponseIndisponible();
+    const cookies = cookiesSession({
+      access_token: donnees.access_token,
+      refresh_token: donnees.refresh_token,
+      expires_in: donnees.expires_in,
+      refresh_expires_in: donnees.refresh_expires_in,
+    });
+    return reponseJson(
+      200,
+      {
+        enabled: true,
+        recovery_codes: recoveryCodes,
+        selection_required: false,
+        user_id: donnees.user_id,
+        email: donnees.email,
+        tenant,
+        memberships,
+      },
+      cookies,
+    );
+  }
+
+  return reponseIndisponible();
+}
+
+/**
+ * Traite la réponse de `POST /api/v1/auth/step-up` : le jeton de step-up à
+ * courte durée est posé dans un cookie `HttpOnly` (`saas_stepup`, chemin
+ * `/api`) et retiré du corps ; le navigateur n'en voit jamais la valeur.
+ */
+export function traiterReponseStepUp(
+  texteApi: string,
+  statusApi: number,
+  retryAfter?: string | null,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi, retryAfter);
+  if ("reponse" in analyse) return analyse.reponse;
+  const donnees = analyse.donnees;
+  if (
+    !estTexteNonVide(donnees.step_up_token) ||
+    !estNombrePositif(donnees.expires_in)
+  ) {
+    return reponseIndisponible();
+  }
+  return reponseJson(
+    200,
+    { verified: true, expires_in: donnees.expires_in },
+    [cookieStepUp(donnees.step_up_token, donnees.expires_in)],
   );
 }

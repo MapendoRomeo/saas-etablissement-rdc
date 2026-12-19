@@ -23,6 +23,7 @@ mod health;
 mod iam;
 mod mail;
 mod metrics;
+mod mfa;
 mod observability;
 mod password_reset;
 mod session;
@@ -43,6 +44,8 @@ mod email_verification_tests;
 mod iam_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod mfa_tests;
 #[cfg(test)]
 mod password_reset_tests;
 #[cfg(test)]
@@ -176,6 +179,11 @@ fn build_app(state: AppState) -> Router {
             "/api/v1/auth/reset-password",
             post(password_reset::reinitialiser),
         )
+        .route("/api/v1/auth/mfa", get(mfa::etat_mfa))
+        .route("/api/v1/auth/mfa/enroll", post(mfa::demarrer_enrolement))
+        .route("/api/v1/auth/mfa/confirm", post(mfa::confirmer_enrolement))
+        .route("/api/v1/auth/mfa/verify", post(mfa::verifier_mfa))
+        .route("/api/v1/auth/step-up", post(mfa::step_up))
         .route("/api/v1/invitations", post(iam::creer_invitation))
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
         .route("/metrics", get(metrics_endpoint))
