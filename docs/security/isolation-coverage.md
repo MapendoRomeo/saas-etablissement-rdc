@@ -2,12 +2,13 @@
 
 > Story : **US-04-03** — Exécuter la suite de tests d'isolation croisée (sprint
 > S2, tranches `.a` à `.d`) ; étendue par **US-02-01** (tables
-> `tenant_invitations` et `audit_events`).
+> `tenant_invitations` et `audit_events`) et **US-02-02** (endpoint de
+> connexion et table de plateforme `login_throttles`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md).
-> Dernière mise à jour : 2026-12-18.
+> Dernière mise à jour : 2026-12-19.
 
 Ce rapport est **vérifié en CI** : le test unitaire
 `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -24,10 +25,13 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) | Couvert |
 | `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
-Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les deux
-endpoints IAM d'US-02-01 (`POST /api/v1/invitations`, `POST
-/api/v1/invitations/accept`) existent à ce stade. Toute nouvelle table métier
-fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
+Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
+endpoints IAM d'US-02-01 et US-02-02 (`POST /api/v1/invitations`, `POST
+/api/v1/invitations/accept`, `POST /api/v1/auth/login`) existent à ce stade.
+La table de plateforme `login_throttles` (migration 0005) n'a aucun privilège
+direct pour `app_rw` (comme `users`/`tenants`) et n'entre donc pas dans
+`MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
+n'est pas déclarée et couverte.
 
 ## 2. Matrice vecteurs × modules
 
@@ -53,10 +57,11 @@ fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
 - Le journal d'audit est append-only (FR-AUD-002) : `app_rw` ne détient que
   `SELECT` et `INSERT` sur `audit_events` ; toute tentative d'`UPDATE` ou de
   `DELETE` échoue en `42501` (vérifié par la suite d'isolation).
-- Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`)
-  sont des fonctions `SECURITY DEFINER` explicites `iam_*` (migration 0004) ;
-  `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
-  `cross_tenant_isolation.rs` et `iam_tests.rs`).
+- Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`,
+  `login_throttles`) sont des fonctions `SECURITY DEFINER` explicites `iam_*`
+  (migrations 0004 et 0005) ; `app_rw` conserve zéro privilège direct sur ces
+  tables (vérifié par `cross_tenant_isolation.rs`, `iam_tests.rs`,
+  `auth_tests.rs` et le garde-fou catalogue `verifier_fonctions_iam`).
 
 ## 4. Exécution et blocage CI
 

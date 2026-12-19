@@ -53,7 +53,13 @@ invitations avec rôle prévu et expiration, jetons hachés SHA-256, acceptation
 avec mot de passe Argon2id conforme à la politique — page web `/activation` via
 relais BFF —, non-énumération, audit append-only `tenant_invitations` /
 `audit_events` et chemins plateforme `SECURITY DEFINER` ; voir
-[runbook IAM](docs/runbooks/iam-auth.md)),
+[runbook IAM](docs/runbooks/iam-auth.md)), ainsi que
+**US-02-02** (sprint S2 : connexion e-mail + mot de passe vérifiée en
+Argon2id avec hachage factice pour les adresses inconnues, refus des comptes
+désactivés et établissements suspendus, limitation progressive des tentatives
+avec `Retry-After`, non-énumération, audit des succès et échecs, table
+plateforme `login_throttles` sans privilège direct et page web `/connexion`
+via relais BFF ; voir [runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -98,7 +104,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations et appartenances (US-02-01) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion et appartenances (US-02-01, US-02-02) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons

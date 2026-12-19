@@ -52,6 +52,7 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         "tenant_memberships",
         "tenant_invitations",
         "audit_events",
+        "login_throttles",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),
@@ -80,7 +81,7 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
     Ok(())
 }
 
-/// Garde-fou des chemins applicatifs IAM (US-02-01) : les fonctions
+/// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02) : les fonctions
 /// `SECURITY DEFINER` `iam_*` vers les tables de plateforme existent, sont
 /// exécutables par `app_rw` et jamais par `PUBLIC`.
 async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
@@ -95,6 +96,30 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
             "iam_activer_utilisateur(uuid, text)",
         ),
         ("iam_etat_tenant", "iam_etat_tenant(uuid)"),
+        (
+            "iam_credentials_utilisateur",
+            "iam_credentials_utilisateur(text)",
+        ),
+        (
+            "iam_appartenances_utilisateur",
+            "iam_appartenances_utilisateur(uuid)",
+        ),
+        (
+            "iam_marquer_connexion_utilisateur",
+            "iam_marquer_connexion_utilisateur(uuid)",
+        ),
+        (
+            "iam_secondes_verrou_connexion",
+            "iam_secondes_verrou_connexion(text)",
+        ),
+        (
+            "iam_enregistrer_echec_connexion",
+            "iam_enregistrer_echec_connexion(text)",
+        ),
+        (
+            "iam_reinitialiser_throttle_connexion",
+            "iam_reinitialiser_throttle_connexion(text)",
+        ),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(
             "SELECT p.prosecdef
@@ -135,6 +160,20 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         .await?;
         assert!(!execute_public, "PUBLIC ne doit pas exécuter {signature}");
     }
+
+    // `login_throttles` est une table de plateforme : aucun privilège direct
+    // pour `app_rw`, uniquement les fonctions `iam_*` ci-dessus.
+    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+        let accorde: bool =
+            sqlx::query_scalar("SELECT has_table_privilege('app_rw', 'login_throttles', $1)")
+                .bind(privilege)
+                .fetch_one(pool)
+                .await?;
+        assert!(
+            !accorde,
+            "app_rw ne doit pas avoir le privilège {privilege} sur login_throttles"
+        );
+    }
     Ok(())
 }
 
@@ -144,7 +183,7 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
 /// nouvelle table métier non déclarée fait échouer ce test en CI, donc la
 /// fusion.
 async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
-    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users"];
+    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users", "login_throttles"];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname
@@ -203,7 +242,7 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
 /// leur cible n'appartient pas à un tenant. Une nouvelle relation métier qui
 /// omettrait le tenant fait échouer ce test en CI.
 async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
-    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users"];
+    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users", "login_throttles"];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname
@@ -325,10 +364,11 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
 /// contexte. Un nouveau module qui ajouterait une table sans RLS fait échouer
 /// ce test en CI.
 async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
-    // Tables de plateforme : `tenants` (racine), `users` (compte global) et la
-    // table technique de SQLx. Elles ne sont jamais accordées à `app_rw` sans
-    // chemin applicatif explicite (test d'intégration tenant-db).
-    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users"];
+    // Tables de plateforme : `tenants` (racine), `users` (compte global),
+    // `login_throttles` (compteurs de connexion globaux, sans PII) et la table
+    // technique de SQLx. Elles ne sont jamais accordées à `app_rw` sans chemin
+    // applicatif explicite (test d'intégration tenant-db).
+    const TABLES_PLATEFORME: &[&str] = &["_sqlx_migrations", "tenants", "users", "login_throttles"];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname

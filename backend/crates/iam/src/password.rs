@@ -2,6 +2,7 @@
 //! « Argon2id, paramètres calibrés, longueur minimale 12 »).
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 
@@ -85,6 +86,25 @@ pub fn verify_password(password: &str, password_hash: &str) -> bool {
         .is_ok()
 }
 
+/// Hachage factice Argon2id (calculé une seule fois) vérifié lorsque le compte
+/// est inconnu ou que le hachage stocké est inexploitable.
+static HACHAGE_FACTICE: LazyLock<String> = LazyLock::new(|| {
+    hash_password("MotDePasseFacticeArgon2id2026").expect("hachage factice Argon2id")
+});
+
+/// Vérifie un mot de passe même en l'absence de compte : un hachage factice de
+/// coût Argon2id équivalent est vérifié pour ne pas révéler l'existence d'un
+/// compte par le temps de réponse (US-02-02, non-énumération).
+pub fn verify_password_or_dummy(password: &str, password_hash: Option<&str>) -> bool {
+    match password_hash {
+        Some(hash) if hash.starts_with("$argon2id$") => verify_password(password, hash),
+        _ => {
+            let _ = verify_password(password, &HACHAGE_FACTICE);
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +170,20 @@ mod tests {
         assert_ne!(premier, second);
         assert!(verify_password("MotDePasse2026!", &premier));
         assert!(verify_password("MotDePasse2026!", &second));
+    }
+
+    #[test]
+    fn la_verification_avec_hachage_factice_ne_divulgue_jamais_de_succes() {
+        let hash = hash_password("MotDePasse2026!").expect("hachage");
+        assert!(verify_password_or_dummy("MotDePasse2026!", Some(&hash)));
+        assert!(!verify_password_or_dummy(
+            "AutreMotDePasse2026!",
+            Some(&hash)
+        ));
+        assert!(!verify_password_or_dummy("MotDePasse2026!", None));
+        assert!(!verify_password_or_dummy(
+            "MotDePasse2026!",
+            Some("hachage-invalide")
+        ));
     }
 }

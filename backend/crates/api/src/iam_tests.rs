@@ -110,8 +110,8 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     let app = crate::build_app(state);
 
     // `app_rw` n'a aucun privilège direct sur les tables de plateforme : les
-    // seuls chemins sont les fonctions `iam_*` (migration 0004).
-    for table in ["users", "tenants"] {
+    // seuls chemins sont les fonctions `iam_*` (migrations 0004 et 0005).
+    for table in ["users", "tenants", "login_throttles"] {
         let acces = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table}"
         )))

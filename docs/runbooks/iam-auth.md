@@ -1,10 +1,11 @@
-# Runbook — IAM : comptes, invitations et appartenances
+# Runbook — IAM : comptes, invitations, connexion et appartenances
 
-> Story : **US-02-01** — Créer un compte et une appartenance au tenant
-> (sprint S2, profil BE/Web).
+> Stories : **US-02-01** — Créer un compte et une appartenance au tenant, et
+> **US-02-02** — Se connecter par e-mail et mot de passe (sprint S2, profil
+> BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché), § 13.2, § 13.4 ;
-> PRD FR-IAM-001, FR-IAM-002 ; UX-AUTH-07 ;
-> `docs/planning/stories/01-foundation.md`.
+> PRD FR-AUTH-001, FR-AUTH-009, FR-IAM-001, FR-IAM-002 ; UX-AUTH-01,
+> UX-AUTH-07 ; `docs/planning/stories/01-foundation.md`.
 > Isolation multi-tenant : [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
@@ -16,18 +17,24 @@
 - **Modèle** : `users` (compte global, table de plateforme) +
   `tenant_memberships` (appartenance d'un utilisateur à un établissement, table
   métier sous RLS, migration 0002/0003) + `tenant_invitations` et `audit_events`
-  (tables métier sous RLS, migration `0004_iam_invitations_audit.sql`). Un
-  utilisateur global peut donc avoir **plusieurs appartenances actives**
-  (une par établissement).
+  (tables métier sous RLS, migration `0004_iam_invitations_audit.sql`) +
+  `login_throttles` (compteurs de tentatives de connexion, table de plateforme,
+  migration `0005_iam_login_throttle.sql`). Un utilisateur global peut donc
+  avoir **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
-  hachage/vérification Argon2id, normalisation d'e-mail, validation du code de
-  rôle prévu, génération de jeton d'invitation et hachage SHA-256.
-- **API** (`backend/crates/api/src/iam.rs`) :
-  `POST /api/v1/invitations` (créer une invitation) et
-  `POST /api/v1/invitations/accept` (activer l'invitation).
+  hachage/vérification Argon2id (avec hachage factice de temporisation),
+  normalisation d'e-mail, validation du code de rôle prévu, génération de jeton
+  d'invitation et hachage SHA-256, clé de limitation de connexion
+  (`login_throttle_key`, SHA-256 de l'e-mail normalisé).
+- **API** (`backend/crates/api/src/iam.rs` et `auth.rs`) :
+  `POST /api/v1/invitations` (créer une invitation),
+  `POST /api/v1/invitations/accept` (activer l'invitation) et
+  `POST /api/v1/auth/login` (connexion e-mail + mot de passe).
 - **Web** (`web/`) : page `/activation` (UX-AUTH-07) et relais BFF
   same-origin `POST /api/invitations/accept` → API interne
-  `POST /api/v1/invitations/accept`.
+  `POST /api/v1/invitations/accept` ; page `/connexion` (UX-AUTH-01) et relais
+  BFF same-origin `POST /api/auth/login` → API interne
+  `POST /api/v1/auth/login`.
 
 ## 2. Tables et contraintes (migration 0004)
 
@@ -75,13 +82,27 @@ d'isolation croisée sous le propre contexte du tenant). Les colonnes détaillé
 (avant/après, IP, appareil…) et la séparation complète du journal relèvent
 d'**US-18-01**.
 
+### 2.3 `login_throttles` (table de plateforme, migration 0005)
+
+| Colonne | Rôle |
+|---|---|
+| `key_hash` | clé primaire : SHA-256 hexadécimal (64 caractères, contrainte `CHECK`) de `"login:" + e-mail normalisé` — **jamais l'e-mail en clair** (aucune PII) |
+| `failed_attempts` | nombre d'échecs consécutifs (`≥ 0`) |
+| `locked_until` | fin du verrou courant (NULL hors verrou) |
+| `last_attempt_at` | date du dernier échec ; au-delà d'une heure sans échec, le compteur repart de zéro |
+| `created_at`, `updated_at` | traçabilité |
+
+Table de plateforme (comme `users` et `tenants`) : aucune donnée de tenant,
+`REVOKE ALL … FROM PUBLIC` et `REVOKE ALL … FROM app_rw`. Elle n'est atteinte
+que par les fonctions `iam_*_connexion` ci-dessous.
+
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
-`app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users` et
-`tenants` (invariant vérifié par les tests). Les seuls accès IAM passent par
-quatre fonctions `SECURITY DEFINER` créées par la migration 0004, avec
+`app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users`,
+`tenants` et `login_throttles` (invariant vérifié par les tests). Les seuls
+accès IAM passent par des fonctions `SECURITY DEFINER`, avec
 `search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
-`GRANT EXECUTE … TO app_rw` :
+`GRANT EXECUTE … TO app_rw` : quatre fonctions créées par la migration 0004
 
 | Fonction | Rôle |
 |---|---|
@@ -90,12 +111,24 @@ quatre fonctions `SECURITY DEFINER` créées par la migration 0004, avec
 | `iam_activer_utilisateur(p_id uuid, p_password_hash text)` | passe un compte `invited` à `active` avec le nouveau hash ; renvoie `false` si le compte n'était pas `invited` |
 | `iam_etat_tenant(p_tenant_id uuid)` | lit le statut de l'établissement (`active`, `suspended`…) |
 
+et six fonctions créées par la migration 0005 pour la connexion :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_credentials_utilisateur(p_email text)` | lit le compte global par e-mail normalisé : `(user_id, statut, password_hash)` — le hachage Argon2id n'est vérifié que côté API, jamais renvoyé au client |
+| `iam_appartenances_utilisateur(p_user_id uuid)` | appartenances `active` de l'utilisateur avec `(membership_id, tenant_id, tenant_nom, statut_tenant)` triées par nom d'établissement (chemin plateforme explicite de la connexion, y compris tenants suspendus — filtrés par l'API) |
+| `iam_marquer_connexion_utilisateur(p_user_id uuid)` | met à jour `users.last_login_at`, `updated_at` et `version` d'un compte `active` |
+| `iam_secondes_verrou_connexion(p_key_hash text)` | renvoie les secondes restantes de verrou (`0` si libre) |
+| `iam_enregistrer_echec_connexion(p_key_hash text)` | incrémente le compteur (réinitialisé après 1 h sans échec), pose `locked_until` à partir du 5e échec et renvoie `(tentatives, verrou_secondes)` |
+| `iam_reinitialiser_throttle_connexion(p_key_hash text)` | supprime la ligne de compteur (appelée après un succès) |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces quatre fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
-**non** exécutables par `PUBLIC`. Toute nouvelle fonction `SECURITY DEFINER`
-doit suivre le même modèle (privilège minimal, `search_path` figé, test
-catalogue) et être justifiée dans ce runbook.
+que ces dix fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+**non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
+(`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`. Toute nouvelle
+fonction `SECURITY DEFINER` doit suivre le même modèle (privilège minimal,
+`search_path` figé, test catalogue) et être justifiée dans ce runbook.
 
 ## 4. Endpoints API
 
@@ -163,11 +196,60 @@ catalogue) et être justifiée dans ce runbook.
   - `403 TENANT_INACTIVE`, `403 ACCOUNT_DISABLED`, `409 MEMBERSHIP_ALREADY_ACTIVE`.
 - **Audit** : voir § 7.
 
-### 4.3 Format des erreurs
+### 4.3 `POST /api/v1/auth/login` — connexion e-mail + mot de passe (US-02-02)
+
+- **Corps** : `{ "email": "…", "password": "…" }`. Adresse normalisée
+  (minuscules, sans espaces) puis validée par `normalize_email` ; mot de passe
+  non vide, borné à 1 024 caractères (garde-fou de coût de hachage).
+- **Traitement** (`backend/crates/api/src/auth.rs`) :
+  1. validation → `422 VALIDATION_ERROR` avec `details` `"email : …"`,
+     `"password : …"` (aucun hachage n'est effectué sur une saisie invalide) ;
+  2. clé de limitation = `login_throttle_key(email normalisé)` (SHA-256, jamais
+     l'adresse en clair) ; verrou en cours lu par
+     `iam_secondes_verrou_connexion` → `429 TOO_MANY_ATTEMPTS` immédiat (sans
+     vérifier le mot de passe ni modifier le compteur) + audit
+     `rate_limited` ;
+  3. `iam_credentials_utilisateur(email)` ; le mot de passe est vérifié par
+     `verify_password_or_dummy` : si l'adresse est inconnue (ou le hash
+     absent/mal formé), un **hachage factice** Argon2id est vérifié pour
+     égaliser le temps de réponse, puis l'échec est traité comme un mot de
+     passe erroné ;
+  4. échec (`INVALID_CREDENTIALS`, `ACCOUNT_DISABLED`, `TENANT_INACTIVE`,
+     `NO_ACTIVE_MEMBERSHIP` — ou verrou atteint au comptage) → compteur
+     incrémenté par `iam_enregistrer_echec_connexion` puis audit + réponse
+     (§ 5) ;
+  5. compte `active` + mot de passe correct → `iam_appartenances_utilisateur`
+     (appartenances `active` uniquement, triées par nom d'établissement) ;
+     aucune appartenance active : `403 NO_ACTIVE_MEMBERSHIP` si la liste est
+     vide, sinon `403 TENANT_INACTIVE` si toutes les appartenances portent un
+     établissement suspendu ;
+  6. succès → `iam_marquer_connexion_utilisateur` (`last_login_at`), audit
+     `iam.login_succeeded` dans chaque tenant actif, compteur supprimé par
+     `iam_reinitialiser_throttle_connexion`.
+- **Réponses** :
+  - `200 OK` :
+    `{ "user_id", "email", "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
+    (uniquement les établissements actifs — **pas encore de session ni de
+    jeton** : US-02-04/US-02-05).
+  - `422 VALIDATION_ERROR` : e-mail ou mot de passe absent/invalide.
+  - `401 INVALID_CREDENTIALS` : message unique « Adresse e-mail ou mot de passe
+    incorrect. » pour une adresse inconnue comme pour un mot de passe erroné
+    (aucune énumération).
+  - `403 ACCOUNT_DISABLED` : mot de passe correct mais compte
+    `disabled`/`locked`/`invited`.
+  - `403 NO_ACTIVE_MEMBERSHIP` / `403 TENANT_INACTIVE` : mot de passe correct,
+    aucune appartenance active ou uniquement des établissements suspendus.
+  - `429 TOO_MANY_ATTEMPTS` : en-tête `Retry-After` (secondes, ≥ 1) — renvoyé
+    au 5e échec consécutif puis à chaque tentative pendant un verrou ou après
+    un échec de compte verrouillé (§ 5).
+- **Audit** : voir § 7.
+
+### 4.4 Format des erreurs
 
 Toutes les erreurs suivent `{ "code", "message", "details", "request_id",
-"trace_id" }` ; le frontend ne s'appuie que sur `code` (et `details` pour la
-politique de mot de passe) et n'affiche jamais `message` brut.
+"trace_id" }` ; le frontend ne s'appuie que sur `code` (et `details` pour les
+erreurs de validation ou la politique de mot de passe) et n'affiche jamais
+`message` brut.
 
 ## 5. Jetons d'invitation et non-énumération
 
@@ -192,6 +274,37 @@ politique de mot de passe) et n'affiche jamais `message` brut.
   le tenant ni l'e-mail d'origine ; le contexte RLS du tenant préfixé empêche
   toute lecture hors tenant.
 
+### 5.1 Limitation des tentatives de connexion (US-02-02)
+
+- **Clé** : `login_throttle_key(email)` = SHA-256 hexadécimal de
+  `"login:" + e-mail normalisé` (`backend/crates/iam/src/login.rs`) ; la clé
+  est identique pour une adresse existante ou inconnue (même coût, même
+  comportement), et l'adresse en clair n'est pas stockée.
+- **Barème progressif** (calculé en base par `iam_enregistrer_echec_connexion`,
+  horloge serveur) :
+
+  | Échec consécutif | Réponse | Verrou (`Retry-After`) |
+  |---|---|---|
+  | 1 à 4 | `401 INVALID_CREDENTIALS` | aucun |
+  | 5 | `429 TOO_MANY_ATTEMPTS` | 5 s |
+  | 6 | `429 TOO_MANY_ATTEMPTS` | 10 s |
+  | 7 | `429 TOO_MANY_ATTEMPTS` | 20 s |
+  | … | `429 TOO_MANY_ATTEMPTS` | doublement, plafonné à **300 s** |
+
+  Pendant un verrou, toute tentative (même avec le bon mot de passe) reçoit
+  `429` + `Retry-After` sans vérifier le mot de passe ; le compteur
+  `failed_attempts` plafonne à 1 000.
+- **Remise à zéro** : un succès supprime la ligne (`iam_reinitialiser_throttle_connexion`) ;
+  une heure sans échec réinitialise le compteur au prochain échec.
+- **Choix de conception** : l'état de limitation vit dans PostgreSQL
+  (`login_throttles`) et non dans un cache — suffisant pour un premier lot et
+  partagé entre instances API ; un limiteur distribué (Redis, limitation par
+  IP en plus de l'e-mail) relève d'**US-04-05**. Les tentatives pour une
+  adresse inconnue sont comptées de la même façon (pas d'oracle de limitation)
+  et ne produisent pas de ligne d'audit (aucun tenant à cibler) mais un
+  événement structuré `tracing::warn!` `iam_login_failed_sans_tenant` sans
+  e-mail ni mot de passe.
+
 ## 6. Politique de mot de passe
 
 - 12 à 128 caractères (comptage Unicode), au moins une lettre et au moins un
@@ -205,16 +318,24 @@ politique de mot de passe) et n'affiche jamais `message` brut.
 - L'activation d'un **compte existant** ne modifie jamais le hash existant :
   vérifié par test (le mot de passe fourni à l'acceptation est ignoré et le
   hash reste identique).
+- À la **connexion**, la vérification passe par
+  `verify_password_or_dummy` (`backend/crates/iam/src/password.rs`) : un hash
+  absent ou mal formé déclenche la vérification d'un hachage factice
+  Argon2id (`HACHAGE_FACTICE`, `LazyLock`) et renvoie `false`, pour que le
+  temps de réponse d'une adresse inconnue reste comparable à celui d'une
+  adresse connue.
 - Le frontend applique un miroir exact des règles
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01)
+## 7. Journal d'audit (US-02-01, US-02-02)
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
 | `iam.invitation_created` | appelant (inviteur) | `tenant_invitation` (id) | `email_masked`, `role_code`, `expires_at` (+ `request_id` de la requête) |
 | `iam.invitation_accepted` | utilisateur activé | `tenant_invitation` (id) | `user_id`, `membership_id`, `role_code`, `account_created` (+ `request_id`) |
+| `iam.login_succeeded` (US-02-02) | utilisateur connecté | `user` (user_id) | `user_id`, `membership_id`, `email_masked`, `method: "password"` (+ `request_id`) — une ligne par **établissement actif** accessible |
+| `iam.login_failed` (US-02-02) | utilisateur visé (si compte existant) | `user` (user_id) | `user_id`, `email_masked`, `reason` = `invalid_credentials`, `account_disabled`, `tenant_inactive`, `no_active_membership` ou `rate_limited` (+ `request_id`) |
 
 Aucun mot de passe, jeton brut, hachage de jeton ou e-mail complet n'est écrit
 dans `metadata`. La journalisation est dans la même transaction que l'action
@@ -223,7 +344,25 @@ métier (pas d'action sans trace ni trace sans action). Les événements
 d'état de l'invitation non auditées séparément à ce stade (l'acceptation et la
 création le sont) — à compléter avec la matrice d'audit d'**US-18-02**.
 
-## 8. Frontend web (UX-AUTH-07 — `/activation`)
+Précisions US-02-02 :
+
+- `audit_events.tenant_id` étant non nul et sous RLS, un échec de connexion
+  est audité dans **chaque** tenant où l'utilisateur détient une appartenance
+  `active` (le tenant de l'appartenance suspendue d'un utilisateur par ailleurs
+  actif ne reçoit pas de ligne) ; une tentative sur une adresse **inconnue** ou
+  un compte sans appartenance active n'a aucun tenant cible : elle n'écrit pas
+  dans `audit_events` et n'émet qu'un événement de journal structuré
+  `iam_login_failed_sans_tenant` (`tracing::warn!`, sans PII). Un journal
+  d'audit plateforme est à prévoir avec US-18-01/US-18-02.
+- L'échec est journalisé avant la réponse ; pour le verrou (`rate_limited`),
+  l'audit est écrit sans modifier le compteur.
+- Un succès est audité dans chaque établissement **actif** de l'utilisateur
+  (le tenant suspendu filtré n'est pas audité) et réinitialise le compteur de
+  limitation.
+
+## 8. Frontend web
+
+### 8.1 Activation (UX-AUTH-07 — `/activation`)
 
 - **Route** : `web/src/app/(auth)/activation/page.tsx` (composant serveur fin,
   titre `Activer votre invitation`, contenu dynamique sous `<Suspense>`).
@@ -260,6 +399,42 @@ création le sont) — à compléter avec la matrice d'audit d'**US-18-02**.
 | `MEMBERSHIP_ALREADY_ACTIVE` (409) | « Vous êtes déjà membre actif de cet établissement. » |
 | réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
 
+### 8.2 Connexion (UX-AUTH-01 — `/connexion`, US-02-02)
+
+- **Route** : `web/src/app/(auth)/connexion/page.tsx` (composant serveur fin,
+  carte centrée, une seule colonne sur mobile, titre `Bienvenue`, mention
+  « Accès parent : demandez votre invitation à l'école. »). Le lien
+  « Mot de passe oublié ? » n'est pas encore affiché (parcours livré par
+  US-02-07).
+- **Formulaire client** : `web/src/features/auth/login-form.tsx` — champs
+  adresse e-mail (`type="email"`, `autoComplete="email"`) et mot de passe
+  (`autoComplete="current-password"`, bascule « Afficher / Masquer le mot de
+  passe »), validation client miroir de `normalize_email`
+  (`web/src/lib/email.ts`), `FormErrorSummary` focusable, bouton « Se connecter »
+  avec état de chargement « Connexion en cours… » (aucune double soumission),
+  `ErrorState` avec « Réessayer » et référence copiable en cas de panne.
+  Styles : tokens uniquement (`globals.css`), focus visible.
+- **Appels** : `web/src/lib/api/auth.ts` (`connecter`) appelle le relais
+  same-origin `POST /api/auth/login` (`web/src/app/api/auth/login/route.ts`),
+  qui transmet uniquement `{ email, password }` à l'API interne
+  `POST /api/v1/auth/login` (`API_URL`, défaut `http://127.0.0.1:8081`), sans
+  journaliser le corps, avec `Cache-Control: no-store` ; il relaie le statut,
+  le corps JSON et l'en-tête `Retry-After`, et refuse corps non JSON (`400`),
+  corps > 8 Kio (`413`), API injoignable (`503 SERVICE_UNAVAILABLE`), réponse
+  non JSON (`502`).
+- **Messages** (jamais de message serveur brut à l'écran) :
+
+| Situation | Message affiché |
+|---|---|
+| `200` | « Connexion réussie. » + liste des établissements accessibles ; le mot de passe est effacé de l'état ; mention provisoire (session et choix d'établissement à venir) |
+| `INVALID_CREDENTIALS` (401) | « Adresse e-mail ou mot de passe incorrect. » — formulaire et adresse conservés |
+| `TOO_MANY_ATTEMPTS` (429) | « Trop de tentatives de connexion. Réessayez dans quelques instants. » + délai `Retry-After` en secondes lorsqu'il est fourni |
+| `ACCOUNT_DISABLED` (403) | « Ce compte est désactivé. » — « Contactez votre établissement pour réactiver votre accès. » + « Revenir au formulaire » (adresse conservée, mot de passe effacé) |
+| `TENANT_INACTIVE` (403) | « Cet établissement n'est pas actif. » — contacter l'établissement |
+| `NO_ACTIVE_MEMBERSHIP` (403) | « Aucun établissement actif n'est associé à ce compte. » — contacter l'établissement |
+| `VALIDATION_ERROR` (422) | erreurs éventuellement mappées par champ (préfixes `email :`, `password :`) ou message générique « Vérifiez les champs saisis et réessayez. » |
+| réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -275,10 +450,11 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Politique de mot de passe (5) et invitations/jetons (4) | `backend/crates/iam/src/{password,invitation}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté |
-| Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/api/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants` (`42501`) |
+| Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2) et vérification avec hachage factice (1) | `backend/crates/iam/src/{password,invitation,login}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide |
+| Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/api/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants`/`login_throttles` (`42501`) |
+| Connexion e-mail + mot de passe (HTTP + PostgreSQL) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; validation `422` ; adresse inconnue et mot de passe erroné → **même** `401 INVALID_CREDENTIALS` (même code et même message) ; audit `iam.login_failed` avec `email_masked` sans e-mail en clair ni mot de passe ; compte `disabled` (mot de passe erroné → `401`, correct → `403 ACCOUNT_DISABLED`) sans mise à jour de `last_login_at` ; établissement suspendu seul → `403 TENANT_INACTIVE` ; compte sans appartenance → `403 NO_ACTIVE_MEMBERSHIP` sans ligne d'audit ; succès multi-établissements `200` (seuls les établissements **actifs**, triés par nom, aucun hash ni jeton dans la réponse), `iam.login_succeeded` dans chaque tenant actif et pas dans le suspendu, `last_login_at` renseigné, compteur supprimé ; barème : 4 échecs → `401` sans verrou, 5e → `429` + `Retry-After` 1–5 s, bon mot de passe pendant le verrou → `429` audité `rate_limited` sans incrément, 6e échec → `Retry-After` 6–10 s, 7e → 11–20 s, succès après déverrouillage ; adresse inconnue limitée de la même façon (clé hachée, sans e-mail en clair) ; compteur réinitialisé après 1 h sans échec |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `verifier_fonctions_iam` : 4 fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` ; `verifier_modules_isoles` : les deux tables déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles` présente avec contrainte `key_hash` ; `verifier_fonctions_iam` : 10 fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles` ; `verifier_modules_isoles` : les deux tables déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -290,17 +466,25 @@ npm run lint && npm run typecheck && npm test && npm run build
 Nouveaux tests : `tests/unit/password-policy.test.ts`,
 `tests/unit/activation.test.tsx` (validation client, succès nouveau compte /
 compte existant, double soumission, erreurs métier, panne + réessayer,
-référence), `tests/unit/activation-proxy.test.ts` (relais BFF).
+référence), `tests/unit/activation-proxy.test.ts` (relais BFF) ;
+`tests/unit/email.test.ts` (validation et normalisation d'e-mail, miroir
+backend), `tests/unit/connexion.test.tsx` (validation client, bascule
+d'affichage du mot de passe, succès avec e-mail normalisé et liste
+d'établissements, double soumission, messages génériques sans énumération,
+`Retry-After`, compte désactivé + retour au formulaire, établissement inactif /
+absence d'appartenance, `VALIDATION_ERROR` par champ, panne réseau + réessayer,
+référence), `tests/unit/connexion-proxy.test.ts` (relais BFF, propagation de
+`Retry-After`, corps invalide/trop volumineux, 503/502 génériques).
 
-## 10. Limites connues (US-02-01)
+## 10. Limites connues (US-02-01, US-02-02)
 
 - **Contexte appelant intermédiaire** : la création d'invitation s'appuie sur
   les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API vérifie en
   base l'appartenance active de l'utilisateur à ce tenant et l'état actif de
   l'établissement, mais ces en-têtes ne sont pas une session. Ils seront
-  remplacés par la session authentifiée d'**US-02-02**/**US-02-05** et par les
-  contrôles de permission du module rôles (**US-03-01**). L'endpoint
-  d'acceptation est public par nature (jeton d'invitation).
+  remplacés par la session authentifiée d'**US-02-04/US-02-05** et par les
+  contrôles de permission du module rôles (**US-03-01**). Les endpoints
+  d'acceptation et de connexion sont publics par nature.
 - **Rôle prévu non appliqué** : `role_code` est stocké et validé sur
   l'invitation (et repris dans l'audit), mais aucune attribution de rôle n'est
   encore effectuée sur l'appartenance : le catalogue des rôles et permissions
@@ -309,14 +493,37 @@ référence), `tests/unit/activation-proxy.test.ts` (relais BFF).
   réponse `201` de création pour permettre la transmission manuelle du lien
   `…/activation?token=…` en attendant le module de notifications. Il ne doit
   jamais être journalisé ni collé dans un ticket.
-- **Pas de page de connexion** : le succès d'activation invite l'utilisateur à
-  se connecter, sans lien cliquable vers `/connexion` (livrée par US-02-02).
+- **Connexion sans session (interim, US-02-02)** : la réponse `200` de
+  `POST /api/v1/auth/login` prouve les identifiants et liste les établissements
+  actifs, mais **n'émet ni cookie ni jeton de session** ; la page `/connexion`
+  l'indique explicitement. Session, jetons et choix de l'établissement actif
+  arrivent avec **US-02-04/US-02-05**. Le lien « Mot de passe oublié ? » de
+  UX-AUTH-01 sera ajouté avec **US-02-07**.
+- **Limitation de connexion** : compteur et verrous en PostgreSQL
+  (`login_throttles`), par e-mail normalisé haché uniquement (pas encore de
+  limitation par IP ni de limiteur distribué Redis ni de capture CAPTCHA —
+  **US-04-05**) ; un redémarrage ne réinitialise pas les verrous (horloge
+  serveur), mais tous les nœuds API doivent partager la même base.
+- **Audit des échecs sans tenant** : une tentative sur une adresse inconnue ou
+  sur un compte sans appartenance active n'écrit pas dans `audit_events`
+  (table tenantée, `tenant_id` non nul) et n'émet qu'un journal structuré
+  `iam_login_failed_sans_tenant` ; un journal d'audit plateforme est à prévoir
+  (US-18-01/US-18-02).
 - **Audit minimal** : `audit_events` ne porte que les colonnes de base
   (acteur, action, ressource, métadonnées, `request_id`, date) ; avant/après,
   IP et appareil relèvent d'US-18-01, et les transitions `revoked`/`expired`
   seront couvertes par la matrice US-18-02.
-- **Abus et sessions** : pas encore de limitation de débit (US-04-05), ni MFA,
-  ni session ; paramètres Argon2id par défaut à calibrer sur le matériel cible
-  avant mise en production.
+- **Prérequis d'hébergement (rôles `SECURITY DEFINER`)** : les fonctions
+  `iam_*` lisent des tables de plateforme et `tenant_memberships` (RLS forcée)
+  sous l'identité de leur propriétaire. En CI et en local le rôle de migration
+  (`saas`) est superutilisateur, ce qui contourne la RLS ; **en staging et en
+  production, le rôle qui exécute les migrations (propriétaire des fonctions)
+  doit disposer de `BYPASSRLS` ou être superutilisateur**, sinon
+  `iam_appartenances_utilisateur` ne verrait aucune appartenance. À vérifier
+  au provisioning RDS (runbook `multi-tenant-rls.md` § 2.1).
+- **Abus et sessions** : pas encore de MFA, ni session serveur ; limitation de
+  débit distribuée (IP, endpoints publics) à venir avec **US-04-05** ;
+  paramètres Argon2id par défaut à calibrer sur le matériel cible avant mise en
+  production.
 - **Branche protégée** : la protection de branche GitHub reste indisponible
   sur le dépôt privé en plan gratuit (API `403`) — voir `ci.md` § 3.
