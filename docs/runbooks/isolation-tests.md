@@ -2,9 +2,11 @@
 
 > Story : **US-04-03** — Exécuter la suite de tests d'isolation croisée
 > (sprint S2, tranches `.a` à `.d`), étendue par **US-02-01** aux tables
-> `tenant_invitations` et `audit_events` (invitations et journal d'audit) et
+> `tenant_invitations` et `audit_events` (invitations et journal d'audit),
 > par **US-02-02** à l'endpoint de connexion (table de plateforme
-> `login_throttles`, sans privilège direct pour `app_rw`).
+> `login_throttles`, sans privilège direct pour `app_rw`) et par **US-02-03**
+> aux endpoints de vérification d'e-mail (table de plateforme
+> `email_verifications`, sans privilège direct pour `app_rw`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -40,8 +42,8 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 - **Garde-fou sur les tables** : `verifier_modules_isoles`
   (`backend/crates/worker/tests/migrations_integration.rs`) échoue si une table
   métier de `public` (hors allowlist `TABLES_PLATEFORME` : `_sqlx_migrations`,
-  `tenants`, `users`, `login_throttles`) n'est pas déclarée dans
-  `MODULES_EXPOSES`.
+  `tenants`, `users`, `login_throttles`, `email_verifications`) n'est pas
+  déclarée dans `MODULES_EXPOSES`.
 - **Garde-fou sur le rapport** : le test unitaire
   `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
   échoue si un module ou un vecteur n'est pas mentionné dans
@@ -91,12 +93,17 @@ aucun fichier de rapport.
 
 ## 5. Limites connues
 
-- Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01 et US-02-02
-  (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`, `POST
-  /api/v1/auth/login`), couverts par `backend/crates/api/src/iam_tests.rs` et
-  `backend/crates/api/src/auth_tests.rs` (pour la connexion : audit tenanté par
-  établissement actif, filtrage des établissements suspendus, aucun privilège
-  direct de `app_rw` sur `login_throttles`) ; les autres vecteurs HTTP `path`
+- Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02
+  et US-02-03 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
+  `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`, `POST
+  /api/v1/auth/resend-verification`), couverts par
+  `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`
+  et `backend/crates/api/src/email_verification_tests.rs` (pour la connexion :
+  audit tenanté par établissement actif, filtrage des établissements
+  suspendus, aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
+  vérification d'e-mail : jeton propre au compte global, réponse générique au
+  renvoi, audit tenanté par établissement actif, aucun privilège direct de
+  `app_rw` sur `email_verifications`) ; les autres vecteurs HTTP `path`
   et `payload` sont exercés sur le module de test `isolation_tests.rs`
   (représentatif, jamais monté en production) ; chaque module métier exposé
   devra ajouter ses propres tests par identifiant d'un autre tenant (le

@@ -106,6 +106,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         tenant_db: TenantDb::new(app_pool.clone()),
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
+        mailer: Arc::new(crate::mail::TransportCapture::default()),
     };
     let app = crate::build_app(state);
 

@@ -18,8 +18,10 @@ use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
 mod auth;
+mod email_verification;
 mod health;
 mod iam;
+mod mail;
 mod metrics;
 mod observability;
 mod state;
@@ -27,6 +29,8 @@ mod version;
 
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod email_verification_tests;
 #[cfg(test)]
 mod iam_tests;
 #[cfg(test)]
@@ -90,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
             s3_endpoint: non_empty_env("S3_ENDPOINT"),
         },
         metrics: Arc::new(Metrics::default()),
+        mailer: mail::transport_depuis_env(),
     };
 
     let app = build_app(state);
@@ -122,6 +127,14 @@ fn build_app(state: AppState) -> Router {
         .route("/health/ready", get(health::ready))
         .route("/version", get(version::endpoint))
         .route("/api/v1/auth/login", post(auth::connecter))
+        .route(
+            "/api/v1/auth/verify-email",
+            post(email_verification::verifier),
+        )
+        .route(
+            "/api/v1/auth/resend-verification",
+            post(email_verification::renvoyer),
+        )
         .route("/api/v1/invitations", post(iam::creer_invitation))
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
         .route("/metrics", get(metrics_endpoint))
@@ -167,6 +180,7 @@ mod tests {
             ),
             readiness: ReadinessConfig::default(),
             metrics: Arc::new(Metrics::default()),
+            mailer: Arc::new(mail::TransportJournal),
         }
     }
 

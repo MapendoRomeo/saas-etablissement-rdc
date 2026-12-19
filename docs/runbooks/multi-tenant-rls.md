@@ -6,9 +6,12 @@
 > ([`isolation-tests.md`](isolation-tests.md)), **US-02-01** — Créer un
 > compte et une appartenance au tenant (tables `tenant_invitations` et
 > `audit_events`, chemins plateforme `SECURITY DEFINER` — voir
-> [`iam-auth.md`](iam-auth.md)) et **US-02-02** — Se connecter par e-mail et
+> [`iam-auth.md`](iam-auth.md)), **US-02-02** — Se connecter par e-mail et
 > mot de passe (table de plateforme `login_throttles` et six fonctions
-> `SECURITY DEFINER` supplémentaires, migration 0005).
+> `SECURITY DEFINER` supplémentaires, migration 0005) et **US-02-03** —
+> Vérifier l'e-mail et activer le compte (table de plateforme
+> `email_verifications` et deux fonctions `SECURITY DEFINER` supplémentaires,
+> migration 0006).
 > Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
@@ -25,7 +28,7 @@
 | Le rôle applicatif n'a pas `BYPASSRLS` | Rôle `app_rw` : `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION`, non propriétaire des tables | Migration 0002 + test catalogue + garde au démarrage `verify_application_role` |
 | Toutes les tables sont couvertes, y compris les jointures | `tenant_memberships` (table de jointure tenant/utilisateur) couverte ; test énumérant **toutes** les tables de `public` | `verifier_couverture_rls` (CI, job `backend`) |
 | Écritures inter-tenant rejetées | Politique `WITH CHECK` identique au `USING` | Test d'intégration : insertion et `UPDATE` inter-tenant → SQLSTATE `42501` |
-| Tables de plateforme inaccessibles au rôle applicatif | `tenants`, `users` et `login_throttles` non accordées à `app_rw` ; les accès IAM passent par des fonctions `SECURITY DEFINER` explicites (`iam_trouver_utilisateur`, `iam_creer_utilisateur`, `iam_activer_utilisateur`, `iam_etat_tenant`, migration 0004 ; `iam_credentials_utilisateur`, `iam_appartenances_utilisateur`, `iam_marquer_connexion_utilisateur`, `iam_secondes_verrou_connexion`, `iam_enregistrer_echec_connexion`, `iam_reinitialiser_throttle_connexion`, migration 0005, `search_path` figé, `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) — voir [`iam-auth.md`](iam-auth.md) § 3 | Test d'intégration : `SELECT ... FROM tenants`/`users`/`login_throttles` → `permission denied` ; garde-fou catalogue `verifier_fonctions_iam` (CI) |
+| Tables de plateforme inaccessibles au rôle applicatif | `tenants`, `users`, `login_throttles` et `email_verifications` non accordées à `app_rw` ; les accès IAM passent par des fonctions `SECURITY DEFINER` explicites (`iam_trouver_utilisateur`, `iam_creer_utilisateur`, `iam_activer_utilisateur`, `iam_etat_tenant`, migration 0004 ; `iam_credentials_utilisateur`, `iam_appartenances_utilisateur`, `iam_marquer_connexion_utilisateur`, `iam_secondes_verrou_connexion`, `iam_enregistrer_echec_connexion`, `iam_reinitialiser_throttle_connexion`, migration 0005 ; `iam_preparer_verification_email`, `iam_consommer_verification_email`, migration 0006, `search_path` figé, `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) — voir [`iam-auth.md`](iam-auth.md) § 3 | Test d'intégration : `SELECT ... FROM tenants`/`users`/`login_throttles`/`email_verifications` → `permission denied` ; garde-fou catalogue `verifier_fonctions_iam` (CI) |
 | Clés primaires composites `(tenant_id, id)` | `tenant_memberships` porte la clé primaire `(tenant_id, id)` (migration 0003, US-04-02) — cible des futures clés étrangères intra-tenant | Garde-fou `verifier_cles_intra_tenant` (catalogue `pg_constraint`) + test de doublon (SQLSTATE `23505`) |
 | Clés étrangères incluant le tenant | Règle `FOREIGN KEY (tenant_id, parent_id) REFERENCES parent (tenant_id, id)` pour toute relation entre deux tables métier ; exceptions documentées : `tenants` (racine) et `users` (compte global) | Garde-fou `verifier_cles_intra_tenant` en CI ; test d'intégration sur relation parent/enfant réelle (schéma `test_intra_tenant`) |
 | Insertion inter-tenant rejetée par la base | Clé étrangère composite : `(tenant_b, membership_a)` n'existe pas → `23503`, même avec un rôle qui contourne la RLS | Test `intra_tenant_keys_integration` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant une ligne vers un autre tenant → `23503` |
@@ -45,8 +48,8 @@
   sur `tenant_invitations` (migration 0004), `SELECT/INSERT` **seulement** sur
   `audit_events` (append-only : `UPDATE`/`DELETE` refusés en `42501`),
   `SELECT` sur `_sqlx_migrations` (sonde `/health/ready`) et `EXECUTE` sur les
-  dix fonctions `iam_*` `SECURITY DEFINER` (migrations 0004 et 0005). Rien sur
-  `tenants`, `users` ni `login_throttles`.
+  douze fonctions `iam_*` `SECURITY DEFINER` (migrations 0004 à 0006). Rien sur
+  `tenants`, `users`, `login_throttles` ni `email_verifications`.
 - `api` et `worker` appellent `verify_application_role` au démarrage : si le
   rôle de `APP_DATABASE_URL` est `SUPERUSER`, `BYPASSRLS`, `CREATEROLE` ou
   `CREATEDB`, le processus refuse de démarrer.
@@ -84,7 +87,7 @@ Le mot de passe ne transite jamais par une migration ni par le dépôt.
 
 ### 2.2 Rôle propriétaire des fonctions `SECURITY DEFINER`
 
-Les fonctions `iam_*` des migrations 0004 et 0005 s'exécutent avec les
+Les fonctions `iam_*` des migrations 0004 à 0006 s'exécutent avec les
 privilèges de leur **propriétaire** (le rôle qui a appliqué les migrations,
 `DATABASE_URL`) et lisent notamment `tenant_memberships` (RLS activée **et
 forcée**) pour `iam_appartenances_utilisateur`. Avec `FORCE ROW LEVEL
@@ -135,6 +138,7 @@ l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
 | `tenants` | Table de plateforme (racine des tenants) | — (clé = tenant) | non | — | aucun privilège |
 | `users` | Table de plateforme (compte global) | — | non | — | aucun privilège |
 | `login_throttles` | Table de plateforme (compteurs de tentatives de connexion, migration 0005) — clé `key_hash` (SHA-256 de l'e-mail normalisé) | — | non | — | aucun privilège |
+| `email_verifications` | Table de plateforme (jetons de vérification d'e-mail à usage unique, migration 0006) — clé `token_hash` (SHA-256 du jeton) | — | non | — | aucun privilège |
 | `_sqlx_migrations` | Table technique SQLx | — | non | — | `SELECT` (sonde de readiness) |
 
 Politique créée par la migration 0002 :
@@ -176,9 +180,10 @@ pas `(tenant_id, id)`.
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004, `login_throttles` depuis la migration 0005), migrations 0002 à 0005 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_fonctions_iam` (10 fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles`) |
+| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004, `login_throttles` depuis la migration 0005, `email_verifications` depuis la migration 0006), migrations 0002 à 0006 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_fonctions_iam` (12 fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles` ni `email_verifications`) |
 | Invitations et activation (US-02-01) | `backend/crates/api/src/iam_tests.rs` | Invitation créée/acceptée via `TenantDb`, audit écrit sous le contexte du tenant, jeton d'un autre tenant → `404` générique, non-énumération, compte existant avec deux appartenances actives, doublon d'appartenance `409`/`23505`, `app_rw` sans accès direct à `users`/`tenants`/`login_throttles` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Connexion e-mail + mot de passe (US-02-02) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; audit `iam.login_succeeded`/`iam.login_failed` écrit sous le contexte de chaque tenant actif via `TenantDb` ; filtrage des établissements suspendus ; limitation progressive (`429` + `Retry-After`) — voir [`iam-auth.md`](iam-auth.md) § 9 |
+| Vérification d'e-mail (US-02-03) | `backend/crates/api/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; jeton haché (SHA-256) à usage unique avec expiration 24 h ; consommation et renvoi sans énumération ; audit `iam.email_verification_sent`/`iam.email_verified` sous le contexte de chaque tenant actif via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
 | Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
 | Isolation croisée (US-04-03) | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` et `backend/crates/api/src/isolation_tests.rs` | Accès par identifiant, `path`, `payload`, `cache`, `stockage`, `job`, `contexte_db`, `role_db` : 0 ligne/0 ligne affectée ou `404`/`403`/`401` sans données ; garde-fou `verifier_modules_isoles` sur `MODULES_EXPOSES` ; rapport `docs/security/isolation-coverage.md` vérifié par test unitaire — voir [`isolation-tests.md`](isolation-tests.md) |
@@ -204,7 +209,7 @@ Contrôles SQL manuels utiles :
 SELECT c.relname
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-  AND c.relname NOT IN ('_sqlx_migrations', 'tenants', 'users', 'login_throttles')
+  AND c.relname NOT IN ('_sqlx_migrations', 'tenants', 'users', 'login_throttles', 'email_verifications')
   AND NOT (c.relrowsecurity AND c.relforcerowsecurity);
 
 -- Politiques RLS :
@@ -228,12 +233,13 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
   nouvelle relation métier.
 - Les tables des modules suivants devront appliquer les règles du § 4 (RLS et
   clés composites) ; les garde-fous CI les y contraindront.
-- `tenants`, `users` et `login_throttles` restent des tables de plateforme
-  sans RLS ; les chemins applicatifs explicites livrés par US-02-01 (migration
-  0004) et US-02-02 (migration 0005) sont les dix fonctions `iam_*`
-  `SECURITY DEFINER` (voir [`iam-auth.md`](iam-auth.md) § 3). Les chemins des
-  sessions (US-02-04/US-02-05) suivront le même modèle. Les clés étrangères
-  vers ces tables de plateforme restent simples par nature.
+- `tenants`, `users`, `login_throttles` et `email_verifications` restent des
+  tables de plateforme sans RLS ; les chemins applicatifs explicites livrés par
+  US-02-01 (migration 0004), US-02-02 (migration 0005) et US-02-03 (migration
+  0006) sont les douze fonctions `iam_*` `SECURITY DEFINER` (voir
+  [`iam-auth.md`](iam-auth.md) § 3). Les chemins des sessions
+  (US-02-04/US-02-05) suivront le même modèle. Les clés étrangères vers ces
+  tables de plateforme restent simples par nature.
 - **Prérequis d'hébergement** : les fonctions `SECURITY DEFINER` lisant
   `tenant_memberships` (RLS forcée) nécessitent un rôle propriétaire
   superutilisateur ou `BYPASSRLS` (§ 2.2) ; en CI le rôle `saas` est

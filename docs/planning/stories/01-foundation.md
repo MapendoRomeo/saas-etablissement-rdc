@@ -498,11 +498,101 @@
 - **En tant que** nouvel utilisateur, **je veux** vérifier mon adresse e-mail, **afin
   de** sécuriser mon compte.
 - **Critères d'acceptation**
-  - [ ] Un e-mail de vérification est envoyé lors de l'activation.
-  - [ ] Le jeton est à usage unique, haché et expire.
-  - [ ] Un jeton invalide ou expiré affiche une action de renvoi.
-  - [ ] L'activation est auditée.
+  - [x] Un e-mail de vérification est envoyé lors de l'activation.
+  - [x] Le jeton est à usage unique, haché et expire.
+  - [x] Un jeton invalide ou expiré affiche une action de renvoi.
+  - [x] L'activation est auditée.
 - **Références** : FR-AUTH-005 ; UX-AUTH-06.
+- **Progression** : migration `backend/migrations/0006_iam_email_verification.sql`
+  livrée (table de plateforme `email_verifications` — clé `token_hash`
+  SHA-256 `^[0-9a-f]{64}$`, `user_id`, `expires_at > created_at`,
+  `consumed_at`, index `(user_id, created_at DESC)`, `REVOKE ALL` pour `PUBLIC`
+  et `app_rw` ; deux fonctions `SECURITY DEFINER` à `search_path` figé —
+  `iam_preparer_verification_email` (compte `active` non vérifié seulement,
+  invalide les jetons non consommés précédents, insère le nouveau à
+  `now() + 24 h`) et `iam_consommer_verification_email` (verrou `FOR UPDATE`,
+  marque consommé puis renvoie `invalide`/`expire`/`verifie` et renseigne
+  `users.email_verified_at` de façon idempotente) — `REVOKE ALL FROM PUBLIC`
+  puis `GRANT EXECUTE TO app_rw`) ; crate `iam` étendue
+  (`backend/crates/iam/src/email_verification.rs` :
+  `generate_email_verification_token`, secret opaque 64 hex, hash SHA-256,
+  `EMAIL_VERIFICATION_EXPIRATION_HOURS = 24`) ; port d'e-mail
+  `backend/crates/api/src/mail.rs` (`TransportEmail` dans `AppState.mailer` :
+  `TransportJournal` par défaut sans envoi réel, `TransportFichier` si
+  `MAIL_OUTBOX_DIR` est défini, capture en mémoire pour les tests, destinataire
+  masqué dans les journaux) ; handler `backend/crates/api/src/email_verification.rs`
+  monté dans `build_app` : `POST /api/v1/auth/verify-email` (`422` jeton
+  absent, `200 {verified: true}` + audit `iam.email_verified` par tenant actif,
+  `410 EMAIL_VERIFICATION_TOKEN_EXPIRED`, `404 EMAIL_VERIFICATION_TOKEN_INVALID`,
+  jeton haché SHA-256) et `POST /api/v1/auth/resend-verification` (validation
+  `422`, compte inconnu/non actif → `202` générique sans émission, compte
+  `active` → nouveau jeton 24 h, invalidation du précédent, envoi, audit
+  `iam.email_verification_sent` avec `reason: "resend"` ; réponse `202`
+  identique dans tous les cas — non-énumération) ; accroche dans
+  `backend/crates/api/src/iam.rs` : après le commit de l'acceptation, émission
+  et envoi d'un jeton `reason: "activation"` si `account_created: true`, champ
+  additif `verification_email_sent` dans la réponse `200` (un échec d'envoi
+  est journalisé sans annuler l'activation) ; tests unitaires du transport
+  (fichier, journal, masquage) ; tests d'intégration PostgreSQL
+  `backend/crates/api/src/email_verification_tests.rs` (deux scénarios
+  `#[ignore]` : émission à l'activation, stockage du seul hash, expiration
+  24 h, audit d'émission et de vérification, jeton inconnu `404`, rejeu `404`,
+  jeton échu `410`, `app_rw` sans accès direct `42501` ; renvoi normalisé sans
+  énumération, invalidation du jeton précédent, adresses invalides `422`,
+  compte déjà vérifié → aucun e-mail) ; garde-fous CI
+  `backend/crates/worker/tests/migrations_integration.rs` (`email_verifications`
+  dans la liste attendue et l'allowlist `TABLES_PLATEFORME`,
+  `verifier_fonctions_iam` étendu à 12 fonctions et contrôle d'absence de
+  privilège direct `app_rw` sur `email_verifications`) ; frontend web : page
+  `/verifier-email` (`web/src/app/(auth)/verifier-email/page.tsx`) et composant
+  client `web/src/features/auth/verification-email.tsx` (consommation unique
+  du jeton au montage, états succès + lien « Se connecter », lien expiré /
+  invalide / jeton absent avec formulaire de renvoi — validation client
+  miroir `validateEmail`, bouton « Renvoyer l'e-mail », confirmation générique,
+  aucune double soumission —, `ErrorState` + « Réessayer » sans rejeu
+  automatique du jeton), appels `web/src/lib/api/auth.ts` (`verifierEmail`,
+  `renvoyerVerificationEmail`), relais BFF same-origin
+  `web/src/app/api/auth/verify-email/route.ts` et
+  `web/src/app/api/auth/resend-verification/route.ts` (`{token}` / `{email}`
+  uniquement, corps jamais journalisé, `Cache-Control: no-store`, `400`/`413`/
+  `503`/`502` génériques), mention de l'e-mail envoyé dans
+  `web/src/features/auth/activation-form.tsx` (`verification_email_sent`),
+  tests Vitest `verification-email.test.tsx`,
+  `verification-email-proxy.test.ts` et `activation.test.tsx` complété
+  (21 nouveaux tests, 153 au total) ; `.env.example` et `.gitignore` mis à jour
+  (`WEB_PUBLIC_URL`, `MAIL_OUTBOX_DIR`, sortie e-mail locale ignorée) ; docs :
+  runbooks `docs/runbooks/iam-auth.md`, `multi-tenant-rls.md`,
+  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `secrets-supply-chain.md`,
+  `docs/security/isolation-coverage.md` et `README.md` mis à jour.
+  Vérifications locales du 2026-12-19 : backend `fmt --check` et
+  `clippy --workspace --all-targets -- -D warnings` verts, tests unitaires
+  verts (api 21 tests binaires dont 3 de transport e-mail, crate `iam`
+  13 tests), tests d'intégration PostgreSQL ignorés localement (démon Docker
+  arrêté) et exécutés en CI via `--include-ignored` ; web `lint`, `typecheck`
+  et `test` (153 tests, 24 fichiers) verts.
+  **CI** : workflow `CI` vert sur la PR #21 (run `50463574925`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les deux scénarios PostgreSQL `email_verification_tests`
+  (`activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant`,
+  `renvoi_sans_enumeration_et_invalidation_du_jeton_precedent` — 28 tests api
+  passés avec `--include-ignored`, dont le refus `permission denied` pour
+  `app_rw` sur `email_verifications`, et 13 tests crate `iam`).
+  **Limites** : aucun fournisseur d'e-mail réel n'est branché (QA-04 ouvert,
+  aucune dépendance SMTP ajoutée) — le port `TransportEmail` n'envoie rien par
+  défaut (`TransportJournal`), le transport fichier `MAIL_OUTBOX_DIR` est
+  réservé au développement local et l'outbox/notification asynchrone relève
+  d'US-16-02 (architecture § 5.5, ADR-004) ; l'e-mail d'invitation reste
+  transmis manuellement (jeton brut renvoyé une fois à la création) ; la
+  vérification d'e-mail n'est pas encore bloquante à la connexion (gating
+  d'écran/API à venir avec session et rôles US-02-04/US-02-05/US-03-01) ; les
+  événements de vérification d'e-mail sans établissement actif ne produisent
+  pas de ligne d'audit tenantée (journal structuré
+  `iam_email_verification_sans_tenant`, audit plateforme à prévoir
+  US-18-01/US-18-02) ; le renvoi n'est pas encore soumis à une limitation de
+  débit dédiée (US-04-05) ; paramètres Argon2id par défaut à calibrer avant
+  production ; protection de branche GitHub indisponible sur le dépôt privé en
+  plan gratuit (API `403`, voir `docs/runbooks/ci.md` § 3).
 
 ### US-02-04 — Choisir et basculer d'établissement
 

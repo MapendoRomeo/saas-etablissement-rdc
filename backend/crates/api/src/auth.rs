@@ -37,7 +37,7 @@ type Identifiants = (Uuid, String, String);
 
 /// Appartenance active relue par `iam_appartenances_utilisateur` :
 /// `(membership_id, tenant_id, nom du tenant, statut du tenant)`.
-type AppartenanceActive = (Uuid, Uuid, String, String);
+pub(crate) type AppartenanceActive = (Uuid, Uuid, String, String);
 
 fn reponse_trop_de_tentatives(context: &RequestContext, secondes: i32) -> Response {
     let mut reponse = reponse_erreur(
@@ -66,7 +66,7 @@ async fn charger_identifiants(
     .await
 }
 
-async fn charger_appartenances(
+pub(crate) async fn charger_appartenances(
     state: &AppState,
     user_id: Uuid,
 ) -> Result<Vec<AppartenanceActive>, sqlx::Error> {
@@ -79,7 +79,7 @@ async fn charger_appartenances(
     .await
 }
 
-async fn auditer_evenement(
+pub(crate) async fn auditer_evenement(
     state: &AppState,
     context: &RequestContext,
     user_id: Uuid,

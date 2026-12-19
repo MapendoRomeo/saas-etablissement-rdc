@@ -374,6 +374,7 @@ mod tests {
             tenant_db: tenant_db::TenantDb::new(pool),
             readiness: Default::default(),
             metrics: Default::default(),
+            mailer: std::sync::Arc::new(crate::mail::TransportJournal),
         };
         let (status, body) = ready(State(state), Extension(context())).await;
         assert_eq!(status, StatusCode::OK, "corps : {body:?}");

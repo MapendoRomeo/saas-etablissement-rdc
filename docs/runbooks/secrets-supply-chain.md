@@ -56,7 +56,7 @@ ni par les variables d'environnement des workflows.
 | `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle propriétaire (migrations, seed) | **Obligatoire** pour `worker` (job `migrate` exécuté depuis sa task definition) ; non injectée dans `api` |
 | `REDIS_URL` | secret (`secret`) | Chaîne de connexion ElastiCache Redis (si authentifiée) | Recommandé |
 | Accès S3 | rôle IAM de tâche | Privilégier un rôle IAM ECS avec politiques S3 ; sinon clés via Secrets Manager, jamais en clair | Recommandé |
-| Clés de signature JWT, SMTP, fournisseurs | secret | Ajoutées par les stories d'authentification/notifications | À venir |
+| Clés de signature JWT, SMTP, fournisseurs | secret | Ajoutées par les stories d'authentification/notifications — le port d'e-mail d'US-02-03 (`TransportEmail`) n'utilise aujourd'hui aucun secret réel (transport journal par défaut, dossier local `MAIL_OUTBOX_DIR` en développement uniquement) ; `WEB_PUBLIC_URL` (non secret) sera ajoutée en environnement de tâche `api` avec le fournisseur d'e-mail (QA-04, US-16-02) | À venir |
 
 Exemple de task definition (extrait) :
 

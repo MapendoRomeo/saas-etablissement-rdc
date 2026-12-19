@@ -1,10 +1,12 @@
-//! État partagé de l'API (base, configuration de readiness, métriques).
+//! État partagé de l'API (base, configuration de readiness, métriques,
+//! transport e-mail transactionnel).
 
 use std::sync::Arc;
 
 use sqlx::PgPool;
 use tenant_db::TenantDb;
 
+use crate::mail::TransportEmail;
 use crate::metrics::Metrics;
 
 #[derive(Debug, Clone, Default)]
@@ -21,6 +23,8 @@ pub struct AppState {
     pub tenant_db: TenantDb,
     pub readiness: ReadinessConfig,
     pub metrics: Arc<Metrics>,
+    /// Port d'envoi des e-mails transactionnels (US-02-03).
+    pub mailer: Arc<dyn TransportEmail>,
 }
 
 impl AppState {
