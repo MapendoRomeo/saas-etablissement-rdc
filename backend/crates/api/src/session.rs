@@ -1,5 +1,6 @@
-//! Sessions authentifiées, sélection et bascule d'établissement (US-02-04,
-//! FR-IAM-002, FR-AUTH-008, UX-AUTH-02, architecture § 7.2).
+//! Sessions authentifiées, sélection, bascule d'établissement et
+//! rafraîchissement (US-02-04, US-02-05, FR-IAM-002, FR-AUTH-008, FR-AUTH-002,
+//! FR-AUTH-009, UX-AUTH-02, architecture § 7.2).
 //!
 //! * `POST /api/v1/auth/select-tenant` : un utilisateur multi-établissement
 //!   muni de son ticket de sélection court (5 minutes) choisit un tenant ; le
@@ -9,6 +10,13 @@
 //! * `POST /api/v1/auth/switch-tenant` : un utilisateur authentifié bascule
 //!   vers un autre établissement autorisé ; l'ancienne session est révoquée,
 //!   une nouvelle session et de nouveaux jetons sont émis pour le tenant cible.
+//! * `POST /api/v1/auth/refresh` : fait tourner le jeton de rafraîchissement
+//!   (l'ancien est consommé et ne peut plus servir) et émet un nouvel accès
+//!   court ; la réutilisation d'un ancien jeton révoque toute la famille
+//!   (session) et est auditée (`iam.session_revoked`, raison
+//!   `refresh_token_reuse`). Une session révoquée, un compte désactivé, un
+//!   établissement suspendu ou une appartenance révoquée sont refusés
+//!   immédiatement (`401 SESSION_INVALID` générique).
 //! * `GET /api/v1/auth/session` : valide le jeton d'accès côté serveur (session
 //!   active, version, compte, tenant et appartenance) et retourne le contexte
 //!   courant ainsi que les établissements accessibles.
@@ -17,9 +25,7 @@
 //!
 //! Un tenant non autorisé est refusé (`403 TENANT_NOT_AUTHORIZED`) même avec
 //! un identifiant UUID valide et un ticket ou une session authentique : la
-//! seule source d'autorité est l'appartenance active vérifiée en base. La
-//! rotation des jetons de rafraîchissement, la détection de réutilisation et
-//! la révocation de masse relèvent d'US-02-05.
+//! seule source d'autorité est l'appartenance active vérifiée en base.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,7 +34,8 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    AccessClaims, SelectionClaims, generate_refresh_token, sign_access_token, verify_access_token,
+    AccessClaims, SelectionClaims, est_format_jeton_de_rafraichissement_valide,
+    generate_refresh_token, hash_token, sign_access_token, verify_access_token,
     verify_selection_ticket,
 };
 use kernel::TenantId;
@@ -46,6 +53,23 @@ use crate::state::AppState;
 const MESSAGE_SESSION_INVALIDE: &str = "Votre session n'est pas valide. Connectez-vous à nouveau.";
 const MESSAGE_TICKET_INVALIDE: &str = "Votre sélection a expiré. Reconnectez-vous.";
 const MESSAGE_TENANT_NON_AUTORISE: &str = "Vous n'êtes pas autorisé à accéder à cet établissement.";
+const MESSAGE_RAFRAICHISSEMENT_INVALIDE: &str = "Le jeton de rafraîchissement est invalide.";
+
+/// Ligne renvoyée par `iam_rafraichir_session` :
+/// `(resultat, famille_revoquee, session_id, user_id, tenant_id, membership_id,
+///   tenant_nom, email, version, refresh_expires_in)`.
+type LigneRafraichissement = (
+    String,
+    Option<bool>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
 
 /// Contexte d'une requête authentifiée par jeton d'accès, validé côté serveur.
 #[derive(Debug, Clone)]
@@ -615,6 +639,176 @@ pub async fn session_courante(
         })),
     )
         .into_response()
+}
+
+/// `POST /api/v1/auth/refresh` — consomme le jeton de rafraîchissement courant
+/// et en émet un nouveau (rotation, US-02-05). La réutilisation d'un ancien
+/// jeton révoque la famille et est auditée sans révéler la cause au client
+/// (`401 SESSION_INVALID` générique dans tous les cas de refus).
+pub async fn rafraichir_session(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let jeton = match texte_obligatoire(&payload, "refresh_token") {
+        Some(valeur) if !valeur.trim().is_empty() => valeur.trim().to_string(),
+        _ => {
+            return reponse_erreur(
+                &context,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "VALIDATION_ERROR",
+                MESSAGE_RAFRAICHISSEMENT_INVALIDE,
+                vec!["refresh_token : Le jeton de rafraîchissement est obligatoire.".to_string()],
+            );
+        }
+    };
+    if !est_format_jeton_de_rafraichissement_valide(&jeton) {
+        return reponse_session_invalide(&context);
+    }
+
+    let ancien_hash = hash_token(&jeton);
+    let (nouveau_jeton, nouveau_hash) = generate_refresh_token();
+    let ligne: LigneRafraichissement = match sqlx::query_as(
+        "SELECT resultat, famille_revoquee, session_id, user_id, tenant_id, membership_id,
+                tenant_nom, email, version, refresh_expires_in
+         FROM iam_rafraichir_session($1, $2)",
+    )
+    .bind(&ancien_hash)
+    .bind(&nouveau_hash)
+    .fetch_one(state.pool())
+    .await
+    {
+        Ok(ligne) => ligne,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+    let (
+        resultat,
+        famille_revoquee,
+        session_id,
+        user_id,
+        tenant_id,
+        membership_id,
+        tenant_nom,
+        email,
+        version,
+        refresh_expires_in,
+    ) = ligne;
+
+    match resultat.as_str() {
+        "ok" => {
+            let (
+                Some(session_id),
+                Some(user_id),
+                Some(tenant_id),
+                Some(membership_id),
+                Some(tenant_nom),
+                Some(email),
+                Some(version),
+                Some(refresh_expires_in),
+            ) = (
+                session_id,
+                user_id,
+                tenant_id,
+                membership_id,
+                tenant_nom,
+                email,
+                version,
+                refresh_expires_in,
+            )
+            else {
+                return erreur_interne(
+                    &context,
+                    &"réponse iam_rafraichir_session incomplète pour un rafraîchissement accepté",
+                );
+            };
+
+            let maintenant = maintenant_unix();
+            let claims = AccessClaims {
+                sub: user_id,
+                sid: session_id,
+                tenant_id: TenantId::from_uuid(tenant_id),
+                ver: version,
+                jti: Uuid::now_v7(),
+                iat: maintenant,
+                exp: maintenant + state.auth.access_ttl_seconds,
+            };
+            let access_token = sign_access_token(state.auth.secret(), &claims);
+
+            let memberships = match charger_membres_actifs(&state, &context, user_id).await {
+                Ok(memberships) => memberships,
+                Err(reponse) => return reponse,
+            };
+            let appartenance: AppartenanceActive =
+                (membership_id, tenant_id, tenant_nom, "active".to_string());
+            let jetons = JetonsSession {
+                session_id,
+                access_token,
+                refresh_token: nouveau_jeton,
+                expires_in: state.auth.access_ttl_seconds,
+                refresh_expires_in,
+            };
+            tracing::info!(
+                request_id = %context.request_id,
+                user_id = %user_id,
+                session_id = %session_id,
+                "iam_session_refreshed"
+            );
+
+            (
+                StatusCode::OK,
+                Json(payload_session_ouverte(
+                    user_id,
+                    &email,
+                    &appartenance,
+                    &memberships,
+                    &jetons,
+                )),
+            )
+                .into_response()
+        }
+        "reutilisation" => {
+            tracing::warn!(
+                request_id = %context.request_id,
+                user_id = ?user_id,
+                session_id = ?session_id,
+                famille_revoquee = famille_revoquee.unwrap_or(false),
+                "iam_refresh_token_reuse_detected"
+            );
+            if famille_revoquee == Some(true)
+                && let (Some(session_id), Some(user_id), Some(tenant_id), Some(membership_id)) =
+                    (session_id, user_id, tenant_id, membership_id)
+            {
+                let metadata = json!({
+                    "user_id": user_id,
+                    "session_id": session_id,
+                    "membership_id": membership_id,
+                    "reason": "refresh_token_reuse",
+                });
+                let metadata_json =
+                    serde_json::to_string(&metadata).unwrap_or_else(|_| "{}".to_string());
+                if let Err(err) = auditer_evenement(
+                    &state,
+                    &context,
+                    user_id,
+                    tenant_id,
+                    "iam.session_revoked",
+                    &metadata_json,
+                )
+                .await
+                {
+                    // La famille est déjà révoquée en base : l'échec d'audit
+                    // est journalisé sans rétablir le jeton refusé.
+                    tracing::error!(
+                        request_id = %context.request_id,
+                        error = %err,
+                        "iam_session_revocation_audit_failed"
+                    );
+                }
+            }
+            reponse_session_invalide(&context)
+        }
+        _ => reponse_session_invalide(&context),
+    }
 }
 
 /// `POST /api/v1/auth/logout` — révoque la session courante lorsqu'un jeton

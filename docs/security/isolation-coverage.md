@@ -5,8 +5,10 @@
 > `tenant_invitations` et `audit_events`), **US-02-02** (endpoint de
 > connexion et table de plateforme `login_throttles`), **US-02-03**
 > (endpoints de vérification d'e-mail et table de plateforme
-> `email_verifications`) et **US-02-04** (endpoints de sessions et de
-> choix/bascule d'établissement et table de plateforme `sessions`).
+> `email_verifications`), **US-02-04** (endpoints de sessions et de
+> choix/bascule d'établissement et table de plateforme `sessions`) et
+> **US-02-05** (endpoint de rafraîchissement rotatif et table de plateforme
+> `session_refresh_history`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -29,16 +31,18 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
-endpoints IAM d'US-02-01, US-02-02, US-02-03 et US-02-04
+endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04 et US-02-05
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`, `POST /api/v1/auth/select-tenant`,
-`POST /api/v1/auth/switch-tenant`, `GET /api/v1/auth/session`,
-`POST /api/v1/auth/logout`) existent à ce stade. Les tables de plateforme
-`login_throttles` (migration 0005), `email_verifications` (migration 0006) et
-`sessions` (migration 0007) n'ont aucun privilège direct pour `app_rw` (comme
-`users`/`tenants`) et n'entrent donc pas dans `MODULES_EXPOSES`. Toute nouvelle
-table métier fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
+`POST /api/v1/auth/switch-tenant`, `POST /api/v1/auth/refresh`,
+`GET /api/v1/auth/session`, `POST /api/v1/auth/logout`) existent à ce stade.
+Les tables de plateforme `login_throttles` (migration 0005),
+`email_verifications` (migration 0006), `sessions` (migration 0007) et
+`session_refresh_history` (migration 0008) n'ont aucun privilège direct pour
+`app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
+`MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
+n'est pas déclarée et couverte.
 
 ## 2. Matrice vecteurs × modules
 
@@ -65,19 +69,25 @@ table métier fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
   `SELECT` et `INSERT` sur `audit_events` ; toute tentative d'`UPDATE` ou de
   `DELETE` échoue en `42501` (vérifié par la suite d'isolation).
 - Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`,
-  `login_throttles`, `email_verifications`, `sessions`) sont des fonctions
-  `SECURITY DEFINER` explicites `iam_*` (migrations 0004, 0005, 0006 et 0007) ;
+  `login_throttles`, `email_verifications`, `sessions`,
+  `session_refresh_history`) sont des fonctions `SECURITY DEFINER` explicites
+  `iam_*` (migrations 0004, 0005, 0006, 0007 et 0008) ;
   `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
   `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
-  `email_verification_tests.rs`, `auth_session_tests.rs` et le garde-fou
-  catalogue `verifier_fonctions_iam`). Le jeton de vérification d'e-mail n'a pas
+  `email_verification_tests.rs`, `auth_session_tests.rs`,
+  `auth_refresh_tests.rs` et le garde-fou catalogue `verifier_fonctions_iam`).
+  Le jeton de vérification d'e-mail n'a pas
   de préfixe de tenant (compte global) et la consommation ne renvoie que le
   statut, l'identifiant et l'adresse de l'utilisateur visé — aucune donnée
   d'un autre tenant. Le jeton d'accès de session porte un `tenant_id` mais la
   session est revérifiée en base (`iam_session_valide` : session, compte,
   appartenance et établissement actifs) et `select-tenant`/`switch-tenant`
   re-vérifient l'appartenance (`iam_autoriser_acces_tenant`) : un tenant non
-  autorisé est refusé en `403` même avec un identifiant valide.
+  autorisé est refusé en `403` même avec un identifiant valide. Le
+  rafraîchissement rotatif ne renvoie que les données de la session et du
+  tenant de l'utilisateur (`iam_rafraichir_session`), révoque la famille en cas
+  de réutilisation d'un ancien hash et n'expose que des jetons de la session
+  concernée.
 
 ## 4. Exécution et blocage CI
 

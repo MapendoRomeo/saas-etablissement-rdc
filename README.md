@@ -74,7 +74,15 @@ multi-appartenances et bascule avec confirmation explicite et révocation de
 l'ancienne session, refus `403` d'un tenant non autorisé même avec un
 identifiant valide, purge des caches locaux avant rechargement, pages web
 `/connexion/etablissement` et `/espace` via relais BFF à cookies `HttpOnly` ;
-voir [runbook IAM](docs/runbooks/iam-auth.md)),
+voir [runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-02-05** (sprint S2 : rotation du jeton de rafraîchissement à chaque usage
+via `POST /api/v1/auth/refresh`, historique des jetons consommés
+`session_refresh_history` et fonction `iam_rafraichir_session`, détection de
+réutilisation révoquant toute la famille avec audit `iam.session_revoked`
+`reason: "refresh_token_reuse"`, refus immédiat d'une session révoquée ou d'un
+compte désactivé, rafraîchissement transparent du BFF `POST /api/auth/refresh`
+et `GET /api/auth/session` avec rotation des cookies `HttpOnly` et purge sur
+refus ; voir [runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -119,7 +127,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions et choix/bascule d'établissement (US-02-01 à US-02-04) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement et rotation du rafraîchissement (US-02-01 à US-02-05) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons

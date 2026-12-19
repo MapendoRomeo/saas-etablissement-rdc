@@ -1,13 +1,16 @@
 /**
  * Gestion serveur (BFF) des cookies de session et assainissement des réponses
- * d'authentification (US-02-04, FR-IAM-002, FR-AUTH-008, architecture § 7.2).
+ * d'authentification (US-02-04, US-02-05, FR-IAM-002, FR-AUTH-008,
+ * FR-AUTH-002, architecture § 7.2).
  *
  * Le navigateur ne voit jamais les jetons d'accès ni de rafraîchissement :
  * le BFF les place dans des cookies `HttpOnly`, `SameSite=Lax` (`Secure` en
  * production) puis retire les jetons du corps JSON renvoyé au client. Le
  * jeton d'accès (`saas_access`) est envoyé à toutes les routes ; le jeton de
  * rafraîchissement (`saas_refresh`) est limité au chemin `/api/auth` afin de
- * réduire sa surface d'exposition.
+ * réduire sa surface d'exposition. Chaque rafraîchissement fait tourner le
+ * jeton de rafraîchissement : les nouveaux cookies remplacent les anciens, et
+ * un refus de l'API purge les cookies de session.
  */
 
 export const COOKIE_ACCES = "saas_access";
@@ -141,6 +144,24 @@ export function reponseErreurBff(
   );
 }
 
+/**
+ * Réponse `401 SESSION_INVALID` générique qui purge en plus les cookies
+ * `HttpOnly` de session : utilisée lorsque le rafraîchissement est refusé ou
+ * impossible (jeton consommé, famille révoquée, compte désactivé).
+ */
+export function reponseSessionInvalideAvecPurge(): Response {
+  return new Response(
+    JSON.stringify({
+      code: "SESSION_INVALID",
+      message: MESSAGE_SESSION_INVALIDE,
+      details: [],
+      request_id: null,
+      trace_id: null,
+    }),
+    { status: 401, headers: entetesJson(cookiesEffacement()) },
+  );
+}
+
 export function reponseJson(
   status: number,
   corps: unknown,
@@ -213,6 +234,13 @@ function relayerErreurApi(
     entetes.set("Retry-After", retryAfter);
   }
   return new Response(texteApi, { status: statusApi, headers: entetes });
+}
+
+function avecCookies(reponse: Response, setCookies: string[]): Response {
+  for (const cookie of setCookies) {
+    reponse.headers.append("Set-Cookie", cookie);
+  }
+  return reponse;
 }
 
 function analyserReponse(
@@ -314,30 +342,39 @@ export function traiterReponseAuthentification(
 
 /**
  * Traite la réponse de `GET /api/v1/auth/session` : ne renvoie que le
- * contexte public assaini (jamais de jeton ni de champ inattendu).
+ * contexte public assaini (jamais de jeton ni de champ inattendu). Les
+ * `setCookies` éventuels (jetons rotatifs issus d'un rafraîchissement
+ * transparent) sont joints à toutes les réponses, y compris en erreur.
  */
 export function traiterReponseSessionCourante(
   texteApi: string,
   statusApi: number,
+  setCookies: string[] = [],
 ): Response {
   const analyse = analyserReponse(texteApi, statusApi);
-  if ("reponse" in analyse) return analyse.reponse;
+  if ("reponse" in analyse) return avecCookies(analyse.reponse, setCookies);
   const donnees = analyse.donnees;
 
   if (
     !estTexteNonVide(donnees.user_id) ||
     !estTexteNonVide(donnees.email)
   ) {
-    return reponseIndisponible();
+    return avecCookies(reponseIndisponible(), setCookies);
   }
   const tenant = assainirAppartenance(donnees.tenant);
   const memberships = assainirAppartenances(donnees.memberships);
-  if (!tenant || !memberships) return reponseIndisponible();
+  if (!tenant || !memberships) {
+    return avecCookies(reponseIndisponible(), setCookies);
+  }
 
-  return reponseJson(200, {
-    user_id: donnees.user_id,
-    email: donnees.email,
-    tenant,
-    memberships,
-  });
+  return reponseJson(
+    200,
+    {
+      user_id: donnees.user_id,
+      email: donnees.email,
+      tenant,
+      memberships,
+    },
+    setCookies,
+  );
 }
