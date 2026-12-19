@@ -712,12 +712,80 @@
 - **En tant que** plateforme, **je veux** des sessions courtes et rotatives, **afin
   de** limiter l'impact d'un vol de token.
 - **Critères d'acceptation**
-  - [ ] L'access token est court et le refresh token est opaque et haché.
-  - [ ] Chaque rafraîchissement fait tourner le refresh token.
-  - [ ] La réutilisation d'un ancien refresh token révoque la famille.
-  - [ ] Une session révoquée ou un compte désactivé est refusé immédiatement.
-  - [ ] Les événements de révocation sont audités.
+  - [x] L'access token est court et le refresh token est opaque et haché.
+  - [x] Chaque rafraîchissement fait tourner le refresh token.
+  - [x] La réutilisation d'un ancien refresh token révoque la famille.
+  - [x] Une session révoquée ou un compte désactivé est refusé immédiatement.
+  - [x] Les événements de révocation sont audités.
 - **Références** : FR-AUTH-002, FR-AUTH-009 ; architecture § 7.2.
+- **Progression** (2026-12-19) : backend — migration
+  `backend/migrations/0008_iam_refresh_rotation.sql` (table de plateforme
+  `session_refresh_history`, hash des jetons de rafraîchissement consommés,
+  index par session ; fonction `SECURITY DEFINER` `iam_rafraichir_session(
+  p_ancien_hash, p_nouveau_hash)` : rotation atomique sous `FOR UPDATE`,
+  archivage de l'ancien hash, échéance absolue non prolongée, `version` de
+  session inchangée, révocation de famille `revoked_reason =
+  'refresh_token_reuse'` + `version + 1` si l'ancien hash est réutilisé,
+  aucune écriture pour un jeton inconnu ou une session/activité inactive) ;
+  crate `iam` — `est_format_jeton_de_rafraichissement_valide` (64 hex
+  minuscules) ; API — `POST /api/v1/auth/refresh` (`session::rafraichir_session`
+  dans `backend/crates/api/src/session.rs`, route ajoutée dans `main.rs`) :
+  validation du corps (`422 VALIDATION_ERROR`), format avant base (`401
+  SESSION_INVALID` générique), rotation et nouvel accès JWT 15 min (`ver`
+  inchangée), journal `iam_session_refreshed`, audit `iam.session_revoked`
+  (`reason: "refresh_token_reuse"`) uniquement lors de la révocation effective
+  de la famille, journal `iam_refresh_token_reuse_detected` sans jeton brut
+  ni e-mail ; refus immédiat `401` pour session révoquée, compte désactivé,
+  appartenance ou établissement inactif ; tests — unitaires
+  `backend/crates/iam/src/session.rs` (format du jeton) et
+  `backend/crates/api/src/session_tests.rs` (validation du corps/format avant
+  toute base), intégration PostgreSQL `backend/crates/api/src/auth_refresh_tests.rs`
+  (rotation et historique, réutilisation et révocation de famille isolée,
+  audit unique, refus immédiat) ; garde-fous migrations
+  `backend/crates/worker/tests/migrations_integration.rs` (`session_refresh_history`
+  et 17 fonctions `SECURITY DEFINER`, aucun privilège `app_rw`) ; web —
+  `web/src/app/api/auth/refresh/route.ts` (`POST /api/auth/refresh`),
+  rafraîchissement transparent de `web/src/app/api/auth/session/route.ts`
+  (cookie d'accès absent ou rejeté `401` + cookie `saas_refresh`), helpers
+  `reponseSessionInvalideAvecPurge` / `avecCookies` et
+  `traiterReponseSessionCourante` avec `Set-Cookie` dans
+  `web/src/lib/auth/bff-session.ts`, tests `web/tests/unit/refresh-proxy.test.ts`
+  (10 tests). Docs : `docs/runbooks/iam-auth.md`, `dev-setup.md`,
+  `multi-tenant-rls.md`, `isolation-tests.md`, `ci.md`,
+  `docs/security/isolation-coverage.md` et `README.md` mis à jour.
+  Vérifications locales du 2026-12-19 : backend `fmt --all --check` et
+  `clippy --workspace --all-targets -- -D warnings` verts, tests unitaires
+  `--offline` verts (api 25 passés / 13 ignorés, crate `iam` 23 passés,
+  kernel 3, tenant-db 8, worker 1), tests PostgreSQL `#[ignore]` exécutés en
+  CI via `--include-ignored` (démon Docker arrêté localement) ; web `lint`,
+  `typecheck`, `test` (197 tests, 29 fichiers) et `build` verts.
+  **CI** : workflow `CI` vert sur la PR #23 (run `50485590013`, 10/10 jobs :
+  `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
+  `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
+  `backend` exécute les trois scénarios PostgreSQL `auth_refresh_tests`
+  (`le_rafraichissement_fait_tourner_le_jeton_et_emet_un_acces_court`,
+  `la_reutilisation_d_un_ancien_jeton_revoque_la_famille_et_est_auditee`,
+  `une_session_revoquee_ou_un_compte_desactive_refuse_immediatement_le_rafraichissement`),
+  le test unitaire `session_tests::le_rafraichissement_valide_le_corps_et_le_format_avant_toute_base`
+  (38 tests api passés avec `--include-ignored`, crate `iam` 23 tests dont
+  `session::tests::le_format_du_jeton_de_rafraichissement_est_verifie`) et les
+  garde-fous de migrations (17 fonctions, `session_refresh_history`) ; le job
+  `web` exécute 29 fichiers / 197 tests Vitest (dont
+  `tests/unit/refresh-proxy.test.ts`, 10 tests).
+- **Limites** : la famille révoquée est la session (les autres appareils de
+  l'utilisateur restent actifs) ; la détection de réutilisation est stricte —
+  deux rafraîchissements strictement concurrents avec le même jeton (deux
+  onglets) font échouer le second et révoquent la famille, le BFF ne
+  sérialisant pas encore les rafraîchissements ; `session_refresh_history`
+  n'est pas purgée (rétention à définir avec US-02-06/US-18) ; l'échéance
+  absolue du jeton de rafraîchissement (30 jours) n'est pas prolongée par la
+  rotation ; côté BFF, le rafraîchissement transparent n'est branché que sur
+  `GET /api/auth/session` (une bascule ou déconnexion après expiration du
+  cookie d'accès de 15 min demande un rechargement de `/espace` ou une
+  reconnexion) ; la révocation de toutes les sessions / gestion des appareils
+  relève d'US-02-06 ; le ticket de sélection reste réutilisable 5 minutes ;
+  aucun jeton brut n'est journalisé ni audité (métadonnées limitées aux
+  identifiants, raison et `request_id`).
 
 ### US-02-06 — Lister et révoquer ses appareils
 

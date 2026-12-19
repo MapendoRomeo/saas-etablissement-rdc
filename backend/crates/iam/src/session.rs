@@ -1,5 +1,5 @@
-//! Sessions authentifiées et contexte tenant (US-02-04, FR-IAM-002,
-//! FR-AUTH-008, architecture § 7.2).
+//! Sessions authentifiées et contexte tenant (US-02-04, US-02-05,
+//! FR-IAM-002, FR-AUTH-008, FR-AUTH-002, architecture § 7.2).
 //!
 //! Ce module est volontairement pur (aucune I/O, aucun accès base) :
 //! * jetons d'accès JWT HS256 courts (15 minutes) portant `sub` (utilisateur),
@@ -8,14 +8,15 @@
 //! * tickets de sélection courts (5 minutes, type `tenant_selection`) émis
 //!   après une connexion multi-établissement avant le choix du tenant ;
 //! * jetons de rafraîchissement opaques (256 bits, 64 caractères hexadécimaux
-//!   issus de deux UUIDv4) dont seul le hachage SHA-256 est stocké en base.
+//!   issus de deux UUIDv4) dont seul le hachage SHA-256 est stocké en base ;
+//!   ils tournent à chaque rafraîchissement et la réutilisation d'un ancien
+//!   jeton révoque la famille (`iam_rafraichir_session`, US-02-05).
 //!
 //! La signature est vérifiée en temps constant avant toute lecture des
 //! claims ; le type de jeton empêche d'utiliser un ticket de sélection comme
-//! jeton d'accès (et inversement). La révocation, la rotation et la détection
-//! de réutilisation des jetons de rafraîchissement sont livrées par US-02-05,
-//! mais la présence de `sid`/`ver` permet déjà au serveur de refuser un jeton
-//! dont la session a été révoquée ou dont l'appartenance n'est plus active.
+//! jeton d'accès (et inversement). La présence de `sid`/`ver` permet au
+//! serveur de refuser immédiatement un jeton dont la session a été révoquée
+//! ou dont l'appartenance n'est plus active.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -312,11 +313,22 @@ pub fn verify_selection_ticket(
 /// Génère un jeton de rafraîchissement opaque et son hachage SHA-256.
 ///
 /// Retourne `(jeton_brut, hachage)` : le jeton brut n'est remis qu'au client,
-/// seul le hachage est stocké en base (`sessions.refresh_token_hash`).
+/// seul le hachage est stocké en base (`sessions.refresh_token_hash` pour le
+/// jeton courant, `session_refresh_history` pour les jetons consommés).
 pub fn generate_refresh_token() -> (String, String) {
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let hash = hash_token(&secret);
     (secret, hash)
+}
+
+/// Vérifie qu'une valeur brute a le format d'un jeton de rafraîchissement
+/// émis par [`generate_refresh_token`] : 64 caractères hexadécimaux
+/// minuscules. Toute autre valeur est refusée avant tout accès base.
+pub fn est_format_jeton_de_rafraichissement_valide(jeton: &str) -> bool {
+    jeton.len() == 64
+        && jeton
+            .bytes()
+            .all(|octet| matches!(octet, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]
@@ -500,5 +512,22 @@ mod tests {
         let (autre, autre_hash) = generate_refresh_token();
         assert_ne!(brut, autre);
         assert_ne!(hash, autre_hash);
+    }
+
+    #[test]
+    fn le_format_du_jeton_de_rafraichissement_est_verifie() {
+        let (brut, _) = generate_refresh_token();
+        assert!(est_format_jeton_de_rafraichissement_valide(&brut));
+        assert!(!est_format_jeton_de_rafraichissement_valide(&brut[..63]));
+        assert!(!est_format_jeton_de_rafraichissement_valide(&format!(
+            "{brut}0"
+        )));
+        assert!(!est_format_jeton_de_rafraichissement_valide(
+            &brut.to_uppercase()
+        ));
+        assert!(!est_format_jeton_de_rafraichissement_valide(
+            "z000000000000000000000000000000000000000000000000000000000000000"
+        ));
+        assert!(!est_format_jeton_de_rafraichissement_valide(""));
     }
 }

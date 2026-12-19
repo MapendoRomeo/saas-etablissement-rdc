@@ -29,6 +29,7 @@ pub use password::{
 };
 pub use session::{
     ACCESS_TOKEN_TTL_SECONDS, AccessClaims, REFRESH_TOKEN_TTL_SECONDS,
-    SELECTION_TICKET_TTL_SECONDS, SelectionClaims, TokenError, generate_refresh_token,
-    sign_access_token, sign_selection_ticket, verify_access_token, verify_selection_ticket,
+    SELECTION_TICKET_TTL_SECONDS, SelectionClaims, TokenError,
+    est_format_jeton_de_rafraichissement_valide, generate_refresh_token, sign_access_token,
+    sign_selection_ticket, verify_access_token, verify_selection_ticket,
 };

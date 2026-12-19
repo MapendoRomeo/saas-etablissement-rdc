@@ -1,12 +1,13 @@
 //! Tests unitaires HTTP de la validation des jetons de session, sans base de
-//! données (US-02-04, FR-AUTH-008, architecture § 7.2).
+//! données (US-02-04, US-02-05, FR-AUTH-008, FR-AUTH-002, architecture § 7.2).
 //!
 //! Vérifie ce qui doit être refusé avant tout accès PostgreSQL : absence ou
 //! altération du jeton `Bearer`, forge de jeton, confusion jeton d'accès /
-//! ticket de sélection, validation des corps de requête et idempotence de la
-//! déconnexion sans session valide. Les scénarios complets avec PostgreSQL
-//! (sessions, sélection, bascule, révocation immédiate) sont dans
-//! `auth_session_tests.rs`.
+//! ticket de sélection, validation des corps de requête, format du jeton de
+//! rafraîchissement et idempotence de la déconnexion sans session valide. Les
+//! scénarios complets avec PostgreSQL (sessions, sélection, bascule,
+//! rafraîchissement rotatif, réutilisation, révocation immédiate) sont dans
+//! `auth_session_tests.rs` et `auth_refresh_tests.rs`.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -280,4 +281,88 @@ async fn la_deconnexion_est_idempotente_sans_session_valide() {
             .expect("réponse");
         assert_eq!(reponse.status(), StatusCode::NO_CONTENT);
     }
+}
+
+#[tokio::test]
+async fn le_rafraichissement_valide_le_corps_et_le_format_avant_toute_base() {
+    let app = crate::build_app(etat_de_test());
+
+    // Champ obligatoire manquant ou vide → 422 VALIDATION_ERROR.
+    for corps in [
+        json!({}),
+        json!({ "refresh_token": "" }),
+        json!({ "refresh_token": "   " }),
+        json!({ "refresh_token": 12345 }),
+    ] {
+        let reponse = app
+            .clone()
+            .oneshot(requete("POST", "/api/v1/auth/refresh", None, Some(corps)))
+            .await
+            .expect("réponse");
+        let (status, json) = lire_json(reponse).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "corps : {json}");
+        assert_eq!(json["code"], "VALIDATION_ERROR");
+        assert_eq!(
+            json["details"].as_array().map(Vec::len),
+            Some(1),
+            "corps : {json}"
+        );
+    }
+
+    // Format invalide (mauvaise longueur, majuscules, non hexadécimal, JWT
+    // utilisé comme jeton opaque) → 401 générique avant toute requête base.
+    for jeton in [
+        "trop-court".to_string(),
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        format!("{}z", "0".repeat(63)),
+        sign_access_token(
+            AuthConfig::pour_tests().secret(),
+            &AccessClaims {
+                sub: Uuid::now_v7(),
+                sid: Uuid::now_v7(),
+                tenant_id: TenantId::new(),
+                ver: 1,
+                jti: Uuid::now_v7(),
+                iat: crate::session::maintenant_unix(),
+                exp: crate::session::maintenant_unix() + 900,
+            },
+        ),
+    ] {
+        let reponse = app
+            .clone()
+            .oneshot(requete(
+                "POST",
+                "/api/v1/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": jeton })),
+            ))
+            .await
+            .expect("réponse");
+        let (status, json) = lire_json(reponse).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "jeton : {json}");
+        assert_eq!(json["code"], "SESSION_INVALID");
+        assert_eq!(
+            json["message"],
+            "Votre session n'est pas valide. Connectez-vous à nouveau."
+        );
+        assert_eq!(json["details"], json!([]));
+    }
+
+    // Format valide : la requête atteint la base (pool de test injoignable,
+    // donc erreur interne générique sans fuite).
+    let reponse = app
+        .oneshot(requete(
+            "POST",
+            "/api/v1/auth/refresh",
+            None,
+            Some(json!({ "refresh_token": "a".repeat(64) })),
+        ))
+        .await
+        .expect("réponse");
+    let (status, json) = lire_json(reponse).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(json["code"], "INTERNAL_ERROR");
+    assert_eq!(json["message"], "Une erreur interne est survenue.");
 }

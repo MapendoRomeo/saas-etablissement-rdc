@@ -29,6 +29,8 @@ mod state;
 mod version;
 
 #[cfg(test)]
+mod auth_refresh_tests;
+#[cfg(test)]
 mod auth_session_tests;
 #[cfg(test)]
 mod auth_tests;
@@ -142,6 +144,7 @@ fn build_app(state: AppState) -> Router {
             post(session::basculer_etablissement),
         )
         .route("/api/v1/auth/session", get(session::session_courante))
+        .route("/api/v1/auth/refresh", post(session::rafraichir_session))
         .route("/api/v1/auth/logout", post(session::deconnexion))
         .route(
             "/api/v1/auth/verify-email",

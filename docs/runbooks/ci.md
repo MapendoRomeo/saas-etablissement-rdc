@@ -9,10 +9,12 @@
 > couverture), **US-02-01** (invitations, activation de compte, audit et page
 > web `/activation`), **US-02-02** (connexion e-mail et mot de passe, page
 > web `/connexion`, limitation progressive des tentatives), **US-02-03**
-> (vérification d'e-mail à usage unique, page web `/verifier-email`, renvoi) et
+> (vérification d'e-mail à usage unique, page web `/verifier-email`, renvoi),
 > **US-02-04** (sessions, jetons d'accès/ticket de sélection, choix et bascule
 > d'établissement `/connexion/etablissement`, espace `/espace`, BFF cookies
-> `HttpOnly`) (architecture § 16.3).
+> `HttpOnly`) et **US-02-05** (rotation du jeton de rafraîchissement, détection
+> de réutilisation, révocation de famille, rafraîchissement transparent BFF)
+> (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-19.
 
@@ -35,7 +37,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | Job (statut requis) | Runner | Vérifications |
 |---|---|---|
 | `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
-| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion` et `/verifier-email`, sélection/bascule `/connexion/etablissement` et espace `/espace`, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/select-tenant`, `GET /api/auth/session` et `POST /api/auth/logout`) ; `npm run build` (Next.js) |
+| `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion` et `/verifier-email`, sélection/bascule `/connexion/etablissement` et espace `/espace`, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session` et `POST /api/auth/logout`) ; `npm run build` (Next.js) |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` |
 | `ios` | `macos-15` | `xcodegen generate` ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` |
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
@@ -52,21 +54,24 @@ Notes :
   `backend/crates/tenant-db/tests/cross_tenant_isolation.rs`, complété par
   `backend/crates/api/src/isolation_tests.rs`, `backend/crates/api/src/iam_tests.rs`,
   `backend/crates/api/src/auth_tests.rs`,
-  `backend/crates/api/src/email_verification_tests.rs` et
-  `backend/crates/api/src/auth_session_tests.rs` compilés en test) sont
+  `backend/crates/api/src/email_verification_tests.rs`,
+  `backend/crates/api/src/auth_session_tests.rs` et
+  `backend/crates/api/src/auth_refresh_tests.rs` compilés en test) sont
   marqués `#[ignore]` pour que `cargo test --workspace` reste exécutable sans
   base locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL`
   pointant vers le service PostgreSQL éphémère. Ils vérifient que les
   migrations créent `tenants`, `users`, `tenant_memberships`,
   `tenant_invitations`, `audit_events`, `login_throttles`,
-  `email_verifications` et `sessions`, restent idempotentes, couvrent toutes
+  `email_verifications`, `sessions` et `session_refresh_history`, restent
+  idempotentes, couvrent toutes
   les tables métier par RLS forcée (`verifier_couverture_rls`) et par des
   clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :
   un nouveau module sans RLS ou une relation métier omettant le tenant fait
   échouer la CI), que les fonctions d'accès plateforme `iam_*` sont
-  `SECURITY DEFINER` réservées à `app_rw` (seize fonctions, aucun privilège
-  direct sur `login_throttles`, `email_verifications` ni `sessions` —
-  `verifier_fonctions_iam`), que `TenantDb` isole les requêtes par tenant avec
+  `SECURITY DEFINER` réservées à `app_rw` (dix-sept fonctions, aucun privilège
+  direct sur `login_throttles`, `email_verifications`, `sessions` ni
+  `session_refresh_history` — `verifier_fonctions_iam`), que `TenantDb` isole
+  les requêtes par tenant avec
   un contexte strictement transactionnel, que les clés étrangères composites
   rejettent les références inter-tenant (`23503`), que le parcours
   d'invitation/activation respecte la politique de mot de passe, l'unicité des
@@ -80,7 +85,11 @@ Notes :
   ticket de sélection, re-vérifient l'appartenance côté serveur (refus `403`
   d'un tenant non autorisé, ancienne session révoquée à la bascule, `logout`
   révoquant la session, audit `iam.session_created`/`iam.session_revoked`/
-  `iam.tenant_switch_refused`) (voir [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
+  `iam.tenant_switch_refused`), et que le rafraîchissement fait tourner le
+  jeton de rafraîchissement (ancien hash archivé dans `session_refresh_history`,
+  famille révoquée et audit `iam.session_revoked` `reason: "refresh_token_reuse"`
+  à la réutilisation d'un ancien jeton, refus immédiat d'une session révoquée
+  ou d'un compte désactivé) (voir [`docs/runbooks/iam-auth.md`](iam-auth.md)). La suite d'isolation croisée (US-04-03)
   vérifie les vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
   `job`, `contexte_db` et `role_db` (0 ligne ou `404`/`403`/`401` sans données),
   le garde-fou `verifier_modules_isoles` impose que toute table métier soit
