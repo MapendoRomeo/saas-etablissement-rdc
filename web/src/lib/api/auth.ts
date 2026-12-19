@@ -36,6 +36,21 @@ export const ROUTE_BFF_SESSION = "/api/auth/session";
 /** Route BFF same-origin de déconnexion (US-02-04). */
 export const ROUTE_BFF_DECONNEXION = "/api/auth/logout";
 
+/** Route BFF same-origin de l'état MFA du compte connecté (US-02-08). */
+export const ROUTE_BFF_MFA = "/api/auth/mfa";
+
+/** Route BFF same-origin de démarrage d'enrôlement MFA (US-02-08). */
+export const ROUTE_BFF_MFA_ENROLEMENT = "/api/auth/mfa/enroll";
+
+/** Route BFF same-origin de confirmation d'enrôlement MFA (US-02-08). */
+export const ROUTE_BFF_MFA_CONFIRMATION = "/api/auth/mfa/confirm";
+
+/** Route BFF same-origin de vérification du second facteur (US-02-08). */
+export const ROUTE_BFF_MFA_VERIFICATION = "/api/auth/mfa/verify";
+
+/** Route BFF same-origin de réauthentification (step-up) (US-02-08). */
+export const ROUTE_BFF_STEP_UP = "/api/auth/step-up";
+
 /** Établissement actif auquel l'utilisateur est rattaché. */
 export type AppartenanceActive = {
   membership_id: string;
@@ -65,8 +80,32 @@ export type SessionOuverte = {
   memberships: AppartenanceActive[];
 };
 
-/** Réponse d'une connexion réussie : choix d'établissement ou session ouverte. */
+/** Connexion exigeant le second facteur (MFA actif) : aucun jeton de session
+ * n'est émis à ce stade, seul un ticket de défi court (5 minutes) est remis. */
+export type ConnexionMfaRequise = {
+  mfa_required: true;
+  mfa_ticket: string;
+  mfa_expires_in: number;
+  user_id: string;
+  email: string;
+};
+
+/** Connexion d'un rôle sensible sans MFA : l'enrôlement est obligatoire avant
+ * l'ouverture de session, seul un ticket d'enrôlement court (10 minutes) est
+ * remis. */
+export type ConnexionEnrolementMfaRequis = {
+  mfa_enrollment_required: true;
+  mfa_enrollment_ticket: string;
+  mfa_enrollment_expires_in: number;
+  user_id: string;
+  email: string;
+};
+
+/** Réponse d'une connexion réussie : second facteur requis, enrôlement MFA
+ * obligatoire, choix d'établissement ou session ouverte. */
 export type ConnexionReussie =
+  | ConnexionMfaRequise
+  | ConnexionEnrolementMfaRequis
   | ConnexionMultiEtablissements
   | SessionOuverte;
 
@@ -156,6 +195,45 @@ function normaliserConnexion(corps: unknown): ConnexionReussie | null {
   ) {
     return null;
   }
+
+  if (donnees.mfa_required === true) {
+    if (
+      typeof donnees.mfa_ticket !== "string" ||
+      donnees.mfa_ticket.trim() === "" ||
+      typeof donnees.mfa_expires_in !== "number" ||
+      !Number.isFinite(donnees.mfa_expires_in) ||
+      donnees.mfa_expires_in <= 0
+    ) {
+      return null;
+    }
+    return {
+      mfa_required: true,
+      mfa_ticket: donnees.mfa_ticket,
+      mfa_expires_in: donnees.mfa_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+    };
+  }
+
+  if (donnees.mfa_enrollment_required === true) {
+    if (
+      typeof donnees.mfa_enrollment_ticket !== "string" ||
+      donnees.mfa_enrollment_ticket.trim() === "" ||
+      typeof donnees.mfa_enrollment_expires_in !== "number" ||
+      !Number.isFinite(donnees.mfa_enrollment_expires_in) ||
+      donnees.mfa_enrollment_expires_in <= 0
+    ) {
+      return null;
+    }
+    return {
+      mfa_enrollment_required: true,
+      mfa_enrollment_ticket: donnees.mfa_enrollment_ticket,
+      mfa_enrollment_expires_in: donnees.mfa_enrollment_expires_in,
+      user_id: donnees.user_id,
+      email: donnees.email,
+    };
+  }
+
   const memberships = normaliserAppartenances(donnees.memberships);
   if (!memberships) return null;
 
@@ -324,7 +402,11 @@ export async function selectionnerEtablissement(
 
   if (reponse.ok) {
     const connexion = normaliserConnexion(corps);
-    if (connexion && connexion.selection_required === false) {
+    if (
+      connexion &&
+      "selection_required" in connexion &&
+      connexion.selection_required === false
+    ) {
       return { ok: true, donnees: connexion };
     }
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
@@ -578,4 +660,301 @@ export async function reinitialiserMotDePasse(
   }
 
   return resultatEchecSimple(reponse, corps);
+}
+
+// ---------------------------------------------------------------------------
+// Authentification multifacteur TOTP et step-up (US-02-08, UX-AUTH-03/04/09)
+// ---------------------------------------------------------------------------
+
+/** État de l'authentification multifacteur du compte connecté. */
+export type EtatMfa = {
+  mfa_enabled: boolean;
+  mfa_required: boolean;
+  recovery_codes_remaining: number;
+};
+
+/** Résultat normalisé de la lecture de l'état MFA. */
+export type ResultatEtatMfa = { ok: true; donnees: EtatMfa } | EchecAppel;
+
+/** Données d'enrôlement MFA : clé manuelle Base32 et URI `otpauth://`. */
+export type EnrolementMfa = {
+  manual_key: string;
+  otpauth_uri: string;
+  issuer: string;
+  account_name: string;
+};
+
+export type ResultatEnrolementMfa =
+  | { ok: true; donnees: EnrolementMfa }
+  | EchecAppel;
+
+/** Confirmation d'enrôlement : codes de secours affichés une seule fois et,
+ * lorsqu'elle provient d'un ticket de connexion, session ouverte ou sélection
+ * d'établissement à effectuer. */
+export type ConfirmationMfa = {
+  recovery_codes: string[];
+  session?: ConnexionMultiEtablissements | SessionOuverte;
+};
+
+export type ResultatConfirmationMfa =
+  | { ok: true; donnees: ConfirmationMfa }
+  | EchecAppel;
+
+/** Fruit de la vérification du second facteur : session ouverte ou choix
+ * d'établissement (le cas échéant). */
+export type SessionVerifiee = ConnexionMultiEtablissements | SessionOuverte;
+
+export type ResultatVerificationMfa =
+  | { ok: true; donnees: SessionVerifiee }
+  | EchecAppel;
+
+/** Moyen de réauthentification pour une action sensible (UX-AUTH-09). */
+export type MoyenStepUp =
+  | { password: string }
+  | { code: string }
+  | { recovery_code: string };
+
+/** Résultat normalisé d'une réauthentification (step-up). */
+export type ResultatStepUp = { ok: true; expires_in: number } | EchecAppel;
+
+function objetJson(valeur: unknown): Record<string, unknown> {
+  return typeof valeur === "object" && valeur !== null
+    ? (valeur as Record<string, unknown>)
+    : {};
+}
+
+function estSessionVerifiee(
+  connexion: ConnexionReussie,
+): connexion is SessionVerifiee {
+  return "selection_required" in connexion;
+}
+
+async function posterJson(
+  route: string,
+  corps: unknown,
+): Promise<Response> {
+  return fetch(route, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(corps),
+    cache: "no-store",
+    credentials: "same-origin",
+  });
+}
+
+/**
+ * Charge l'état MFA du compte connecté (session en cookie `HttpOnly`) :
+ * MFA actif, MFA obligatoire pour le rôle et nombre de codes de secours
+ * restants.
+ */
+export async function chargerEtatMfa(): Promise<ResultatEtatMfa> {
+  let reponse: Response;
+  try {
+    reponse = await fetch(ROUTE_BFF_MFA, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+  if (reponse.ok) {
+    const donnees = objetJson(corps);
+    if (
+      typeof donnees.mfa_enabled === "boolean" &&
+      typeof donnees.mfa_required === "boolean" &&
+      typeof donnees.recovery_codes_remaining === "number" &&
+      Number.isFinite(donnees.recovery_codes_remaining) &&
+      donnees.recovery_codes_remaining >= 0
+    ) {
+      return {
+        ok: true,
+        donnees: {
+          mfa_enabled: donnees.mfa_enabled,
+          mfa_required: donnees.mfa_required,
+          recovery_codes_remaining: donnees.recovery_codes_remaining,
+        },
+      };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return resultatEchec(reponse, corps);
+}
+
+/**
+ * Démarre l'enrôlement MFA : renvoie la clé manuelle Base32 et l'URI
+ * `otpauth://` à scanner. L'identité provient du cookie de session (compte
+ * connecté) ou, à la connexion d'un rôle sensible, du ticket d'enrôlement.
+ */
+export async function demarrerEnrolementMfa(
+  enrollmentTicket?: string,
+): Promise<ResultatEnrolementMfa> {
+  const corpsRequete: Record<string, string> = {};
+  if (enrollmentTicket) {
+    corpsRequete.enrollment_ticket = enrollmentTicket;
+  }
+
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_MFA_ENROLEMENT, corpsRequete);
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+  if (reponse.ok) {
+    const donnees = objetJson(corps);
+    if (
+      typeof donnees.manual_key === "string" &&
+      donnees.manual_key.trim() !== "" &&
+      typeof donnees.otpauth_uri === "string" &&
+      donnees.otpauth_uri.trim() !== "" &&
+      typeof donnees.issuer === "string" &&
+      typeof donnees.account_name === "string"
+    ) {
+      return {
+        ok: true,
+        donnees: {
+          manual_key: donnees.manual_key,
+          otpauth_uri: donnees.otpauth_uri,
+          issuer: donnees.issuer,
+          account_name: donnees.account_name,
+        },
+      };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return resultatEchec(reponse, corps);
+}
+
+/**
+ * Confirme l'enrôlement avec un code TOTP à 6 chiffres : active le MFA,
+ * renvoie les codes de secours (affichés une seule fois) et, pour un
+ * enrôlement issu d'un ticket de connexion, ouvre la session ou le choix
+ * d'établissement. Le code n'est jamais journalisé.
+ */
+export async function confirmerEnrolementMfa(
+  code: string,
+  enrollmentTicket?: string,
+): Promise<ResultatConfirmationMfa> {
+  const corpsRequete: Record<string, string> = { code };
+  if (enrollmentTicket) {
+    corpsRequete.enrollment_ticket = enrollmentTicket;
+  }
+
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_MFA_CONFIRMATION, corpsRequete);
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+  if (reponse.ok) {
+    const donnees = objetJson(corps);
+    if (
+      donnees.enabled !== true ||
+      !Array.isArray(donnees.recovery_codes) ||
+      donnees.recovery_codes.length === 0 ||
+      !donnees.recovery_codes.every(
+        (valeur): valeur is string =>
+          typeof valeur === "string" && valeur.trim() !== "",
+      )
+    ) {
+      return { ok: false, code: "INTERNAL_ERROR", details: [] };
+    }
+    if (typeof donnees.selection_required === "boolean") {
+      const connexion = normaliserConnexion(corps);
+      if (!connexion || !estSessionVerifiee(connexion)) {
+        return { ok: false, code: "INTERNAL_ERROR", details: [] };
+      }
+      return {
+        ok: true,
+        donnees: {
+          recovery_codes: donnees.recovery_codes,
+          session: connexion,
+        },
+      };
+    }
+    return {
+      ok: true,
+      donnees: { recovery_codes: donnees.recovery_codes },
+    };
+  }
+  return resultatEchec(reponse, corps);
+}
+
+/**
+ * Vérifie le second facteur avec le ticket de défi (`mfa_ticket`) et soit un
+ * code TOTP à 6 chiffres, soit un code de secours : ouvre la session (cookies
+ * `HttpOnly` posés par le BFF) ou renvoie le ticket de sélection. Le code
+ * n'est jamais journalisé.
+ */
+export async function verifierMfa(
+  mfaTicket: string,
+  facteur: { code: string } | { recovery_code: string },
+): Promise<ResultatVerificationMfa> {
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_MFA_VERIFICATION, {
+      mfa_ticket: mfaTicket,
+      ...facteur,
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+  if (reponse.ok) {
+    const connexion = normaliserConnexion(corps);
+    if (connexion && estSessionVerifiee(connexion)) {
+      return { ok: true, donnees: connexion };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return resultatEchec(reponse, corps);
+}
+
+/**
+ * Réauthentifie l'utilisateur pour une action sensible (step-up, UX-AUTH-09)
+ * avec le mot de passe, un code TOTP ou un code de secours. Le jeton de
+ * step-up est conservé côté BFF dans un cookie `HttpOnly` ; seul le succès et
+ * sa durée de validité sont renvoyés au navigateur.
+ */
+export async function demanderStepUp(
+  moyen: MoyenStepUp,
+  action?: string,
+): Promise<ResultatStepUp> {
+  const corpsRequete: Record<string, string> = { ...moyen };
+  if (action) {
+    corpsRequete.action = action;
+  }
+
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_STEP_UP, corpsRequete);
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+
+  const corps = await lireCorpsJson(reponse);
+  if (reponse.ok) {
+    const donnees = objetJson(corps);
+    if (
+      donnees.verified === true &&
+      typeof donnees.expires_in === "number" &&
+      Number.isFinite(donnees.expires_in) &&
+      donnees.expires_in > 0
+    ) {
+      return { ok: true, expires_in: donnees.expires_in };
+    }
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return resultatEchec(reponse, corps);
 }

@@ -5,15 +5,16 @@
 > Vérifier l'e-mail et activer le compte, **US-02-04** — Choisir et basculer
 > d'établissement, **US-02-05** — Rafraîchir, révoquer et détecter la
 > réutilisation, **US-02-06** — Lister et révoquer ses appareils et
-> **US-02-07** — Réinitialiser un mot de passe oublié (sprint S2,
-> profil BE/Web).
+> **US-02-07** — Réinitialiser un mot de passe oublié et **US-02-08** —
+> Configurer et utiliser le MFA TOTP (sprint S2, profil BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché, JWT d'accès court,
 > refresh token opaque 256 bits haché au repos, rotation à chaque usage,
-> détection de réutilisation et révocation de toute la famille), § 13.2,
-> § 13.4 ; PRD FR-AUTH-001, FR-AUTH-002, FR-AUTH-003, FR-AUTH-004, FR-AUTH-005,
+> détection de réutilisation et révocation de toute la famille), § 7.4 (MFA
+> TOTP, codes de secours, step-up), § 13.2, § 13.4 ; PRD FR-AUTH-001,
+> FR-AUTH-002, FR-AUTH-003, FR-AUTH-004, FR-AUTH-005, FR-AUTH-006,
 > FR-AUTH-008, FR-AUTH-009, FR-IAM-001, FR-IAM-002, FR-IAM-013 ; UX-AUTH-01,
-> UX-AUTH-02, UX-AUTH-05, UX-AUTH-06, UX-AUTH-07, UX-AUTH-08 ;
-> `docs/planning/stories/01-foundation.md`.
+> UX-AUTH-02, UX-AUTH-03, UX-AUTH-04, UX-AUTH-05, UX-AUTH-06, UX-AUTH-07,
+> UX-AUTH-08, UX-AUTH-09 ; `docs/planning/stories/01-foundation.md`.
 > Isolation multi-tenant : [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
@@ -38,7 +39,9 @@
   réutilisation, table de plateforme, migration
   `0008_iam_refresh_rotation.sql`) + `password_reset_tokens` (jetons de
   réinitialisation de mot de passe à usage unique, table de plateforme,
-  migration `0010_iam_password_reset.sql`). Un utilisateur global
+  migration `0010_iam_password_reset.sql`) + MFA TOTP (`global_role_assignments`,
+  `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges` — tables de
+  plateforme, migration `0011_iam_mfa_totp.sql`). Un utilisateur global
   peut donc avoir **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
@@ -56,9 +59,17 @@
   ainsi que la capture de l'appareil (`backend/crates/iam/src/appareil.rs` :
   normalisation bornée de l'agent `User-Agent` à 512 caractères, extraction
   d'une adresse IP valide depuis `X-Forwarded-For`/`X-Real-IP` et libellé
-  lisible `Navigateur · Système`).
+  lisible `Navigateur · Système`) ; MFA TOTP (`backend/crates/iam/src/mfa.rs` :
+  secret TOTP 160 bits encodé base32, code à 6 chiffres / période 30 s
+  (RFC 6238) avec fenêtre ±1 pas, 10 codes de secours à usage unique (6 octets
+  aléatoires, normalisés sans tirets ni casse, hachés SHA-256), chiffrement du
+  secret au repos AES-256-GCM `v1:<nonce>:<chiffré>` avec clé dérivée SHA-256
+  de `AUTH_MFA_ENCRYPTION_KEY`, URI `otpauth://totp/…`) et types de jetons
+  courts dans `backend/crates/iam/src/session.rs` (ticket de défi MFA `typ:
+  mfa_challenge`, ticket d'enrôlement `typ: mfa_enrollment`, jeton de step-up
+  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min).
 - **API** (`backend/crates/api/src/iam.rs`, `auth.rs`,
-  `email_verification.rs`, `password_reset.rs` et `session.rs`) : `POST /api/v1/invitations` (créer
+  `email_verification.rs`, `password_reset.rs`, `mfa.rs` et `session.rs`) : `POST /api/v1/invitations` (créer
   une invitation), `POST /api/v1/invitations/accept` (activer l'invitation et
   émettre l'e-mail de vérification), `POST /api/v1/auth/login` (connexion
   e-mail + mot de passe), `POST /api/v1/auth/verify-email` (consommer le jeton
@@ -73,11 +84,21 @@
   `DELETE /api/v1/auth/sessions/{session_id}` (révoquer une session),
   `POST /api/v1/auth/sessions/revoke-others` (révoquer toutes les autres
   sessions), `POST /api/v1/auth/request-password-reset` (demander un lien de
-  réinitialisation, réponse générique) et `POST /api/v1/auth/reset-password`
-  (définir un nouveau mot de passe, révoque toutes les sessions). Secret de
+  réinitialisation, réponse générique), `POST /api/v1/auth/reset-password`
+  (définir un nouveau mot de passe, révoque toutes les sessions),
+  `GET /api/v1/auth/mfa` (état MFA de l'utilisateur connecté),
+  `POST /api/v1/auth/mfa/enroll` (démarrage d'enrôlement TOTP),
+  `POST /api/v1/auth/mfa/confirm` (confirmation et codes de secours),
+  `POST /api/v1/auth/mfa/verify` (second facteur à la connexion) et
+  `POST /api/v1/auth/step-up` (réauthentification pour action sensible) — la
+  connexion `POST /api/v1/auth/login` renvoie désormais un ticket de défi MFA
+  (`mfa_required`) ou un ticket d'enrôlement obligatoire
+  (`mfa_enrollment_required`) pour les rôles sensibles. Secret de
   signature `AUTH_JWT_SECRET` dans `AppState.auth`
   (`backend/crates/api/src/state.rs`, fourni uniquement par l'environnement ;
-  `.env.example` ne porte qu'une valeur factice de développement). **Port
+  `.env.example` ne porte qu'une valeur factice de développement) ; clé
+  facultative `AUTH_MFA_ENCRYPTION_KEY` (≥ 32 caractères, dérivée en clé
+  AES-256-GCM, absente → `503 MFA_UNAVAILABLE` sur les endpoints MFA). **Port
   d'e-mail** : `backend/crates/api/src/mail.rs` (`TransportEmail` dans
   `AppState.mailer` — journal par défaut sans envoi réel, transport fichier
   local via `MAIL_OUTBOX_DIR`, capture en tests).
@@ -106,11 +127,19 @@
   `POST /api/auth/request-password-reset` →
   `POST /api/v1/auth/request-password-reset` et `POST /api/auth/reset-password`
   → `POST /api/v1/auth/reset-password` (le lien « Mot de passe oublié ? » est
-  affiché sur `/connexion`). Les jetons sont posés en cookies
+  affiché sur `/connexion`) ; page `/connexion/mfa` (UX-AUTH-04, vérification du
+  second facteur à la connexion), page `/mfa/configuration` (UX-AUTH-03,
+  enrôlement TOTP : QR code, clé manuelle, codes de secours), dialogue
+  `StepUpDialog` (UX-AUTH-09, réauthentification pour action sensible) et
+  relais BFF same-origin `GET /api/auth/mfa`,
+  `POST /api/auth/mfa/enroll`, `POST /api/auth/mfa/confirm`,
+  `POST /api/auth/mfa/verify` et `POST /api/auth/step-up` (jeton de step-up
+  conservé dans le cookie `HttpOnly` `saas_stepup`, jamais exposé au
+  JavaScript). Les jetons sont posés en cookies
   `HttpOnly` `SameSite=Lax` par le BFF et retirés du corps JSON : le JavaScript
   navigateur ne les voit jamais.
 
-## 2. Tables et contraintes (migrations 0004 à 0010)
+## 2. Tables et contraintes (migrations 0004 à 0011)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -252,11 +281,36 @@ utilisateur** : l'émission d'un nouveau jeton pose `consumed_at = now()` sur
 les jetons non consommés précédents, et une réinitialisation réussie invalide
 les autres jetons non consommés du compte.
 
+### 2.8 MFA TOTP (tables de plateforme, migration 0011, US-02-08)
+
+Quatre tables de plateforme : aucune donnée métier de tenant,
+`REVOKE ALL … FROM PUBLIC` et `REVOKE ALL … FROM app_rw`. Elles ne sont
+atteintes que par les fonctions `iam_*` de la migration 0011.
+
+| Table | Colonnes | Rôle |
+|---|---|---|
+| `global_role_assignments` | `user_id` (FK `users.id`, `ON DELETE CASCADE`), `role_code` (`CHECK IN ('SUPER_ADMIN', 'SUPER_COMPTABLE')`), `granted_by`, `granted_at` — clé primaire `(user_id, role_code)` | rôles SaaS globaux (hors tenant) qui rendent le MFA **obligatoire** ; l'octroi de ces rôles relève de l'administration SaaS (US-03-xx) |
+| `mfa_credentials` | `user_id` (clé primaire, FK `users.id`, `ON DELETE CASCADE`), `secret_encrypted` (`CHECK` longueur 32–1024), `enabled_at` (NULL tant que l'enrôlement n'est pas confirmé), `last_used_step` (`CHECK` NULL ou ≥ 0), `created_at`, `updated_at` | secret TOTP chiffré AES-256-GCM (`v1:<nonce>:<chiffré>`), jamais en clair ni journalisé ; `last_used_step` (compteur de pas de 30 s) empêche le rejeu d'un code déjà accepté |
+| `mfa_recovery_codes` | `user_id` (FK `users.id`, `ON DELETE CASCADE`), `code_hash` (`CHECK ^[0-9a-f]{64}$`), `used_at`, `created_at` — clé primaire `(user_id, code_hash)` | 10 codes de secours à usage unique (hash SHA-256 seul en base, le code brut n'est affiché qu'une fois à la confirmation) |
+| `mfa_challenges` | `ticket_hash` (clé primaire, `CHECK ^[0-9a-f]{64}$`), `user_id` (FK `users.id`, `ON DELETE CASCADE`), `expires_at` (`CHECK > created_at`), `consumed_at`, `created_at` | défis de connexion MFA à usage unique : seul `SHA-256(ticket)` est stocké, expiration à `now() + 300 s` (TTL `MFA_CHALLENGE_TTL_SECONDS`) |
+
+Index : `mfa_challenges_user_idx (user_id, created_at DESC)`.
+
+**MFA requis** (`mfa_requis`) : l'utilisateur détient un rôle global
+`SUPER_ADMIN` ou `SUPER_COMPTABLE` (`global_role_assignments`) **ou** est
+propriétaire actif d'au moins un établissement actif (`tenant_memberships`
+`is_owner = true`, `status = 'active'` et `tenants.status = 'active'`). Un
+utilisateur à rôle sensible sans MFA actif reçoit à la connexion un ticket
+d'enrôlement **obligatoire** au lieu d'une session (§ 4.3, § 4.20) ; les
+endpoints métier futurs appliqueront ce contrôle par rôle (US-03-01).
+
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
 `app_rw` n'a **aucun privilège direct** sur les tables de plateforme `users`,
 `tenants`, `login_throttles`, `email_verifications`, `password_reset_tokens`,
-`sessions` et `session_refresh_history` (invariant vérifié par les tests). Les seuls accès
+`sessions`, `session_refresh_history` ainsi que `global_role_assignments`,
+`mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` (invariant vérifié
+par les tests). Les seuls accès
 IAM passent par des fonctions `SECURITY DEFINER`, avec
 `search_path = public, pg_temp`, `REVOKE ALL … FROM PUBLIC` puis
 `GRANT EXECUTE … TO app_rw` : quatre fonctions créées par la
@@ -317,13 +371,28 @@ de passe (US-02-07) :
 | `iam_preparer_reinitialisation_mot_de_passe(p_user_id uuid, p_token_hash text, p_expiration_minutes integer)` | si le compte est `active` et `p_expiration_minutes >= 1` : invalide les jetons non consommés précédents (`consumed_at = now()`), insère le nouveau jeton avec `expires_at = now() + p_expiration_minutes` et renvoie `true` ; sinon `false` sans rien écrire |
 | `iam_consommer_reinitialisation_mot_de_passe(p_token_hash text, p_password_hash text)` | verrouille la ligne du jeton (`FOR UPDATE OF prt`), renvoie `(statut, user_id, email, sessions_revoquees)` : `invalide` si jeton inconnu, déjà consommé, hash vide ou compte non `active` (aucune écriture) ; sinon marque le jeton consommé puis renvoie `expire` s'il était échu (mot de passe inchangé), ou remplace `users.password_hash` (`updated_at`, `version + 1`), invalide les autres jetons non consommés du compte et révoque **toutes les sessions actives de l'utilisateur** (`status = 'revoked'`, `revoked_at = now()`, `revoked_reason = 'password_reset'`, `version + 1`) ; `sessions_revoquees` est un tableau JSON `{ session_id, tenant_id, membership_id }` trié par identifiant et renvoie `reinitialise` |
 
+et neuf fonctions créées par la migration 0011 pour le MFA TOTP (US-02-08) :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_etat_mfa_utilisateur(p_user_id uuid)` | pour un compte `active` : `(email, mfa_active, mfa_requis, codes_secours_restants)` — `mfa_active` = `users.mfa_enabled` et `enabled_at` renseigné ; `mfa_requis` = rôle global `SUPER_ADMIN`/`SUPER_COMPTABLE` ou propriétaire actif d'un établissement actif ; aucun ligne pour un compte inconnu ou non actif |
+| `iam_preparer_enrolement_mfa(p_user_id uuid, p_secret_chiffre text)` | si le compte est `active` et `mfa_enabled = false` : enregistre ou réécrit le secret TOTP chiffré (`mfa_credentials`, `enabled_at IS NULL`, un seul enrôlement en attente par compte) et renvoie `true` ; sinon `false` sans écriture |
+| `iam_confirmer_enrolement_mfa(p_user_id uuid, p_step bigint, p_codes_secours text[])` | valide 1 à 20 hashes SHA-256 distincts, verrouille le compte (`active`, `mfa_enabled = false`), passe `enabled_at = now()`, `last_used_step = p_step`, remplace les codes de secours du compte par `p_codes_secours`, passe `users.mfa_enabled = true` (`version + 1`) et renvoie `true` ; sinon `false` |
+| `iam_charger_mfa_utilisateur(p_user_id uuid)` | pour la vérification : `(secret_chiffre, actif, dernier_step, codes_restants)` d'un compte `active` ; aucune ligne si aucun enrôlement |
+| `iam_consommer_step_mfa(p_user_id uuid, p_step bigint)` | anti-rejeu atomique : enregistre `last_used_step = p_step` uniquement si `enabled_at` est renseigné et que `last_used_step` est nul ou strictement antérieur ; renvoie `true` si le pas est consommé, `false` pour un rejeu ou un pas antérieur |
+| `iam_consommer_code_secours(p_user_id uuid, p_code_hash text)` | marque `used_at = now()` sur un code de secours non utilisé d'un compte à MFA actif ; renvoie `true` si le code a été consommé (usage unique) |
+| `iam_creer_defi_mfa(p_ticket_hash text, p_user_id uuid, p_duree_secondes integer)` | supprime les défis échus ou consommés du compte puis insère le défi (`expires_at = now() + p_duree_secondes`, durée bornée 30–3600 s, hash 64 hex) pour un compte `active` ; renvoie `true` |
+| `iam_defi_mfa_valide(p_ticket_hash text, p_user_id uuid)` | `true` si le défi existe pour cet utilisateur, n'est pas consommé, n'est pas échu et que le compte est `active` |
+| `iam_consommer_defi_mfa(p_ticket_hash text, p_user_id uuid)` | marque `consumed_at = now()` sur le défi valide (usage unique) ; renvoie `true` si le défi a été consommé |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces vingt-et-une fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces trente fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
 (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`,
-`email_verifications`, `password_reset_tokens`, `sessions` et
-`session_refresh_history`. Toute nouvelle
+`email_verifications`, `password_reset_tokens`, `sessions`,
+`session_refresh_history`, `global_role_assignments`, `mfa_credentials`,
+`mfa_recovery_codes` et `mfa_challenges`. Toute nouvelle
 fonction `SECURITY DEFINER`
 doit suivre le même modèle (privilège minimal, `search_path` figé, test
 catalogue) et être justifiée dans ce runbook.
@@ -430,9 +499,32 @@ catalogue) et être justifiée dans ce runbook.
      aucune appartenance active : `403 NO_ACTIVE_MEMBERSHIP` si la liste est
      vide, sinon `403 TENANT_INACTIVE` si toutes les appartenances portent un
      établissement suspendu ;
-  6. succès → `iam_marquer_connexion_utilisateur` (`last_login_at`), audit
-     `iam.login_succeeded` dans chaque tenant actif, compteur supprimé par
-     `iam_reinitialiser_throttle_connexion` ;
+  5 bis. **état MFA** (US-02-08) via `iam_etat_mfa_utilisateur` :
+     - **MFA actif** → aucun jeton de session n'est encore émis : création
+       d'un défi en base (`iam_creer_defi_mfa(SHA-256(mfa_ticket), user_id,
+       300)`, `typ: mfa_challenge`, `sub` = utilisateur, `jti`, 5 min ;
+       `SHA-256` du ticket complet seul en base), journal
+       `iam_mfa_challenge_issued` (sans ticket), réponse
+       `200 { "mfa_required": true, "mfa_ticket", "mfa_expires_in": 300,
+       "user_id", "email" }` — l'utilisateur confirme ensuite via
+       `POST /api/v1/auth/mfa/verify` (§ 4.20), qui appelle
+       `finaliser_connexion` (étapes 6 à 8 ci-dessous, `mfa` = `totp` ou
+       `recovery_code`) ;
+     - **MFA requis mais non actif** (rôle sensible, § 2.8) → aucun jeton de
+       session n'est émis : signature d'un **ticket d'enrôlement obligatoire**
+       (JWT HS256 `typ: mfa_enrollment`, `sub`, `jti`, 10 min, sans ligne en
+       base), journal `iam_mfa_enrollment_required`, réponse
+       `200 { "mfa_enrollment_required": true, "mfa_enrollment_ticket",
+       "mfa_enrollment_expires_in": 600, "user_id", "email" }` — l'utilisateur
+       active son MFA via `POST /api/v1/auth/mfa/enroll` puis `confirm`
+       (§ 4.18, § 4.19), `confirm` en mode ticket appelle
+       `finaliser_connexion` (`mfa: "totp"`) ;
+     - sinon → étape 6 ;
+  6. succès (`finaliser_connexion`, partagée avec les suites MFA) →
+     `iam_marquer_connexion_utilisateur` (`last_login_at`), audit
+     `iam.login_succeeded` dans chaque tenant actif (métadonnée `mfa`
+     présente si la connexion a conclu un MFA : `totp` ou `recovery_code`),
+     compteur supprimé par `iam_reinitialiser_throttle_connexion` ;
   7. **plusieurs appartenances actives** → aucun jeton de session n'est émis :
      signature d'un **ticket de sélection** court (5 min, `typ:
      tenant_selection`, `sub` = utilisateur, `jti`), journal
@@ -444,8 +536,9 @@ catalogue) et être justifiée dans ce runbook.
      stocké par `iam_creer_session`) et jeton d'accès JWT HS256 (`ver: 1`) ;
      l'appareil (`User-Agent`, IP de proxy) est capturé depuis les en-têtes de
      la requête (§ 5.4) et enregistré sur la ligne `sessions` ; audit
-     `iam.session_created` (`method: "password"`, `ip_address`, `device`),
-     réponse `selection_required: false` avec les jetons.
+     `iam.session_created` (`method: "password"`, `ip_address`, `device`,
+     `mfa` si applicable), réponse `selection_required: false` avec les
+     jetons.
 - **Réponses** :
   - `200 OK` (plusieurs appartenances) :
     `{ "selection_required": true, "selection_ticket", "selection_expires_in": 300, "user_id", "email", "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
@@ -455,6 +548,13 @@ catalogue) et être justifiée dans ce runbook.
     `switch-tenant`) :
     `{ "selection_required": false, "access_token", "refresh_token", "token_type": "Bearer", "expires_in": 900, "refresh_expires_in": 2592000, "user_id", "email", "tenant": { "membership_id", "tenant_id", "tenant_name" }, "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
     — uniquement les établissements actifs.
+  - `200 OK` (MFA actif — US-02-08) :
+    `{ "mfa_required": true, "mfa_ticket", "mfa_expires_in": 300, "user_id", "email" }`
+    — aucun jeton de session ni ligne `sessions`, pas encore d'audit de succès.
+  - `200 OK` (MFA obligatoire non encore activé — rôle sensible) :
+    `{ "mfa_enrollment_required": true, "mfa_enrollment_ticket", "mfa_enrollment_expires_in": 600, "user_id", "email" }`
+    — aucun jeton de session ni ligne `sessions` ; l'enrôlement est terminé
+    avant tout accès (§ 4.18–4.19).
   - `403 TENANT_NOT_AUTHORIZED` : échec inattendu de `iam_creer_session`
     (appartenance ou établissement devenu inactif entre la lecture et la
     création).
@@ -793,6 +893,169 @@ Toutes les erreurs suivent `{ "code", "message", "details", "request_id",
 erreurs de validation ou la politique de mot de passe) et n'affiche jamais
 `message` brut.
 
+### 4.17 `GET /api/v1/auth/mfa` — état MFA du compte connecté (US-02-08)
+
+- **En-tête** : `Authorization: Bearer <jeton d'accès>` (session vérifiée par
+  `iam_session_valide`), sinon `401 SESSION_INVALID`.
+- **Traitement** (`backend/crates/api/src/mfa.rs`, `etat_mfa`) :
+  `iam_etat_mfa_utilisateur(user_id)` → `(email, mfa_active, mfa_requis,
+  codes_secours_restants)` ; compte inconnu ou non actif → `401
+  SESSION_INVALID`.
+- **Réponse** : `200 OK`
+  `{ "mfa_enabled": false, "mfa_required": false, "recovery_codes_remaining": 0 }`
+  — `mfa_required` est vrai pour un rôle global `SUPER_ADMIN`/`SUPER_COMPTABLE`
+  ou un propriétaire actif d'établissement actif (§ 2.8).
+
+### 4.18 `POST /api/v1/auth/mfa/enroll` — démarrer l'enrôlement TOTP (US-02-08)
+
+- **Identité** (`resoudre_identite_enrolement`) : soit `Authorization: Bearer`
+  (session authentifiée, origine `session`, depuis `/mfa/configuration`), soit
+  `{ "enrollment_ticket": "<ticket>" }` (ticket d'enrôlement délivré par la
+  connexion à un rôle sensible, origine `login`) — aucun des deux → `422
+  VALIDATION_ERROR` (`details` « enrollment_ticket : Une session authentifiée
+  ou un ticket d'enrôlement est obligatoire. ») ; ticket invalide ou échu →
+  `401 MFA_ENROLLMENT_TICKET_INVALID`.
+- **Traitement** : `MFA_ALREADY_ENABLED` (`409`) si le MFA est déjà actif ;
+  clé `AUTH_MFA_ENCRYPTION_KEY` absente → `503 MFA_UNAVAILABLE` (journal
+  `iam_mfa_key_missing`) ; génération d'un secret TOTP (20 octets aléatoires,
+  base32), chiffrement AES-256-GCM, `iam_preparer_enrolement_mfa` (réécrit
+  l'enrôlement en attente tant qu'il n'est pas confirmé), audit
+  `iam.mfa_enrollment_started` dans chaque établissement actif (un échec
+  d'audit est journalisé `iam_mfa_enrollment_audit_failed` sans bloquer).
+- **Réponse** : `200 OK`
+  `{ "manual_key": "<clé base32>", "otpauth_uri": "otpauth://totp/…", "issuer": "Saas Etablissement RDC", "account_name": "<email>" }`
+  — le secret n'est jamais journalisé ; le QR code est produit côté client à
+  partir de `otpauth_uri`.
+- **Erreurs** : `401 SESSION_INVALID` / `MFA_ENROLLMENT_TICKET_INVALID`,
+  `409 MFA_ALREADY_ENABLED`, `422 VALIDATION_ERROR`, `503 MFA_UNAVAILABLE`.
+
+### 4.19 `POST /api/v1/auth/mfa/confirm` — confirmer l'enrôlement et obtenir les codes de secours (US-02-08)
+
+- **Identité** : même résolution que § 4.18 (session `Bearer` ou
+  `enrollment_ticket`).
+- **Corps** : `{ "code": "<6 chiffres>" }` (obligatoire, sinon `422
+  VALIDATION_ERROR` « code : Le code à 6 chiffres est obligatoire. »).
+- **Traitement** :
+  1. clé de limitation `cle_throttle_mfa(user_id)` = SHA-256 de
+     `"mfa:{user_id}"` ; verrou en cours → audit `iam.mfa_failed`
+     (`method: "totp"`, `context` = origine `session` ou `login`, `reason:
+     "rate_limited"`) → `429 TOO_MANY_ATTEMPTS` + `Retry-After` ;
+  2. `iam_charger_mfa_utilisateur` : aucun enrôlement → `404
+     MFA_ENROLLMENT_NOT_FOUND` ; déjà actif → `409 MFA_ALREADY_ENABLED` ;
+  3. vérification TOTP (période 30 s, fenêtre ±1 pas, horloge serveur) ;
+     code mal formé ou invalide → compteur d'échec + audit `iam.mfa_failed`
+     (`method: "totp"`, `context: "enrollment"`, `reason: "invalid_code"`) →
+     `401 MFA_CODE_INVALID` (« Code de vérification invalide ou expiré. »)
+     ou `429` si verrou atteint ;
+  4. génération de 10 codes de secours (6 octets aléatoires, affichés
+     `XXXXX-XXXXX`), hachés SHA-256, `iam_confirmer_enrolement_mfa(user_id,
+     step, hashes)` (active `enabled_at`, `last_used_step`, remplace les
+     codes de secours, `users.mfa_enabled = true`, `version + 1`) ; refus →
+     `409 MFA_ENROLLMENT_FAILED` ;
+  5. compteur réinitialisé ; audit `iam.mfa_enabled` (`user_id`,
+     `email_masked`, `method: "totp"`, `recovery_codes_generated: 10`,
+     `context`) un échec d'audit est journalisé `iam_mfa_enabled_audit_failed`
+     et les codes sont tout de même renvoyés ;
+  6. **origine `login`** : poursuite de la connexion par `finaliser_connexion`
+     (`mfa: "totp"`, étapes 6 à 8 de § 4.3) — la réponse est fusionnée avec
+     `{ enabled, recovery_codes }`.
+- **Réponse** : `200 OK`
+  `{ "enabled": true, "recovery_codes": ["XXXXX-XXXXX", …] }` (depuis une
+  session) ou `{ "enabled": true, "recovery_codes": […], "selection_required": false, "access_token", "refresh_token", … }` / `{ …, "selection_required": true, "selection_ticket", … }`
+  depuis un ticket d'enrôlement. **Les codes de secours ne sont affichés
+  qu'une fois** : aucun endpoint ne permet de les relire (seul leur nombre
+  restant est exposé par § 4.17).
+- **Erreurs** : `401 MFA_CODE_INVALID` / `MFA_ENROLLMENT_TICKET_INVALID` /
+  `SESSION_INVALID`, `404 MFA_ENROLLMENT_NOT_FOUND`, `409 MFA_ALREADY_ENABLED`
+  / `MFA_ENROLLMENT_FAILED`, `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`,
+  `503 MFA_UNAVAILABLE`.
+
+### 4.20 `POST /api/v1/auth/mfa/verify` — vérifier le second facteur d'une connexion (US-02-08)
+
+- **Corps** : `{ "mfa_ticket": "<ticket>", "code": "123456" }` **ou**
+  `{ "mfa_ticket": "<ticket>", "recovery_code": "XXXXX-XXXXX" }` — exactement
+  l'un des deux (`code` et `recovery_code` absents ou tous deux fournis → `422
+  VALIDATION_ERROR` « code : Indiquez soit un code à 6 chiffres, soit un code
+  de secours. ») ; `mfa_ticket` absent → `422 VALIDATION_ERROR` « mfa_ticket :
+  Le ticket de vérification est obligatoire. ».
+- **Traitement** :
+  1. vérification du ticket (`typ: mfa_challenge`, signature, expiration
+     5 min) puis `iam_defi_mfa_valide(SHA-256(ticket), user_id)` : ticket
+     invalide, expiré, déjà consommé ou inconnu → `401 MFA_TICKET_INVALID`
+     (« Votre vérification a expiré. Recommencez la connexion. ») ; état MFA
+     inactif → même refus ;
+  2. verrou de `cle_throttle_mfa(user_id)` → audit `iam.mfa_failed`
+     (`reason: "rate_limited"`) → `429 TOO_MANY_ATTEMPTS` + `Retry-After` ;
+  3. **code de secours** : normalisation (sans tirets ni casse), SHA-256,
+     `iam_consommer_code_secours(user_id, hash)` (usage unique ; un code déjà
+     utilisé ou inconnu → `invalid_code`) ;
+  4. **code TOTP** : format 6 chiffres, déchiffrement du secret, vérification
+     ±1 pas puis `iam_consommer_step_mfa(user_id, step)` — un pas déjà
+     consommé (rejeu) → `reason: "replay"` ;
+  5. échec → compteur d'échec + audit `iam.mfa_failed` (`method: "totp"` ou
+     `"recovery_code"`, `context: "login"`, `reason: "invalid_code"` ou
+     `"replay"`) → `401 MFA_CODE_INVALID` ou `429` si verrou atteint ;
+  6. `iam_consommer_defi_mfa(SHA-256(ticket), user_id)` (défi à usage unique,
+     un second essai simultané est refusé même avec un code valide) ;
+  7. compteur réinitialisé ; audit `iam.mfa_verified` (`user_id`,
+     `email_masked`, `method`, `context: "login"`) dans chaque établissement
+     actif — un échec d'audit renvoie `500` sans ouvrir de session ;
+  8. `finaliser_connexion` (`mfa` = `totp` ou `recovery_code`) : mêmes
+     réponses que la connexion — `selection_required: true` (plusieurs
+     établissements) ou session ouverte (`access_token`, `refresh_token`,
+     `tenant`, `memberships`), audit `iam.login_succeeded` avec `mfa` et
+     `iam.session_created`.
+- **Erreurs** : `401 MFA_CODE_INVALID` / `MFA_TICKET_INVALID`,
+  `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`, `503 MFA_UNAVAILABLE`.
+
+### 4.21 `POST /api/v1/auth/step-up` — réauthentification pour action sensible (US-02-08, UX-AUTH-09)
+
+- **En-tête** : `Authorization: Bearer <jeton d'accès>` (session vérifiée),
+  sinon `401 SESSION_INVALID`.
+- **Corps** : exactement **un** moyen parmi `{ "password": "…" }`,
+  `{ "code": "123456" }`, `{ "recovery_code": "XXXXX-XXXXX" }` (sinon `422
+  VALIDATION_ERROR` « Indiquez un seul moyen : password, code ou recovery_code. ») ;
+  `action` facultatif (libellé d'action pour l'audit, 64 caractères maximum,
+  sinon `422 VALIDATION_ERROR` « action : L'action ne doit pas dépasser 64
+  caractères. », ex. « factures.annuler »).
+- **Traitement** (`mfa.rs`, `step_up`) :
+  1. clé de limitation `cle_throttle_mfa(user_id)` (partagée avec la
+     vérification MFA) — verrou en cours → audit `iam.step_up_failed`
+     (`reason: "rate_limited"`) dans le tenant de la session → `429
+     TOO_MANY_ATTEMPTS` + `Retry-After` ;
+  2. `code` ou `recovery_code` alors que le MFA n'est pas actif sur le
+     compte → `409 MFA_NOT_ENABLED` (« L'authentification multifacteur n'est
+     pas active sur ce compte. Confirmez avec votre mot de passe. ») ;
+  3. `password` : `iam_credentials_utilisateur(email de la session)` +
+     `verify_password_or_dummy` (hachage factice pour une adresse absente),
+     vérification que l'`user_id` et le statut `active` correspondent à la
+     session ; `code` : format + TOTP ±1 pas + `iam_consommer_step_mfa`
+     (anti-rejeu) ; `recovery_code` : `iam_consommer_code_secours` (usage
+     unique) ;
+  4. échec → compteur d'échec + audit `iam.step_up_failed` (`user_id`,
+     `session_id`, `method`, `action`, `reason` = `invalid_password`,
+     `invalid_code`, `replay` ou `mfa_not_enabled`) dans le tenant de la
+     session → `429` si verrou atteint, sinon `401 STEP_UP_FAILED`
+     (« Réauthentification refusée. ») ;
+  5. succès → compteur réinitialisé, émission d'un **jeton de step-up**
+     (`typ: step_up`, `sub`, `sid`, `tenant_id`, `jti`, `iat`, `exp`,
+     HS256, 5 min — `STEP_UP_TTL_SECONDS`), audit `iam.step_up_granted`
+     (`user_id`, `session_id`, `method`, `action`) dans le tenant de la
+     session, journal `iam_step_up_granted`.
+- **Réponse** : `200 OK` `{ "step_up_token": "<jeton>", "expires_in": 300 }`
+  — le BFF place le jeton dans le cookie `HttpOnly` `saas_stepup` (§ 8.11) ;
+  jamais exposé au JavaScript.
+- **Validation côté endpoint sensible** : le garde partagé
+  `valider_jeton_step_up` (`mfa.rs`, `pub(crate)`, prêt pour les épopées
+  métier) lit l'en-tête `X-Step-Up-Token`, vérifie signature, type `step_up`,
+  expiration et liaison exacte `sub`/`sid`/`tenant_id` avec la session de la
+  requête ; absent, invalide ou d'une autre session/établissement → `401
+  STEP_UP_REQUIRED` (« Cette action nécessite une confirmation de votre
+  identité. »). Aucun endpoint de production n'exige encore ce jeton (§ 10).
+- **Erreurs** : `401 STEP_UP_FAILED` / `SESSION_INVALID`, `409
+  MFA_NOT_ENABLED`, `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`, `503
+  MFA_UNAVAILABLE`.
+
 ## 5. Jetons d'invitation et non-énumération
 
 - **Format** : `{tenant_id}.{secret}` où `secret` = 64 caractères hexadécimaux
@@ -961,6 +1224,62 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   (tous établissements confondus) sont révoquées avec
   `revoked_reason = 'password_reset'` et auditées dans leur tenant respectif.
 
+### 5.6 MFA TOTP, codes de secours et step-up (US-02-08)
+
+- **TOTP** (`backend/crates/iam/src/mfa.rs`, RFC 6238) : HMAC-SHA1, période
+  30 s (`MFA_TOTP_PERIOD_SECONDS`), 6 chiffres (`MFA_TOTP_DIGITS`), fenêtre de
+  tolérance ±1 pas (`MFA_TOTP_WINDOW`, horloge serveur), secret aléatoire de
+  20 octets (160 bits, `MFA_TOTP_SECRET_BYTES`) encodé en base32. L'URI
+  `otpauth://totp/{issuer}:{account}?secret=…&issuer=…&algorithm=SHA1&digits=6&period=30`
+  (`construire_uri_otpauth`, émetteur `Saas Etablissement RDC`, compte = e-mail
+  percent-encodé) sert au QR code (produit côté client par
+  `qrcode-generator`) et à la clé manuelle. La comparaison est à temps
+  constant (`egalite_constante`).
+- **Anti-rejeu** : un code TOTP accepté enregistre son pas de 30 s dans
+  `mfa_credentials.last_used_step` via `iam_consommer_step_mfa` — un rejeu du
+  même code (ou d'un pas antérieur) est refusé (`reason: "replay"`), pour la
+  connexion comme pour le step-up.
+- **Secret au repos** : chiffré AES-256-GCM (`ring`, nonce aléatoire 96 bits,
+  format `v1:<nonce_hex>:<chiffré+tag_hex>`) par `chiffrer_secret` ; la clé
+  32 octets est dérivée par `deriver_cle_mfa` = SHA-256 à domaine séparé
+  (`"saas-etablissement:mfa-encryption:v1:"` + valeur de
+  `AUTH_MFA_ENCRYPTION_KEY`, ≥ 32 caractères). Le secret TOTP en clair
+  n'apparaît qu'une fois dans la réponse `enroll` (§ 4.18) ; ni le secret, ni
+  les codes TOTP, ni les codes de secours ne sont journalisés. Sans
+  `AUTH_MFA_ENCRYPTION_KEY`, les endpoints MFA répondent `503 MFA_UNAVAILABLE`
+  (`iam_mfa_key_missing`) ; la connexion sans MFA reste possible.
+- **Codes de secours** : 10 codes (`MFA_RECOVERY_CODE_COUNT`) de 6 octets
+  aléatoires encodés base32 (`XXXXX-XXXXX`, `MFA_RECOVERY_CODE_LENGTH` = 10) ;
+  normalisation tolérante (minuscules, tirets et espaces ignorés —
+  `normaliser_code_secours`), hachage SHA-256 (`hacher_code_secours`), seul le
+  hash est stocké (`mfa_recovery_codes.code_hash`) ; consommation atomique à
+  usage unique (`iam_consommer_code_secours`). Renvoyés en clair **une seule
+  fois** à la confirmation de l'enrôlement (§ 4.19) ; seul leur nombre restant
+  est consultable (§ 4.17).
+- **Tickets MFA et défis** : `mfa_ticket` = JWT HS256 `typ: mfa_challenge`
+  (`sub`, `jti`, `iat`, `exp`, 5 min — `MFA_CHALLENGE_TTL_SECONDS`) ; un défi
+  `mfa_challenges` (hash SHA-256 du ticket complet, `expires_at`, usage
+  unique) est créé par `iam_creer_defi_mfa` à la connexion et consommé par
+  `iam_consommer_defi_mfa` à la vérification ; `iam_defi_mfa_valide` exige
+  ticket non consommé, non échu et compte `active`. Un ticket rejoué ou d'un
+  autre utilisateur → `401 MFA_TICKET_INVALID`.
+- **Ticket d'enrôlement** : JWT HS256 `typ: mfa_enrollment` (`sub`, `jti`,
+  `iat`, `exp`, 10 min — `MFA_ENROLLMENT_TTL_SECONDS`), **sans** ligne en
+  base, délivré à la connexion d'un rôle sensible sans MFA actif ; il
+  n'ouvre que `enroll`/`confirm` (§ 4.18–4.19) et ne peut pas être utilisé
+  comme ticket de sélection ni comme jeton d'accès (types distincts).
+- **Jeton de step-up** : JWT HS256 `typ: step_up` (`sub`, `sid`, `tenant_id`,
+  `jti`, `iat`, `exp`, 5 min — `STEP_UP_TTL_SECONDS`) émis par § 4.21 et
+  validé par `valider_jeton_step_up` (en-tête `X-Step-Up-Token`) avec liaison
+  exacte à l'utilisateur, la session et l'établissement de la requête ; toute
+  autre combinaison ou expiration → `401 STEP_UP_REQUIRED`. Le jeton ne
+  survit pas à la révocation de la session : l'endpoint sensible vérifie la
+  session (`iam_session_valide`) avant le jeton de step-up.
+- **Limitation** : clé `hash_token("mfa:{user_id}")` (SHA-256, sans e-mail ni
+  code), partagée entre `confirm`, `verify` et `step-up`, même barème
+  progressif que la connexion (§ 5.2) ; un échec MFA ou step-up alimente le
+  même verrou (`429 TOO_MANY_ATTEMPTS` + `Retry-After`).
+
 ## 6. Politique de mot de passe
 
 - 12 à 128 caractères (comptage Unicode), au moins une lettre et au moins un
@@ -984,21 +1303,27 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08)
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
 | `iam.invitation_created` | appelant (inviteur) | `tenant_invitation` (id) | `email_masked`, `role_code`, `expires_at` (+ `request_id` de la requête) |
 | `iam.invitation_accepted` | utilisateur activé | `tenant_invitation` (id) | `user_id`, `membership_id`, `role_code`, `account_created` (+ `request_id`) |
-| `iam.login_succeeded` (US-02-02) | utilisateur connecté | `user` (user_id) | `user_id`, `membership_id`, `email_masked`, `method: "password"` (+ `request_id`) — une ligne par **établissement actif** accessible |
+| `iam.login_succeeded` (US-02-02, US-02-08) | utilisateur connecté | `user` (user_id) | `user_id`, `membership_id`, `email_masked`, `method: "password"`, `mfa` = `totp` \| `recovery_code` si la connexion a conclu un MFA (absent sinon) (+ `request_id`) — une ligne par **établissement actif** accessible ; écrite par `finaliser_connexion` après la vérification MFA ou la confirmation d'enrôlement |
 | `iam.login_failed` (US-02-02) | utilisateur visé (si compte existant) | `user` (user_id) | `user_id`, `email_masked`, `reason` = `invalid_credentials`, `account_disabled`, `tenant_inactive`, `no_active_membership` ou `rate_limited` (+ `request_id`) |
 | `iam.email_verification_sent` (US-02-03) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason` = `activation` ou `resend` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.email_verified` (US-02-03) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method: "token"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.password_reset_requested` (US-02-07) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason: "forgot_password"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.password_reset_completed` (US-02-07) | utilisateur | `user` (user_id) | `user_id`, `email_masked`, `method: "token"`, `sessions_revoked` (nombre de sessions révoquées) (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
-| `iam.session_created` (US-02-04, US-02-06) | utilisateur authentifié | `user` (user_id) | `user_id`, `membership_id`, `session_id`, `method` = `password` \| `tenant_selection` \| `tenant_switch`, `selection_ticket_jti` (sélection) ou `previous_tenant_id` + `previous_session_id` (bascule), `ip_address`, `device` (libellé lisible) (+ `request_id`) — écrite dans le **tenant nouvellement ouvert** |
+| `iam.session_created` (US-02-04, US-02-06, US-02-08) | utilisateur authentifié | `user` (user_id) | `user_id`, `membership_id`, `session_id`, `method` = `password` \| `tenant_selection` \| `tenant_switch`, `selection_ticket_jti` (sélection) ou `previous_tenant_id` + `previous_session_id` (bascule), `mfa` = `totp` \| `recovery_code` si la connexion a passé un MFA (absent sinon), `ip_address`, `device` (libellé lisible) (+ `request_id`) — écrite dans le **tenant nouvellement ouvert** |
 | `iam.session_revoked` (US-02-04, US-02-05, US-02-06, US-02-07) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `membership_id`, `reason` = `logout`, `tenant_switch`, `refresh_token_reuse`, `password_reset`, `user_revoked` (révocation ciblée) ou `user_revoked_others` (toutes les autres) ; pour les révocations depuis `/compte/sessions` : `via: "account_sessions"` et `current_session_id` ; pour la réinitialisation de mot de passe : `via: "password_reset"` ; (+ `request_id`) — écrite dans le tenant de la **session révoquée** ; un échec d'audit est journalisé `iam_session_revocation_audit_failed` (`tracing::error!`) sans annuler la révocation ; pour `refresh_token_reuse`, aucun doublon n'est écrit si la famille était déjà révoquée (réutilisation répétée ou jeton inconnu) |
 | `iam.tenant_switch_refused` (US-02-04) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `target_tenant_id`, `reason: "tenant_not_authorized"` (+ `request_id`) — écrite dans le tenant **courant**, la session restant active |
+| `iam.mfa_enrollment_started` (US-02-08) | utilisateur (session ou ticket d'enrôlement) | `user` (user_id) | `user_id`, `email_masked`, `context` = `session` \| `login` (+ `request_id`) — une ligne par établissement actif ; un échec est journalisé `iam_mfa_enrollment_audit_failed` sans bloquer |
+| `iam.mfa_enabled` (US-02-08) | utilisateur | `user` (user_id) | `user_id`, `email_masked`, `method: "totp"`, `recovery_codes_generated: 10`, `context` = `session` \| `login` (+ `request_id`) — une ligne par établissement actif ; un échec est journalisé `iam_mfa_enabled_audit_failed` et les codes de secours sont tout de même renvoyés |
+| `iam.mfa_verified` (US-02-08) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method` = `totp` \| `recovery_code`, `context: "login"` (+ `request_id`) — une ligne par établissement actif ; un échec d'audit renvoie `500` sans ouvrir de session ; jamais de code, de ticket ni de secret |
+| `iam.mfa_failed` (US-02-08) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `method` = `totp` \| `recovery_code` \| `password`, `context` = `login` \| `session` \| `enrollment`, `reason` = `invalid_code` \| `replay` \| `rate_limited` (+ `request_id`) — une ligne par établissement actif |
+| `iam.step_up_granted` (US-02-08) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `method` = `password` \| `totp` \| `recovery_code`, `action` (libellé optionnel, ex. `factures.annuler`) (+ `request_id`) — écrite dans le **tenant de la session** ; jamais de mot de passe, de code ni de jeton |
+| `iam.step_up_failed` (US-02-08) | utilisateur | `user` (user_id) | `user_id`, `session_id`, `method`, `action`, `reason` = `invalid_password` \| `invalid_code` \| `replay` \| `mfa_not_enabled` \| `rate_limited` (+ `request_id`) — écrite dans le **tenant de la session** |
 
 Aucun mot de passe, jeton brut, hachage de jeton ou e-mail complet n'est écrit
 dans `metadata`. La journalisation est dans la même transaction que l'action
@@ -1101,7 +1426,15 @@ Précisions US-02-02 :
     `Max-Age = expires_in`) et `saas_refresh` (`Path=/api/auth`, mêmes
     attributs, `Max-Age = refresh_expires_in`) sont posés en `Set-Cookie`, le
     corps JSON est limité à `{ selection_required: false, user_id, email,
-    tenant, memberships }`, puis navigation vers `/espace`.
+    tenant, memberships }`, puis navigation vers `/espace` ;
+  - réponse **MFA requis** (`mfa_required: true`, US-02-08) : le ticket de
+    défi court (5 min) est renvoyé au navigateur, enregistré en
+    `sessionStorage` (`saas.mfa.challenge`, avec `expire_le`) puis navigation
+    vers `/connexion/mfa` (§ 8.9) ; aucun cookie de session n'est posé ;
+  - réponse **enrôlement MFA obligatoire** (`mfa_enrollment_required: true`,
+    rôle sensible) : le ticket d'enrôlement court (10 min) est enregistré en
+    `sessionStorage` (`saas.mfa.enrollment`, avec `expire_le`) puis navigation
+    vers `/mfa/configuration` (§ 8.10) ; aucun cookie de session n'est posé.
 - **Purge des caches locaux** : avant chaque navigation pleine page (connexion,
   choix, bascule, déconnexion), `purgerCachesLocaux`
   (`web/src/lib/auth/cache-local.ts`) supprime de `localStorage` et
@@ -1242,9 +1575,10 @@ Précisions US-02-02 :
 - **Contenu** : au montage, `GET /api/auth/session` (garde `useRef`) ; en cas
   de succès, carte « Établissement actuel » (`tenant_name`), mention « Connecté
   en tant que {email} », note indiquant que les modules de gestion arriveront
-  dans les prochaines mises à jour, bouton principal « Changer
-  d'établissement » (→ `/connexion/etablissement`, bascule en mode session) et
-  bouton secondaire « Se déconnecter » (appel BFF + purge + `/connexion`).
+  dans les prochaines mises à jour, bouton « Changer
+  d'établissement » (→ `/connexion/etablissement`, bascule en mode session),
+  bouton « Authentification multifacteur » (→ `/mfa/configuration`, US-02-08)
+  et bouton secondaire « Se déconnecter » (appel BFF + purge + `/connexion`).
 - **États** : `role="status"` « Chargement de votre espace… » ; `401
   SESSION_INVALID` → alerte « Votre session n'est pas valide. » + « Se
   connecter » (→ `/connexion`) ; panne → `ErrorState` + « Réessayer ».
@@ -1401,6 +1735,150 @@ Précisions US-02-02 :
 | `VALIDATION_ERROR` (422) à la demande ou à la réinitialisation | erreur sur le champ concerné |
 | réseau / 5xx / code inconnu | « L'action n'a pas pu aboutir. » + « Réessayer » + référence `request_id` si fournie |
 
+### 8.9 Vérification du second facteur (UX-AUTH-04 — `/connexion/mfa`, US-02-08)
+
+- **Route** : `web/src/app/(auth)/connexion/mfa/page.tsx` (composant serveur
+  fin, titre « Vérification en deux étapes », carte centrée). **Composant
+  client** : `web/src/features/auth/verification-mfa.tsx`.
+- **Ticket** : le défi court émis par la connexion est lu dans
+  `sessionStorage` (`lireDefiMfa`, `web/src/lib/auth/mfa.ts`, clé
+  `saas.mfa.challenge`, expiré ou mal formé → effacé). Sans défi valide :
+  carte « Votre vérification a expiré. » + « Se reconnecter » (→ `/connexion`),
+  aucun appel.
+- **Saisie** : mode « Code à 6 chiffres » par défaut (`inputMode="numeric"`,
+  `autoComplete="one-time-code"`, max 6) ou « Code de secours »
+  (`XXXXX-XXXXX`, max 11) via les boutons « Utiliser un code de secours » /
+  « Utiliser un code à 6 chiffres » ; validation client miroir (code non vide,
+  6 chiffres pour le TOTP), `FormErrorSummary` focusable, bouton « Vérifier »
+  avec état de chargement « Vérification en cours… » (aucune double
+  soumission), `ErrorState` + « Réessayer ».
+- **Appels** : `verifierMfa` (`web/src/lib/api/auth.ts`) →
+  `POST /api/auth/mfa/verify` (`web/src/app/api/auth/mfa/verify/route.ts`) qui
+  ne relaie que `{ mfa_ticket, code }` ou `{ mfa_ticket, recovery_code }` à
+  `POST /api/v1/auth/mfa/verify`, traite la réponse comme une authentification
+  (cookies `HttpOnly` `saas_access`/`saas_refresh` et corps assaini, ou ticket
+  de sélection), relaie `Retry-After`, et refuse corps non JSON (`400`),
+  corps > 8 Kio (`413`), API injoignable (`503`), réponse non JSON (`502`).
+- **Succès** : purge des caches locaux (`purgerCachesLocaux`) et suppression
+  du défi ; une seule appartenance → navigation pleine page vers `/espace` ;
+  `selection_required: true` → ticket de sélection enregistré
+  (`enregistrerSelection`) et navigation vers `/connexion/etablissement`.
+- **Messages** (jamais de message serveur brut) :
+
+| Situation | Message affiché |
+|---|---|
+| `MFA_CODE_INVALID` (401) | bannière `role="alert"` « Code de vérification invalide ou expiré. » — saisie conservée |
+| `MFA_TICKET_INVALID` (401) | défi effacé ; carte « Votre vérification a expiré. » + « Se reconnecter » (→ `/connexion`) |
+| `TOO_MANY_ATTEMPTS` (429) | « Trop de tentatives de vérification. Réessayez dans quelques instants. » + délai `Retry-After` (secondes) |
+| `VALIDATION_ERROR` (422) | « Vérifiez le code saisi et réessayez. » |
+| réseau / 5xx / code inconnu | `ErrorState` + « Réessayer » + référence `request_id` si fournie |
+| « Annuler » | défi effacé, retour à `/connexion` |
+
+### 8.10 Configuration de l'authentification multifacteur (UX-AUTH-03 — `/mfa/configuration`, US-02-08)
+
+- **Route** : `web/src/app/(auth)/mfa/configuration/page.tsx` (composant serveur
+  fin, titre « Authentification multifacteur »). **Composant client** :
+  `web/src/features/auth/configuration-mfa.tsx`. Accessible depuis `/espace`
+  (bouton « Authentification multifacteur », session) ou automatiquement à la
+  connexion d'un rôle sensible sans MFA (ticket d'enrôlement en
+  `sessionStorage`, clé `saas.mfa.enrollment`).
+- **Parcours** :
+  1. **initialisation** : sans ticket d'enrôlement, lecture de l'état par
+     `GET /api/auth/mfa` (`chargerEtatMfa`) ; MFA déjà actif → écran « L'authentification
+     multifacteur est déjà active sur ce compte. » + « Retour à l'espace » ;
+     session invalide → « Votre session n'est pas valide. » + « Se reconnecter » ;
+     avec ticket, aucun appel d'état : ouverture directe de l'introduction ;
+  2. **intro** : compte affiché, explication (application TOTP compatible) et
+     bouton « Configurer l'authentification multifacteur » (état de chargement
+     « Préparation de l'enrôlement… ») → `POST /api/auth/mfa/enroll`
+     (`demarrerEnrolementMfa` : `{}` avec cookie de session, ou
+     `{ enrollment_ticket }`) ;
+  3. **enrôlement** : « 1. Scannez le code QR » — QR code SVG généré côté
+     client avec `qrcode-generator` à partir de `otpauth_uri` (`role="img"`,
+     `aria-label` « Code QR d'enrôlement pour {email} ») — et clé manuelle
+     Base32 (`manual_key`) pour la saisie manuelle ; « 2. Confirmez avec un
+     code à 6 chiffres » : champ « Code à 6 chiffres », bouton « Activer
+     l'authentification multifacteur » → `POST /api/auth/mfa/confirm`
+     (`confirmerEnrolementMfa` : `{ code }` avec cookie, ou
+     `{ enrollment_ticket, code }`) ;
+  4. **codes de secours** (affichés **une seule fois**) : `role="status"`
+     « Authentification multifacteur activée. », avertissement « Ces codes ne
+     seront plus affichés après avoir quitté cet écran. Chaque code ne peut
+     être utilisé qu'une seule fois. », liste `aria-label="Codes de secours"`
+     des 10 codes, bouton « Télécharger les codes de secours »
+     (`codes-secours.txt` généré côté navigateur) et bouton « J'ai enregistré
+     mes codes — continuer » ;
+  5. **continuer** : depuis la session → `/espace` ; depuis un ticket
+     d'enrôlement → purge des caches, ticket effacé, puis `/espace` (session
+     ouverte) ou ticket de sélection enregistré + `/connexion/etablissement`.
+- **Erreurs** : `MFA_CODE_INVALID` → erreur de champ « Code de vérification
+  invalide ou expiré. » ; `TOO_MANY_ATTEMPTS` → bannière avec délai
+  `Retry-After` ; `MFA_ALREADY_ENABLED` → écran « déjà active » ;
+  `MFA_ENROLLMENT_TICKET_INVALID` ou `SESSION_INVALID` → écran « Votre session
+  d'enrôlement a expiré. » / « Votre session n'est pas valide. » + « Se
+  reconnecter » (stockage effacé) ; panne → `ErrorState` + « Réessayer » et
+  référence `request_id`. Le code saisi et la clé manuelle ne sont jamais
+  journalisés ni conservés.
+- **Relais BFF** : `GET /api/auth/mfa`
+  (`web/src/app/api/auth/mfa/route.ts`, cookie `saas_access` → `Bearer`, corps
+  assaini `{ mfa_enabled, mfa_required, recovery_codes_remaining }`),
+  `POST /api/auth/mfa/enroll`
+  (`web/src/app/api/auth/mfa/enroll/route.ts`, cookie → `Bearer` + `{}`, sinon
+  `{ enrollment_ticket }`, réponse assainie `{ manual_key, otpauth_uri,
+  issuer, account_name }`), `POST /api/auth/mfa/confirm`
+  (`web/src/app/api/auth/mfa/confirm/route.ts`, cookie → `Bearer` + `{ code }`,
+  sinon `{ enrollment_ticket, code }`, réponse `{ enabled, recovery_codes }`
+  conservée et, en mode ticket, session/ticket de sélection comme
+  `verify`). Tous : `Cache-Control: no-store`, corps non JSON `400`, corps >
+  8 Kio `413`, sans cookie ni ticket `401 SESSION_INVALID` sans appel, API
+  injoignable `503`, réponse non JSON `502`, `Retry-After` relayé, aucun
+  jeton ni code journalisé.
+
+### 8.11 Dialogue de step-up pour action sensible (UX-AUTH-09, US-02-08)
+
+- **Relais BFF** : `POST /api/auth/step-up`
+  (`web/src/app/api/auth/step-up/route.ts`) lit le cookie `HttpOnly`
+  `saas_access` (sinon `401 SESSION_INVALID` sans appel), ne relaie que les
+  chaînes `password`, `code`, `recovery_code` et `action` (un seul moyen
+  exigé par l'API), appelle `POST /api/v1/auth/step-up` en `Bearer`. Sur
+  `200`, le jeton de step-up (`step_up_token`, 5 min) est posé dans le cookie
+  `HttpOnly` **`saas_stepup`** (`Path=/api`, `Max-Age = expires_in`,
+  `SameSite=Lax`, `Secure` en production) et retiré du corps : la réponse est
+  `{ verified: true, expires_in }`. Le token n'est jamais exposé au
+  JavaScript ; les futurs relais d'actions sensibles convertiront ce cookie en
+  en-tête `x-step-up-token` pour l'API. Erreurs `STEP_UP_FAILED` (401),
+  `MFA_NOT_ENABLED` (409), `TOO_MANY_ATTEMPTS` (429 + `Retry-After`),
+  `VALIDATION_ERROR` (422) relayées sans cookie ; API injoignable `503`,
+  réponse non JSON `502`, corps invalide `400`/`413`.
+- **Composant** : `web/src/features/auth/step-up-dialog.tsx`
+  (`StepUpDialog`), dialogue modal réutilisable (`Dialog`/`DialogContent`,
+  monté à la demande par les écrans métier) : titre par défaut « Confirmer
+  votre identité », description par défaut, props `titre`, `description`,
+  `action` (libellé d'action transmis à l'audit) et `onVerified` (appelé après
+  succès, le dialogue est fermé par le parent). Champ « Mot de passe » par
+  défaut (`autoComplete="current-password"`), bascule « Utiliser un code
+  d'authentification » (champ « Code à 6 chiffres », `inputMode="numeric"`,
+  `autoComplete="one-time-code"`) puis « Utiliser un code de secours »
+  (`XXXXX-XXXXX`), retours « Utiliser mon mot de passe », boutons « Annuler »
+  et « Confirmer » (chargement « Vérification… », aucune double soumission,
+  fermeture bloquée pendant l'envoi). Chaque ouverture repart sur le mot de
+  passe et vide la saisie (`DialogContent` démonté par Radix à la fermeture).
+- **Appel** : `demanderStepUp` (`web/src/lib/api/auth.ts`) →
+  `POST /api/auth/step-up` ; succès → `onVerified()`.
+- **Messages** (jamais de message serveur brut) :
+
+| Situation | Message affiché |
+|---|---|
+| `STEP_UP_FAILED` (401) | bannière « Réauthentification refusée. » / « Vérifiez les informations saisies et réessayez. » |
+| `MFA_NOT_ENABLED` (409) | bascule sur « Mot de passe » ; bannière « L'authentification multifacteur n'est pas active sur ce compte. » / « Confirmez avec votre mot de passe. » |
+| `TOO_MANY_ATTEMPTS` (429) | bannière « Trop de tentatives de vérification. Réessayez dans quelques instants. » + délai `Retry-After` |
+| `VALIDATION_ERROR` (422) | bannière « Vérifiez les informations saisies et réessayez. » |
+| réseau / 5xx / code inconnu | `ErrorState` + « Réessayer » + référence `request_id` si fournie |
+
+- **Portée** : aucun écran métier de production n'appelle encore
+  `StepUpDialog` ni n'exige `X-Step-Up-Token` ; le composant et le garde serveur
+  `valider_jeton_step_up` sont prêts pour les épopées suivantes (§ 10).
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -1417,7 +1895,10 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
 | Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2), jeton de vérification d'e-mail (1), vérification avec hachage factice (1) | `backend/crates/iam/src/{password,invitation,login,email_verification}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), jeton de vérification opaque (64 hex, hash SHA-256 distinct du brut, distinct à chaque émission), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide |
-| Jetons de session et de sélection (unitaire) | `backend/crates/iam/src/session.rs`, `backend/crates/api/src/session_tests.rs` | jeton d'accès HS256 (champs `typ: "access"`, `sub`, `sid`, `tenant_id`, `ver`, `jti`, `iat`, `exp`), ticket de sélection (`typ: "tenant_selection"`, `sub`, `jti`, `exp`), jetons de types différents non interchangeables, altération/expiration rejetées, jeton de rafraîchissement opaque 64 hex + hash SHA-256 distinct du brut, validation du format (64 hex minuscules uniquement), configuration `AuthConfig` (secret ≥ 32 caractères, secret trop court refusé) ; `POST /api/v1/auth/refresh` : corps manquant/vide/non chaîne `422`, format invalide (longueur, majuscules, non hex, JWT) `401` avant toute base, format valide atteint la base |
+| Jetons de session et de sélection (unitaire) | `backend/crates/iam/src/session.rs`, `backend/crates/api/src/session_tests.rs` | jeton d'accès HS256 (champs `typ: "access"`, `sub`, `sid`, `tenant_id`, `ver`, `jti`, `iat`, `exp`), ticket de sélection (`typ: "tenant_selection"`, `sub`, `jti`, `exp`), tickets MFA (`typ: "mfa_challenge"`, `typ: "mfa_enrollment"`) et jeton de step-up (`typ: "step_up"`, `sub`, `sid`, `tenant_id`) signés/vérifiés et **cloisonnés** (aucun type interchangeable avec accès, sélection ou l'autre), altération/expiration rejetées, jeton de rafraîchissement opaque 64 hex + hash SHA-256 distinct du brut, validation du format (64 hex minuscules uniquement), configuration `AuthConfig` (secret ≥ 32 caractères, secret trop court refusé, `AUTH_MFA_ENCRYPTION_KEY` facultative mais ≥ 32 caractères si fournie) ; `POST /api/v1/auth/refresh` : corps manquant/vide/non chaîne `422`, format invalide (longueur, majuscules, non hex, JWT) `401` avant toute base, format valide atteint la base |
+| MFA TOTP (unitaire, US-02-08) | `backend/crates/iam/src/mfa.rs` | base32 (encode/decode réciproques), vecteurs de test RFC 6238 (SHA1), vérification ±1 pas et refus d'un code invalide ou expiré, secret 160 bits et 10 codes de secours aléatoires `XXXXX-XXXXX`, normalisation (casse/tirets/espaces) et hachage SHA-256, URI `otpauth://` complète et encodée (`issuer`, `algorithm=SHA1`, `digits=6`, `period=30`), chiffrement AES-256-GCM authentifié (nonce aléatoire, mauvaise clé refusée, format `v1:`), clé dérivée exigeant ≥ 32 caractères |
+| Requêtes MFA invalides et jeton de step-up (unitaire HTTP) | `backend/crates/api/src/mfa_tests.rs` | sans jeton de session, `GET /auth/mfa` et `POST /auth/step-up` → `401 SESSION_INVALID` avant toute base ; validation `422` de `step-up` (moyens multiples, `action` trop longue), `step-up` sans cookie/validation, `valider_jeton_step_up` accepte un jeton signé de même `sub`/`sid`/`tenant_id` et refuse jeton absent, d'une autre session, d'un autre utilisateur, d'un autre établissement, mal signé ou expiré (`401 STEP_UP_REQUIRED`) |
+| MFA TOTP : enrôlement, connexion, rôles sensibles, limitation et step-up (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/mfa_tests.rs` | `app_rw` sans accès direct aux 4 tables MFA (`42501`) ; `enroll` → secret chiffré en base (`v1:`, jamais en clair), `manual_key`/`otpauth_uri`/`issuer`/`account_name`, audit `iam.mfa_enrollment_started` ; `confirm` → `enabled_at`/`last_used_step`, 10 codes de secours hachés (le clair n'est jamais stocké), `iam.mfa_enabled`, codes renvoyés une seule fois, rejeu du même code refusé (`replay`), `MFA_CODE_INVALID` sur code invalide, `MFA_ALREADY_ENABLED`, `MFA_ENROLLMENT_NOT_FOUND` ; connexion → `mfa_required` + `mfa_ticket` sans session, `verify` par code TOTP ou code de secours (consomme le défi, pas de second essai), code de secours usé refusé, ticket expiré/inconnu `MFA_TICKET_INVALID`, `iam.login_succeeded`/`iam.session_created` avec `mfa`, audit `iam.mfa_verified` ; rôle sensible (`SUPER_ADMIN` ou propriétaire) sans MFA → `mfa_enrollment_required`, `enroll`/`confirm` par ticket puis session scopée ou sélection, pas d'accès sans MFA ; limitation progressive partagée `confirm`/`verify`/`step-up` (429 + `Retry-After`, audit `rate_limited`), `AUTH_MFA_ENCRYPTION_KEY` absente → `503 MFA_UNAVAILABLE` ; `step-up` accepté par mot de passe, code TOTP ou code de secours, mauvais mot de passe `STEP_UP_FAILED`, `MFA_NOT_ENABLED` sans MFA, jeton émis valable 5 min lié à la session, audits `iam.step_up_granted`/`iam.step_up_failed` (sans mot de passe ni code) |
 | Rafraîchissement rotatif et réutilisation (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/auth_refresh_tests.rs` | `app_rw` sans accès direct à `session_refresh_history` (`42501`) ; rotation `refresh1 → refresh2` (`200`, mêmes champs que la session ouverte, nouveaux jetons distincts, `refresh_expires_in` restant, hash courant = SHA-256(refresh2), `version = 1`, ancien hash dans l'historique, audit sans jeton ni e-mail) ; seconde rotation et historique ordonné ; réutilisation d'un ancien jeton `401` générique → session `revoked` (`revoked_reason = 'refresh_token_reuse'`, `version + 1`, hash courant inchangé), jeton d'accès associé et jeton courant refusés immédiatement, **autre session (autre famille) non affectée**, audit unique `iam.session_revoked` (`reason: "refresh_token_reuse"`) ; réutilisation répétée ou jeton inconnu → `401` sans nouvel audit ; session déconnectée, compte désactivé, appartenance ou établissement inactif → `401` immédiat au rafraîchissement comme sur `/session`, aucune écriture ni jeton émis |
 | Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/api/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants`/`login_throttles` (`42501`) |
 | Connexion e-mail + mot de passe (HTTP + PostgreSQL) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; validation `422` ; adresse inconnue et mot de passe erroné → **même** `401 INVALID_CREDENTIALS` (même code et même message) ; audit `iam.login_failed` avec `email_masked` sans e-mail en clair ni mot de passe ; compte `disabled` (mot de passe erroné → `401`, correct → `403 ACCOUNT_DISABLED`) sans mise à jour de `last_login_at` ; établissement suspendu seul → `403 TENANT_INACTIVE` ; compte sans appartenance → `403 NO_ACTIVE_MEMBERSHIP` sans ligne d'audit ; succès multi-établissements `200` (seuls les établissements **actifs**, triés par nom, aucun hash ni jeton dans la réponse), `iam.login_succeeded` dans chaque tenant actif et pas dans le suspendu, `last_login_at` renseigné, compteur supprimé ; barème : 4 échecs → `401` sans verrou, 5e → `429` + `Retry-After` 1–5 s, bon mot de passe pendant le verrou → `429` audité `rate_limited` sans incrément, 6e échec → `Retry-After` 6–10 s, 7e → 11–20 s, succès après déverrouillage ; adresse inconnue limitée de la même façon (clé hachée, sans e-mail en clair) ; compteur réinitialisé après 1 h sans échec |
@@ -1432,9 +1913,11 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | Réinitialisation de mot de passe (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/password_reset_tests.rs` | `app_rw` sans accès direct à `password_reset_tokens` (`42501`) ; demande `202` générique et sans énumération (adresse inconnue, compte désactivé) ; e-mail capturé avec lien `/reinitialiser-mot-de-passe?token=` (jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, expiration 60 min (± 5 min) ; audit `iam.password_reset_requested` (`email_masked`, `reason: "forgot_password"`) ; validation `422`, jeton inconnu `404`, mot de passe faible `422` sans consommer le jeton ; réinitialisation `200 { reset: true }` (hash Argon2id vérifiable, session révoquée `revoked_reason = 'password_reset'`, audits `iam.password_reset_completed` et `iam.session_revoked` avec `via: "password_reset"`), rejeu `404` ; nouvelle demande invalidant le jeton précédent ; jeton échu `410` sans modification du mot de passe puis `404` au rejeu ; deux établissements actifs et un suspendu → les deux sessions actives révoquées et auditées dans leur tenant (`sessions_revoked: 2`), aucune ligne dans le tenant suspendu, session déjà révoquée non touchée |
 | Réinitialisation de mot de passe (web, écran) | `web/tests/unit/reinitialisation-mot-de-passe.test.tsx` | extraction du jeton, demande : validation client, e-mail normalisé, confirmation générique, erreur de validation serveur, panne + réessayer ; réinitialisation : jeton absent → lien invalide sans appel, validation client (résumé + champ), bascule d'affichage + force, succès `{ reset: true }` + lien de connexion, `410` expiré, `404` invalide, `PASSWORD_POLICY_VIOLATION` conservant la saisie, panne + réessayer sans perte de saisie |
 | Réinitialisation de mot de passe (web, BFF) | `web/tests/unit/reinitialisation-mot-de-passe-proxy.test.ts` | `POST /api/auth/request-password-reset` : relais de `{ email }` seul, `no-store`, corps invalide/trop volumineux, `503`/`502` génériques ; `POST /api/auth/reset-password` : relais de `{ token, password }` seul, erreurs métier relayées, corps invalide/trop volumineux, `503`/`502` génériques |
+| MFA TOTP (web, BFF, US-02-08) | `web/tests/unit/mfa-proxy.test.ts` | connexion : relais de `mfa_required`/`mfa_enrollment_required` assainis, sans jeton ni cookie, `no-store` ; `POST /api/auth/mfa/verify` : relais `{ mfa_ticket, code }`/`{ mfa_ticket, recovery_code }`, cookies `saas_access`/`saas_refresh` posés et jetons retirés, corps limité aux champs connus, sélection relayée sans cookie, `429`+`Retry-After` et `401 MFA_CODE_INVALID` relayés, `503` sur panne, `400` sur JSON invalide ; `GET /api/auth/mfa` : cookie → `Bearer`, état assaini, sans cookie `401` sans appel ; `POST /api/auth/mfa/enroll` : cookie → `Bearer`+`{}`, ticket → `{ enrollment_ticket }` sans `Authorization`, champs assainis, sans cookie ni ticket `401` sans appel ; `POST /api/auth/mfa/confirm` : ticket → cookies + `recovery_codes` + `selection_required`, cookie → `{ code }`+`Bearer`, erreurs relayées ; `POST /api/auth/step-up` : `200` → cookie `saas_stepup` (`HttpOnly`, `Path=/api`, `Max-Age=300`) et corps `{ verified, expires_in }` sans jeton, sans cookie `401` sans appel, `STEP_UP_FAILED`/`429` relayés sans cookie |
+| MFA TOTP (web, écran, US-02-08) | `web/tests/unit/mfa.test.tsx` | tickets en `sessionStorage` (aller-retour, expiration/corruption purgées, défi et enrôlement) ; `VerificationMfa` : défi expiré sans appel, validation client (vide, non 6 chiffres), vérification TOTP → `/espace` + purge, sélection → `/connexion/etablissement`, bascule code de secours, `MFA_CODE_INVALID` conservé, `MFA_TICKET_INVALID` → expiration + purge, `429`+`Retry-After`, panne + réessayer, annulation ; `ConfigurationMfa` : mode session (état → intro → QR `role="img"` + clé manuelle → validation → confirmation → 10 codes de secours + avertissement → continuer → `/espace`), déjà active, session invalide, mode ticket (sans GET d'état, session ou sélection à la fin), `MFA_CODE_INVALID`/`429`/`MFA_ENROLLMENT_TICKET_INVALID`, panne + réessayer ; `StepUpDialog` : mot de passe, code TOTP, code de secours, `onVerified`, fermeture, erreurs `STEP_UP_FAILED`, `MFA_NOT_ENABLED` (retour mot de passe), `429`+`Retry-After`, panne + réessayer ; `LoginForm` : orientation `mfa_required` → `/connexion/mfa` et `mfa_enrollment_required` → `/mfa/configuration` |
 | Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009) et `session_refresh_history` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **21** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe` et `iam_consommer_reinitialisation_mot_de_passe`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` ni `session_refresh_history` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **30** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe` et les neuf fonctions `iam_*` MFA), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -1488,9 +1971,16 @@ révocation des autres sessions) et `tests/unit/sessions-appareils.test.tsx`
 validation client, succès, lien expiré/invalide, politique, panne + réessayer,
 jeton absent) et `tests/unit/reinitialisation-mot-de-passe-proxy.test.ts`
 (relais BFF des deux routes) ; `tests/unit/connexion.test.tsx` complété (lien
-« Mot de passe oublié ? »). Total web : **33 fichiers / 247 tests**.
+« Mot de passe oublié ? »). US-02-08 :
+`tests/unit/mfa.test.tsx` (27 tests — tickets en `sessionStorage`,
+`VerificationMfa`, `ConfigurationMfa` en modes session et ticket,
+`StepUpDialog`, orientation de `LoginForm`),
+`tests/unit/mfa-proxy.test.ts` (17 tests — relais BFF des cinq routes MFA,
+cookie `saas_stepup` du step-up) et `tests/unit/espace.test.tsx` complété
+(bouton « Authentification multifacteur » → `/mfa/configuration`). Total web :
+**35 fichiers / 292 tests**.
 
-## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08)
 
 - **Contexte appelant intermédiaire** : la **création d'invitation** s'appuie
   toujours sur les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API
@@ -1626,12 +2116,56 @@ jeton absent) et `tests/unit/reinitialisation-mot-de-passe-proxy.test.ts`
   US-18-01/US-18-02. Le jeton de vérification n'a pas de préfixe de tenant
   (compte global) et le renvoi (comme la demande de réinitialisation) n'est
   pas encore soumis à une limitation de débit dédiée (US-04-05).
-- **Abus et sessions** : pas encore de MFA ni de limitation de débit
-  distribuée (IP, endpoints publics, dont `select-tenant` et `logout`) à venir
-  avec **US-04-05** ; la session de l'utilisateur (jeton d'accès 15 min + jeton
-  opaque 30 jours haché) est vérifiée en base à chaque requête ; paramètres
-  Argon2id par défaut à calibrer sur le matériel cible avant mise en
-  production.
+- **MFA TOTP et step-up (US-02-08)** : le **dialogue de step-up**
+  (`StepUpDialog`) et le garde serveur `valider_jeton_step_up` ne sont branchés
+  sur aucune action métier de production : ils sont prêts pour les épopées
+  suivantes (annulation de facture, modification de notes…), qui devront
+  exiger `X-Step-Up-Token` sur leurs endpoints sensibles ; le cookie
+  `saas_stepup` n'est posé que par `POST /api/auth/step-up`, aucun relais
+  sensible ne le convertit encore en en-tête. **Pas d'endpoint de
+  désactivation du MFA ni de régénération des codes de secours** : un compte
+  activé conserve son secret et ses codes jusqu'à une évolution dédiée (les
+  codes restants sont visibles via `GET /api/v1/auth/mfa`, un code usé est
+  définitivement consommé) ; le particulier qui perd son application et tous
+  ses codes dépend d'un support administrateur (aucun parcours de secours
+  self-service). **Rôles sensibles** : `global_role_assignments` n'a pas
+  encore d'API d'octroi (administration SaaS, US-03-xx) ; la qualité de
+  propriétaire (`is_owner`) est le seul chemin de test d'un rôle sensible ; le
+  contrôle « MFA obligatoire » s'applique à la connexion (ticket d'enrôlement
+  bloquant) et non encore aux sessions déjà ouvertes avant l'octroi d'un rôle
+  sensible (à renforcer avec le gating par rôle, US-03-01). **Fenêtre TOTP**
+  ±1 pas (90 s) et horloge serveur : un téléphone fortement décalé peut être
+  refusé (recaler l'heure) ; pas de code par e-mail/SMS en repli. **Clé de
+  chiffrement** : `AUTH_MFA_ENCRYPTION_KEY` est facultative — sans elle les
+  endpoints MFA répondent `503 MFA_UNAVAILABLE` et la connexion d'un rôle
+  sensible sans MFA ne peut pas se terminer (le ticket d'enrôlement échoue dès
+  `enroll`) ; en staging/production la clé doit être provisionnée par
+  l'environnement (Secrets Manager / OIDC, runbook `secrets-supply-chain.md`)
+  et sa rotation n'est pas encore outillée (changer la clé rendrait les
+  secrets chiffrés illisibles). **Rétention** : les défis `mfa_challenges`
+  échus/consommés sont purgés par `iam_creer_defi_mfa` au compte concerné à
+  chaque nouvelle connexion ; les lignes des comptes inactifs ne sont pas
+  purgées (rétention à définir avec le ménage US-18) ; **limitation** :
+  la clé `mfa:{user_id}` est partagée entre les trois endpoints MFA/step-up
+  et stockée dans `login_throttles` (même base partagée, pas de limiteur
+  distribué par IP : US-04-05) ; **audit** : les événements MFA sont écrits
+  dans chaque établissement actif de l'utilisateur et `step_up_*` dans le
+  tenant de la session (un compte sans établissement actif n'écrit qu'un
+  journal structuré, audit plateforme en US-18-01/02) ; **web** : le QR code
+  est généré côté client par `qrcode-generator` (aucun appel externe), la
+  configuration n'expose pas encore la liste des codes restants à l'écran
+  `/mfa/configuration` (déjà active = écran informatif) ; `saas_stepup` est
+  limité à `Path=/api` et 5 minutes ; le rafraîchissement transparent
+  (`GET /api/auth/session`) ne couvre pas encore les routes MFA si le cookie
+  d'accès a expiré (l'écran affiche « session invalide » et propose de se
+  reconnecter).
+- **Abus et sessions** : limitation de débit distribuée (IP, endpoints
+  publics, dont `select-tenant`, `logout` et les endpoints MFA) à venir avec
+  **US-04-05** ; la limitation anti-force brute existante reste en PostgreSQL
+  par identifiant haché (connexion, MFA/step-up) ; la session de l'utilisateur
+  (jeton d'accès 15 min + jeton opaque 30 jours haché) est vérifiée en base à
+  chaque requête ; paramètres Argon2id par défaut à calibrer sur le matériel
+  cible avant mise en production.
 - **Branche protégée** : la protection de branche GitHub est active sur `main`
   depuis le passage du dépôt en public le 2026-12-19 (dix statuts requis) —
   voir `ci.md` § 3.

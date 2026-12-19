@@ -93,6 +93,19 @@ describe("EspaceTenant", () => {
     expect(naviguerMock).toHaveBeenCalledWith("/connexion/etablissement");
   });
 
+  it("ouvre la configuration de l'authentification multifacteur depuis l'espace", async () => {
+    installerFetch(reponse(200, SESSION_COURANTE));
+    const user = userEvent.setup();
+    render(<EspaceTenant />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Authentification multifacteur",
+      }),
+    );
+    expect(naviguerMock).toHaveBeenCalledWith("/mfa/configuration");
+  });
+
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup();

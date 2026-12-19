@@ -57,6 +57,7 @@ ni par les variables d'environnement des workflows.
 | `REDIS_URL` | secret (`secret`) | Chaîne de connexion ElastiCache Redis (si authentifiée) | Recommandé |
 | Accès S3 | rôle IAM de tâche | Privilégier un rôle IAM ECS avec politiques S3 ; sinon clés via Secrets Manager, jamais en clair | Recommandé |
 | `AUTH_JWT_SECRET` | secret (`secret`) | Secret HS256 de signature des jetons d'accès et tickets de sélection (US-02-04), **≥ 32 caractères aléatoires** ; **obligatoire** au démarrage de l'API (l'API refuse de démarrer s'il manque ou est trop court). Jamais dans le dépôt ni dans les journaux ; la valeur d'`.env.example` est factice et réservée au développement local. Rotation : mettre à jour le secret puis redéployer (les jetons émis avant rotation deviennent invalides — reconnexion) | **Obligatoire** pour `api` |
+| `AUTH_MFA_ENCRYPTION_KEY` | secret (`secret`) | Clé de chiffrement AES-256-GCM des secrets TOTP au repos (US-02-08), **≥ 32 caractères aléatoires** ; dérivée en clé 32 octets par SHA-256 à domaine séparé (`saas-etablissement:mfa-encryption:v1:`). **Facultative** : absente ou vide, les endpoints MFA répondent `503 MFA_UNAVAILABLE` et la connexion d'un rôle sensible sans MFA ne peut pas se terminer ; à fournir en staging/production (Secrets Manager / OIDC), jamais dans le dépôt (la valeur d'`.env.example` est factice, développement local uniquement) ni dans les journaux. **Rotation non outillée** : changer la clé rendrait les secrets TOTP existants illisibles — prévoir une migration/re-enrôlement avant rotation | Recommandée (requise pour le MFA) pour `api` |
 | Clés SMTP / fournisseurs | secret | Ajoutées par les stories de notifications — le port d'e-mail d'US-02-03 (`TransportEmail`) n'utilise aujourd'hui aucun secret réel (transport journal par défaut, dossier local `MAIL_OUTBOX_DIR` en développement uniquement) ; `WEB_PUBLIC_URL` (non secret) sera ajoutée en environnement de tâche `api` avec le fournisseur d'e-mail (QA-04, US-16-02) | À venir |
 
 Exemple de task definition (extrait) :
@@ -83,6 +84,10 @@ Exemple de task definition (extrait) :
     {
       "name": "AUTH_JWT_SECRET",
       "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/auth-jwt-secret-<suffixe>"
+    },
+    {
+      "name": "AUTH_MFA_ENCRYPTION_KEY",
+      "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/auth-mfa-encryption-key-<suffixe>"
     }
   ]
 }

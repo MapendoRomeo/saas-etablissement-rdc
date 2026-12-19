@@ -57,6 +57,10 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         "sessions",
         "session_refresh_history",
         "password_reset_tokens",
+        "global_role_assignments",
+        "mfa_credentials",
+        "mfa_recovery_codes",
+        "mfa_challenges",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),
@@ -166,6 +170,36 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
             "iam_consommer_reinitialisation_mot_de_passe",
             "iam_consommer_reinitialisation_mot_de_passe(text, text)",
         ),
+        ("iam_etat_mfa_utilisateur", "iam_etat_mfa_utilisateur(uuid)"),
+        (
+            "iam_preparer_enrolement_mfa",
+            "iam_preparer_enrolement_mfa(uuid, text)",
+        ),
+        (
+            "iam_confirmer_enrolement_mfa",
+            "iam_confirmer_enrolement_mfa(uuid, bigint, text[])",
+        ),
+        (
+            "iam_charger_mfa_utilisateur",
+            "iam_charger_mfa_utilisateur(uuid)",
+        ),
+        (
+            "iam_consommer_step_mfa",
+            "iam_consommer_step_mfa(uuid, bigint)",
+        ),
+        (
+            "iam_consommer_code_secours",
+            "iam_consommer_code_secours(uuid, text)",
+        ),
+        (
+            "iam_creer_defi_mfa",
+            "iam_creer_defi_mfa(text, uuid, integer)",
+        ),
+        ("iam_defi_mfa_valide", "iam_defi_mfa_valide(text, uuid)"),
+        (
+            "iam_consommer_defi_mfa",
+            "iam_consommer_defi_mfa(text, uuid)",
+        ),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(
             "SELECT p.prosecdef
@@ -208,15 +242,20 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
     }
 
     // `login_throttles`, `email_verifications`, `sessions`,
-    // `session_refresh_history` et `password_reset_tokens` sont des tables de
-    // plateforme : aucun privilège direct pour `app_rw`, uniquement les
-    // fonctions `iam_*` ci-dessus.
+    // `session_refresh_history`, `password_reset_tokens` et les tables MFA
+    // (`global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
+    // `mfa_challenges`) sont des tables de plateforme : aucun privilège direct
+    // pour `app_rw`, uniquement les fonctions `iam_*` ci-dessus.
     for table in [
         "login_throttles",
         "email_verifications",
         "sessions",
         "session_refresh_history",
         "password_reset_tokens",
+        "global_role_assignments",
+        "mfa_credentials",
+        "mfa_recovery_codes",
+        "mfa_challenges",
     ] {
         for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
             let accorde: bool = sqlx::query_scalar("SELECT has_table_privilege('app_rw', $1, $2)")
@@ -248,6 +287,10 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
         "sessions",
         "session_refresh_history",
         "password_reset_tokens",
+        "global_role_assignments",
+        "mfa_credentials",
+        "mfa_recovery_codes",
+        "mfa_challenges",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -316,6 +359,10 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
         "sessions",
         "session_refresh_history",
         "password_reset_tokens",
+        "global_role_assignments",
+        "mfa_credentials",
+        "mfa_recovery_codes",
+        "mfa_challenges",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -454,6 +501,10 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
         "sessions",
         "session_refresh_history",
         "password_reset_tokens",
+        "global_role_assignments",
+        "mfa_credentials",
+        "mfa_recovery_codes",
+        "mfa_challenges",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(

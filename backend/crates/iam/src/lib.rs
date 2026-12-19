@@ -14,6 +14,7 @@ pub mod appareil;
 pub mod email_verification;
 pub mod invitation;
 pub mod login;
+pub mod mfa;
 pub mod password;
 pub mod password_reset;
 pub mod session;
@@ -27,14 +28,24 @@ pub use invitation::{
     generate_invitation_token, hash_token, normalize_email, token_tenant, validate_role_code,
 };
 pub use login::{LOGIN_THROTTLE_KEY_PREFIX, login_throttle_key};
+pub use mfa::{
+    MFA_ISSUER, MFA_RECOVERY_CODE_COUNT, MFA_TOTP_DIGITS, MFA_TOTP_PERIOD_SECONDS, MFA_TOTP_WINDOW,
+    MfaCryptoError, chiffrer_secret, construire_uri_otpauth, dechiffrer_secret, decoder_base32,
+    deriver_cle_mfa, encoder_base32, est_format_code_totp, generer_code_totp,
+    generer_codes_secours, generer_secret_totp, hacher_code_secours, normaliser_code_secours,
+    verifier_code_totp,
+};
 pub use password::{
     MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordViolation, hash_password, validate_password,
     verify_password, verify_password_or_dummy,
 };
 pub use password_reset::{PASSWORD_RESET_EXPIRATION_MINUTES, generate_password_reset_token};
 pub use session::{
-    ACCESS_TOKEN_TTL_SECONDS, AccessClaims, REFRESH_TOKEN_TTL_SECONDS,
-    SELECTION_TICKET_TTL_SECONDS, SelectionClaims, TokenError,
-    est_format_jeton_de_rafraichissement_valide, generate_refresh_token, sign_access_token,
-    sign_selection_ticket, verify_access_token, verify_selection_ticket,
+    ACCESS_TOKEN_TTL_SECONDS, AccessClaims, MFA_CHALLENGE_TTL_SECONDS, MFA_ENROLLMENT_TTL_SECONDS,
+    MfaTicketClaims, REFRESH_TOKEN_TTL_SECONDS, SELECTION_TICKET_TTL_SECONDS, STEP_UP_TTL_SECONDS,
+    SelectionClaims, StepUpClaims, TokenError, est_format_jeton_de_rafraichissement_valide,
+    generate_refresh_token, sign_access_token, sign_mfa_challenge_ticket,
+    sign_mfa_enrollment_ticket, sign_selection_ticket, sign_step_up_token, verify_access_token,
+    verify_mfa_challenge_ticket, verify_mfa_enrollment_ticket, verify_selection_ticket,
+    verify_step_up_token,
 };

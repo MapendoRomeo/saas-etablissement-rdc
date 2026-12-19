@@ -14,7 +14,9 @@
 > et **US-02-06** (liste des sessions et appareils, révocation d'une session
 > ou de toutes les autres depuis `/compte/sessions`), **US-02-07**
 > (réinitialisation de mot de passe oublié, pages `/mot-de-passe-oublie` et
-> `/reinitialiser-mot-de-passe`) — voir
+> `/reinitialiser-mot-de-passe`) et **US-02-08** (MFA TOTP : activation avec
+> QR code et clé manuelle, codes de secours, vérification `/connexion/mfa`,
+> configuration `/mfa/configuration`, dialogue de step-up) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md) et
 > [`iam-auth.md`](iam-auth.md).
@@ -147,10 +149,12 @@ vérification avec hachage factice, jetons d'invitation hachés SHA-256, clé de
 limitation de connexion, jeton de vérification d'e-mail haché SHA-256, jetons
 de session HS256, jeton de rafraîchissement opaque haché et capture
 d'appareil — US-02-01/US-02-02/US-02-03/US-02-04/US-02-05/US-02-06, jeton de
-réinitialisation de mot de passe haché SHA-256 à usage unique — US-02-07), `api`
+réinitialisation de mot de passe haché SHA-256 à usage unique — US-02-07,
+TOTP/base32, codes de secours hachés SHA-256, chiffrement AES-256-GCM des
+secrets TOTP, tickets MFA/enrôlement et jeton de step-up HS256 — US-02-08), `api`
 (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 à US-02-07 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-02-08 : `POST /api/v1/invitations`,
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
 `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
 `POST /api/v1/auth/request-password-reset`,
@@ -158,15 +162,21 @@ Endpoints IAM d'US-02-01 à US-02-07 : `POST /api/v1/invitations`,
 `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant`,
 `POST /api/v1/auth/refresh`, `GET /api/v1/auth/session`,
 `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`,
-`DELETE /api/v1/auth/sessions/{session_id}` et
-`POST /api/v1/auth/sessions/revoke-others` — voir
+`DELETE /api/v1/auth/sessions/{session_id}`,
+`POST /api/v1/auth/sessions/revoke-others`,
+`GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
+`POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify` et
+`POST /api/v1/auth/step-up` — voir
 [`iam-auth.md`](iam-auth.md).
 `POST /refresh` attend `{ "refresh_token": "<jeton opaque>" }` (sans
 `Bearer`) et fait tourner les jetons ; `GET /session`, `GET /sessions`,
 `DELETE /sessions/{id}`, `POST /sessions/revoke-others` et
 `POST /switch-tenant`/`/logout` attendent `Authorization: Bearer <jeton
 d'accès>` ; `AUTH_JWT_SECRET` (≥ 32 caractères, valeur factice de développement
-dans `.env.example`) est requis au démarrage de l'API.
+dans `.env.example`) est requis au démarrage de l'API ; `AUTH_MFA_ENCRYPTION_KEY`
+(≥ 32 caractères, facultative — valeur factice dans `.env.example`) chiffre les
+secrets TOTP au repos : absente, les endpoints MFA répondent `503
+MFA_UNAVAILABLE` (US-02-08).
 
 | Commande (depuis `backend/`) | Effet |
 |---|---|
@@ -174,7 +184,7 @@ dans `.env.example`) est requis au démarrage de l'API.
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils et de la réinitialisation de mot de passe (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe et du MFA TOTP (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -186,7 +196,11 @@ propriétaire : `migrate`, `seed-demo`), `APP_DATABASE_URL` (rôle applicatif
 `API_BIND_ADDR`, `AUTH_JWT_SECRET` (secret HS256 des jetons d'accès et tickets
 de sélection, **fourni uniquement par l'environnement**, ≥ 32 caractères ;
 valeur factice de développement dans `.env.example`, secret réel en
-staging/production via Secrets Manager/OIDC — US-02-04), `WEB_PUBLIC_URL` (base
+staging/production via Secrets Manager/OIDC — US-02-04), `AUTH_MFA_ENCRYPTION_KEY`
+(clé de chiffrement AES-256-GCM des secrets TOTP au repos, facultative, ≥ 32
+caractères, fournie uniquement par l'environnement — valeur factice dans
+`.env.example`, secret réel en staging/production via Secrets Manager/OIDC —
+US-02-08), `WEB_PUBLIC_URL` (base
 des liens dans les e-mails, défaut `http://localhost:3000`) et
 `MAIL_OUTBOX_DIR` (transport e-mail fichier local de développement — dossier
 ignoré par Git ; s'il est vide ou absent, aucun e-mail n'est écrit et
@@ -244,7 +258,9 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
 - `src/lib/api/auth.ts` : appels clients `connecter`, `verifierEmail`,
   `renvoyerVerificationEmail` (US-02-02, US-02-03), `selectionnerEtablissement`,
   `chargerSession` et `deconnecter` (US-02-04), `demanderReinitialisation` et
-  `reinitialiserMotDePasse` (US-02-07) via les relais BFF ;
+  `reinitialiserMotDePasse` (US-02-07), `chargerEtatMfa`, `demarrerEnrolementMfa`,
+  `confirmerEnrolementMfa`, `verifierMfa` et `confirmerStepUp` (US-02-08) via
+  les relais BFF ;
   `src/lib/api/sessions.ts` : `listerSessions`, `revoquerSession` et
   `revoquerAutresSessions` (US-02-06) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
@@ -253,7 +269,9 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   et relais des en-têtes d'appareil `entetesAppareil` — US-02-06),
   `bff-sessions.ts` (assainissement des listes de sessions et compteurs de
   révocation — US-02-06), `selection.ts` (ticket de sélection court en
-  `sessionStorage`, `saas.selection`) et `cache-local.ts`
+  `sessionStorage`, `saas.selection`), `mfa.ts` (défi MFA `saas.mfa.challenge`
+  et ticket d'enrôlement `saas.mfa.enrollment` en `sessionStorage` avec purge à
+  l'expiration — US-02-08) et `cache-local.ts`
   (`purgerCachesLocaux` : clés `saas.` et `tenant:` des deux stockages) —
   US-02-04 ;
 - `src/lib/navigation.ts` : `naviguerVers` (navigation pleine page après
@@ -265,14 +283,24 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   US-02-03), `etablissement-selector.tsx` (choix et bascule d'établissement,
   UX-AUTH-02, US-02-04) et `espace-tenant.tsx` (espace de l'établissement
   courant, US-02-04), `mot-de-passe-oublie.tsx` (demande de lien, UX-AUTH-05,
-  US-02-07) et `reinitialisation-mot-de-passe.tsx` (définition du nouveau mot
-  de passe, UX-AUTH-05, US-02-07) ;
+  US-02-07), `reinitialisation-mot-de-passe.tsx` (définition du nouveau mot
+  de passe, UX-AUTH-05, US-02-07), `verification-mfa.tsx` (vérification en deux
+  étapes : code à 6 chiffres ou code de secours, UX-AUTH-04, US-02-08),
+  `configuration-mfa.tsx` (activation du MFA : QR code et clé manuelle, saisie
+  du code de confirmation, codes de secours affichés une seule fois,
+  UX-AUTH-03, US-02-08) et `step-up-dialog.tsx` (dialogue de réauthentification
+  pour action sensible : mot de passe, code TOTP ou code de secours,
+  UX-AUTH-09, US-02-08) ;
   `src/features/compte/sessions-appareils.tsx` (liste et
   révocation des sessions, UX-AUTH-08, US-02-06) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/(auth)/connexion/etablissement/page.tsx` : page
   `/connexion/etablissement` (choix/bascule, US-02-04) ;
+- `src/app/(auth)/connexion/mfa/page.tsx` : page `/connexion/mfa` (vérification
+  en deux étapes, US-02-08) ;
+- `src/app/(auth)/mfa/configuration/page.tsx` : page `/mfa/configuration`
+  (activation du MFA TOTP et codes de secours, US-02-08) ;
 - `src/app/(auth)/verifier-email/page.tsx` : page `/verifier-email` ;
 - `src/app/(auth)/mot-de-passe-oublie/page.tsx` : page `/mot-de-passe-oublie`
   (demande de lien de réinitialisation, US-02-07) ;
@@ -321,7 +349,14 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   `src/app/api/auth/reset-password/route.ts` : relais BFF same-origin qui
   transmettent `{ email }` à `POST /api/v1/auth/request-password-reset` et
   `{ token, password }` à `POST /api/v1/auth/reset-password` — voir
-  [`iam-auth.md`](iam-auth.md) § 8.8 (US-02-07).
+  [`iam-auth.md`](iam-auth.md) § 8.8 (US-02-07) ;
+- `src/app/api/auth/mfa/route.ts`, `src/app/api/auth/mfa/enroll/route.ts`,
+  `src/app/api/auth/mfa/confirm/route.ts`, `src/app/api/auth/mfa/verify/route.ts`
+  et `src/app/api/auth/step-up/route.ts` : relais BFF same-origin de l'état
+  MFA, du démarrage et de la confirmation d'enrôlement, de la vérification MFA
+  (pose des cookies de session, retrait des jetons du corps) et du step-up
+  (cookie `saas_stepup` `HttpOnly`, `Path=/api`, 5 min) — voir
+  [`iam-auth.md`](iam-auth.md) § 4.17 à § 4.21 et § 8.9 à § 8.11 (US-02-08).
 
 ```bash
 cd web
@@ -419,7 +454,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   révocation des autres sessions) et pages `/mot-de-passe-oublie` et
   `/reinitialiser-mot-de-passe` avec leurs relais BFF `request-password-reset`
   et `reset-password` (US-02-07 : demande générique, jeton expiré/invalide,
-  nouveau mot de passe ; tests Vitest — 247 tests / 33 fichiers) ;
+  nouveau mot de passe), pages `/connexion/mfa` et `/mfa/configuration`,
+  dialogue de step-up et relais BFF `mfa`/`mfa/enroll`/`mfa/confirm`/`mfa/verify`
+  et `step-up` (US-02-08 : QR code et clé manuelle, codes de secours affichés
+  une seule fois, vérification TOTP ou code de secours ; tests Vitest —
+  292 tests / 35 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -430,7 +469,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-02-07 (`POST /api/v1/invitations`,
+  d'US-02-01 à US-02-08 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
@@ -439,7 +478,10 @@ clés étrangères intra-tenant — détails et vérifications dans
   `POST /api/v1/auth/refresh`, `GET /api/v1/auth/session`,
   `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`,
   `DELETE /api/v1/auth/sessions/{session_id}`,
-  `POST /api/v1/auth/sessions/revoke-others`, contexte appelant
+  `POST /api/v1/auth/sessions/revoke-others`,
+  `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
+  `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
+  `POST /api/v1/auth/step-up`, contexte appelant
   intermédiaire `x-tenant-id`/`x-user-id` vérifié en base encore utilisé pour
   la création d'invitation uniquement — voir [`iam-auth.md`](iam-auth.md)) ;
   connexion exclusivement avec le rôle applicatif `app_rw` vérifié au démarrage
@@ -447,26 +489,32 @@ clés étrangères intra-tenant — détails et vérifications dans
   sans endpoint métier protégé au-delà de `/session` et `/sessions`
   (**US-03-01** pour les permissions) ; métriques en mémoire et pas encore
   d'exportateur OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07)** : tables
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),
   `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
   `ip_address`/`user_agent` en migration 0009), `session_refresh_history`
-  (migration 0008) et `password_reset_tokens` (migration 0010), aucun privilège
+  (migration 0008), `password_reset_tokens` (migration 0010),
+  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
+  `mfa_challenges` (migration 0011), aucun privilège
   direct pour
-  `app_rw`, vingt-et-une fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
+  `app_rw`, trente fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
   SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
   sélection, jeton de rafraîchissement opaque haché rotatif et validation de
   format, capture d'appareil, jeton de réinitialisation de mot de passe haché
-  SHA-256 expirant en 60 min), endpoints d'invitation/activation, de connexion,
+  SHA-256 expirant en 60 min, TOTP HMAC-SHA1/base32, codes de secours hachés,
+  chiffrement AES-256-GCM des secrets TOTP, tickets MFA/enrôlement et jeton de
+  step-up HS256), endpoints d'invitation/activation, de connexion,
   de vérification d'e-mail, de réinitialisation de mot de passe (demande et
   consommation), de sélection/bascule d'établissement, de
-  rafraîchissement rotatif, de session courante, de déconnexion et de
-  sessions/appareils (liste, révocation ciblée, révocation des autres), pages
+  rafraîchissement rotatif, de session courante, de déconnexion, de
+  sessions/appareils (liste, révocation ciblée, révocation des autres) et de
+  MFA (état, enrôlement, confirmation, vérification, step-up), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
-  `/mot-de-passe-oublie` et `/reinitialiser-mot-de-passe`, port d'e-mail
+  `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa` et
+  `/mfa/configuration`, port d'e-mail
   `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
   `MAIL_OUTBOX_DIR` en développement) — voir
   [`docs/runbooks/iam-auth.md`](iam-auth.md). Limites : contexte appelant par
@@ -486,7 +534,16 @@ clés étrangères intra-tenant — détails et vérifications dans
   événements sans établissement actif journalisés sans ligne d'audit tenantée ;
   prérequis rôle de migration superutilisateur/`BYPASSRLS` en staging/prod
   (`multi-tenant-rls.md` § 2.2) ; `AUTH_JWT_SECRET` à provisionner via Secrets
-  Manager/OIDC en staging/production ; colonnes d'audit étendues par US-18-01.
+  Manager/OIDC en staging/production ; MFA TOTP : `AUTH_MFA_ENCRYPTION_KEY`
+  requise pour les endpoints MFA (`503 MFA_UNAVAILABLE` sinon, clé à
+  provisionner via Secrets Manager/OIDC et rotation non outillée), step-up et
+  `StepUpDialog` livrés mais non branchés à une action métier, pas encore
+  d'endpoint de désactivation/régénération des codes de secours ni de
+  récupération administrateur, rôles globaux sensibles (`global_role_assignments`)
+  sans API d'attribution à ce stade, `mfa_required` imposé à la connexion (pas
+  aux sessions existantes), fenêtre TOTP ±1 pas (30 s), limitation MFA
+  partagée par utilisateur dans `login_throttles` (limiteur distribué/IP :
+  US-04-05) ; colonnes d'audit étendues par US-18-01.
 - **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`) : rôle `app_rw`
   sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper
   `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés

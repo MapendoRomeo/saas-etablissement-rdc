@@ -22,7 +22,11 @@
 > **US-02-07** — Réinitialiser un mot de passe oublié (table de plateforme
 > `password_reset_tokens` et deux fonctions `SECURITY DEFINER`
 > `iam_preparer_reinitialisation_mot_de_passe` et
-> `iam_consommer_reinitialisation_mot_de_passe`, migration 0010).
+> `iam_consommer_reinitialisation_mot_de_passe`, migration 0010) et
+> **US-02-08** — Configurer et utiliser le MFA TOTP (tables de plateforme
+> `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
+> `mfa_challenges`, neuf fonctions `SECURITY DEFINER` supplémentaires,
+> migration 0011).
 > Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
@@ -39,7 +43,7 @@
 | Le rôle applicatif n'a pas `BYPASSRLS` | Rôle `app_rw` : `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION`, non propriétaire des tables | Migration 0002 + test catalogue + garde au démarrage `verify_application_role` |
 | Toutes les tables sont couvertes, y compris les jointures | `tenant_memberships` (table de jointure tenant/utilisateur) couverte ; test énumérant **toutes** les tables de `public` | `verifier_couverture_rls` (CI, job `backend`) |
 | Écritures inter-tenant rejetées | Politique `WITH CHECK` identique au `USING` | Test d'intégration : insertion et `UPDATE` inter-tenant → SQLSTATE `42501` |
-| Tables de plateforme inaccessibles au rôle applicatif | `tenants`, `users`, `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` et `session_refresh_history` non accordées à `app_rw` ; les accès IAM passent par des fonctions `SECURITY DEFINER` explicites (`iam_trouver_utilisateur`, `iam_creer_utilisateur`, `iam_activer_utilisateur`, `iam_etat_tenant`, migration 0004 ; `iam_credentials_utilisateur`, `iam_appartenances_utilisateur`, `iam_marquer_connexion_utilisateur`, `iam_secondes_verrou_connexion`, `iam_enregistrer_echec_connexion`, `iam_reinitialiser_throttle_connexion`, migration 0005 ; `iam_preparer_verification_email`, `iam_consommer_verification_email`, migration 0006 ; `iam_autoriser_acces_tenant`, `iam_creer_session`, `iam_session_valide`, `iam_revoquer_session`, migration 0007 ; `iam_rafraichir_session`, migration 0008 ; `iam_lister_sessions`, `iam_revoquer_autres_sessions`, migration 0009 ; `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, migration 0010, `search_path` figé, `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) — voir [`iam-auth.md`](iam-auth.md) § 3 | Test d'intégration : `SELECT ... FROM tenants`/`users`/`login_throttles`/`email_verifications`/`password_reset_tokens`/`sessions`/`session_refresh_history` → `permission denied` ; garde-fou catalogue `verifier_fonctions_iam` (CI) |
+| Tables de plateforme inaccessibles au rôle applicatif | `tenants`, `users`, `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` non accordées à `app_rw` ; les accès IAM passent par des fonctions `SECURITY DEFINER` explicites (`iam_trouver_utilisateur`, `iam_creer_utilisateur`, `iam_activer_utilisateur`, `iam_etat_tenant`, migration 0004 ; `iam_credentials_utilisateur`, `iam_appartenances_utilisateur`, `iam_marquer_connexion_utilisateur`, `iam_secondes_verrou_connexion`, `iam_enregistrer_echec_connexion`, `iam_reinitialiser_throttle_connexion`, migration 0005 ; `iam_preparer_verification_email`, `iam_consommer_verification_email`, migration 0006 ; `iam_autoriser_acces_tenant`, `iam_creer_session`, `iam_session_valide`, `iam_revoquer_session`, migration 0007 ; `iam_rafraichir_session`, migration 0008 ; `iam_lister_sessions`, `iam_revoquer_autres_sessions`, migration 0009 ; `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, migration 0010 ; `iam_etat_mfa_utilisateur`, `iam_preparer_enrolement_mfa`, `iam_confirmer_enrolement_mfa`, `iam_charger_mfa_utilisateur`, `iam_consommer_step_mfa`, `iam_consommer_code_secours`, `iam_creer_defi_mfa`, `iam_defi_mfa_valide`, `iam_consommer_defi_mfa`, migration 0011, `search_path` figé, `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) — voir [`iam-auth.md`](iam-auth.md) § 3 | Test d'intégration : `SELECT ... FROM tenants`/`users`/`login_throttles`/`email_verifications`/`password_reset_tokens`/`sessions`/`session_refresh_history`/`global_role_assignments`/`mfa_credentials`/`mfa_recovery_codes`/`mfa_challenges` → `permission denied` ; garde-fou catalogue `verifier_fonctions_iam` (CI) |
 | Clés primaires composites `(tenant_id, id)` | `tenant_memberships` porte la clé primaire `(tenant_id, id)` (migration 0003, US-04-02) — cible des futures clés étrangères intra-tenant | Garde-fou `verifier_cles_intra_tenant` (catalogue `pg_constraint`) + test de doublon (SQLSTATE `23505`) |
 | Clés étrangères incluant le tenant | Règle `FOREIGN KEY (tenant_id, parent_id) REFERENCES parent (tenant_id, id)` pour toute relation entre deux tables métier ; exceptions documentées : `tenants` (racine) et `users` (compte global) | Garde-fou `verifier_cles_intra_tenant` en CI ; test d'intégration sur relation parent/enfant réelle (schéma `test_intra_tenant`) |
 | Insertion inter-tenant rejetée par la base | Clé étrangère composite : `(tenant_b, membership_a)` n'existe pas → `23503`, même avec un rôle qui contourne la RLS | Test `intra_tenant_keys_integration` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant une ligne vers un autre tenant → `23503` |
@@ -59,10 +63,11 @@
   sur `tenant_invitations` (migration 0004), `SELECT/INSERT` **seulement** sur
   `audit_events` (append-only : `UPDATE`/`DELETE` refusés en `42501`),
   `SELECT` sur `_sqlx_migrations` (sonde `/health/ready`) et `EXECUTE` sur les
-  vingt-et-une fonctions `iam_*` `SECURITY DEFINER` (migrations 0004 à 0010). Rien sur
+  trente fonctions `iam_*` `SECURITY DEFINER` (migrations 0004 à 0011). Rien sur
   `tenants`, `users`, `login_throttles`, `email_verifications`,
-  `password_reset_tokens`, `sessions` ni
-  `session_refresh_history`.
+  `password_reset_tokens`, `sessions`, `session_refresh_history`,
+  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` ni
+  `mfa_challenges`.
 - `api` et `worker` appellent `verify_application_role` au démarrage : si le
   rôle de `APP_DATABASE_URL` est `SUPERUSER`, `BYPASSRLS`, `CREATEROLE` ou
   `CREATEDB`, le processus refuse de démarrer.
@@ -155,6 +160,10 @@ l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
 | `password_reset_tokens` | Table de plateforme (jetons de réinitialisation de mot de passe à usage unique, migration 0010) — clé `token_hash` (SHA-256 du jeton), `user_id`, `created_at`, `expires_at`, `consumed_at` | — | non | — | aucun privilège |
 | `sessions` | Table de plateforme (sessions utilisateur scopées tenant, migrations 0007 et 0009) — clé `id`, `refresh_token_hash` `UNIQUE` (SHA-256 du jeton de rafraîchissement), `status` `active`/`revoked`, `version`, `ip_address` (`inet`), `user_agent` (borné à 512 caractères) | `tenant_id` (non nul, FK `tenants`) | non | — | aucun privilège |
 | `session_refresh_history` | Table de plateforme (jetons de rafraîchissement consommés pour la détection de réutilisation, migration 0008) — clé `token_hash` (SHA-256 de l'ancien jeton), `session_id`, `user_id`, `tenant_id`, `consumed_at` | `tenant_id` (non nul, FK `tenants`) | non | — | aucun privilège |
+| `global_role_assignments` | Table de plateforme (rôles globaux sensibles hors tenant, migration 0011) — clé `(user_id, role_code)` (`SUPER_ADMIN`, `SUPER_COMPTABLE`), `granted_by`, `granted_at` | — | non | — | aucun privilège |
+| `mfa_credentials` | Table de plateforme (secret TOTP chiffré AES-256-GCM par utilisateur, migration 0011) — clé `user_id`, `secret_encrypted` (format `v1:<nonce>:<chiffré+tag>`, 32–1024 caractères), `enabled_at`, `last_used_step` (anti-rejeu) | — | non | — | aucun privilège |
+| `mfa_recovery_codes` | Table de plateforme (codes de secours à usage unique, migration 0011) — clé `(user_id, code_hash)` (SHA-256 du code normalisé, 64 hexadécimaux), `used_at` | — | non | — | aucun privilège |
+| `mfa_challenges` | Table de plateforme (défis de vérification MFA en cours, migration 0011) — clé `ticket_hash` (SHA-256 du ticket de vérification), `user_id`, `expires_at` (> `created_at`), `consumed_at`, index `(user_id, created_at DESC)` | — | non | — | aucun privilège |
 | `_sqlx_migrations` | Table technique SQLx | — | non | — | `SELECT` (sonde de readiness) |
 
 Politique créée par la migration 0002 :
@@ -196,7 +205,7 @@ pas `(tenant_id, id)`.
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004, `login_throttles` depuis la migration 0005, `email_verifications` depuis la migration 0006, `sessions` depuis la migration 0007 avec `ip_address`/`user_agent` depuis la migration 0009, `session_refresh_history` depuis la migration 0008, `password_reset_tokens` depuis la migration 0010), migrations 0002 à 0010 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_fonctions_iam` (21 fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` ni `session_refresh_history`) |
+| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004, `login_throttles` depuis la migration 0005, `email_verifications` depuis la migration 0006, `sessions` depuis la migration 0007 avec `ip_address`/`user_agent` depuis la migration 0009, `session_refresh_history` depuis la migration 0008, `password_reset_tokens` depuis la migration 0010, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` depuis la migration 0011), migrations 0002 à 0011 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_fonctions_iam` (30 fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges`) |
 | Invitations et activation (US-02-01) | `backend/crates/api/src/iam_tests.rs` | Invitation créée/acceptée via `TenantDb`, audit écrit sous le contexte du tenant, jeton d'un autre tenant → `404` générique, non-énumération, compte existant avec deux appartenances actives, doublon d'appartenance `409`/`23505`, `app_rw` sans accès direct à `users`/`tenants`/`login_throttles` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Connexion e-mail + mot de passe (US-02-02) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; audit `iam.login_succeeded`/`iam.login_failed` écrit sous le contexte de chaque tenant actif via `TenantDb` ; filtrage des établissements suspendus ; limitation progressive (`429` + `Retry-After`) ; multi-appartenances → ticket de sélection sans session, mono-appartenance → session ouverte — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Vérification d'e-mail (US-02-03) | `backend/crates/api/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; jeton haché (SHA-256) à usage unique avec expiration 24 h ; consommation et renvoi sans énumération ; audit `iam.email_verification_sent`/`iam.email_verified` sous le contexte de chaque tenant actif via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
@@ -204,6 +213,7 @@ pas `(tenant_id, id)`.
 | Rafraîchissement rotatif (US-02-05) | `backend/crates/api/src/auth_refresh_tests.rs` | `app_rw` sans accès direct à `session_refresh_history` (`42501`) ; rotation du jeton de rafraîchissement (hash courant remplacé, ancien hash archivé, `version` inchangée) ; réutilisation d'un ancien jeton → session `revoked` (`refresh_token_reuse`), famille révoquée, autre session intacte ; audit `iam.session_revoked` (`reason: "refresh_token_reuse"`) écrit sous le contexte du tenant de la session via `TenantDb`, sans doublon ni jeton brut — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Sessions et appareils (US-02-06) | `backend/crates/api/src/auth_sessions_tests.rs` | `iam_lister_sessions` ne renvoie que les sessions actives de l'utilisateur authentifié (aucune session d'un autre utilisateur) avec appareil/agent/IP ; `iam_revoquer_session` (`user_revoked`) et `iam_revoquer_autres_sessions` (`user_revoked_others`) révoquent immédiatement (`version + 1`) et l'audit `iam.session_revoked` est écrit sous le contexte du tenant de la session révoquée via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Réinitialisation de mot de passe (US-02-07) | `backend/crates/api/src/password_reset_tests.rs` | `app_rw` sans accès direct à `password_reset_tokens` (`42501`) ; jeton 64 hexadécimaux haché (SHA-256) à usage unique expirant en 60 minutes ; réponse 202 générique sans énumération ; nouveau jeton invalidant l'ancien ; consommation atomique puis révocation de toutes les sessions de l'utilisateur (`reason: "password_reset"`) ; audit `iam.password_reset_requested`/`iam.password_reset_completed` et `iam.session_revoked` sous le contexte de chaque tenant actif via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
+| MFA TOTP et step-up (US-02-08) | `backend/crates/api/src/mfa_tests.rs` | `app_rw` sans accès direct à `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges` (`42501`) ; enrôlement (QR/clé manuelle, codes de secours affichés une seule fois), vérification TOTP/code de secours avec anti-rejeu, rôles sensibles sans MFA contraints à l'enrôlement, step-up mot de passe/TOTP/code de secours, limitation des tentatives ; audit `iam.mfa_enrollment_started`/`iam.mfa_enabled`/`iam.mfa_verified`/`iam.mfa_failed`/`iam.step_up_granted`/`iam.step_up_failed` sous le contexte de chaque tenant actif ou de la session via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
 | Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
 | Isolation croisée (US-04-03) | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` et `backend/crates/api/src/isolation_tests.rs` | Accès par identifiant, `path`, `payload`, `cache`, `stockage`, `job`, `contexte_db`, `role_db` : 0 ligne/0 ligne affectée ou `404`/`403`/`401` sans données ; garde-fou `verifier_modules_isoles` sur `MODULES_EXPOSES` ; rapport `docs/security/isolation-coverage.md` vérifié par test unitaire — voir [`isolation-tests.md`](isolation-tests.md) |
@@ -229,7 +239,7 @@ Contrôles SQL manuels utiles :
 SELECT c.relname
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-  AND c.relname NOT IN ('_sqlx_migrations', 'tenants', 'users', 'login_throttles', 'email_verifications', 'password_reset_tokens', 'sessions', 'session_refresh_history')
+  AND c.relname NOT IN ('_sqlx_migrations', 'tenants', 'users', 'login_throttles', 'email_verifications', 'password_reset_tokens', 'sessions', 'session_refresh_history', 'global_role_assignments', 'mfa_credentials', 'mfa_recovery_codes', 'mfa_challenges')
   AND NOT (c.relrowsecurity AND c.relforcerowsecurity);
 
 -- Politiques RLS :
@@ -254,12 +264,13 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 - Les tables des modules suivants devront appliquer les règles du § 4 (RLS et
   clés composites) ; les garde-fous CI les y contraindront.
 - `tenants`, `users`, `login_throttles`, `email_verifications`,
-  `password_reset_tokens`, `sessions` et
-  `session_refresh_history` restent des tables de plateforme sans RLS ; les
+  `password_reset_tokens`, `sessions`, `session_refresh_history`,
+  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
+  `mfa_challenges` restent des tables de plateforme sans RLS ; les
   chemins applicatifs explicites livrés par US-02-01 (migration 0004), US-02-02
   (migration 0005), US-02-03 (migration 0006), US-02-04 (migration 0007),
-  US-02-05 (migration 0008), US-02-06 (migration 0009) et US-02-07
-  (migration 0010) sont les vingt-et-une
+  US-02-05 (migration 0008), US-02-06 (migration 0009), US-02-07
+  (migration 0010) et US-02-08 (migration 0011) sont les trente
   fonctions `iam_*`
   `SECURITY DEFINER` (voir [`iam-auth.md`](iam-auth.md) § 3). Les clés
   étrangères vers ces tables de plateforme restent simples par nature.

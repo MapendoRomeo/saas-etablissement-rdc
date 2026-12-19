@@ -643,7 +643,9 @@ dependencies = [
  "base64",
  "hex",
  "kernel",
+ "ring",
  "serde_json",
+ "sha1",
  "sha2",
  "uuid",
 ]

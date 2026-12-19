@@ -21,7 +21,9 @@ import { naviguerVers } from "@/lib/navigation";
  * ramène à la connexion ; une panne propose « Réessayer ».
  *
  * Les modules métier de l'établissement (élèves, scolarité, finances…) seront
- * ajoutés par les épopées suivantes.
+ * ajoutés par les épopées suivantes. L'accès à la configuration de
+ * l'authentification multifacteur (US-02-08, UX-AUTH-03) est proposé depuis cet
+ * écran.
  */
 
 type Etat =
@@ -152,6 +154,15 @@ export function EspaceTenant() {
           onClick={() => naviguerVers("/connexion/etablissement")}
         >
           Changer d&apos;établissement
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          disabled={enDeconnexion}
+          onClick={() => naviguerVers("/mfa/configuration")}
+        >
+          Authentification multifacteur
         </Button>
         <Button
           type="button"

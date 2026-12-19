@@ -13,7 +13,11 @@
 > de toutes les autres sessions, audit dans le tenant de la session révoquée)
 > et **US-02-07** (endpoints de réinitialisation de mot de passe et table de
 > plateforme `password_reset_tokens` : jeton global propre au compte, réponse
-> générique sans énumération, révocation des sessions, audit tenanté).
+> générique sans énumération, révocation des sessions, audit tenanté) et
+> **US-02-08** (endpoints MFA et connexion en deux étapes, tables de plateforme
+> `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
+> `mfa_challenges` : secret TOTP chiffré au repos, codes de secours hachés,
+> défi lié à l'utilisateur, audit tenanté par établissement actif).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -36,8 +40,8 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
-endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06 et
-US-02-07
+endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06,
+US-02-07 et US-02-08
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`,
@@ -46,11 +50,15 @@ US-02-07
 `POST /api/v1/auth/switch-tenant`, `POST /api/v1/auth/refresh`,
 `GET /api/v1/auth/session`, `POST /api/v1/auth/logout`,
 `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{session_id}`,
-`POST /api/v1/auth/sessions/revoke-others`) existent à ce stade.
+`POST /api/v1/auth/sessions/revoke-others`, `GET /api/v1/auth/mfa`,
+`POST /api/v1/auth/mfa/enroll`, `POST /api/v1/auth/mfa/confirm`,
+`POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/step-up`) existent à ce stade.
 Les tables de plateforme `login_throttles` (migration 0005),
 `email_verifications` (migration 0006), `sessions` (migrations 0007 et 0009),
-`session_refresh_history` (migration 0008) et `password_reset_tokens`
-(migration 0010) n'ont aucun privilège direct pour
+`session_refresh_history` (migration 0008), `password_reset_tokens`
+(migration 0010), `global_role_assignments`, `mfa_credentials`,
+`mfa_recovery_codes` et `mfa_challenges` (migration 0011) n'ont aucun privilège
+direct pour
 `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
 `MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
 n'est pas déclarée et couverte.
@@ -81,14 +89,16 @@ n'est pas déclarée et couverte.
   `DELETE` échoue en `42501` (vérifié par la suite d'isolation).
 - Les chemins applicatifs vers les tables de plateforme (`users`, `tenants`,
   `login_throttles`, `email_verifications`, `sessions`,
-  `session_refresh_history`, `password_reset_tokens`) sont des fonctions
+  `session_refresh_history`, `password_reset_tokens`,
+  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
+  `mfa_challenges`) sont des fonctions
   `SECURITY DEFINER` explicites
-  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008, 0009 et 0010) ;
+  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008, 0009, 0010 et 0011) ;
   `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
   `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
   `email_verification_tests.rs`, `auth_session_tests.rs`,
   `auth_refresh_tests.rs`, `auth_sessions_tests.rs`,
-  `password_reset_tests.rs` et le garde-fou catalogue
+  `password_reset_tests.rs`, `mfa_tests.rs` et le garde-fou catalogue
   `verifier_fonctions_iam`).
   Le jeton de vérification d'e-mail n'a pas
   de préfixe de tenant (compte global) et la consommation ne renvoie que le
@@ -111,6 +121,12 @@ n'est pas déclarée et couverte.
   l'adresse de l'utilisateur visé et les sessions révoquées de ce seul
   utilisateur — aucune donnée d'un autre tenant ; la réponse à la demande est
   générique (`202`) quelle que soit l'existence du compte.
+  Le défi MFA et le ticket d'enrôlement portent l'identifiant de l'utilisateur
+  et l'endpoint `verify`/`confirm` ne lit que les données de cet utilisateur
+  (défi de vérification haché en base, lié à l'utilisateur, à usage unique et
+  expirant) ; le secret TOTP est chiffré AES-256-GCM au repos et les codes de
+  secours ne sont stockés que hachés (SHA-256) — aucune donnée d'un autre
+  utilisateur ni d'un autre tenant n'est renvoyée.
 
 ## 4. Exécution et blocage CI
 
