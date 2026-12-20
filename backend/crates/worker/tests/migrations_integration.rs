@@ -66,6 +66,8 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         "system_role_permissions",
         "saas_roles",
         "saas_role_permissions",
+        "custom_roles",
+        "custom_role_permissions",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),

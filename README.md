@@ -126,7 +126,18 @@ composites et contraintes `CHECK`, non modifiables par un tenant, migration
 `GET /api/v1/roles` et `GET /api/v1/permissions` en session `Bearer`,
 invitation refusant les codes SaaS réservés (`422`), page web `/roles` et relais
 BFF `/api/roles` ; voir [runbook IAM](docs/runbooks/iam-auth.md) et
-[catalogue des rôles et permissions](docs/security/roles-permissions.md)),
+[catalogue des rôles et permissions](docs/security/roles-permissions.md)) et
+**US-03-02** (sprint S3 : rôles personnalisés d'établissement — tables métier
+`custom_roles`/`custom_role_permissions` en migration 0013 sous RLS forcée,
+permissions de tenant uniquement (refus déclaratif et API des permissions
+`saas.*`), codes système/SaaS réservés et code immuable, audit des créations,
+modifications, bascules et suppressions, désactivation possible d'un rôle
+utilisé et suppression contrôlée par saisie exacte du code,
+`GET/POST /api/v1/roles/custom`, `GET/PUT/DELETE /api/v1/roles/custom/{role_id}`,
+`POST …/activate` et `/deactivate`, pages web `/roles/personnalises`,
+`/roles/personnalises/nouveau` et `/roles/personnalises/{id}` avec relais BFF
+`/api/permissions` et `/api/roles/custom…` ; voir
+[runbook IAM](docs/runbooks/iam-auth.md)),
 et le guide [états des composants](docs/ux/design-system-states.md).
 
 Le MVP est défini comme la première version exploitable en production pour une
@@ -171,8 +182,8 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up et catalogue de rôles/permissions (US-02-01 à US-02-08, US-03-01) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
-| 12 — Développement | Catalogue des permissions et rôles système (US-03-01) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions et rôles personnalisés (US-02-01 à US-02-08, US-03-01, US-03-02) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Matrice des rôles et permissions : catalogue système et rôles personnalisés (US-03-01, US-03-02) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
@@ -206,7 +217,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
-  security/        # Isolation croisée (US-04-03) et catalogue rôles/permissions (US-03-01)
+  security/        # Isolation croisée (US-04-03) et rôle/permissions (US-03-01, US-03-02)
 backend/           # Workspace Rust : crates kernel, tenant-db, iam, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/

@@ -1132,11 +1132,90 @@
 - **En tant qu'** administrateur, **je veux** composer un rôle, **afin d'** adapter
   les accès aux besoins de l'école.
 - **Critères d'acceptation**
-  - [ ] Un rôle personnalisé combine uniquement des permissions de tenant.
-  - [ ] L'écran affiche les permissions sélectionnées et leur portée.
-  - [ ] Un rôle utilisé peut être désactivé mais pas supprimé sans contrôle.
-  - [ ] La création et la modification sont auditées.
+  - [x] Un rôle personnalisé combine uniquement des permissions de tenant.
+  - [x] L'écran affiche les permissions sélectionnées et leur portée.
+  - [x] Un rôle utilisé peut être désactivé mais pas supprimé sans contrôle.
+  - [x] La création et la modification sont auditées.
 - **Références** : FR-IAM-005 ; UX-IAM-04/05.
+- **Progression** (2026-12-20) : backend terminé — migration 0013
+  `0013_iam_roles_personnalises.sql` : deux tables métier soumises à la RLS
+  de tenant (`custom_roles` : code unique par tenant au format
+  `^[A-Z][A-Z0-9_]{1,63}$`, contraintes de refus des 12 codes de rôles
+  système et des 2 codes SaaS réservés, nom 1–100, description 1–300,
+  `active`, `created_by`/`updated_by`, `version` ; `custom_role_permissions` :
+  clé étrangère composite `(permission_code, permission_global)` →
+  `permissions(code, is_global)` avec `CHECK (permission_global = false)` qui
+  interdit déclarativement toute permission `saas.*`, unicité
+  `(tenant_id, role_id, permission_code)`, `ON DELETE CASCADE` sur le rôle) ;
+  module API `roles_personnalises.rs` : `GET/POST /api/v1/roles/custom`,
+  `GET/PUT/DELETE /api/v1/roles/custom/{role_id}`,
+  `POST .../{role_id}/activate` et `/deactivate`, session `Bearer` vérifiée en
+  base, toutes les requêtes dans `TenantDb::begin` (RLS forcée), création en
+  `201`, liste et détail assainis (`scope: "tenant"`, `used`, `used_count` =
+  invitations du tenant au statut `pending` ou `accepted` portant le code du
+  rôle — les invitations révoquées ou expirées ne comptent pas), refus `422`
+  des permissions `saas.*`,
+  inconnues, dupliquées ou vides, refus des codes/noms réservés, `409
+  ROLE_CODE_TAKEN` sur doublon, code immuable en modification (`422`),
+  `404 ROLE_NOT_FOUND` générique hors tenant, activation/désactivation
+  idempotentes, suppression d'un rôle utilisé refusée en `409 ROLE_IN_USE`
+  sans `?confirmer=<code>` puis autorisée avec le code exact, audit
+  `iam.role_created`, `iam.role_updated` (avec `permissions_added`/
+  `permissions_removed`), `iam.role_activated`, `iam.role_deactivated`,
+  `iam.role_deleted` (`was_used`, `used_count`) dans la transaction ; garde-fous
+  mis à jour (`migrations_integration.rs` : tables attendues,
+  `cross_tenant_isolation.rs` : RLS, clés intra-tenant et payload forgé sur
+  les deux tables, `isolation-coverage.md` ; 32 fonctions de plateforme
+  inchangées, les deux tables personnalisées étant des tables métier) ;
+  tests `roles_personnalises_tests.rs` (5 scénarios PostgreSQL : session
+  requise sur les 7 endpoints, permissions de tenant uniquement + contraintes
+  déclaratives admin, audit des modifications et bascules, rôle utilisé
+  désactivable mais suppression contrôlée + cascade + invitations révoquées
+  non comptées, isolation inter-tenant ; ignorés localement faute de Docker,
+  exécutés en CI). Web terminé — relais BFF `/api/permissions`,
+  `/api/roles/custom` (GET/POST), `/api/roles/custom/{id}` (GET/PUT/DELETE
+  avec `?confirmer=`) et `/activate` | `/deactivate` (`lib/auth/
+  bff-roles-personnalises.ts` : jeton du cookie `HttpOnly`, assainissement
+  strict, refus `502` de toute permission `saas.*`, portée non `tenant` ou
+  code SaaS réservé, identifiant non UUID `404` sans appel API, purge sur
+  `401`, erreurs métier relayées) ; appels client `lib/api/roles.ts` ; écran
+  `/roles/personnalises` (`features/roles/roles-personnalises.tsx` : liste,
+  badges Actif/Désactivé, « Établissement », Utilisé (N)/Non utilisé,
+  permissions sélectionnées, état vide, session expirée, panne réessayable) ;
+  éditeur `/roles/personnalises/nouveau` et `/roles/personnalises/{id}`
+  (`features/roles/editeur-role-personnalise.tsx` : matrice des permissions de
+  tenant par domaine avec recherche, récapitulatif permanent « Permissions
+  sélectionnées (N) — Portée : Établissement », validation locale et serveur
+  mappée sur les champs, code immuable en modification, bouton
+  Activer/Désactiver, suppression avec `ConfirmDialog` exigeant la saisie
+  exacte du code pour un rôle utilisé) ; bouton « Rôles personnalisés » sur
+  `/roles` ; tests `roles-personnalises-proxy.test.ts` (14 tests),
+  `roles-personnalises.test.tsx` (4 tests), `editeur-role-personnalise.test.tsx`
+  (9 tests) — total web 40 fichiers / 330 tests. Vérifications locales :
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --offline
+  -- -D warnings`, `cargo test --workspace --all-targets --offline`,
+  `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`,
+  `npm audit --audit-level=high --package-lock-only` (0 vulnérabilité) et
+  gitleaks ciblé sans fuite. Documentation mise à jour (`docs/runbooks/
+  iam-auth.md`, `docs/security/roles-permissions.md`,
+  `docs/security/isolation-coverage.md`, `multi-tenant-rls.md`,
+  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `README.md`).
+- **Limites** : aucun contrôle d'accès par permission n'est encore appliqué
+  aux endpoints des rôles personnalisés ni aux autres endpoints (la session
+  valide suffit ; gating et attribution des rôles : US-03-06) ; la portée
+  contextuelle (école, campus, niveau, grade, section, classe) vient avec
+  US-03-03 — ici un rôle personnalisé porte la portée par défaut
+  « Établissement » ; la prévention d'escalade de privilèges (empêcher un
+  acteur d'accorder une permission qu'il ne détient pas ou un code
+  réservé) relève d'US-03-04 ; le compteur `used_count` compte les
+  invitations au statut `pending` ou `accepted` portant le code du rôle (les
+  invitations révoquées ou expirées sont ignorées ; pas encore de table
+  d'attribution d'appartenance, US-03-06), et la création d'invitation ne
+  vérifie pas encore que `role_code` existe dans `custom_roles` ; aucun
+  avertissement de doublon de nom (seul le code est unique) ; le code est
+  immuable après création ; les tests PostgreSQL `roles_personnalises_tests.rs`
+  et les garde-fous de migration n'ont pas été exécutés localement (Docker
+  arrêté) et le sont en CI.
 
 ### US-03-03 — Limiter un rôle à une portée
 

@@ -1,13 +1,15 @@
-# Matrice des rôles et permissions (US-03-01)
+# Matrice des rôles et permissions (US-03-01, US-03-02)
 
-> Story : **US-03-01** — Fournir le catalogue de permissions et les rôles
-> système (epic E-03, sprint S3). Références : PRD FR-IAM-004, FR-IAM-007,
-> FR-IAM-012, PRD § 9.1 (permissions), § 9.2 (rôles système), § 9.3
-> (séparation des tâches et portées) ; architecture § 7.3 ; migration
-> `backend/migrations/0012_iam_permissions_roles.sql` ; runbook
+> Stories : **US-03-01** — Fournir le catalogue de permissions et les rôles
+> système ; **US-03-02** — Créer et modifier un rôle personnalisé (epic E-03,
+> sprint S3, profil BE/Web). Références : PRD FR-IAM-004, FR-IAM-005,
+> FR-IAM-007, FR-IAM-012, PRD § 9.1 (permissions), § 9.2 (rôles système),
+> § 9.3 (séparation des tâches et portées) ; architecture § 7.3 ; migrations
+> `backend/migrations/0012_iam_permissions_roles.sql` et
+> `backend/migrations/0013_iam_roles_personnalises.sql` ; runbook
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; story
 > `docs/planning/stories/01-foundation.md`.
-> Dernière mise à jour : 2026-12-19.
+> Dernière mise à jour : 2026-12-20.
 
 ## 1. Règles et invariants
 
@@ -34,6 +36,11 @@
    - `saas_role_permissions` porte la clé étrangère composite symétrique **et**
      `CHECK (permission_global = true)` → un rôle SaaS ne peut référencer aucune
      permission de tenant ;
+   - `custom_role_permissions` (rôles personnalisés, migration 0013) porte la
+     même clé étrangère composite `(permission_code, permission_global)` **et**
+     `CHECK (permission_global = false)` → un rôle personnalisé d'établissement
+     ne peut référencer aucune permission `saas.*` (garantie déclarative,
+     doublee par le refus `422` de l'API) ;
    - `system_roles` refuse les codes réservés `SUPER_ADMIN` et
      `SUPER_COMPTABLE` (`system_roles_reserved_check`) ; un code `saas.*` est de
      toute façon impossible au format `^[A-Z][A-Z0-9_]{1,63}$` ;
@@ -60,6 +67,26 @@
    restreindra par exemple `ENSEIGNANT` aux classes/matières affectées, `PARENT`
    à ses enfants et `ELEVE` à ses propres données publiées (PRD § 9.3) —
    livré avec les portées (US-03-03) et l'attribution des rôles (US-03-06).
+8. **Rôles personnalisés d'établissement** (FR-IAM-005, BR-IAM-02, BR-IAM-03,
+   migration 0013) :
+   - un rôle personnalisé appartient à **un seul établissement** (tables métier
+     `custom_roles` / `custom_role_permissions`, RLS activée et forcée) ;
+   - son **code** est unique par établissement (`^[A-Z][A-Z0-9_]{1,63}$`),
+     **réservé** aux 12 codes de rôles système et aux 2 codes SaaS réservés
+     (`CHECK` en base + validation API), et **immuable** après création
+     (`PUT` refusé si le code change) ;
+   - son **nom** (comparaison insensible à la casse) ne peut pas reprendre le
+     libellé d'un rôle système ;
+   - il combine **uniquement des permissions de tenant** (jamais `saas.*`,
+     jamais une permission inconnue du catalogue) ;
+   - sa **portée** est « Établissement » (`scope: "tenant"`) — les portées
+     contextuelles arrivent avec US-03-03 ;
+   - un rôle **utilisé** (au moins une invitation `pending` ou `accepted`
+     portant son code) peut être **désactivé** mais sa **suppression** exige une
+     confirmation explicite (`?confirmer=<CODE>`) après `409 ROLE_IN_USE` ;
+   - création, modification, activation, désactivation et suppression sont
+     **auditées** (`iam.role_created`, `iam.role_updated`, `iam.role_activated`,
+     `iam.role_deactivated`, `iam.role_deleted`, `resource_type = custom_role`).
 
 ## 2. Catalogue des 106 permissions (PRD § 9.1)
 
@@ -426,7 +453,8 @@ WHERE NOT p.is_global` (les 91 codes de la section 2.2).
 
 Aucune permission implicite et aucune ligne dans `system_role_permissions` :
 `GET /api/v1/roles` renvoie `"permissions": []` (LEFT JOIN). Les permissions
-proviennent des rôles personnalisés qui lui seront attribués (US-03-02).
+proviennent des rôles personnalisés qui lui seront attribués (rôles
+personnalisés : US-03-02, § 5 ; attribution : US-03-06).
 
 ## 4. Rôles SaaS (2, totalement séparés)
 
@@ -452,7 +480,67 @@ d'invitation, jamais attribuables autrement que par
 Les 15 permissions `saas.*` sont toutes couvertes par au moins un des deux
 rôles (vérifié par `roles_tests.rs`).
 
-## 5. Séparation des tâches (PRD § 9.3)
+## 5. Rôles personnalisés d'établissement (US-03-02)
+
+Un établissement compose ses propres rôles à partir des **91 permissions de
+tenant** uniquement ; les rôles système (§ 3) restent en lecture seule.
+
+### 5.1 Tables et contraintes (migration 0013)
+
+| Table | Colonnes / contraintes |
+|---|---|
+| `custom_roles` (métier, RLS forcée) | `id` (UUIDv7), `tenant_id` (FK `tenants`), `code`, `name`, `description`, `active` (défaut `true`), `created_by`, `updated_by`, `created_at`, `updated_at`, `version` ; `PRIMARY KEY (tenant_id, id)` ; `UNIQUE (tenant_id, code)` ; `CHECK` code `^[A-Z][A-Z0-9_]{1,63}$` ; `CHECK` de refus des 12 codes de rôles système de tenant et des 2 codes SaaS réservés ; nom 1–100, description 1–300 |
+| `custom_role_permissions` (métier, RLS forcée) | `id`, `tenant_id`, `role_id`, `permission_code`, `permission_global` (défaut `false`), `created_at` ; `PRIMARY KEY (tenant_id, id)` ; `UNIQUE (tenant_id, role_id, permission_code)` ; FK composite `(tenant_id, role_id)` → `custom_roles (tenant_id, id)` `ON DELETE CASCADE` ; FK composite `(permission_code, permission_global)` → `permissions (code, is_global)` ; `CHECK (permission_global = false)` |
+
+`app_rw` reçoit `SELECT, INSERT, UPDATE, DELETE` sur les deux tables
+métier ; la RLS `tenant_isolation` (`USING`/`WITH CHECK tenant_id =
+current_setting('app.tenant_id')::uuid`) empêche toute lecture ou écriture
+hors établissement (vérifié par `cross_tenant_isolation.rs` et
+`roles_personnalises_tests.rs`).
+
+### 5.2 API (`backend/crates/api/src/roles_personnalises.rs`)
+
+| Endpoint | Rôle |
+|---|---|
+| `GET /api/v1/roles/custom` | liste des rôles personnalisés de l'établissement (permissions triées, `scope: "tenant"`, `used`, `used_count`) |
+| `POST /api/v1/roles/custom` | création (`201`) — `422` si permission `saas.*`, inconnue, dupliquée ou vide, code/nom réservé, format invalide ; `409 ROLE_CODE_TAKEN` si code déjà pris |
+| `GET /api/v1/roles/custom/{role_id}` | détail ; `404 ROLE_NOT_FOUND` générique hors établissement |
+| `PUT /api/v1/roles/custom/{role_id}` | modification du nom, de la description et des permissions (remplacement) ; code immuable (`422`) |
+| `POST /api/v1/roles/custom/{role_id}/activate` \| `/deactivate` | bascule idempotente de `active` (un rôle utilisé peut toujours être désactivé) |
+| `DELETE /api/v1/roles/custom/{role_id}` | suppression ; `409 ROLE_IN_USE` si le rôle est utilisé et que `?confirmer=<CODE>` est absent ou différent du code exact |
+
+Toutes les requêtes passent par `TenantDb::begin` (contexte RLS du tenant issu
+de la session `Bearer`). Chaque opération d'écriture s'accompagne d'un
+événement d'audit dans la même transaction :
+`iam.role_created` (`code`, `name`, `permissions`, `permission_count`),
+`iam.role_updated` (+ `permissions_added`, `permissions_removed`),
+`iam.role_activated` / `iam.role_deactivated` (`code`, `name`, émis seulement
+si l'état change) et `iam.role_deleted` (`code`, `name`, `was_used`,
+`used_count`).
+
+### 5.3 Usage et contrôle de suppression
+
+- `used_count` = nombre d'invitations de l'établissement au statut `pending`
+  ou `accepted` portant le code du rôle (les invitations révoquées ou expirées
+  ne comptent pas, faute de table d'attribution d'appartenance — US-03-06).
+- Un rôle **non utilisé** se supprime avec une simple confirmation dans
+  `ConfirmDialog`.
+- Un rôle **utilisé** peut être désactivé librement ; sa suppression exige
+  d'abord `409 ROLE_IN_USE`, puis la saisie **exacte** du code du rôle côté
+  écran (qui relaie `?confirmer=<CODE>`), ou l'envoi direct du paramètre.
+- La suppression emporte en cascade les lignes `custom_role_permissions`.
+
+### 5.4 Écrans (UX-IAM-04/05)
+
+`/roles/personnalises` (liste), `/roles/personnalises/nouveau` et
+`/roles/personnalises/{id}` (éditeur, voir
+[`iam-auth.md`](../runbooks/iam-auth.md) § 8.13) : matrice des permissions de
+tenant groupée par domaine avec recherche, récapitulatif permanent des
+permissions sélectionnées et de leur portée (« Établissement »), validation
+locale et serveur mappée sur les champs, code immuable en modification, commandes
+Activer/Désactiver et Supprimer.
+
+## 6. Séparation des tâches (PRD § 9.3)
 
 Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec_la_matrice_attendue`
 (`backend/crates/api/src/roles_tests.rs`) :
@@ -469,36 +557,53 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
 | Le comptable n'a **aucune modification académique** | `COMPTABLE` : ni `academic.*.manage`, ni `grade.*`, ni `exam.*` |
 | Les rôles SaaS ne débordent pas sur le tenant | `SUPER_ADMIN` sans `saas.billing.manage`, `SUPER_COMPTABLE` sans `saas.tenant.approve`, chaque rôle SaaS uniquement sur des permissions `saas.*` |
 
-## 6. Application technique
+## 7. Application technique
 
-- **Migration** `backend/migrations/0012_iam_permissions_roles.sql` : 5 tables
-  de plateforme (`REVOKE ALL` de `PUBLIC` et `app_rw`), seed des 106
+- **Migrations** : `backend/migrations/0012_iam_permissions_roles.sql` — 5
+  tables de plateforme (`REVOKE ALL` de `PUBLIC` et `app_rw`), seed des 106
   permissions, des 2 rôles SaaS + 16 affectations, des 12 rôles système +
   matrice de tenant, FK `global_role_assignments.role_code → saas_roles (code)`,
-  2 fonctions `SECURITY DEFINER` en lecture seule (`iam_lister_permissions_tenant`,
-  `iam_lister_roles_systeme`, `REVOKE ALL FROM PUBLIC` puis `GRANT EXECUTE TO
-  app_rw`).
+  2 fonctions `SECURITY DEFINER` en lecture seule
+  (`iam_lister_permissions_tenant`, `iam_lister_roles_systeme`, `REVOKE ALL
+  FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) ;
+  `backend/migrations/0013_iam_roles_personnalises.sql` — tables métier
+  `custom_roles` et `custom_role_permissions` (RLS activée et forcée, `GRANT`
+  `app_rw`, contraintes déclaratives de § 5.1).
 - **Crate `iam`** (`backend/crates/iam/src/rbac.rs`) : `PERMISSIONS_PRD` (106),
   `PREFIXE_DOMAINE_SAAS`, `ROLES_SAAS`, `ROLES_SYSTEME`, `est_permission_valide`,
   `est_permission_saas`, `est_role_saas_reserve`, `est_role_systeme` ;
   3 tests unitaires (complétude/unicité/format du catalogue, format strict,
   séparation SaaS/tenant).
-- **API** (`backend/crates/api/src/roles.rs`) : `GET /api/v1/roles` (12 rôles
-  système de tenant avec permissions, `secondary_only`), `GET /api/v1/permissions`
-  (91 permissions de tenant) — session `Bearer` obligatoire (`valider_bearer`,
-  `401 SESSION_INVALID`), lecture seule, aucune donnée d'établissement. La
-  création d'invitation (`iam.rs`) refuse les codes SaaS réservés.
+- **API** (`backend/crates/api/src/roles.rs`, `roles_personnalises.rs`) :
+  `GET /api/v1/roles` (12 rôles système de tenant avec permissions,
+  `secondary_only`), `GET /api/v1/permissions` (91 permissions de tenant) —
+  session `Bearer` obligatoire (`valider_bearer`, `401 SESSION_INVALID`),
+  lecture seule, aucune donnée d'établissement ; endpoints
+  `/api/v1/roles/custom…` (§ 5.2). La création d'invitation (`iam.rs`) refuse
+  les codes SaaS réservés.
 - **Web** : page `/roles` (`RolesSysteme`, badge « Secondaire uniquement »,
   bloc repliable des permissions, `PERSONNEL` « Aucune permission implicite. »),
   relais BFF `GET /api/roles` (`bff-roles.ts`, assainissement et refus de tout
   rôle SaaS ou permission `saas.*` en `502`), bouton « Rôles et permissions »
-  dans `/espace`.
+  dans `/espace` ; rôles personnalisés : relais BFF `bff-roles-personnalises.ts`
+  (`/api/permissions`, `/api/roles/custom`, `/api/roles/custom/{id}`,
+  `…/{id}/activate`, `…/{id}/deactivate`, refus `502` de toute portée non
+  `tenant`, permission `saas.*` ou code SaaS réservé), écrans
+  `/roles/personnalises`, `/roles/personnalises/nouveau`,
+  `/roles/personnalises/{id}` (`features/roles/roles-personnalises.tsx`,
+  `editeur-role-personnalise.tsx`).
 - **Garde-fous CI** : `verifier_fonctions_iam` (32 fonctions `SECURITY DEFINER`,
   aucun privilège `app_rw` sur les 14 tables de plateforme, dont les 5 tables
-  du catalogue), `roles_tests.rs` (matrice, contraintes déclaratives,
-  endpoints, refus SaaS à l'invitation).
+  du catalogue), `verifier_modules_isoles` (`custom_roles` et
+  `custom_role_permissions` dans `MODULES_EXPOSES`), `cross_tenant_isolation.rs`
+  (RLS et clés intra-tenant des deux tables), `roles_tests.rs` (matrice,
+  contraintes déclaratives, endpoints, refus SaaS à l'invitation),
+  `roles_personnalises_tests.rs` (session requise, permissions de tenant
+  uniquement, contraintes déclaratives, audit, suppression contrôlée,
+  isolation inter-tenant), tests web `roles-personnalises-proxy.test.ts`,
+  `roles-personnalises.test.tsx`, `editeur-role-personnalise.test.tsx`.
 
-## 7. Limites connues
+## 8. Limites connues
 
 - La **matrice rôle × permission** du PRD est différée à la Phase 4 : celle
   ci-dessus est **dérivée du PRD § 9.2/§ 9.3** (descriptions des rôles,
@@ -509,15 +614,23 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
 - `consent.manage` et `privacy.request.manage` ne sont pas seedées : arbitrage
   QA-11 en attente.
 - **Aucun contrôle par permission** n'est encore appliqué aux endpoints :
-  `GET /api/v1/roles` et `GET /api/v1/permissions` exigent seulement une
-  session valide ; les rôles système ne sont pas encore attribués aux
-  appartenances (`role.assign`, portées contextuelles et gating : US-03-06).
-- Les rôles système sont en **lecture seule** : la création de rôles
-  personnalisés relève d'US-03-02 (aucune API d'écriture du catalogue livrée
-  ici).
+  `GET /api/v1/roles`, `GET /api/v1/permissions` et les endpoints
+  `/api/v1/roles/custom…` exigent seulement une session valide ; les rôles
+  système comme les rôles personnalisés ne sont pas encore attribués aux
+  appartenances (`role.assign`, portées contextuelles et gating : US-03-06 ;
+  prévention d'escalade : US-03-04).
+- Les rôles système sont en **lecture seule** ; les rôles personnalisés
+  (§ 5) sont livrés avec US-03-02 : API d'écriture, audit et écrans de
+  composition, mais sans portée contextuelle (US-03-03).
 - La création d'invitation refuse les deux codes SaaS réservés mais n'exige pas
-  encore que `role_code` existe dans `system_roles` (contrôle prévu avec
-  US-03-02/06).
-- `GET /api/v1/roles` n'expose pas de rôles personnalisés (à venir, US-03-02) ;
+  encore que `role_code` existe dans `system_roles` ni dans `custom_roles`
+  (US-03-05/06).
+- `GET /api/v1/roles` n'expose toujours que les rôles système (les rôles
+  personnalisés ont leur endpoint `GET /api/v1/roles/custom`) ;
   `secondary_only` est exposé mais son application à l'attribution reste à
   faire (US-03-06).
+- Pour un rôle personnalisé, `used_count` ne repose que sur les invitations
+  `pending`/`accepted` (pas encore de table d'attribution d'appartenance,
+  US-03-06) ; le nom n'est pas unique (seul le code l'est) ; le code est
+  immuable après création ; aucune donnée de portée n'est encore portée par
+  `custom_roles` (portée par défaut « Établissement », US-03-03).

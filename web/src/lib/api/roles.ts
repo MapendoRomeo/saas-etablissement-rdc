@@ -134,3 +134,303 @@ export async function listerRolesSysteme(): Promise<ResultatListeRoles> {
 
   return resultatEchec(reponse, corps);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Rôles personnalisés et catalogue des permissions (US-03-02, FR-IAM-005)   */
+/* -------------------------------------------------------------------------- */
+
+/** Route BFF same-origin du catalogue des permissions de tenant. */
+export const ROUTE_BFF_PERMISSIONS = "/api/permissions";
+/** Route BFF same-origin des rôles personnalisés de l'établissement. */
+export const ROUTE_BFF_ROLES_PERSONNALISES = "/api/roles/custom";
+
+/** Permission de tenant proposée dans la matrice de composition d'un rôle. */
+export type PermissionTenant = {
+  code: string;
+  domain: string;
+  description: string;
+};
+
+/** Rôle personnalisé de l'établissement (portée « Établissement »). */
+export type RolePersonnalise = {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  active: boolean;
+  scope: "tenant";
+  permissions: string[];
+  used: boolean;
+  used_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Saisie transmise à la création (avec `code`) ou à la modification. */
+export type SaisieRolePersonnalise = {
+  code?: string;
+  name: string;
+  description: string;
+  permissions: string[];
+};
+
+export type ResultatPermissions =
+  | { ok: true; donnees: PermissionTenant[] }
+  | EchecAppel;
+export type ResultatListeRolesPersonnalises =
+  | { ok: true; donnees: RolePersonnalise[] }
+  | EchecAppel;
+export type ResultatRolePersonnalise =
+  | { ok: true; donnees: RolePersonnalise }
+  | EchecAppel;
+export type ResultatSuppressionRole = { ok: true } | EchecAppel;
+
+function normaliserPermission(valeur: unknown): PermissionTenant | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const permission = valeur as Record<string, unknown>;
+  if (
+    typeof permission.code !== "string" ||
+    permission.code.trim() === "" ||
+    typeof permission.domain !== "string" ||
+    permission.domain.trim() === "" ||
+    typeof permission.description !== "string" ||
+    permission.description.trim() === ""
+  ) {
+    return null;
+  }
+  return {
+    code: permission.code,
+    domain: permission.domain,
+    description: permission.description,
+  };
+}
+
+function normaliserRolePersonnalise(valeur: unknown): RolePersonnalise | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const role = valeur as Record<string, unknown>;
+  if (
+    typeof role.id !== "string" ||
+    role.id.trim() === "" ||
+    typeof role.code !== "string" ||
+    role.code.trim() === "" ||
+    typeof role.name !== "string" ||
+    role.name.trim() === "" ||
+    typeof role.description !== "string" ||
+    typeof role.active !== "boolean" ||
+    typeof role.used !== "boolean" ||
+    typeof role.used_count !== "number" ||
+    !Number.isFinite(role.used_count) ||
+    role.used_count < 0 ||
+    role.scope !== "tenant" ||
+    !Array.isArray(role.permissions) ||
+    !role.permissions.every(
+      (permission) => typeof permission === "string" && permission.trim() !== "",
+    )
+  ) {
+    return null;
+  }
+  return {
+    id: role.id,
+    code: role.code,
+    name: role.name,
+    description: role.description,
+    active: role.active,
+    scope: "tenant",
+    permissions: role.permissions,
+    used: role.used,
+    used_count: role.used_count,
+    created_at: typeof role.created_at === "string" ? role.created_at : "",
+    updated_at: typeof role.updated_at === "string" ? role.updated_at : "",
+  };
+}
+
+type ReponseRequete =
+  | { ok: true; statut: number; corps: unknown }
+  | { ok: false; echec: EchecAppel };
+
+async function requeteJson(
+  url: string,
+  method: string,
+  corps?: unknown,
+): Promise<ReponseRequete> {
+  let reponse: Response;
+  try {
+    const init: RequestInit = {
+      method,
+      headers:
+        corps === undefined
+          ? { Accept: "application/json" }
+          : { Accept: "application/json", "Content-Type": "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+    };
+    if (corps !== undefined) {
+      init.body = JSON.stringify(corps);
+    }
+    reponse = await fetch(url, init);
+  } catch {
+    return { ok: false, echec: { ok: false, code: "NETWORK_ERROR", details: [] } };
+  }
+  if (reponse.status === 204) {
+    return { ok: true, statut: 204, corps: null };
+  }
+  const corpsLu = await lireCorpsJson(reponse);
+  if (reponse.ok) {
+    return { ok: true, statut: reponse.status, corps: corpsLu };
+  }
+  return { ok: false, echec: resultatEchec(reponse, corpsLu) };
+}
+
+function lireEnveloppeRole(
+  corps: unknown,
+): { role: unknown } | null {
+  if (typeof corps !== "object" || corps === null) return null;
+  const donnees = corps as Record<string, unknown>;
+  if (!("role" in donnees)) return null;
+  return { role: donnees.role };
+}
+
+/** Charge le catalogue des permissions de tenant (hors `saas.*`). */
+export async function listerPermissionsTenant(): Promise<ResultatPermissions> {
+  const resultat = await requeteJson(ROUTE_BFF_PERMISSIONS, "GET");
+  if (!resultat.ok) return resultat.echec;
+  if (typeof resultat.corps !== "object" || resultat.corps === null) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const brut = (resultat.corps as Record<string, unknown>).permissions;
+  if (!Array.isArray(brut)) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const permissions: PermissionTenant[] = [];
+  for (const element of brut) {
+    const permission = normaliserPermission(element);
+    if (!permission) {
+      return { ok: false, code: "INTERNAL_ERROR", details: [] };
+    }
+    permissions.push(permission);
+  }
+  return { ok: true, donnees: permissions };
+}
+
+/** Charge les rôles personnalisés de l'établissement courant. */
+export async function listerRolesPersonnalises(): Promise<ResultatListeRolesPersonnalises> {
+  const resultat = await requeteJson(ROUTE_BFF_ROLES_PERSONNALISES, "GET");
+  if (!resultat.ok) return resultat.echec;
+  if (typeof resultat.corps !== "object" || resultat.corps === null) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const brut = (resultat.corps as Record<string, unknown>).roles;
+  if (!Array.isArray(brut)) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const roles: RolePersonnalise[] = [];
+  for (const element of brut) {
+    const role = normaliserRolePersonnalise(element);
+    if (!role) {
+      return { ok: false, code: "INTERNAL_ERROR", details: [] };
+    }
+    roles.push(role);
+  }
+  return { ok: true, donnees: roles };
+}
+
+function lireRoleUnique(corps: unknown): ResultatRolePersonnalise {
+  const enveloppe = lireEnveloppeRole(corps);
+  if (!enveloppe) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const role = normaliserRolePersonnalise(enveloppe.role);
+  if (!role) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return { ok: true, donnees: role };
+}
+
+/** Charge un rôle personnalisé par son identifiant. */
+export async function lireRolePersonnalise(
+  id: string,
+): Promise<ResultatRolePersonnalise> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_ROLES_PERSONNALISES}/${encodeURIComponent(id)}`,
+    "GET",
+  );
+  if (!resultat.ok) return resultat.echec;
+  return lireRoleUnique(resultat.corps);
+}
+
+/** Crée un rôle personnalisé (permissions de tenant uniquement). */
+export async function creerRolePersonnalise(
+  saisie: SaisieRolePersonnalise,
+): Promise<ResultatRolePersonnalise> {
+  const corps: Record<string, unknown> = {
+    name: saisie.name,
+    description: saisie.description,
+    permissions: saisie.permissions,
+  };
+  if (saisie.code !== undefined) {
+    corps.code = saisie.code;
+  }
+  const resultat = await requeteJson(
+    ROUTE_BFF_ROLES_PERSONNALISES,
+    "POST",
+    corps,
+  );
+  if (!resultat.ok) return resultat.echec;
+  return lireRoleUnique(resultat.corps);
+}
+
+/** Modifie un rôle personnalisé (le code n'est pas modifiable). */
+export async function modifierRolePersonnalise(
+  id: string,
+  saisie: SaisieRolePersonnalise,
+): Promise<ResultatRolePersonnalise> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_ROLES_PERSONNALISES}/${encodeURIComponent(id)}`,
+    "PUT",
+    {
+      name: saisie.name,
+      description: saisie.description,
+      permissions: saisie.permissions,
+    },
+  );
+  if (!resultat.ok) return resultat.echec;
+  return lireRoleUnique(resultat.corps);
+}
+
+/** Active ou désactive un rôle personnalisé (idempotent). */
+export async function basculerActivationRolePersonnalise(
+  id: string,
+  actif: boolean,
+): Promise<ResultatRolePersonnalise> {
+  const action = actif ? "activate" : "deactivate";
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_ROLES_PERSONNALISES}/${encodeURIComponent(id)}/${action}`,
+    "POST",
+  );
+  if (!resultat.ok) return resultat.echec;
+  return lireRoleUnique(resultat.corps);
+}
+
+/**
+ * Supprime un rôle personnalisé. Pour un rôle utilisé, le code du rôle est
+ * transmis en confirmation explicite (`?confirmer=<code>`) ; sans
+ * confirmation l'API répond `409 ROLE_IN_USE`.
+ */
+export async function supprimerRolePersonnalise(
+  id: string,
+  confirmer?: string,
+): Promise<ResultatSuppressionRole> {
+  const suffixe =
+    confirmer && confirmer.trim() !== ""
+      ? `?confirmer=${encodeURIComponent(confirmer.trim())}`
+      : "";
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_ROLES_PERSONNALISES}/${encodeURIComponent(id)}${suffixe}`,
+    "DELETE",
+  );
+  if (!resultat.ok) return resultat.echec;
+  if (resultat.statut !== 204) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return { ok: true };
+}

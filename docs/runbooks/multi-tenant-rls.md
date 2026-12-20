@@ -29,7 +29,11 @@
 > migration 0011) et **US-03-01** — Fournir le catalogue de permissions et
 > les rôles système (tables de plateforme `permissions`, `system_roles`,
 > `system_role_permissions`, `saas_roles` et `saas_role_permissions`, deux
-> fonctions `SECURITY DEFINER` en lecture seule, migration 0012).
+> fonctions `SECURITY DEFINER` en lecture seule, migration 0012) et
+> **US-03-02** — Créer et modifier un rôle personnalisé (tables métier
+> `custom_roles` et `custom_role_permissions` sous RLS forcée avec clé
+> étrangère composite intra-tenant, migration 0013, voir
+> [`iam-auth.md`](iam-auth.md) § 2.10).
 > Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
@@ -65,8 +69,10 @@
   `SELECT/INSERT/UPDATE/DELETE` sur `tenant_memberships`, `SELECT/INSERT/UPDATE/DELETE`
   sur `tenant_invitations` (migration 0004), `SELECT/INSERT` **seulement** sur
   `audit_events` (append-only : `UPDATE`/`DELETE` refusés en `42501`),
-  `SELECT` sur `_sqlx_migrations` (sonde `/health/ready`) et `EXECUTE` sur les
-  trente-deux fonctions `iam_*` `SECURITY DEFINER` (migrations 0004 à 0012). Rien sur
+  `SELECT/INSERT/UPDATE/DELETE` sur `custom_roles` et `custom_role_permissions`
+  (tables métier, migration 0013), `SELECT` sur `_sqlx_migrations` (sonde
+  `/health/ready`) et `EXECUTE` sur les trente-deux fonctions `iam_*`
+  `SECURITY DEFINER` (migrations 0004 à 0012). Rien sur
   `tenants`, `users`, `login_throttles`, `email_verifications`,
   `password_reset_tokens`, `sessions`, `session_refresh_history`,
   `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
@@ -157,6 +163,8 @@ l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
 | `tenant_memberships` | Table métier (jointure tenant/utilisateur) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
 | `tenant_invitations` | Table métier (invitations d'appartenance, migration 0004) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
 | `audit_events` | Table métier (journal d'audit append-only, migration 0004) — clé primaire `(tenant_id, id)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT` (aucun `UPDATE`/`DELETE`) |
+| `custom_roles` | Table métier (rôles personnalisés d'établissement, migration 0013) — clé primaire `(tenant_id, id)`, `UNIQUE (tenant_id, code)`, contraintes de format et de codes réservés | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
+| `custom_role_permissions` | Table métier (permissions d'un rôle personnalisé, migration 0013) — clé primaire `(tenant_id, id)`, FK composite `(tenant_id, role_id)` → `custom_roles (tenant_id, id)` `ON DELETE CASCADE`, FK composite `(permission_code, permission_global)` → `permissions (code, is_global)` avec `CHECK (permission_global = false)` | `NOT NULL` | activée + forcée | `tenant_isolation` (`USING` + `WITH CHECK` sur `app.tenant_id`) | `SELECT, INSERT, UPDATE, DELETE` |
 | `tenants` | Table de plateforme (racine des tenants) | — (clé = tenant) | non | — | aucun privilège |
 | `users` | Table de plateforme (compte global) | — | non | — | aucun privilège |
 | `login_throttles` | Table de plateforme (compteurs de tentatives de connexion, migration 0005) — clé `key_hash` (SHA-256 de l'e-mail normalisé) | — | non | — | aucun privilège |
@@ -214,7 +222,7 @@ pas `(tenant_id, id)`.
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004, `login_throttles` depuis la migration 0005, `email_verifications` depuis la migration 0006, `sessions` depuis la migration 0007 avec `ip_address`/`user_agent` depuis la migration 0009, `session_refresh_history` depuis la migration 0008, `password_reset_tokens` depuis la migration 0010, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` depuis la migration 0011, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions` depuis la migration 0012), migrations 0002 à 0012 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_fonctions_iam` (32 fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions`) |
+| Migrations idempotentes + couverture RLS + clés intra-tenant | `backend/crates/worker/tests/migrations_integration.rs` | Tables créées (`tenant_invitations` et `audit_events` incluses depuis la migration 0004, `login_throttles` depuis la migration 0005, `email_verifications` depuis la migration 0006, `sessions` depuis la migration 0007 avec `ip_address`/`user_agent` depuis la migration 0009, `session_refresh_history` depuis la migration 0008, `password_reset_tokens` depuis la migration 0010, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et `mfa_challenges` depuis la migration 0011, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles`, `saas_role_permissions`, `custom_roles` et `custom_role_permissions` depuis la migration 0013), migrations 0002 à 0013 rejouables, couverture catalogue de toutes les tables métier (RLS + clés `(tenant_id, id)` + clés étrangères composites), attributs de `app_rw`, non-propriété des tables, garde-fou `verifier_modules_isoles` (toutes les tables métier dans `MODULES_EXPOSES`), garde-fou `verifier_fonctions_iam` (32 fonctions `SECURITY DEFINER` exécutables par `app_rw`, non par `PUBLIC`, aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions`) |
 | Invitations et activation (US-02-01) | `backend/crates/api/src/iam_tests.rs` | Invitation créée/acceptée via `TenantDb`, audit écrit sous le contexte du tenant, jeton d'un autre tenant → `404` générique, non-énumération, compte existant avec deux appartenances actives, doublon d'appartenance `409`/`23505`, `app_rw` sans accès direct à `users`/`tenants`/`login_throttles` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Connexion e-mail + mot de passe (US-02-02) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; audit `iam.login_succeeded`/`iam.login_failed` écrit sous le contexte de chaque tenant actif via `TenantDb` ; filtrage des établissements suspendus ; limitation progressive (`429` + `Retry-After`) ; multi-appartenances → ticket de sélection sans session, mono-appartenance → session ouverte — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Vérification d'e-mail (US-02-03) | `backend/crates/api/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; jeton haché (SHA-256) à usage unique avec expiration 24 h ; consommation et renvoi sans énumération ; audit `iam.email_verification_sent`/`iam.email_verified` sous le contexte de chaque tenant actif via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
@@ -224,6 +232,7 @@ pas `(tenant_id, id)`.
 | Réinitialisation de mot de passe (US-02-07) | `backend/crates/api/src/password_reset_tests.rs` | `app_rw` sans accès direct à `password_reset_tokens` (`42501`) ; jeton 64 hexadécimaux haché (SHA-256) à usage unique expirant en 60 minutes ; réponse 202 générique sans énumération ; nouveau jeton invalidant l'ancien ; consommation atomique puis révocation de toutes les sessions de l'utilisateur (`reason: "password_reset"`) ; audit `iam.password_reset_requested`/`iam.password_reset_completed` et `iam.session_revoked` sous le contexte de chaque tenant actif via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | MFA TOTP et step-up (US-02-08) | `backend/crates/api/src/mfa_tests.rs` | `app_rw` sans accès direct à `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` ni `mfa_challenges` (`42501`) ; enrôlement (QR/clé manuelle, codes de secours affichés une seule fois), vérification TOTP/code de secours avec anti-rejeu, rôles sensibles sans MFA contraints à l'enrôlement, step-up mot de passe/TOTP/code de secours, limitation des tentatives ; audit `iam.mfa_enrollment_started`/`iam.mfa_enabled`/`iam.mfa_verified`/`iam.mfa_failed`/`iam.step_up_granted`/`iam.step_up_failed` sous le contexte de chaque tenant actif ou de la session via `TenantDb` — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Catalogue RBAC (US-03-01) | `backend/crates/api/src/roles_tests.rs` (PostgreSQL, `#[ignore]` → CI) et `backend/crates/iam/src/rbac.rs` (unitaire) | Catalogue global en lecture seule sans donnée de tenant : `app_rw` sans aucun privilège direct sur les 5 tables (`42501`, lecture et écriture) ni fonction d'écriture ; seed conforme au PRD § 9.1 (106 permissions), matrice des rôles de tenant et SaaS, séparation déclarative SaaS/tenant par clés étrangères composites ; `GET /api/v1/roles` et `GET /api/v1/permissions` exigés en session `Bearer`, aucune permission `saas.*` ni rôle SaaS exposé, code SaaS refusé à l'invitation — voir [`roles-permissions.md`](../security/roles-permissions.md) et [`iam-auth.md`](iam-auth.md) § 9 |
+| Rôles personnalisés (US-03-02) | `backend/crates/api/src/roles_personnalises_tests.rs` (PostgreSQL, `#[ignore]` → CI) | Toutes les requêtes passent par `TenantDb` (RLS forcée) ; un rôle d'un autre établissement est introuvable (`404 ROLE_NOT_FOUND` générique en GET/PUT/DELETE/activate/deactivate) et n'apparaît pas dans `GET /api/v1/roles/custom` ; contraintes déclaratives de séparation SaaS/tenant et de clés intra-tenant (`custom_role_permissions` → `custom_roles`, cascade) vérifiées en base — voir [`iam-auth.md`](iam-auth.md) § 9 |
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
 | Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
 | Isolation croisée (US-04-03) | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` et `backend/crates/api/src/isolation_tests.rs` | Accès par identifiant, `path`, `payload`, `cache`, `stockage`, `job`, `contexte_db`, `role_db` : 0 ligne/0 ligne affectée ou `404`/`403`/`401` sans données ; garde-fou `verifier_modules_isoles` sur `MODULES_EXPOSES` ; rapport `docs/security/isolation-coverage.md` vérifié par test unitaire — voir [`isolation-tests.md`](isolation-tests.md) |
@@ -263,13 +272,16 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 
 ## 6. Limites connues (US-04-01 / US-04-02 / US-04-03)
 
-- Tables métier existantes à ce stade : `tenant_memberships`, `tenant_invitations`
-  et `audit_events` (migration 0004), toutes de clé primaire composite
-  `(tenant_id, id)` sous RLS forcée. Aucune relation entre deux de ces tables
-  métier n'existe encore (leurs références pointent vers les tables de
-  plateforme `tenants`/`users`) : le comportement des clés étrangères
-  composites est donc prouvé dans le schéma de test isolé `test_intra_tenant`
-  (créé et supprimé par le test), et le garde-fou CI impose la règle à chaque
+- Tables métier existantes à ce stade : `tenant_memberships`, `tenant_invitations`,
+  `audit_events` (migration 0004), `custom_roles` et `custom_role_permissions`
+  (migration 0013), toutes de clé primaire composite `(tenant_id, id)` sous RLS
+  forcée. La première relation métier réelle est la clé étrangère composite
+  `custom_role_permissions (tenant_id, role_id)` → `custom_roles (tenant_id, id)`
+  (`ON DELETE CASCADE`) ; les références des autres tables pointent vers les
+  tables de plateforme `tenants`/`users`. Le comportement des clés étrangères
+  composites est prouvé dans le schéma de test isolé `test_intra_tenant`
+  (créé et supprimé par le test) et sur cette relation réelle (SQLSTATE `23503`
+  sur référence inter-tenant), et le garde-fou CI impose la règle à chaque
   nouvelle relation métier.
 - Les tables des modules suivants devront appliquer les règles du § 4 (RLS et
   clés composites) ; les garde-fous CI les y contraindront.
@@ -283,8 +295,11 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
   US-02-05 (migration 0008), US-02-06 (migration 0009), US-02-07
   (migration 0010), US-02-08 (migration 0011) et US-03-01 (migration 0012) sont les trente-deux
   fonctions `iam_*`
-  `SECURITY DEFINER` (voir [`iam-auth.md`](iam-auth.md) § 3). Les clés
-  étrangères vers ces tables de plateforme restent simples par nature.
+  `SECURITY DEFINER` (voir [`iam-auth.md`](iam-auth.md) § 3) ; US-03-02
+  (migration 0013) n'ajoute aucune fonction plateforme (tables métier sous RLS
+  uniquement). Les clés étrangères vers ces tables de plateforme restent
+  simples par nature (`custom_role_permissions.permission_code` référence
+  `permissions (code)` via la FK composite `(permission_code, permission_global)`).
 - **Prérequis d'hébergement** : les fonctions `SECURITY DEFINER` lisant
   `tenant_memberships` (RLS forcée) nécessitent un rôle propriétaire
   superutilisateur ou `BYPASSRLS` (§ 2.2) ; en CI le rôle `saas` est
