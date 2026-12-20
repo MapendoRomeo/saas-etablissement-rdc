@@ -1211,7 +1211,11 @@
   pour un drapeau global sur une permission de tenant, et ordre déterministe
   (`WITH ORDINALITY` + `ORDER BY`) des colonnes dans le garde-fou
   `verifier_cles_intra_tenant` (première clé étrangère composite entre deux
-  tables métier).
+  tables métier). Le job `ios` a ensuite échoué à deux reprises sur un runner
+  sans simulateur `iPhone 16` (service CoreSimulator non initialisé) : le
+  workflow prépare désormais le simulateur (redémarrage du service et création
+  s'il est absent), et l'exécution finale `50629882835` (commit `2303b01`) est
+  verte sur les dix statuts requis.
 - **Limites** : aucun contrôle d'accès par permission n'est encore appliqué
   aux endpoints des rôles personnalisés ni aux autres endpoints (la session
   valide suffit ; gating et attribution des rôles : US-03-06) ; la portée
