@@ -25,7 +25,11 @@
 > en migration 0013, endpoints `/api/v1/roles/custom…`, pages
 > `/roles/personnalises`, `/roles/personnalises/nouveau` et
 > `/roles/personnalises/{id}` avec relais BFF `/api/permissions` et
-> `/api/roles/custom…`) — voir
+> `/api/roles/custom…`) et **US-03-03** (portées des rôles personnalisés :
+> table métier `custom_role_scopes` en migration 0014 sous RLS forcée, module
+> de domaine `portee.rs`, filtrage serveur
+> `GET /api/v1/roles/custom?scope_type=&scope_id=`, audit
+> `iam.role_scope_updated`, sélection de la portée dans l'éditeur web) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`iam-auth.md`](iam-auth.md) et
@@ -163,10 +167,11 @@ réinitialisation de mot de passe haché SHA-256 à usage unique — US-02-07,
 TOTP/base32, codes de secours hachés SHA-256, chiffrement AES-256-GCM des
 secrets TOTP, tickets MFA/enrôlement et jeton de step-up HS256 — US-02-08,
 catalogue RBAC `rbac.rs` : 106 permissions `domaine.action`, rôles système de
-tenant et rôles SaaS réservés — US-03-01), `api`
+tenant et rôles SaaS réservés — US-03-01 ; portées `portee.rs` : six types de
+portée, couverture et refus hors portée — US-03-03), `api`
 (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 à US-03-02 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-03-03 : `POST /api/v1/invitations`,
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
 `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
 `POST /api/v1/auth/request-password-reset`,
@@ -281,10 +286,13 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   `src/lib/api/sessions.ts` : `listerSessions`, `revoquerSession` et
   `revoquerAutresSessions` (US-02-06) ;
   `src/lib/api/roles.ts` : `listerRolesSysteme` (catalogue des rôles système de
-  tenant, US-03-01), `listerPermissionsTenant`, `listerRolesPersonnalises`,
-  `lireRolePersonnalise`, `creerRolePersonnalise`, `modifierRolePersonnalise`,
+  tenant, US-03-01), `listerPermissionsTenant`, `listerRolesPersonnalises`
+  (filtre `FiltrePortee` facultatif), `lireRolePersonnalise`,
+  `creerRolePersonnalise`, `modifierRolePersonnalise`,
   `basculerActivationRolePersonnalise` et `supprimerRolePersonnalise` (rôles
-  personnalisés, US-03-02) ;
+  personnalisés et portées, US-03-02, US-03-03) ;
+  `src/lib/roles/portee.ts` : types de portée, normalisation, tri et résumés
+  humains partagés client/BFF (US-03-03) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
   `HttpOnly`/`SameSite=Lax`/`Secure` en production, jetons retirés des corps
   JSON, cookies rotatifs et purge en cas de refus — US-02-04/US-02-05 —
@@ -293,8 +301,10 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   révocation — US-02-06), `bff-roles.ts` (assainissement du catalogue des rôles
   système — US-03-01), `bff-roles-personnalises.ts` (assainissement et relais
   des permissions de tenant et des rôles personnalisés, `?confirmer=`,
-  identifiant non UUID → `404`, refus `502` de toute portée non `tenant` ou
-  permission `saas.*` — US-03-02), `selection.ts` (ticket de sélection court en
+  identifiant non UUID → `404`, portées `scope`/`scopes` validées et filtre
+  `?scope_type=&scope_id=` (`extraireFiltrePortee`), refus `502` de toute portée
+  incohérente/inconnue ou
+  permission `saas.*` — US-03-02, US-03-03), `selection.ts` (ticket de sélection court en
   `sessionStorage`, `saas.selection`), `mfa.ts` (défi MFA `saas.mfa.challenge`
   et ticket d'enrôlement `saas.mfa.enrollment` en `sessionStorage` avec purge à
   l'expiration — US-02-08) et `cache-local.ts`
@@ -321,8 +331,9 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   révocation des sessions, UX-AUTH-08, US-02-06) ;
   `src/features/roles/roles-systeme.tsx` (catalogue des rôles système de tenant
   en lecture seule, US-03-01), `roles-personnalises.tsx` (liste des rôles
-  personnalisés, US-03-02) et `editeur-role-personnalise.tsx` (création et
-  modification d'un rôle personnalisé, US-03-02) ;
+  personnalisés avec portée, US-03-02, US-03-03) et
+  `editeur-role-personnalise.tsx` (création et modification d'un rôle
+  personnalisé avec section « Portée du rôle », US-03-02, US-03-03) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/(auth)/connexion/etablissement/page.tsx` : page
@@ -403,8 +414,9 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   `src/app/api/roles/custom/[id]/activate/route.ts` et
   `src/app/api/roles/custom/[id]/deactivate/route.ts` : relais BFF same-origin
   du catalogue des permissions de tenant et des rôles personnalisés
-  (`GET/POST`, `GET/PUT/DELETE` avec `?confirmer=`, activation, désactivation)
-  — voir [`iam-auth.md`](iam-auth.md) § 8.13 (US-03-02).
+  (`GET/POST`, `GET/PUT/DELETE` avec `?confirmer=`, activation, désactivation,
+  filtre `?scope_type=&scope_id=` sur la liste) — voir
+  [`iam-auth.md`](iam-auth.md) § 8.13 (US-03-02, US-03-03).
 
 ```bash
 cd web
@@ -511,8 +523,10 @@ clés étrangères intra-tenant — détails et vérifications dans
   `/roles/personnalises/nouveau` et `/roles/personnalises/{id}` avec leurs
   relais BFF `/api/permissions` et `/api/roles/custom…` (US-03-02 : liste,
   éditeur de permissions de tenant avec récapitulatif de portée, activation,
-  désactivation, suppression contrôlée ; tests Vitest — 330 tests / 40
-  fichiers) ;
+  désactivation, suppression contrôlée ; US-03-03 : section « Portée du rôle »
+  avec les six types de cible et identifiant facultatif, badges de portée
+  dans la liste, filtre de portée validé côté BFF ; tests Vitest — 343 tests /
+  41 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -523,7 +537,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-03-02 (`POST /api/v1/invitations`,
+  d'US-02-01 à US-03-03 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
@@ -536,7 +550,8 @@ clés étrangères intra-tenant — détails et vérifications dans
   `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
   `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
   `POST /api/v1/auth/step-up`, `GET /api/v1/roles`,
-  `GET /api/v1/permissions` et `/api/v1/roles/custom…` (US-03-02), contexte
+  `GET /api/v1/permissions` et `/api/v1/roles/custom…` (US-03-02, US-03-03 :
+  filtre `?scope_type=&scope_id=` et portées `scopes`), contexte
   appelant intermédiaire `x-tenant-id`/`x-user-id` vérifié en base encore
   utilisé pour la création d'invitation uniquement — voir
   [`iam-auth.md`](iam-auth.md)) ; connexion exclusivement avec le rôle
@@ -546,7 +561,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   `GET /api/v1/permissions` et `/api/v1/roles/custom…` (contrôle d'accès par
   permission : US-03-06) ; métriques en mémoire et pas encore d'exportateur
   OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02)** : tables
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),
   `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
@@ -557,7 +572,8 @@ clés étrangères intra-tenant — détails et vérifications dans
   `system_role_permissions`, `saas_roles` et `saas_role_permissions`
   (migration 0012, catalogue RBAC en lecture seule), tables métier
   `custom_roles` et `custom_role_permissions` (migration 0013, RLS forcée,
-  rôles personnalisés — US-03-02), aucun privilège
+  rôles personnalisés — US-03-02) et `custom_role_scopes` (migration 0014,
+  RLS forcée, portées des rôles — US-03-03), aucun privilège
   direct pour
   `app_rw`, trente-deux fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
@@ -566,7 +582,8 @@ clés étrangères intra-tenant — détails et vérifications dans
   format, capture d'appareil, jeton de réinitialisation de mot de passe haché
   SHA-256 expirant en 60 min, TOTP HMAC-SHA1/base32, codes de secours hachés,
   chiffrement AES-256-GCM des secrets TOTP, tickets MFA/enrôlement et jeton de
-  step-up HS256, catalogue RBAC `rbac.rs` — US-03-01), endpoints
+  step-up HS256, catalogue RBAC `rbac.rs` — US-03-01, portées `portee.rs` —
+  US-03-03), endpoints
   d'invitation/activation, de connexion,
   de vérification d'e-mail, de réinitialisation de mot de passe (demande et
   consommation), de sélection/bascule d'établissement, de
@@ -574,8 +591,9 @@ clés étrangères intra-tenant — détails et vérifications dans
   sessions/appareils (liste, révocation ciblée, révocation des autres), de
   MFA (état, enrôlement, confirmation, vérification, step-up), du catalogue
   RBAC (rôles système de tenant, permissions de tenant) et des rôles
-  personnalisés (`roles_personnalises.rs` : liste, création, détail,
-  modification, activation/désactivation, suppression contrôlée par code), pages
+  personnalisés (`roles_personnalises.rs` : liste avec filtre de portée,
+  création, détail, modification des portées, activation/désactivation,
+  suppression contrôlée par code), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
   `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa`,
@@ -595,8 +613,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   `role.read` : US-03-06) ; catalogue RBAC en lecture seule : matrice dérivée
   du PRD § 9.2/§ 9.3 en attente de la Phase 4, `academic.class_subject.manage`
   (cas d'usage hors PRD § 9.1) et `consent.manage`/`privacy.request.manage`
-  (en attente QA-11) non seedés, rôles personnalisés livrés avec US-03-02
-  (écrans `/roles/personnalises…`, portée par défaut « Établissement »,
+  (en attente QA-11) non seedés, rôles personnalisés livrés avec US-03-02 et
+  portées avec US-03-03
+  (écrans `/roles/personnalises…`, portée « Établissement » ou restreinte
+  stockée/filtrée/auditée mais refus hors portée non encore branché sur des
+  routes de ressources métier ni `scope_id` vérifié contre une entité — US-06+,
+  éditeur limité à une cible par type,
   `used_count` limité aux invitations `pending`/`accepted`, pas encore
   d'attribution aux appartenances ni de catalogue des permissions à l'écran
   autonome), l'invitation ne valide que le format du code et

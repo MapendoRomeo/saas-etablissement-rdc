@@ -3,7 +3,7 @@
 //! connexion (US-02-02), jeton de vérification d'e-mail (US-02-03),
 //! jeton de réinitialisation de mot de passe (US-02-07), normalisation
 //! d'e-mail, codes de rôle prévu et catalogue de permissions / rôles système
-//! (US-03-01).
+//! (US-03-01), portées contextuelles des rôles (US-03-03).
 //!
 //! Le module est volontairement pur (aucune I/O, aucun accès base) : il est
 //! partagé par l'API (endpoints d'invitation, d'activation, de connexion et
@@ -18,6 +18,7 @@ pub mod login;
 pub mod mfa;
 pub mod password;
 pub mod password_reset;
+pub mod portee;
 pub mod rbac;
 pub mod session;
 
@@ -42,6 +43,9 @@ pub use password::{
     verify_password, verify_password_or_dummy,
 };
 pub use password_reset::{PASSWORD_RESET_EXPIRATION_MINUTES, generate_password_reset_token};
+pub use portee::{
+    PorteeCible, Refus, RessourcePortee, TypePortee, autoriser, portee_couvre, portee_couvre_cible,
+};
 pub use rbac::{
     PERMISSIONS_PRD, PREFIXE_DOMAINE_SAAS, ROLES_SAAS, ROLES_SYSTEME, est_permission_saas,
     est_permission_valide, est_role_saas_reserve, est_role_systeme,

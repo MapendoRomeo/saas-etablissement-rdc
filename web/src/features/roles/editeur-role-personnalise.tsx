@@ -31,16 +31,28 @@ import {
   type RolePersonnalise,
 } from "@/lib/api/roles";
 import { naviguerVers } from "@/lib/navigation";
+import {
+  LIBELLES_TYPE_PORTEE,
+  TYPES_PORTEE,
+  decrirePortee,
+  estIdentifiantUuid,
+  type PorteeRole,
+  type TypePortee,
+} from "@/lib/roles/portee";
 
 /**
- * Éditeur d'un rôle personnalisé (US-03-02, FR-IAM-005, UX-IAM-05).
+ * Éditeur d'un rôle personnalisé (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
+ * FR-IAM-014, UX-IAM-05).
  *
  * Sans `roleId`, compose un nouveau rôle ; avec `roleId`, modifie un rôle
  * existant (le code reste immuable). La matrice ne propose que des
- * permissions de tenant (`saas.*` exclues) regroupées par domaine, et le
- * récapitulatif affiche à tout moment les permissions sélectionnées et leur
- * portée (« Établissement »). Un rôle utilisé peut être désactivé mais sa
- * suppression exige la saisie exacte de son code. Création, modification,
+ * permissions de tenant (`saas.*` exclues) regroupées par domaine. La portée
+ * du rôle est « Établissement » par défaut ; l'éditeur permet de la restreindre
+ * à une ou plusieurs cibles parmi école, campus, niveau, grade, section et
+ * classe, avec un identifiant facultatif par type (vide = tout le type). Le
+ * récapitulatif affiche à tout moment les permissions sélectionnées et la
+ * portée courante. Un rôle utilisé peut être désactivé mais sa suppression
+ * exige la saisie exacte de son code. Création, modification de portée,
  * bascule et suppression sont auditées côté API.
  */
 
@@ -53,8 +65,36 @@ type Erreurs = {
   code?: string;
   description?: string;
   permissions?: string;
+  scopes?: string;
   general?: string;
 };
+
+/** Portée en cours d'édition : `id` vide = tout le type est couvert. */
+type PorteeSaisie = {
+  type: TypePortee;
+  id: string;
+};
+
+function porteesDepuisRole(scopes: PorteeRole[]): PorteeSaisie[] {
+  return [...scopes]
+    .sort(
+      (a, b) =>
+        TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
+    )
+    .map((portee) => ({ type: portee.type, id: portee.id ?? "" }));
+}
+
+function porteesVersApi(portees: PorteeSaisie[]): PorteeRole[] {
+  return [...portees]
+    .sort(
+      (a, b) =>
+        TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
+    )
+    .map((portee) => {
+      const id = portee.id.trim();
+      return { type: portee.type, id: id === "" ? null : id };
+    });
+}
 
 type Etat =
   | { phase: "chargement" }
@@ -105,6 +145,13 @@ function construireResume(erreurs: Erreurs): FormErrorSummaryItem[] {
       message: erreurs.permissions,
     });
   }
+  if (erreurs.scopes) {
+    items.push({
+      fieldId: "role-scopes",
+      label: "Portée du rôle",
+      message: erreurs.scopes,
+    });
+  }
   if (erreurs.general) {
     items.push({
       fieldId: "role-formulaire",
@@ -144,6 +191,7 @@ export function EditeurRolePersonnalise({
   const [code, setCode] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [selection, setSelection] = React.useState<string[]>([]);
+  const [portees, setPortees] = React.useState<PorteeSaisie[]>([]);
   const [recherche, setRecherche] = React.useState("");
 
   const [erreurs, setErreurs] = React.useState<Erreurs>({});
@@ -197,12 +245,14 @@ export function EditeurRolePersonnalise({
       setCode(roleCharge.code);
       setDescription(roleCharge.description);
       setSelection([...roleCharge.permissions].sort((a, b) => a.localeCompare(b)));
+      setPortees(porteesDepuisRole(roleCharge.scopes));
     } else {
       setRole(null);
       setNom("");
       setCode("");
       setDescription("");
       setSelection([]);
+      setPortees([]);
     }
 
     setCatalogue(resultatCatalogue.donnees);
@@ -316,6 +366,14 @@ export function EditeurRolePersonnalise({
     if (selection.length === 0) {
       prochaines.permissions = "Sélectionnez au moins une permission de tenant.";
     }
+
+    for (const portee of portees) {
+      const id = portee.id.trim();
+      if (id !== "" && !estIdentifiantUuid(id)) {
+        prochaines.scopes = `L'identifiant de la portée « ${LIBELLES_TYPE_PORTEE[portee.type]} » n'est pas un identifiant valide (UUID attendu).`;
+        break;
+      }
+    }
     return prochaines;
   }
 
@@ -362,6 +420,10 @@ export function EditeurRolePersonnalise({
           prochaines.permissions = prochaines.permissions
             ? `${prochaines.permissions} ${message}`
             : message;
+        } else if (cle === "scopes") {
+          prochaines.scopes = prochaines.scopes
+            ? `${prochaines.scopes} ${message}`
+            : message;
         } else {
           autres.push(detail);
         }
@@ -391,6 +453,31 @@ export function EditeurRolePersonnalise({
     setSucces(null);
   }
 
+  function basculerPortee(type: TypePortee, coche: boolean) {
+    setPortees((precedentes) => {
+      const suivantes = coche
+        ? precedentes.some((portee) => portee.type === type)
+          ? precedentes
+          : [...precedentes, { type, id: "" }]
+        : precedentes.filter((portee) => portee.type !== type);
+      return [...suivantes].sort(
+        (a, b) => TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
+      );
+    });
+    effacerErreur("scopes");
+    setSucces(null);
+  }
+
+  function definirIdentifiantPortee(type: TypePortee, id: string) {
+    setPortees((precedentes) =>
+      precedentes.map((portee) =>
+        portee.type === type ? { ...portee, id } : portee,
+      ),
+    );
+    effacerErreur("scopes");
+    setSucces(null);
+  }
+
   async function enregistrer(
     evenement: React.FormEvent<HTMLFormElement>,
   ) {
@@ -411,6 +498,7 @@ export function EditeurRolePersonnalise({
       name: nom.trim(),
       description: description.trim(),
       permissions: [...selection].sort((a, b) => a.localeCompare(b)),
+      scopes: porteesVersApi(portees),
     };
     const resultat =
       roleId !== undefined
@@ -439,6 +527,7 @@ export function EditeurRolePersonnalise({
     setSelection(
       [...roleEnregistre.permissions].sort((a, b) => a.localeCompare(b)),
     );
+    setPortees(porteesDepuisRole(roleEnregistre.scopes));
     setSucces("Le rôle personnalisé a été enregistré.");
   }
 
@@ -574,6 +663,8 @@ export function EditeurRolePersonnalise({
   }
 
   const roleExistant = enCreation ? null : role;
+  const porteesApi = porteesVersApi(portees);
+  const resumePortee = decrirePortee(porteesApi);
 
   return (
     <div className="flex flex-col gap-5">
@@ -589,7 +680,9 @@ export function EditeurRolePersonnalise({
             </StatusBadge>
           )}
           <StatusBadge tone="info" icon={Shield}>
-            Établissement
+            {roleExistant.scope === "tenant"
+              ? "Établissement"
+              : decrirePortee(roleExistant.scopes)}
           </StatusBadge>
           {roleExistant.used ? (
             <StatusBadge tone="warning" icon={Shield}>
@@ -706,6 +799,101 @@ export function EditeurRolePersonnalise({
         </FormField>
 
         <section
+          aria-labelledby="role-portee-titre"
+          className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="role-portee-titre"
+              className="text-body font-semibold text-neutral-950"
+            >
+              Portée du rôle
+            </h2>
+            <StatusBadge tone="info" icon={Shield}>
+              Portée : {resumePortee}
+            </StatusBadge>
+          </div>
+          <p className="text-small text-neutral-700">
+            Par défaut, le rôle couvre tout l&apos;établissement. Cochez un ou
+            plusieurs types de cible et, si besoin, précisez l&apos;identifiant
+            de l&apos;entité visée ; sans identifiant, tout le type est couvert.
+            Les données hors portée sont refusées côté serveur même lorsque la
+            permission est accordée.
+          </p>
+
+          <fieldset
+            id="role-scopes"
+            tabIndex={-1}
+            aria-describedby={erreurs.scopes ? "role-scopes-erreur" : undefined}
+            className="flex flex-col gap-3"
+          >
+            <legend className="text-small font-medium text-neutral-700">
+              Types de portée (aucune sélection = Établissement)
+            </legend>
+            <ul className="flex flex-col gap-3">
+              {TYPES_PORTEE.map((type) => {
+                const portee = portees.find((element) => element.type === type);
+                const libelle = LIBELLES_TYPE_PORTEE[type];
+                return (
+                  <li key={type} className="flex flex-col gap-2">
+                    <div className="flex items-start gap-3">
+                      <Checkbox
+                        id={`portee-${type}`}
+                        checked={portee !== undefined}
+                        onCheckedChange={(valeur) =>
+                          basculerPortee(type, valeur === true)
+                        }
+                      />
+                      <label
+                        htmlFor={`portee-${type}`}
+                        className="text-small font-medium text-neutral-950"
+                      >
+                        {libelle}
+                      </label>
+                    </div>
+                    {portee ? (
+                      <div className="pl-7">
+                        <FormField
+                          id={`portee-${type}-id`}
+                          label={`Identifiant ${libelle} (facultatif)`}
+                          help="Laisser vide pour couvrir tout le type."
+                        >
+                          <Input
+                            value={portee.id}
+                            onChange={(evenement) =>
+                              definirIdentifiantPortee(
+                                type,
+                                evenement.target.value,
+                              )
+                            }
+                            autoComplete="off"
+                            placeholder="UUID de l'entité ciblée"
+                          />
+                        </FormField>
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </fieldset>
+
+          {erreurs.scopes ? (
+            <p
+              id="role-scopes-erreur"
+              role="alert"
+              className="flex items-start gap-1 text-caption text-danger-600"
+            >
+              <CircleAlert
+                aria-hidden="true"
+                className="size-4 shrink-0"
+              />
+              <span>{erreurs.scopes}</span>
+            </p>
+          ) : null}
+        </section>
+
+        <section
           aria-labelledby="role-permissions-titre"
           className="flex flex-col gap-3"
         >
@@ -717,7 +905,7 @@ export function EditeurRolePersonnalise({
               Permissions de l&apos;établissement
             </h2>
             <StatusBadge tone="info" icon={Shield}>
-              Portée : Établissement
+              Portée : {resumePortee}
             </StatusBadge>
           </div>
           <p className="text-small text-neutral-700">
@@ -825,7 +1013,7 @@ export function EditeurRolePersonnalise({
               Permissions sélectionnées ({selectionTriee.length})
             </h2>
             <StatusBadge tone="info" icon={Shield}>
-              Portée : Établissement
+              Portée : {resumePortee}
             </StatusBadge>
           </div>
           {selectionTriee.length === 0 ? (
@@ -845,7 +1033,7 @@ export function EditeurRolePersonnalise({
                       "Permission sélectionnée"}
                   </span>
                   <span className="text-caption text-neutral-700">
-                    — Portée : Établissement
+                    — Portée : {resumePortee}
                   </span>
                 </li>
               ))}

@@ -14,15 +14,19 @@ import { POST as roleDeactivatePOST } from "@/app/api/roles/custom/[id]/deactiva
 
 /**
  * Relais BFF des rôles personnalisés et du catalogue des permissions
- * (US-03-02, FR-IAM-005, UX-IAM-04/05) : en-tête `Authorization: Bearer`
- * issu du cookie `HttpOnly`, refus sans cookie, purge sur `401` amont,
- * assainissement strict (aucune permission `saas.*`, portée `tenant`
- * uniquement), identifiant non UUID refusé sans appel API, saisie relayée
- * sans clés superflues, `?confirmer=` relayé pour la suppression.
+ * (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008, UX-IAM-04/05) : en-tête
+ * `Authorization: Bearer` issu du cookie `HttpOnly`, refus sans cookie, purge
+ * sur `401` amont, assainissement strict (aucune permission `saas.*`, portée
+ * `tenant` ou `restricted` cohérente avec ses cibles), identifiant non UUID
+ * refusé sans appel API, saisie relayée sans clés superflues (portée comprise),
+ * filtre `?scope_type=&scope_id=` validé puis relayé, `?confirmer=` relayé
+ * pour la suppression.
  */
 
 const ROLE_ID = "0195f0a0-0000-7000-8000-000000000001";
 const ROLE_ID_2 = "0195f0a0-0000-7000-8000-000000000002";
+const CAMPUS_ID = "0195f0a0-0000-7000-8000-0000000000a1";
+const CLASSE_ID = "0195f0a0-0000-7000-8000-0000000000a2";
 
 const ROLE = {
   id: ROLE_ID,
@@ -31,11 +35,24 @@ const ROLE = {
   description: "Aide à la surveillance des présences.",
   active: true,
   scope: "tenant",
+  scopes: [],
   permissions: ["attendance.read", "student.read"],
   used: false,
   used_count: 0,
   created_at: "2026-12-20T10:00:00Z",
   updated_at: "2026-12-20T10:00:00Z",
+};
+
+const ROLE_RESTREINT = {
+  ...ROLE,
+  id: ROLE_ID_2,
+  code: "SURVEILLANT_ZONE",
+  name: "Surveillant de zone",
+  scope: "restricted",
+  scopes: [
+    { type: "grade", id: null },
+    { type: "campus", id: CAMPUS_ID },
+  ],
 };
 
 const COOKIE_ACCES = "saas_access=jeton-acces-cookie";
@@ -256,6 +273,7 @@ describe("BFF — rôles personnalisés", () => {
       name: "Surveillant adjoint",
       description: "Aide à la surveillance des présences.",
       permissions: ["attendance.read", "student.read"],
+      scopes: [],
     });
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe(
       "application/json",
@@ -292,6 +310,7 @@ describe("BFF — rôles personnalisés", () => {
       name: "Surveillant adjoint",
       description: "Description mise à jour.",
       permissions: ["attendance.read"],
+      scopes: [],
     });
   });
 
@@ -486,6 +505,26 @@ describe("BFF — rôles personnalisés", () => {
       { ...ROLE, code: "SUPER_ADMIN" },
       { ...ROLE, used_count: -1 },
       { ...ROLE, name: "" },
+      { ...ROLE, scope: "restricted", scopes: [] },
+      { ...ROLE, scope: "tenant", scopes: [{ type: "grade", id: null }] },
+      {
+        ...ROLE,
+        scope: "restricted",
+        scopes: [{ type: "matiere", id: null }],
+      },
+      {
+        ...ROLE,
+        scope: "restricted",
+        scopes: [{ type: "grade", id: "pas-un-uuid" }],
+      },
+      {
+        ...ROLE,
+        scope: "restricted",
+        scopes: [
+          { type: "grade", id: null },
+          { type: "grade", id: null },
+        ],
+      },
     ]) {
       vi.stubEnv("API_URL", "http://backend.test");
       vi.stubGlobal(
@@ -558,5 +597,136 @@ describe("BFF — rôles personnalisés", () => {
 
     expect(reponse.status).toBe(404);
     expect((await reponse.json()).code).toBe("ROLE_NOT_FOUND");
+  });
+
+  it("assainit une portée restreinte triée et relaie les portées à la modification", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        reponseApi(
+          200,
+          JSON.stringify({
+            role: { ...ROLE_RESTREINT, tenant_id: "t-1" },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        reponseApi(
+          200,
+          JSON.stringify({
+            role: {
+              ...ROLE_RESTREINT,
+              scopes: [{ type: "class", id: CLASSE_ID }],
+            },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const detail = await roleCustomGET(
+      requete(`/api/roles/custom/${ROLE_ID_2}`, { cookie: COOKIE_ACCES }),
+      contexte(ROLE_ID_2),
+    );
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).role).toEqual({
+      ...ROLE_RESTREINT,
+      scopes: [
+        { type: "campus", id: CAMPUS_ID },
+        { type: "grade", id: null },
+      ],
+    });
+
+    const modification = await roleCustomPUT(
+      requete(`/api/roles/custom/${ROLE_ID_2}`, {
+        method: "PUT",
+        cookie: COOKIE_ACCES,
+        corps: JSON.stringify({
+          name: "Surveillant de zone",
+          description: "Surveillance limitée à une classe.",
+          permissions: ["attendance.read", "student.read"],
+          scopes: [{ type: "class", id: CLASSE_ID }],
+          tenant_id: "t-pirate",
+        }),
+      }),
+      contexte(ROLE_ID_2),
+    );
+    expect(modification.status).toBe(200);
+    expect((await modification.json()).role.scope).toBe("restricted");
+
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(init.method).toBe("PUT");
+    expect(url).toBe(`http://backend.test/api/v1/roles/custom/${ROLE_ID_2}`);
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: "Surveillant de zone",
+      description: "Surveillance limitée à une classe.",
+      permissions: ["attendance.read", "student.read"],
+      scopes: [{ type: "class", id: CLASSE_ID }],
+    });
+  });
+
+  it("valide puis relaie le filtre de portée de la liste", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi.fn().mockResolvedValue(
+      reponseApi(200, JSON.stringify({ roles: [ROLE_RESTREINT] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const filtre = await rolesCustomGET(
+      requete(
+        `/api/roles/custom?scope_type=class&scope_id=${CLASSE_ID}`,
+        { cookie: COOKIE_ACCES },
+      ),
+    );
+    expect(filtre.status).toBe(200);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.method).toBe("GET");
+    expect(url).toBe(
+      `http://backend.test/api/v1/roles/custom?scope_type=class&scope_id=${CLASSE_ID}`,
+    );
+    expect((await filtre.json()).roles[0].scope).toBe("restricted");
+
+    fetchMock.mockClear();
+    for (const requeteInvalide of [
+      "/api/roles/custom?scope_type=tenant",
+      `/api/roles/custom?scope_id=${CLASSE_ID}`,
+      "/api/roles/custom?scope_type=grade&scope_id=pas-un-uuid",
+    ]) {
+      const reponseInvalide = await rolesCustomGET(
+        requete(requeteInvalide, { cookie: COOKIE_ACCES }),
+      );
+      expect(reponseInvalide.status).toBe(400);
+      expect((await reponseInvalide.json()).code).toBe("VALIDATION_ERROR");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejette une portée de saisie invalide sans appeler l'API", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const base = {
+      name: "Rôle",
+      description: "Description",
+      permissions: ["attendance.read"],
+    };
+    for (const scopes of [
+      "grade",
+      [{ type: "tenant" }],
+      [{ type: "matiere" }],
+      [{ type: "grade", id: "pas-un-uuid" }],
+      [{ type: "grade", cible: "x" }],
+      ["grade"],
+    ]) {
+      const reponse = await rolesCustomPOST(
+        requete("/api/roles/custom", {
+          method: "POST",
+          cookie: COOKIE_ACCES,
+          corps: JSON.stringify({ ...base, scopes }),
+        }),
+      );
+      expect(reponse.status).toBe(400);
+      expect((await reponse.json()).code).toBe("VALIDATION_ERROR");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

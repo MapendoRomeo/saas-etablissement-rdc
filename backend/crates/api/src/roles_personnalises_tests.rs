@@ -1,5 +1,6 @@
 //! Tests d'intégration des rôles personnalisés d'établissement (US-03-02,
-//! FR-IAM-005, BR-IAM-02, BR-IAM-03, EC-23, UX-IAM-04/05).
+//! US-03-03, FR-IAM-005, FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03,
+//! EC-23, UX-IAM-04/05/06, architecture § 7.3).
 //!
 //! Exécutés par la CI contre PostgreSQL 17 éphémère (`--include-ignored`).
 //! Couvre les critères d'acceptation :
@@ -7,7 +8,12 @@
 //!   (`saas.*`, permissions inconnues, doublons, vides refusés ; contraintes
 //!   de clé étrangère composite et de CHECK vérifiées en base) ;
 //! - l'écran dispose des permissions sélectionnées et de leur portée
-//!   (`scope = "tenant"`, « Établissement ») via `GET /api/v1/roles/custom` ;
+//!   (`scope = "tenant"` ou `"restricted"`, liste `scopes` puisée dans
+//!   `custom_role_scopes`) via `GET /api/v1/roles/custom` ;
+//! - une portée cible école, campus, niveau, grade, section ou classe
+//!   (identifiant facultatif), la liste des rôles est filtrée côté serveur
+//!   (`?scope_type=&scope_id=`) et les modifications de portée sont auditées
+//!   (`iam.role_scope_updated`, `resource_type = custom_role`) ;
 //! - un rôle utilisé peut être désactivé mais sa suppression exige une
 //!   confirmation explicite (`409 ROLE_IN_USE` sans `?confirmer=<code>`) ;
 //! - la création, la modification, l'activation, la désactivation et la
@@ -18,6 +24,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
@@ -213,6 +220,33 @@ fn corps_role(code: &str, name: &str, description: &str, permissions: &[&str]) -
         "description": description,
         "permissions": permissions,
     })
+}
+
+fn corps_role_avec_portees(
+    code: &str,
+    name: &str,
+    description: &str,
+    permissions: &[&str],
+    scopes: Value,
+) -> Value {
+    json!({
+        "code": code,
+        "name": name,
+        "description": description,
+        "permissions": permissions,
+        "scopes": scopes,
+    })
+}
+
+async fn ids_roles(app: &axum::Router, jeton: &str, uri: &str) -> Vec<String> {
+    let (status, corps) = envoyer(app, "GET", uri, Some(jeton), None).await;
+    assert_eq!(status, StatusCode::OK, "liste {uri} : {corps:?}");
+    corps.expect("corps de liste")["roles"]
+        .as_array()
+        .expect("tableau roles")
+        .iter()
+        .map(|role| role["id"].as_str().expect("id").to_string())
+        .collect()
 }
 
 #[tokio::test]
@@ -1289,6 +1323,662 @@ async fn les_roles_personnalises_sont_isoles_par_tenant() -> anyhow::Result<()> 
         audits_b, 1,
         "seule la création du rôle B est auditée chez B"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn la_portee_d_un_role_cible_les_six_types_et_filtre_les_listes() -> anyhow::Result<()> {
+    let Contexte { admin, app } = preparer_contexte().await?;
+    let (tenant, _user, _email, jeton) =
+        preparer_tenant_et_session(&admin, &app, "roles-portee").await?;
+
+    // Rôle de portée « Établissement » (aucune cible).
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton),
+        Some(corps_role(
+            "SURVEILLANT_GENERAL",
+            "Surveillant général",
+            "Couvre tout l'établissement.",
+            &["attendance.read"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{corps:?}");
+    let role_etablissement = &corps.expect("création établissement")["role"];
+    let id_etablissement = role_etablissement["id"]
+        .as_str()
+        .expect("id établissement")
+        .to_string();
+    assert_eq!(role_etablissement["scope"], "tenant");
+    assert_eq!(role_etablissement["scopes"], json!([]));
+
+    // Refus de validation des portées mal formées (AC1).
+    let id_classe = Uuid::now_v7();
+    for (scopes, extrait) in [
+        (json!("grade"), "liste de cibles"),
+        (json!([{ "type": "tenant" }]), "n'est pas autorisé"),
+        (json!([{ "type": "subject" }]), "est invalide"),
+        (
+            json!([{ "type": "grade", "id": "pas-un-uuid" }]),
+            "n'est pas un identifiant valide",
+        ),
+        (
+            json!([{ "type": "grade", "id": 12 }]),
+            "n'est pas un identifiant valide",
+        ),
+        (
+            json!([{ "type": "grade" }, { "type": "grade" }]),
+            "figure plusieurs fois",
+        ),
+        (
+            json!([{ "type": "grade", "id": null }, { "type": "grade" }]),
+            "figure plusieurs fois",
+        ),
+        (
+            json!([{ "type": "grade", "cible": "x" }]),
+            "n'accepte que les champs type et id",
+        ),
+        (json!(["grade"]), "Chaque portée doit préciser un type"),
+        (json!([{}]), "Chaque portée doit préciser un type"),
+    ] {
+        let (status, corps) = envoyer(
+            &app,
+            "POST",
+            CHEMIN_ROLES_PERSONNALISES,
+            Some(&jeton),
+            Some(corps_role_avec_portees(
+                "ROLE_PORTEE_INVALIDE",
+                "Portée invalide",
+                "Tentative invalide.",
+                &["attendance.read"],
+                scopes,
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{corps:?}");
+        assert_eq!(corps.as_ref().expect("corps")["code"], "VALIDATION_ERROR");
+        assert!(
+            corps.expect("corps")["details"]
+                .as_array()
+                .expect("détails")
+                .iter()
+                .any(|detail| detail.as_str().is_some_and(|texte| texte.contains(extrait))),
+            "détail attendu « {extrait} » absent"
+        );
+    }
+    let invalides: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custom_roles WHERE code = 'ROLE_PORTEE_INVALIDE'")
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(invalides, 0, "aucun rôle invalide ne doit être créé");
+
+    // Création valide : les six types de portée, avec ou sans identifiant.
+    let id_campus = Uuid::now_v7();
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton),
+        Some(corps_role_avec_portees(
+            "ENSEIGNANT_LIMITE",
+            "Enseignant limité",
+            "Portée sur plusieurs cibles de l'établissement.",
+            &["attendance.read", "student.read"],
+            json!([
+                { "type": "class", "id": id_classe },
+                { "type": "campus", "id": id_campus },
+                { "type": "education_level" },
+                { "type": "school" },
+                { "type": "section", "id": id_classe },
+                { "type": "grade" },
+            ]),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{corps:?}");
+    let role = &corps.expect("création portée")["role"];
+    let role_restreint = role["id"].as_str().expect("id portée").to_string();
+    assert_eq!(role["scope"], "restricted");
+    assert_eq!(
+        role["scopes"],
+        json!([
+            { "type": "school", "id": null },
+            { "type": "campus", "id": id_campus },
+            { "type": "education_level", "id": null },
+            { "type": "grade", "id": null },
+            { "type": "section", "id": id_classe },
+            { "type": "class", "id": id_classe },
+        ]),
+        "portées triées par type puis identifiant"
+    );
+
+    // Persistance des portées sous le tenant courant.
+    let lignes: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT scope_type, scope_id
+         FROM custom_role_scopes
+         WHERE role_id = $1 AND tenant_id = $2
+         ORDER BY scope_type, scope_id NULLS FIRST",
+    )
+    .bind(Uuid::parse_str(&role_restreint)?)
+    .bind(tenant.as_uuid())
+    .fetch_all(&admin)
+    .await?;
+    assert_eq!(
+        lignes,
+        vec![
+            ("campus".to_string(), Some(id_campus)),
+            ("class".to_string(), Some(id_classe)),
+            ("education_level".to_string(), None),
+            ("grade".to_string(), None),
+            ("school".to_string(), None),
+            ("section".to_string(), Some(id_classe)),
+        ]
+    );
+
+    // Le détail expose les portées.
+    let (status, corps) = envoyer(
+        &app,
+        "GET",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_restreint}"),
+        Some(&jeton),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let detail = &corps.expect("détail")["role"];
+    assert_eq!(detail["scope"], "restricted");
+    assert_eq!(detail["scopes"][0], json!({ "type": "school", "id": null }));
+
+    // Filtrage serveur de la liste par cible de portée (AC2).
+    let tous = ids_roles(&app, &jeton, CHEMIN_ROLES_PERSONNALISES).await;
+    assert_eq!(tous.len(), 2);
+    assert!(tous.contains(&id_etablissement) && tous.contains(&role_restreint));
+
+    let autre_campus = Uuid::now_v7();
+    let autre_classe = Uuid::now_v7();
+    let autre_grade = Uuid::now_v7();
+    for (requete, restreint_attendu) in [
+        ("?scope_type=school".to_string(), true),
+        (format!("?scope_type=campus&scope_id={id_campus}"), true),
+        (format!("?scope_type=campus&scope_id={autre_campus}"), false),
+        ("?scope_type=education_level".to_string(), true),
+        // Une portée de type sans identifiant couvre toute entité de ce type.
+        (format!("?scope_type=grade&scope_id={autre_grade}"), true),
+        (format!("?scope_type=class&scope_id={id_classe}"), true),
+        (format!("?scope_type=class&scope_id={autre_classe}"), false),
+        ("?scope_type=section".to_string(), true),
+        (
+            format!("?scope_type=section&scope_id={autre_classe}"),
+            false,
+        ),
+    ] {
+        let ids = ids_roles(
+            &app,
+            &jeton,
+            &format!("{CHEMIN_ROLES_PERSONNALISES}{requete}"),
+        )
+        .await;
+        assert!(
+            ids.contains(&id_etablissement),
+            "{requete} exclut le rôle Établissement"
+        );
+        assert_eq!(
+            ids.contains(&role_restreint),
+            restreint_attendu,
+            "{requete} : rôle restreint présent attendu = {restreint_attendu}"
+        );
+        assert_eq!(ids.len(), if restreint_attendu { 2 } else { 1 });
+    }
+
+    // Filtre invalide : 422 détaillé.
+    for (requete, extrait) in [
+        ("?scope_type=tenant".to_string(), "est invalide"),
+        (
+            "?scope_type=grade&scope_id=pas-un-uuid".to_string(),
+            "n'est pas un identifiant valide",
+        ),
+        (
+            format!("?scope_id={id_classe}"),
+            "obligatoire pour filtrer par identifiant",
+        ),
+    ] {
+        let (status, corps) = envoyer(
+            &app,
+            "GET",
+            &format!("{CHEMIN_ROLES_PERSONNALISES}{requete}"),
+            Some(&jeton),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{requete} : {corps:?}"
+        );
+        assert!(
+            corps.expect("corps")["details"]
+                .as_array()
+                .expect("détails")
+                .iter()
+                .any(|detail| detail.as_str().is_some_and(|texte| texte.contains(extrait))),
+            "détail attendu « {extrait} » absent pour {requete}"
+        );
+    }
+
+    // Modification des portées : remplacement complet (DELETE + INSERT).
+    let id_niveau = Uuid::now_v7();
+    let (status, corps) = envoyer(
+        &app,
+        "PUT",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_restreint}"),
+        Some(&jeton),
+        Some(json!({
+            "name": "Enseignant limité",
+            "description": "Portée resserrée sur un niveau et un grade.",
+            "permissions": ["attendance.read", "student.read"],
+            "scopes": [
+                { "type": "education_level", "id": id_niveau },
+                { "type": "grade", "id": null },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let role_maj = &corps.expect("modification portée")["role"];
+    assert_eq!(role_maj["scope"], "restricted");
+    assert_eq!(
+        role_maj["scopes"],
+        json!([
+            { "type": "education_level", "id": id_niveau },
+            { "type": "grade", "id": null },
+        ])
+    );
+    let apres_maj: Vec<(String, Option<Uuid>)> =
+        sqlx::query_as("SELECT scope_type, scope_id FROM custom_role_scopes WHERE role_id = $1")
+            .bind(Uuid::parse_str(&role_restreint)?)
+            .fetch_all(&admin)
+            .await?;
+    let mut apres_maj = apres_maj;
+    apres_maj.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        apres_maj,
+        vec![
+            ("education_level".to_string(), Some(id_niveau)),
+            ("grade".to_string(), None),
+        ]
+    );
+
+    // Le filtre suit la nouvelle portée : un autre campus et un autre niveau
+    // n'incluent plus le rôle restreint.
+    let ids_campus = ids_roles(
+        &app,
+        &jeton,
+        &format!("{CHEMIN_ROLES_PERSONNALISES}?scope_type=campus&scope_id={id_campus}"),
+    )
+    .await;
+    assert_eq!(ids_campus, vec![id_etablissement.clone()]);
+    let ids_niveau = ids_roles(
+        &app,
+        &jeton,
+        &format!("{CHEMIN_ROLES_PERSONNALISES}?scope_type=education_level&scope_id={id_niveau}"),
+    )
+    .await;
+    assert_eq!(ids_niveau.len(), 2);
+    let ids_autre_niveau = ids_roles(
+        &app,
+        &jeton,
+        &format!(
+            "{CHEMIN_ROLES_PERSONNALISES}?scope_type=education_level&scope_id={}",
+            Uuid::now_v7()
+        ),
+    )
+    .await;
+    assert_eq!(ids_autre_niveau, vec![id_etablissement.clone()]);
+
+    // Sans champ `scopes` en modification : retour à la portée « Établissement ».
+    let (status, corps) = envoyer(
+        &app,
+        "PUT",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_restreint}"),
+        Some(&jeton),
+        Some(json!({
+            "name": "Enseignant limité",
+            "description": "Retour à la portée Établissement.",
+            "permissions": ["attendance.read"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let role_tenant = &corps.expect("retour portée tenant")["role"];
+    assert_eq!(role_tenant["scope"], "tenant");
+    assert_eq!(role_tenant["scopes"], json!([]));
+    let restantes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custom_role_scopes WHERE role_id = $1")
+            .bind(Uuid::parse_str(&role_restreint)?)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(restantes, 0);
+    let ids_apres = ids_roles(
+        &app,
+        &jeton,
+        &format!("{CHEMIN_ROLES_PERSONNALISES}?scope_type=campus&scope_id={autre_campus}"),
+    )
+    .await;
+    assert_eq!(ids_apres.len(), 2);
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn les_modifications_de_portee_sont_auditees_et_contraintes_en_base() -> anyhow::Result<()> {
+    let Contexte { admin, app } = preparer_contexte().await?;
+    let (tenant, user, _email, jeton) =
+        preparer_tenant_et_session(&admin, &app, "roles-portee-audit").await?;
+    let id_grade = Uuid::now_v7();
+    let id_classe = Uuid::now_v7();
+
+    // Création avec portée : l'audit de création contient les portées.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton),
+        Some(corps_role_avec_portees(
+            "SURVEILLANT_ZONE",
+            "Surveillant zone",
+            "Surveillance limitée à un grade.",
+            &["attendance.read"],
+            json!([{ "type": "grade", "id": id_grade }]),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{corps:?}");
+    let role_id = corps.expect("création")["role"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // Modification de portée : grade → classe.
+    let (status, corps) = envoyer(
+        &app,
+        "PUT",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_id}"),
+        Some(&jeton),
+        Some(json!({
+            "name": "Surveillant zone",
+            "description": "Surveillance limitée à une classe.",
+            "permissions": ["attendance.read"],
+            "scopes": [{ "type": "class", "id": id_classe }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+
+    // Modification sans changement de portée : aucune entrée dédiée.
+    let (status, _) = envoyer(
+        &app,
+        "PUT",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_id}"),
+        Some(&jeton),
+        Some(json!({
+            "name": "Surveillant de classe",
+            "description": "Surveillance limitée à une classe.",
+            "permissions": ["attendance.read"],
+            "scopes": [{ "type": "class", "id": id_classe }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    type LigneAuditRole = (String, String, String);
+    let audits: Vec<LigneAuditRole> = sqlx::query_as(
+        "SELECT action, metadata::text, request_id
+         FROM audit_events
+         WHERE tenant_id = $1 AND resource_type = 'custom_role' AND resource_id = $2
+         ORDER BY created_at, id",
+    )
+    .bind(tenant.as_uuid())
+    .bind(Uuid::parse_str(&role_id)?)
+    .fetch_all(&admin)
+    .await?;
+
+    let mut par_action: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    for (action, metadata_texte, request_id) in &audits {
+        assert!(!request_id.is_empty(), "request_id absent pour {action}");
+        par_action
+            .entry(action.clone())
+            .or_default()
+            .push(serde_json::from_str(metadata_texte)?);
+    }
+    assert_eq!(par_action.get("iam.role_created").map(Vec::len), Some(1));
+    assert_eq!(par_action.get("iam.role_updated").map(Vec::len), Some(2));
+    assert_eq!(
+        par_action.get("iam.role_scope_updated").map(Vec::len),
+        Some(1),
+        "une entrée de portée par modification effective"
+    );
+
+    let creation = &par_action["iam.role_created"][0];
+    assert_eq!(
+        creation["scopes"],
+        json!([{ "type": "grade", "id": id_grade }])
+    );
+    assert_eq!(creation["scope_count"], 1);
+
+    let modifs = &par_action["iam.role_updated"];
+    let avec_changement = modifs
+        .iter()
+        .find(|metadata| metadata["name"] == "Surveillant zone")
+        .expect("modification avec changement de portée");
+    assert_eq!(
+        avec_changement["scopes"],
+        json!([{ "type": "class", "id": id_classe }])
+    );
+    assert_eq!(
+        avec_changement["scopes_added"],
+        json!([{ "type": "class", "id": id_classe }])
+    );
+    assert_eq!(
+        avec_changement["scopes_removed"],
+        json!([{ "type": "grade", "id": id_grade }])
+    );
+    assert_eq!(avec_changement["scope_count"], 1);
+    let sans_changement = modifs
+        .iter()
+        .find(|metadata| metadata["name"] == "Surveillant de classe")
+        .expect("modification sans changement de portée");
+    assert_eq!(sans_changement["scopes_added"], json!([]));
+    assert_eq!(sans_changement["scopes_removed"], json!([]));
+
+    let portee = &par_action["iam.role_scope_updated"][0];
+    assert_eq!(portee["code"], "SURVEILLANT_ZONE");
+    assert_eq!(portee["name"], "Surveillant zone");
+    assert_eq!(
+        portee["previous_scopes"],
+        json!([{ "type": "grade", "id": id_grade }])
+    );
+    assert_eq!(
+        portee["scopes"],
+        json!([{ "type": "class", "id": id_classe }])
+    );
+    assert_eq!(
+        portee["scopes_added"],
+        json!([{ "type": "class", "id": id_classe }])
+    );
+    assert_eq!(
+        portee["scopes_removed"],
+        json!([{ "type": "grade", "id": id_grade }])
+    );
+    assert_eq!(portee["scope_count"], 1);
+
+    // Retour à la portée « Établissement » : deuxième entrée de portée.
+    let (status, corps) = envoyer(
+        &app,
+        "PUT",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_id}"),
+        Some(&jeton),
+        Some(json!({
+            "name": "Surveillant de classe",
+            "description": "Retour à la portée Établissement.",
+            "permissions": ["attendance.read"],
+            "scopes": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let dernier: (String, String) = sqlx::query_as(
+        "SELECT metadata::text, action
+         FROM audit_events
+         WHERE tenant_id = $1 AND resource_type = 'custom_role'
+           AND resource_id = $2 AND action = 'iam.role_scope_updated'
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(tenant.as_uuid())
+    .bind(Uuid::parse_str(&role_id)?)
+    .fetch_one(&admin)
+    .await?;
+    let metadata_dernier: Value = serde_json::from_str(&dernier.0)?;
+    assert_eq!(dernier.1, "iam.role_scope_updated");
+    assert_eq!(
+        metadata_dernier["previous_scopes"],
+        json!([{ "type": "class", "id": id_classe }])
+    );
+    assert_eq!(metadata_dernier["scopes"], json!([]));
+    assert_eq!(
+        metadata_dernier["scopes_removed"],
+        json!([{ "type": "class", "id": id_classe }])
+    );
+    assert_eq!(metadata_dernier["scope_count"], 0);
+
+    // Suppression d'un rôle restreint : cascade des portées et audit.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton),
+        Some(corps_role_avec_portees(
+            "ROLE_PORTEE_SUPPR",
+            "Rôle à supprimer",
+            "Portée supprimée avec le rôle.",
+            &["library.read"],
+            json!([{ "type": "campus" }]),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{corps:?}");
+    let role_suppr = corps.expect("création à supprimer")["role"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let (status, corps) = envoyer(
+        &app,
+        "DELETE",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_suppr}"),
+        Some(&jeton),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{corps:?}");
+    let portees_supprimees: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custom_role_scopes WHERE role_id = $1")
+            .bind(Uuid::parse_str(&role_suppr)?)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(
+        portees_supprimees, 0,
+        "cascade des portées à la suppression"
+    );
+    let metadata_suppression_texte: String = sqlx::query_scalar(
+        "SELECT metadata::text FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.role_deleted' AND resource_id = $2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(Uuid::parse_str(&role_suppr)?)
+    .fetch_one(&admin)
+    .await?;
+    let metadata_suppression: Value = serde_json::from_str(&metadata_suppression_texte)?;
+    assert_eq!(
+        metadata_suppression["scopes"],
+        json!([{ "type": "campus", "id": null }])
+    );
+    assert_eq!(metadata_suppression["scope_count"], 1);
+
+    // Défense en profondeur en base : type inconnu refusé (CHECK), doublon
+    // refusé (unicité NULLS NOT DISTINCT), portée d'un autre tenant refusée
+    // par la clé étrangère composite.
+    let role_uuid = Uuid::parse_str(&role_id)?;
+    let type_invalide = sqlx::query(
+        "INSERT INTO custom_role_scopes (id, tenant_id, role_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, 'matiere', NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(role_uuid)
+    .execute(&admin)
+    .await
+    .expect_err("type de portée inconnu accepté en base");
+    assert_eq!(code_sqlstate(&type_invalide).as_deref(), Some("23514"));
+
+    sqlx::query(
+        "INSERT INTO custom_role_scopes (id, tenant_id, role_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, 'section', NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(role_uuid)
+    .execute(&admin)
+    .await
+    .context("insertion admin d'une portée de référence")?;
+    let doublon = sqlx::query(
+        "INSERT INTO custom_role_scopes (id, tenant_id, role_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, 'section', NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(role_uuid)
+    .execute(&admin)
+    .await
+    .expect_err("doublon de portée accepté en base");
+    assert_eq!(code_sqlstate(&doublon).as_deref(), Some("23505"));
+
+    let suffixe = Uuid::now_v7().simple().to_string();
+    let tenant_b = creer_tenant(
+        &admin,
+        format!("roles-portee-b-{suffixe}"),
+        "École Portée B",
+    )
+    .await?;
+    let role_b = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO custom_roles
+             (id, tenant_id, code, name, description, created_by, updated_by)
+         VALUES ($1, $2, 'ROLE_PORTEE_B', 'Rôle portée B', 'Rôle de test.', $3, $3)",
+    )
+    .bind(role_b)
+    .bind(tenant_b.as_uuid())
+    .bind(user)
+    .execute(&admin)
+    .await
+    .context("création du rôle du tenant B")?;
+    let fk_inter_tenant = sqlx::query(
+        "INSERT INTO custom_role_scopes (id, tenant_id, role_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, 'grade', NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(role_b)
+    .execute(&admin)
+    .await
+    .expect_err("portée du tenant A rattachée à un rôle du tenant B");
+    assert_eq!(code_sqlstate(&fk_inter_tenant).as_deref(), Some("23503"));
 
     Ok(())
 }

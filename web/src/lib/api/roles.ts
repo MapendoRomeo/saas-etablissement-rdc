@@ -136,8 +136,15 @@ export async function listerRolesSysteme(): Promise<ResultatListeRoles> {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Rôles personnalisés et catalogue des permissions (US-03-02, FR-IAM-005)   */
+/* Rôles personnalisés et catalogue des permissions (US-03-02, US-03-03,      */
+/* FR-IAM-005, FR-IAM-008, FR-IAM-014)                                        */
 /* -------------------------------------------------------------------------- */
+
+import {
+  normaliserPortees,
+  type PorteeRole,
+  type TypePortee,
+} from "@/lib/roles/portee";
 
 /** Route BFF same-origin du catalogue des permissions de tenant. */
 export const ROUTE_BFF_PERMISSIONS = "/api/permissions";
@@ -151,14 +158,19 @@ export type PermissionTenant = {
   description: string;
 };
 
-/** Rôle personnalisé de l'établissement (portée « Établissement »). */
+/**
+ * Rôle personnalisé de l'établissement. `scope` vaut `"tenant"` (portée
+ * « Établissement », `scopes` vide) ou `"restricted"` (`scopes` liste les
+ * cibles école, campus, niveau, grade, section ou classe).
+ */
 export type RolePersonnalise = {
   id: string;
   code: string;
   name: string;
   description: string;
   active: boolean;
-  scope: "tenant";
+  scope: "tenant" | "restricted";
+  scopes: PorteeRole[];
   permissions: string[];
   used: boolean;
   used_count: number;
@@ -172,6 +184,13 @@ export type SaisieRolePersonnalise = {
   name: string;
   description: string;
   permissions: string[];
+  scopes: PorteeRole[];
+};
+
+/** Filtre serveur de la liste des rôles par cible de portée. */
+export type FiltrePortee = {
+  type: TypePortee;
+  id?: string;
 };
 
 export type ResultatPermissions =
@@ -221,7 +240,7 @@ function normaliserRolePersonnalise(valeur: unknown): RolePersonnalise | null {
     typeof role.used_count !== "number" ||
     !Number.isFinite(role.used_count) ||
     role.used_count < 0 ||
-    role.scope !== "tenant" ||
+    (role.scope !== "tenant" && role.scope !== "restricted") ||
     !Array.isArray(role.permissions) ||
     !role.permissions.every(
       (permission) => typeof permission === "string" && permission.trim() !== "",
@@ -229,13 +248,17 @@ function normaliserRolePersonnalise(valeur: unknown): RolePersonnalise | null {
   ) {
     return null;
   }
+  const scopes = normaliserPortees(role.scopes);
+  if (!scopes) return null;
+  if ((role.scope === "tenant") !== (scopes.length === 0)) return null;
   return {
     id: role.id,
     code: role.code,
     name: role.name,
     description: role.description,
     active: role.active,
-    scope: "tenant",
+    scope: role.scope,
+    scopes,
     permissions: role.permissions,
     used: role.used,
     used_count: role.used_count,
@@ -312,9 +335,23 @@ export async function listerPermissionsTenant(): Promise<ResultatPermissions> {
   return { ok: true, donnees: permissions };
 }
 
-/** Charge les rôles personnalisés de l'établissement courant. */
-export async function listerRolesPersonnalises(): Promise<ResultatListeRolesPersonnalises> {
-  const resultat = await requeteJson(ROUTE_BFF_ROLES_PERSONNALISES, "GET");
+/**
+ * Charge les rôles personnalisés de l'établissement courant. Le filtre
+ * facultatif `{ type, id? }` est appliqué côté serveur : seuls les rôles dont
+ * la portée couvre la cible sont retournés (US-03-03).
+ */
+export async function listerRolesPersonnalises(
+  filtre?: FiltrePortee,
+): Promise<ResultatListeRolesPersonnalises> {
+  let url = ROUTE_BFF_ROLES_PERSONNALISES;
+  if (filtre) {
+    const parametres = new URLSearchParams({ scope_type: filtre.type });
+    if (filtre.id) {
+      parametres.set("scope_id", filtre.id);
+    }
+    url = `${url}?${parametres.toString()}`;
+  }
+  const resultat = await requeteJson(url, "GET");
   if (!resultat.ok) return resultat.echec;
   if (typeof resultat.corps !== "object" || resultat.corps === null) {
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
@@ -366,6 +403,7 @@ export async function creerRolePersonnalise(
     name: saisie.name,
     description: saisie.description,
     permissions: saisie.permissions,
+    scopes: saisie.scopes,
   };
   if (saisie.code !== undefined) {
     corps.code = saisie.code;
@@ -391,6 +429,7 @@ export async function modifierRolePersonnalise(
       name: saisie.name,
       description: saisie.description,
       permissions: saisie.permissions,
+      scopes: saisie.scopes,
     },
   );
   if (!resultat.ok) return resultat.echec;

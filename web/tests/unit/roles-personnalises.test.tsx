@@ -5,11 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RolesPersonnalises } from "@/features/roles/roles-personnalises";
 
 /**
- * Écran des rôles personnalisés (US-03-02, FR-IAM-005, UX-IAM-04) : liste des
- * rôles composés par l'établissement avec état, utilisation, permissions
- * sélectionnées et portée « Établissement », navigation vers la création et
- * l'éditeur, état vide, session invalide ramenée à la connexion, panne
- * réessayable. Aucune donnée réelle ; identifiants synthétiques.
+ * Écran des rôles personnalisés (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
+ * UX-IAM-04) : liste des rôles composés par l'établissement avec état,
+ * utilisation, permissions sélectionnées et portée (« Établissement » ou
+ * cibles restreintes), navigation vers la création et l'éditeur, état vide,
+ * session invalide ramenée à la connexion, panne réessayable. Aucune donnée
+ * réelle ; identifiants synthétiques.
  */
 
 const { naviguerMock } = vi.hoisted(() => ({ naviguerMock: vi.fn() }));
@@ -20,6 +21,8 @@ vi.mock("@/lib/navigation", () => ({
 
 const ROLE_ID = "0195f0a0-0000-7000-8000-000000000001";
 const ROLE_ID_2 = "0195f0a0-0000-7000-8000-000000000002";
+const ROLE_ID_3 = "0195f0a0-0000-7000-8000-000000000003";
+const CAMPUS_ID = "0195f0a0-0000-7000-8000-0000000000a1";
 
 const ROLES = [
   {
@@ -29,6 +32,7 @@ const ROLES = [
     description: "Aide à la surveillance des présences.",
     active: true,
     scope: "tenant",
+    scopes: [],
     permissions: ["attendance.read", "student.read"],
     used: true,
     used_count: 2,
@@ -42,6 +46,7 @@ const ROLES = [
     description: "Prêt et retour des ouvrages.",
     active: false,
     scope: "tenant",
+    scopes: [],
     permissions: ["library.read"],
     used: false,
     used_count: 0,
@@ -49,6 +54,24 @@ const ROLES = [
     updated_at: "2026-12-19T08:00:00Z",
   },
 ];
+
+const ROLE_RESTREINT = {
+  id: ROLE_ID_3,
+  code: "SURVEILLANT_ZONE",
+  name: "Surveillant de zone",
+  description: "Surveillance limitée à un campus et à tous les grades.",
+  active: true,
+  scope: "restricted",
+  scopes: [
+    { type: "campus", id: CAMPUS_ID },
+    { type: "grade", id: null },
+  ],
+  permissions: ["attendance.read"],
+  used: false,
+  used_count: 0,
+  created_at: "2026-12-20T10:00:00Z",
+  updated_at: "2026-12-20T10:00:00Z",
+};
 
 function reponse(status: number, corps: unknown): Response {
   return {
@@ -103,7 +126,7 @@ describe("RolesPersonnalises", () => {
     expect(screen.getByText("BIBLIO_AIDE")).toBeInTheDocument();
     expect(
       screen.getByText(
-        /2 rôles personnalisés : permissions de tenant uniquement, portée Établissement\./,
+        /2 rôles personnalisés : permissions de tenant uniquement, portée Établissement ou restreinte\./,
       ),
     ).toBeInTheDocument();
 
@@ -143,6 +166,19 @@ describe("RolesPersonnalises", () => {
       screen.getByRole("button", { name: "Retour à mon espace" }),
     );
     expect(naviguerMock).toHaveBeenCalledWith("/espace");
+  });
+
+  it("affiche la portée restreinte d'un rôle limité à des cibles", async () => {
+    installerFetch(reponse(200, { roles: [ROLE_RESTREINT] }));
+    render(<RolesPersonnalises />);
+
+    const carte = await screen.findByRole("article");
+    expect(carte.textContent).toContain("Campus (0195f0a0-0000-7000-8000-0000000000a1)");
+    expect(carte.textContent).toContain("Grade");
+    expect(carte.textContent).toContain(
+      "Permissions sélectionnées (1) — portée : Campus (0195f0a0-0000-7000-8000-0000000000a1), Grade",
+    );
+    expect(carte.textContent).not.toContain("Établissement");
   });
 
   it("propose de créer un premier rôle quand aucun rôle n'existe", async () => {

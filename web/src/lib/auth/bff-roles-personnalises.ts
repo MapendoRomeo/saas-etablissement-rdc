@@ -1,17 +1,17 @@
 /**
  * BFF — assainissement des réponses des rôles personnalisés d'établissement et
- * du catalogue des permissions (US-03-02, FR-IAM-005, BR-IAM-02, BR-IAM-03,
- * EC-23, UX-IAM-04/05).
+ * du catalogue des permissions (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
+ * FR-IAM-014, BR-IAM-02, BR-IAM-03, EC-23, UX-IAM-04/05).
  *
  * Le navigateur ne reçoit que les champs nécessaires aux écrans `/roles/
  * personnalises` : identifiant, code, nom, description, état actif, portée
- * (`tenant`, « Établissement »), codes de permissions de tenant, utilisation
- * et horodatages. Toute permission `saas.*` ou tout code de rôle SaaS dans une
- * réponse amont est rejeté (`502`) par défense en profondeur. Une réponse
- * `401` de l'API devient `401 SESSION_INVALID` avec purge des cookies
- * `HttpOnly` ; une panne amont devient `503` générique ; les erreurs métier
- * (`404 ROLE_NOT_FOUND`, `409 ROLE_IN_USE`, `422 VALIDATION_ERROR`) sont
- * relayées telles quelles.
+ * (`tenant` ou `restricted` avec ses cibles `scopes`), codes de permissions de
+ * tenant, utilisation et horodatages. Toute permission `saas.*`, tout code de
+ * rôle SaaS ou toute portée incohérente dans une réponse amont est rejeté
+ * (`502`) par défense en profondeur. Une réponse `401` de l'API devient
+ * `401 SESSION_INVALID` avec purge des cookies `HttpOnly` ; une panne amont
+ * devient `503` générique ; les erreurs métier (`404 ROLE_NOT_FOUND`,
+ * `409 ROLE_IN_USE`, `422 VALIDATION_ERROR`) sont relayées telles quelles.
  */
 
 import {
@@ -25,6 +25,12 @@ import {
   reponseSessionInvalideAvecPurge,
   relayerErreurApi,
 } from "@/lib/auth/bff-session";
+import {
+  estIdentifiantUuid,
+  estTypePortee,
+  normaliserPortees,
+  type PorteeRole,
+} from "@/lib/roles/portee";
 
 const DELAI_IMPLICITE_MS = 10_000;
 
@@ -113,7 +119,8 @@ export type RolePersonnaliseBff = {
   name: string;
   description: string;
   active: boolean;
-  scope: "tenant";
+  scope: "tenant" | "restricted";
+  scopes: PorteeRole[];
   permissions: string[];
   used: boolean;
   used_count: number;
@@ -165,8 +172,11 @@ export function assainirRolePersonnalise(
   ) {
     return null;
   }
-  if (objet.scope !== "tenant") return null;
+  if (objet.scope !== "tenant" && objet.scope !== "restricted") return null;
   if (ROLES_SAAS_RESERVES.has(objet.code)) return null;
+  const scopes = normaliserPortees(objet.scopes);
+  if (!scopes) return null;
+  if ((objet.scope === "tenant") !== (scopes.length === 0)) return null;
   const permissions = assainirPermissions(objet.permissions);
   if (!permissions) return null;
   return {
@@ -175,7 +185,8 @@ export function assainirRolePersonnalise(
     name: objet.name,
     description: objet.description,
     active: objet.active,
-    scope: "tenant",
+    scope: objet.scope,
+    scopes,
     permissions,
     used: objet.used,
     used_count: objet.used_count,
@@ -315,8 +326,10 @@ export function traiterReponseRolePersonnalise(
 
 /**
  * Extrait et normalise la saisie d'un rôle transmise par l'écran : seuls
- * `code` (facultatif en modification), `name`, `description` et `permissions`
- * sont relayés à l'API. Toute autre clé est ignorée.
+ * `code` (facultatif en modification), `name`, `description`, `permissions`
+ * et `scopes` (cibles de portée, vide = Établissement) sont relayés à l'API.
+ * Toute autre clé est ignorée. `scopes` est toujours relayé (liste vide par
+ * défaut) pour que la modification remplace intégralement la portée.
  */
 export function extraireSaisieRole(
   texteBrut: string,
@@ -371,10 +384,86 @@ export function extraireSaisieRole(
     name: source.name,
     description: source.description,
     permissions: source.permissions,
+    scopes: [],
   };
   if (source.code !== undefined) {
     if (typeof source.code !== "string") return invalide();
     saisie.code = source.code;
   }
+  if (source.scopes !== undefined) {
+    if (!Array.isArray(source.scopes)) return invalide();
+    const scopes: PorteeRole[] = [];
+    for (const element of source.scopes) {
+      if (
+        typeof element !== "object" ||
+        element === null ||
+        Array.isArray(element)
+      ) {
+        return invalide();
+      }
+      const portee = element as Record<string, unknown>;
+      for (const cle of Object.keys(portee)) {
+        if (cle !== "type" && cle !== "id") return invalide();
+      }
+      if (!estTypePortee(portee.type)) return invalide();
+      if (portee.id === undefined || portee.id === null) {
+        scopes.push({ type: portee.type, id: null });
+        continue;
+      }
+      if (typeof portee.id !== "string") return invalide();
+      const idNettoye = portee.id.trim();
+      if (idNettoye === "") {
+        scopes.push({ type: portee.type, id: null });
+        continue;
+      }
+      if (!estIdentifiantUuid(idNettoye)) return invalide();
+      scopes.push({ type: portee.type, id: idNettoye });
+    }
+    saisie.scopes = scopes;
+  }
   return { corps: saisie };
+}
+
+/**
+ * Extrait le filtre de portée (`?scope_type=&scope_id=`) d'une requête BFF
+ * `GET /api/roles/custom` : seuls les types autorisés et un identifiant UUID
+ * sont relayés à l'API, qui filtre les rôles côté serveur (US-03-03).
+ */
+export function extraireFiltrePortee(
+  url: string,
+): { query: string } | { reponse: Response } {
+  const parametres = new URL(url).searchParams;
+  const type = parametres.get("scope_type")?.trim() ?? "";
+  const id = parametres.get("scope_id")?.trim() ?? "";
+  if (type === "" && id === "") return { query: "" };
+  if (type === "") {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "Le type de portée est obligatoire pour filtrer par identifiant.",
+      ),
+    };
+  }
+  if (!estTypePortee(type)) {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "Le type de portée est invalide.",
+      ),
+    };
+  }
+  if (id !== "" && !estIdentifiantUuid(id)) {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "L'identifiant de portée n'est pas un identifiant valide.",
+      ),
+    };
+  }
+  const relaye = new URLSearchParams({ scope_type: type });
+  if (id !== "") relaye.set("scope_id", id);
+  return { query: `?${relaye.toString()}` };
 }

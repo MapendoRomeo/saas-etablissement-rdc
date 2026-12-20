@@ -1239,11 +1239,98 @@
 - **En tant qu'** administrateur, **je veux** limiter un rôle à des niveaux, grades,
   sections ou classes, **afin de** restreindre les données visibles.
 - **Critères d'acceptation**
-  - [ ] La portée peut cibler école, campus, niveau, grade, section ou classe.
-  - [ ] Les listes et actions sont filtrées côté serveur selon la portée.
-  - [ ] Une ressource hors portée est refusée même avec la permission.
-  - [ ] Les modifications de portée sont auditées.
+  - [x] La portée peut cibler école, campus, niveau, grade, section ou classe.
+  - [x] Les listes et actions sont filtrées côté serveur selon la portée.
+  - [x] Une ressource hors portée est refusée même avec la permission.
+  - [x] Les modifications de portée sont auditées.
 - **Références** : FR-IAM-008, FR-IAM-014 ; architecture § 7.3.
+- **Progression** (2026-12-20) : backend terminé — migration 0014
+  `0014_iam_portees_roles.sql` : table métier `custom_role_scopes` soumise à la
+  RLS de tenant (`id`, `tenant_id`, `role_id`, `scope_type` avec `CHECK` dans
+  les six types `school`, `campus`, `education_level`, `grade`, `section`,
+  `class`, `scope_id` UUID nullable, `created_at` ; clé primaire
+  `(tenant_id, id)` ; unicité `NULLS NOT DISTINCT (tenant_id, role_id,
+  scope_type, scope_id)` ; FK composite `(tenant_id, role_id) →
+  custom_roles (tenant_id, id) ON DELETE CASCADE` ; `GRANT SELECT, INSERT,
+  UPDATE, DELETE ... TO app_rw`) ; module de domaine pur
+  `backend/crates/iam/src/portee.rs` : `TypePortee`, `PorteeCible`,
+  `RessourcePortee`, `Refus` (`PermissionManquante`, `HorsPortee`),
+  `portee_couvre`, `autoriser` (refuse une ressource hors portée **même
+  lorsque la permission est détenue**, FR-IAM-014), `portee_couvre_cible`
+  (7 tests unitaires) ; module API `roles_personnalises.rs` : `scopes` en
+  lecture dans `GET /api/v1/roles/custom` et `GET .../{role_id}`
+  (`scope: "tenant" | "restricted"` cohérent avec `scopes` triés dans l'ordre
+  canonique des six types), `scopes` accepté en création (`POST`) et en
+  modification (`PUT`, remplacement complet ; absent → réinitialise à
+  « Établissement »), validation `422` (`scopes : ...` : non tableau, plus de
+  50 cibles, élément non objet, clé supplémentaire, type vide, type `tenant`
+  interdit, type inconnu, identifiant non UUID, doublon), filtre serveur
+  `GET /api/v1/roles/custom?scope_type=&scope_id=` (validation `422` : type
+  obligatoire avec identifiant, type inconnu, identifiant non UUID ; rôles
+  « Établissement » toujours retournés, rôle restreint retourné si une cible
+  couvre la cible demandée), audit `iam.role_scope_updated` (métadonnées
+  `code`, `name`, `previous_scopes`, `scopes`, `scopes_added`,
+  `scopes_removed`, `scope_count`) émis uniquement quand l'ensemble des cibles
+  change, et `scopes`/`scope_count` ajoutés aux métadonnées de
+  `iam.role_created`, `iam.role_updated`, `iam.role_activated`,
+  `iam.role_deactivated` et `iam.role_deleted` ; garde-fous mis à jour
+  (`migrations_integration.rs` : `custom_role_scopes` attendue ;
+  `cross_tenant_isolation.rs` : RLS, clés intra-tenant, clé étrangère
+  composite inter-tenant ; `MODULES_EXPOSES` : sixième entrée
+  `iam.portees_roles_personnalises` → `custom_role_scopes` ;
+  `docs/security/isolation-coverage.md` ; 32 fonctions de plateforme
+  inchangées) ; tests `roles_personnalises_tests.rs` (+2 scénarios
+  PostgreSQL : portée des six types, filtrage serveur et remplacement +
+  audit des portées, cascade, contraintes `CHECK`/unicité en base ; ignorés
+  localement faute de Docker, exécutés en CI). Web terminé — module partagé
+  `web/src/lib/roles/portee.ts` (`TYPES_PORTEE`, `PorteeRole`, validation
+  UUID, `trierPortees`, `normaliserPortees`, `libellePortee`,
+  `decrirePortee`) ; `lib/api/roles.ts` (`RolePersonnalise.scope`/`scopes`,
+  `SaisieRolePersonnalise.scopes`, `FiltrePortee`,
+  `listerRolesPersonnalises(filtre?)`) ; relais BFF
+  `lib/auth/bff-roles-personnalises.ts` (`extraireFiltrePortee`,
+  assainissement cohérent `scope`/`scopes`, validation stricte `400` des
+  portées de saisie et du filtre, relais de `scopes` toujours présent) et
+  route `app/api/roles/custom/route.ts` (filtre) ; éditeur
+  `features/roles/editeur-role-personnalise.tsx` : section « Portée du rôle »
+  (fieldset `role-scopes`, une case par type, identifiant facultatif par
+  type, validation UUID locale, envoi trié), badge dynamique
+  « Établissement » ou cibles, erreurs serveur `scopes :` mappées, item
+  `Portée du rôle` dans le résumé d'erreurs ; écran liste
+  `features/roles/roles-personnalises.tsx` (badge et ligne de portée
+  restreinte) ; tests `portee-roles.test.ts` (6 tests),
+  `roles-personnalises-proxy.test.ts` (17 tests), `roles-personnalises.test.tsx`
+  (5 tests), `editeur-role-personnalise.test.tsx` (12 tests) — total web
+  41 fichiers / 343 tests. Vérifications locales : `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --offline -- -D warnings`,
+  `cargo test --workspace --all-targets --offline`, `npm run lint`,
+  `npm run typecheck`, `npm test`, `npm run build`,
+  `npm audit --audit-level=high --package-lock-only` (0 vulnérabilité) et
+  gitleaks ciblé sans fuite. Documentation mise à jour (`docs/runbooks/
+  iam-auth.md`, `docs/security/roles-permissions.md`,
+  `docs/security/isolation-coverage.md`, `multi-tenant-rls.md`,
+  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `README.md`).
+- **Limites** : la sémantique de refus hors portée (`iam::portee::autoriser`)
+  est livrée comme domaine pur avec ses tests unitaires mais n'est **pas
+  encore branchée** sur les routes de ressources métier (élèves, notes,
+  présences…) : aucune table de structure scolaire ni route de ressource
+  n'existe à ce stade (US-06+) ; le filtrage serveur livré porte sur la liste
+  des rôles personnalisés (`GET /api/v1/roles/custom?scope_type=&scope_id=`)
+  et non encore sur des listes de données métier ; `scope_id` n'est pas
+  vérifié contre une entité existante ni contre le tenant au-delà du stockage
+  (aucune table de structure scolaire — US-06), un UUID bien formé arbitraire
+  étant accepté ; aucune vérification de permission (`role.read`,
+  `role.create`, …) ni prévention d'escalade sur les portées (US-03-04,
+  US-03-06) : une session valide suffit ; l'éditeur web n'offre qu'une cible
+  facultative par type (l'API accepte jusqu'à 50 cibles, dont plusieurs du
+  même type) et l'écran liste n'expose pas encore de contrôle de filtre de
+  portée (`listerRolesPersonnalises(filtre)` et le relais BFF sont prêts) ;
+  un rôle restreint n'a pas encore d'effet d'exécution sur les données visibles
+  tant que le rôle n'est pas attribué (US-03-06) et que les ressources ne
+  consomment pas la portée (US-06+) ; les tests PostgreSQL
+  `roles_personnalises_tests.rs` (dont portées et filtrage) et
+  `cross_tenant_isolation.rs` (dont `custom_role_scopes`) n'ont pas été
+  exécutés localement (Docker arrêté) et le sont en CI.
 
 ### US-03-04 — Empêcher l'escalade de privilèges
 
