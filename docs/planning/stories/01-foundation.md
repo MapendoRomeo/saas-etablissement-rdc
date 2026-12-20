@@ -1199,7 +1199,19 @@
   gitleaks ciblé sans fuite. Documentation mise à jour (`docs/runbooks/
   iam-auth.md`, `docs/security/roles-permissions.md`,
   `docs/security/isolation-coverage.md`, `multi-tenant-rls.md`,
-  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `README.md`).
+  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `README.md`). CI verte sur
+  la PR #28 (exécution `50628689225`, commit `313e6a8`) : les dix statuts
+  requis passent (`backend`, `web`, `android`, `ios`, `secrets`,
+  `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+  `backup-restore`) ; les 5 scénarios PostgreSQL `roles_personnalises_tests.rs`
+  et les garde-fous de migration/isolation passent contre PostgreSQL 17
+  (62 tests dans le binaire `api`), 40 fichiers / 330 tests web. Deux
+  correctifs de test apportés en cours de PR : attente du SQLSTATE `23514`
+  (CHECK `permission_global = false` évalué avant la clé étrangère composite)
+  pour un drapeau global sur une permission de tenant, et ordre déterministe
+  (`WITH ORDINALITY` + `ORDER BY`) des colonnes dans le garde-fou
+  `verifier_cles_intra_tenant` (première clé étrangère composite entre deux
+  tables métier).
 - **Limites** : aucun contrôle d'accès par permission n'est encore appliqué
   aux endpoints des rôles personnalisés ni aux autres endpoints (la session
   valide suffit ; gating et attribution des rôles : US-03-06) ; la portée
