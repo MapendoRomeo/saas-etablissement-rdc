@@ -454,15 +454,17 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
                 pt.relname::text,
                 ARRAY(
                     SELECT a.attname::text
-                    FROM unnest(con.conkey) AS k(attnum)
+                    FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                     JOIN pg_attribute a
                       ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                    ORDER BY k.ord
                 ),
                 ARRAY(
                     SELECT a.attname::text
-                    FROM unnest(con.confkey) AS k(attnum)
+                    FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
                     JOIN pg_attribute a
                       ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                    ORDER BY k.ord
                 )
          FROM pg_constraint con
          JOIN pg_class ct ON ct.oid = con.conrelid
@@ -495,7 +497,7 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
             .position(|colonne| colonne == "tenant_id");
         assert!(
             position_enfant.is_some() && position_enfant == position_parent,
-            "la clé étrangère {nom} ({enfant} → {parent}) doit inclure tenant_id aligné sur la colonne tenant_id parente"
+            "la clé étrangère {nom} ({enfant} → {parent}) doit inclure tenant_id aligné sur la colonne tenant_id parente (enfant {colonnes_enfant:?}, parent {colonnes_parent:?})"
         );
         let mut parent_trie = colonnes_parent.clone();
         parent_trie.sort();
