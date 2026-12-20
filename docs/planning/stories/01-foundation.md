@@ -1309,7 +1309,14 @@
   gitleaks ciblé sans fuite. Documentation mise à jour (`docs/runbooks/
   iam-auth.md`, `docs/security/roles-permissions.md`,
   `docs/security/isolation-coverage.md`, `multi-tenant-rls.md`,
-  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `README.md`).
+  `isolation-tests.md`, `ci.md`, `dev-setup.md`, `README.md`). CI verte sur
+  la PR #29 (exécution `50633759183`, commit `6b6e76f`) : les dix statuts
+  requis passent (`backend`, `web`, `android`, `ios`, `secrets`,
+  `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+  `backup-restore`) ; les 64 tests du binaire `api` (dont les nouveaux
+  scénarios PostgreSQL `roles_personnalises_tests.rs` et les garde-fous de
+  migration/isolation contre PostgreSQL 17) et les 41 fichiers / 343 tests
+  web passent.
 - **Limites** : la sémantique de refus hors portée (`iam::portee::autoriser`)
   est livrée comme domaine pur avec ses tests unitaires mais n'est **pas
   encore branchée** sur les routes de ressources métier (élèves, notes,
