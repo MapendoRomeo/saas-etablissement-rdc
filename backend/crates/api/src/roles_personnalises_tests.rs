@@ -1,6 +1,6 @@
 //! Tests d'intégration des rôles personnalisés d'établissement (US-03-02,
-//! US-03-03, FR-IAM-005, FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03,
-//! EC-23, UX-IAM-04/05/06, architecture § 7.3).
+//! US-03-03, US-03-04, FR-IAM-005, FR-IAM-006, FR-IAM-008, FR-IAM-014,
+//! BR-IAM-02, BR-IAM-03, EC-23, UX-IAM-04/05/06, architecture § 7.3).
 //!
 //! Exécutés par la CI contre PostgreSQL 17 éphémère (`--include-ignored`).
 //! Couvre les critères d'acceptation :
@@ -18,6 +18,13 @@
 //!   confirmation explicite (`409 ROLE_IN_USE` sans `?confirmer=<code>`) ;
 //! - la création, la modification, l'activation, la désactivation et la
 //!   suppression sont auditées (`iam.role_*`, `resource_type = custom_role`) ;
+//! - anti-escalade (US-03-04) : le propriétaire détient les 91 permissions
+//!   de tenant (`attributable` de `GET /api/v1/permissions`) et peut créer ou
+//!   modifier un rôle dans sa portée ; un membre non propriétaire ne détient
+//!   aucune permission, sa tentative de création ou de modification est
+//!   refusée `403 PRIVILEGE_ESCALATION` sans exposer les droits en cause et
+//!   auditée (`iam.privilege_escalation_refused`, `resource_type =
+//!   custom_role`) ;
 //! - les rôles personnalisés sont isolés par tenant (RLS) et les codes
 //!   système / SaaS sont réservés.
 
@@ -28,7 +35,7 @@ use anyhow::Context;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use iam::hash_password;
+use iam::{est_permission_saas, hash_password};
 use kernel::TenantId;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -47,6 +54,7 @@ const APP_ROLE_TEST_PASSWORD: &str = "app_rw_test_password";
 
 struct Contexte {
     admin: sqlx::PgPool,
+    state: AppState,
     app: axum::Router,
 }
 
@@ -84,10 +92,8 @@ async fn preparer_contexte() -> anyhow::Result<Contexte> {
         mailer: Arc::new(crate::mail::TransportJournal),
         auth: AuthConfig::pour_tests(),
     };
-    Ok(Contexte {
-        admin,
-        app: crate::build_app(state),
-    })
+    let app = crate::build_app(state.clone());
+    Ok(Contexte { admin, state, app })
 }
 
 fn code_sqlstate(err: &sqlx::Error) -> Option<String> {
@@ -161,20 +167,27 @@ async fn creer_utilisateur(
     Ok(user_id)
 }
 
+/// Crée une appartenance active à `tenant`. `proprietaire = true` marque
+/// l'appartenance propriétaire (`is_owner = true`, équivalent PROMOTEUR) :
+/// elle détient les 91 permissions de tenant en portée Établissement et peut
+/// attribuer des rôles ; un membre non propriétaire ne détient aucune
+/// permission à ce stade (US-03-04, attribution des rôles à US-03-06).
 async fn creer_appartenance(
     admin: &sqlx::PgPool,
     tenant: TenantId,
     user_id: Uuid,
+    proprietaire: bool,
 ) -> anyhow::Result<Uuid> {
     let membership_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO tenant_memberships
              (id, tenant_id, user_id, status, is_owner, joined_at)
-         VALUES ($1, $2, $3, 'active', false, now())",
+         VALUES ($1, $2, $3, 'active', $4, now())",
     )
     .bind(membership_id)
     .bind(tenant.as_uuid())
     .bind(user_id)
+    .bind(proprietaire)
     .execute(admin)
     .await?;
     Ok(membership_id)
@@ -196,11 +209,14 @@ async fn connecter(app: &axum::Router, email: &str, mot_de_passe: &str) -> Strin
         .to_string()
 }
 
-/// Crée un tenant, un utilisateur membre actif et retourne
-/// `(tenant, user_id, email, jeton)`.
+/// Crée un tenant, un utilisateur membre propriétaire actif et retourne
+/// `(tenant, user_id, email, jeton)`. La session est créée directement en base
+/// (`session::creer_session`) : un propriétaire étant un rôle sensible, la
+/// connexion par mot de passe impose l'enrôlement MFA (US-02-08) et n'émet pas
+/// de jeton d'accès.
 async fn preparer_tenant_et_session(
     admin: &sqlx::PgPool,
-    app: &axum::Router,
+    state: &AppState,
     prefixe: &str,
 ) -> anyhow::Result<(TenantId, Uuid, String, String)> {
     let suffixe = Uuid::now_v7().simple().to_string();
@@ -208,9 +224,17 @@ async fn preparer_tenant_et_session(
     let mot_de_passe = "MotDePasseRolesPerso2026";
     let email = format!("{prefixe}-{suffixe}@example.rdc");
     let user = creer_utilisateur(admin, &email, mot_de_passe).await?;
-    creer_appartenance(admin, tenant, user).await?;
-    let jeton = connecter(app, &email, mot_de_passe).await;
-    Ok((tenant, user, email, jeton))
+    let membership = creer_appartenance(admin, tenant, user, true).await?;
+    let jetons =
+        crate::session::creer_session(state, user, tenant.as_uuid(), membership, None, None)
+            .await
+            .map_err(|err| match err {
+                crate::session::ErreurSession::NonAutorise => {
+                    anyhow::anyhow!("création de session refusée")
+                }
+                crate::session::ErreurSession::Interne(message) => anyhow::anyhow!(message),
+            })?;
+    Ok((tenant, user, email, jetons.access_token))
 }
 
 fn corps_role(code: &str, name: &str, description: &str, permissions: &[&str]) -> Value {
@@ -318,9 +342,9 @@ async fn les_endpoints_des_roles_personnalises_exigent_une_session_valide() -> a
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-perso").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-perso").await?;
 
     // Création valide : deux permissions de tenant, listées et triées.
     let (status, corps) = envoyer(
@@ -702,9 +726,9 @@ async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> 
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn la_modification_et_les_basculements_sont_audites() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-audit").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-audit").await?;
 
     // Création auditée.
     let (status, corps) = envoyer(
@@ -927,9 +951,9 @@ async fn la_modification_et_les_basculements_sont_audites() -> anyhow::Result<()
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn un_role_utilise_peut_etre_desactive_mais_pas_supprime_sans_controle() -> anyhow::Result<()>
 {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-utilise").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-utilise").await?;
 
     // Rôle utilisé par une invitation en attente.
     let (status, corps) = envoyer(
@@ -1170,11 +1194,11 @@ async fn un_role_utilise_peut_etre_desactive_mais_pas_supprime_sans_controle() -
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn les_roles_personnalises_sont_isoles_par_tenant() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant_a, _user_a, _email_a, jeton_a) =
-        preparer_tenant_et_session(&admin, &app, "roles-iso-a").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-iso-a").await?;
     let (tenant_b, _user_b, _email_b, jeton_b) =
-        preparer_tenant_et_session(&admin, &app, "roles-iso-b").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-iso-b").await?;
 
     // Le même code peut exister dans deux tenants (unique par tenant).
     let (status, corps) = envoyer(
@@ -1330,9 +1354,9 @@ async fn les_roles_personnalises_sont_isoles_par_tenant() -> anyhow::Result<()> 
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn la_portee_d_un_role_cible_les_six_types_et_filtre_les_listes() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, _user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-portee").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-portee").await?;
 
     // Rôle de portée « Établissement » (aucune cible).
     let (status, corps) = envoyer(
@@ -1677,9 +1701,9 @@ async fn la_portee_d_un_role_cible_les_six_types_et_filtre_les_listes() -> anyho
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn les_modifications_de_portee_sont_auditees_et_contraintes_en_base() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-portee-audit").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-portee-audit").await?;
     let id_grade = Uuid::now_v7();
     let id_classe = Uuid::now_v7();
 
@@ -1979,6 +2003,262 @@ async fn les_modifications_de_portee_sont_auditees_et_contraintes_en_base() -> a
     .await
     .expect_err("portée du tenant A rattachée à un rôle du tenant B");
     assert_eq!(code_sqlstate(&fk_inter_tenant).as_deref(), Some("23503"));
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn le_proprietaire_peut_attribuer_toutes_les_permissions_de_tenant() -> anyhow::Result<()> {
+    let Contexte { admin, state, app } = preparer_contexte().await?;
+    let (_tenant, _user, _email, jeton) =
+        preparer_tenant_et_session(&admin, &state, "roles-escalade-owner").await?;
+
+    // Catalogue : 91 permissions de tenant, toutes attribuables par le
+    // propriétaire (équivalent PROMOTEUR, portée Établissement).
+    let (status, corps) = envoyer(&app, "GET", "/api/v1/permissions", Some(&jeton), None).await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let corps = corps.expect("corps");
+    let codes_catalogue: Vec<String> = corps["permissions"]
+        .as_array()
+        .expect("tableau permissions")
+        .iter()
+        .map(|permission| permission["code"].as_str().expect("code").to_string())
+        .collect();
+    assert_eq!(codes_catalogue.len(), 91);
+    let attribuable = corps["attributable"]
+        .as_array()
+        .expect("tableau attributable");
+    let codes_attribuables: Vec<String> = attribuable
+        .iter()
+        .map(|code| code.as_str().expect("code attribuable").to_string())
+        .collect();
+    assert_eq!(
+        codes_attribuables, codes_catalogue,
+        "le propriétaire détient toutes les permissions de tenant, triées"
+    );
+    assert!(
+        codes_attribuables
+            .iter()
+            .all(|code| !est_permission_saas(code)),
+        "aucune permission SaaS attribuable"
+    );
+
+    // Création d'un rôle restreint à une portée : la portée de l'acteur
+    // (Établissement) couvre toute cible restreinte.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton),
+        Some(corps_role_avec_portees(
+            "SURVEILLANT_CAMPUS",
+            "Surveillant de campus",
+            "Surveillance limitée à un campus.",
+            &["attendance.read", "student.read"],
+            json!([{ "type": "campus", "id": "0195f0a0-0000-7000-8000-0000000000a1" }]),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "création : {corps:?}");
+    let role = &corps.expect("corps")["role"];
+    assert_eq!(role["scope"], "restricted");
+    assert_eq!(
+        role["permissions"],
+        json!(["attendance.read", "student.read"])
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_membre_sans_droit_ne_peut_pas_attribuer_de_permissions() -> anyhow::Result<()> {
+    let Contexte { admin, state, app } = preparer_contexte().await?;
+    let (tenant, _proprietaire, _email, jeton_proprietaire) =
+        preparer_tenant_et_session(&admin, &state, "roles-escalade").await?;
+
+    // Le propriétaire crée un rôle de référence.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton_proprietaire),
+        Some(corps_role(
+            "AIDE_BIBLIO",
+            "Aide bibliothèque",
+            "Prêt et retour des ouvrages.",
+            &["library.read"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{corps:?}");
+    let role_id = corps.expect("création")["role"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let role_uuid = Uuid::parse_str(&role_id)?;
+
+    // Un second utilisateur, membre actif non propriétaire, ne détient aucune
+    // permission à ce stade (attribution des rôles à US-03-06).
+    let suffixe = Uuid::now_v7().simple().to_string();
+    let mot_de_passe = "MotDePasseRolesPerso2026";
+    let email_membre = format!("membre-{suffixe}@example.rdc");
+    let membre = creer_utilisateur(&admin, &email_membre, mot_de_passe).await?;
+    creer_appartenance(&admin, tenant, membre, false).await?;
+    let jeton_membre = connecter(&app, &email_membre, mot_de_passe).await;
+
+    // Catalogue : tout est visible, rien n'est attribuable.
+    let (status, corps) = envoyer(
+        &app,
+        "GET",
+        "/api/v1/permissions",
+        Some(&jeton_membre),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let corps = corps.expect("corps");
+    assert_eq!(
+        corps["permissions"]
+            .as_array()
+            .expect("tableau permissions")
+            .len(),
+        91
+    );
+    assert_eq!(corps["attributable"], json!([]));
+
+    // Tentative de création : refusée 403, expliquée sans exposer les droits.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton_membre),
+        Some(corps_role(
+            "AIDE_ETUDES",
+            "Aide études",
+            "Suivi des élèves.",
+            &["student.read"],
+        )),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "création refusée : {corps:?}"
+    );
+    let corps = corps.expect("corps");
+    assert_eq!(corps["code"], "PRIVILEGE_ESCALATION");
+    assert_eq!(
+        corps["message"],
+        "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale."
+    );
+    assert_eq!(
+        corps["details"],
+        json!(["permissions : Un rôle ne peut contenir que des permissions que vous détenez."])
+    );
+    assert!(
+        !corps.to_string().contains("student.read"),
+        "le refus ne doit pas exposer les permissions en cause : {corps}"
+    );
+
+    let nombre: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM custom_roles
+         WHERE tenant_id = $1 AND code = 'AIDE_ETUDES'",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(nombre, 0, "aucun rôle ne doit être créé lors d'un refus");
+
+    // Modification du rôle existant : refusée tant que le rôle résultant
+    // contient des permissions non détenues.
+    let (status, corps) = envoyer(
+        &app,
+        "PUT",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_id}"),
+        Some(&jeton_membre),
+        Some(json!({
+            "name": "Aide bibliothèque élargie",
+            "description": "Prêt, retour et suivi des élèves.",
+            "permissions": ["library.read", "student.read"],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "modification refusée : {corps:?}"
+    );
+    let corps = corps.expect("corps");
+    assert_eq!(corps["code"], "PRIVILEGE_ESCALATION");
+    assert!(
+        !corps.to_string().contains("student.read") && !corps.to_string().contains("library.read"),
+        "le refus ne doit pas exposer les permissions en cause : {corps}"
+    );
+
+    // Le rôle est resté intact.
+    let (status, corps) = envoyer(
+        &app,
+        "GET",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_id}"),
+        Some(&jeton_proprietaire),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corps:?}");
+    let role = &corps.expect("corps")["role"];
+    assert_eq!(role["name"], "Aide bibliothèque");
+    assert_eq!(role["permissions"], json!(["library.read"]));
+
+    // Les deux tentatives sont auditées, sans effet sur les rôles.
+    let refus: Vec<(Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT actor_user_id, resource_id, metadata::text
+         FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.privilege_escalation_refused'
+         ORDER BY resource_id NULLS FIRST",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_all(&admin)
+    .await?;
+    assert_eq!(
+        refus.len(),
+        2,
+        "chaque tentative doit être auditée : {refus:?}"
+    );
+
+    let mut creation = false;
+    let mut modification = false;
+    for (acteur, resource_id, metadata_texte) in &refus {
+        assert_eq!(*acteur, Some(membre));
+        let metadata: Value = serde_json::from_str(metadata_texte).expect("métadonnées JSON");
+        assert_eq!(metadata["scope_exceeded"], false);
+        match resource_id {
+            None => {
+                creation = true;
+                assert_eq!(metadata["code"], "AIDE_ETUDES");
+                assert_eq!(metadata["permissions"], json!(["student.read"]));
+                assert_eq!(metadata["permissions_not_held"], json!(["student.read"]));
+                assert_eq!(metadata["scopes"], json!([]));
+            }
+            Some(id) => {
+                modification = true;
+                assert_eq!(*id, role_uuid);
+                assert_eq!(metadata["code"], "AIDE_BIBLIO");
+                assert_eq!(
+                    metadata["permissions"],
+                    json!(["library.read", "student.read"])
+                );
+                assert_eq!(
+                    metadata["permissions_not_held"],
+                    json!(["library.read", "student.read"])
+                );
+            }
+        }
+    }
+    assert!(creation, "refus de création non audité");
+    assert!(modification, "refus de modification non audité");
 
     Ok(())
 }

@@ -194,7 +194,7 @@ export type FiltrePortee = {
 };
 
 export type ResultatPermissions =
-  | { ok: true; donnees: PermissionTenant[] }
+  | { ok: true; donnees: PermissionTenant[]; attribuables: string[] }
   | EchecAppel;
 export type ResultatListeRolesPersonnalises =
   | { ok: true; donnees: RolePersonnalise[] }
@@ -313,26 +313,45 @@ function lireEnveloppeRole(
   return { role: donnees.role };
 }
 
-/** Charge le catalogue des permissions de tenant (hors `saas.*`). */
+/**
+ * Charge le catalogue des permissions de tenant (hors `saas.*`) et les codes
+ * que l'acteur détient et peut attribuer à un rôle (`attribuables`, US-03-04).
+ */
 export async function listerPermissionsTenant(): Promise<ResultatPermissions> {
   const resultat = await requeteJson(ROUTE_BFF_PERMISSIONS, "GET");
   if (!resultat.ok) return resultat.echec;
   if (typeof resultat.corps !== "object" || resultat.corps === null) {
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
   }
-  const brut = (resultat.corps as Record<string, unknown>).permissions;
-  if (!Array.isArray(brut)) {
+  const enveloppe = resultat.corps as Record<string, unknown>;
+  if (!Array.isArray(enveloppe.permissions) || !Array.isArray(enveloppe.attributable)) {
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
   }
   const permissions: PermissionTenant[] = [];
-  for (const element of brut) {
+  const codesCatalogue = new Set<string>();
+  for (const element of enveloppe.permissions) {
     const permission = normaliserPermission(element);
     if (!permission) {
       return { ok: false, code: "INTERNAL_ERROR", details: [] };
     }
     permissions.push(permission);
+    codesCatalogue.add(permission.code);
   }
-  return { ok: true, donnees: permissions };
+  const attribuables: string[] = [];
+  const vus = new Set<string>();
+  for (const element of enveloppe.attributable) {
+    if (
+      typeof element !== "string" ||
+      element.trim() === "" ||
+      !codesCatalogue.has(element) ||
+      vus.has(element)
+    ) {
+      return { ok: false, code: "INTERNAL_ERROR", details: [] };
+    }
+    vus.add(element);
+    attribuables.push(element);
+  }
+  return { ok: true, donnees: permissions, attribuables };
 }
 
 /**

@@ -1,6 +1,6 @@
-//! Rôles personnalisés d'un établissement (US-03-02, US-03-03, FR-IAM-005,
-//! FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03, EC-23, UC-IAM-002,
-//! UX-IAM-04/05/06, architecture § 7.3).
+//! Rôles personnalisés d'un établissement (US-03-02, US-03-03, US-03-04,
+//! FR-IAM-005, FR-IAM-006, FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03,
+//! EC-23, UC-IAM-002, UX-IAM-04/05/06, architecture § 7.3).
 //!
 //! Endpoints, tous en session authentifiée valide (`valider_bearer`) :
 //! - `GET /api/v1/roles/custom` : rôles personnalisés du tenant courant avec
@@ -25,6 +25,18 @@
 //! - `POST /api/v1/roles/custom/{role_id}/activate` et `/deactivate` :
 //!   activation et désactivation idempotentes.
 //!
+//! Anti-escalade (US-03-04, FR-IAM-006, architecture § 7.3) : à la création
+//! comme à la modification, le rôle résultant ne peut contenir que des
+//! permissions détenues par l'acteur et sa portée ne peut pas dépasser celle
+//! de l'acteur (`iam::escalade::verifier_attribution`). Un refus renvoie `403
+//! PRIVILEGE_ESCALATION` avec un message générique (seuls les champs en cause
+//! sont signalés, sans détailler les droits détenus) et est audité
+//! (`iam.privilege_escalation_refused`). Les droits de l'acteur sont résolus
+//! depuis l'appartenance active : à ce stade, seul le propriétaire de
+//! l'établissement (`is_owner = true`, équivalent PROMOTEUR) détient les 91
+//! permissions de tenant en portée Établissement ; un autre membre ne détient
+//! encore aucune permission (l'attribution de rôles arrive avec US-03-06).
+//!
 //! Toutes les lectures et écritures passent par `TenantDb` (RLS, US-04-01) :
 //! un rôle d'un autre tenant est introuvable (`404 ROLE_NOT_FOUND`). Chaque
 //! création, modification, activation, désactivation et suppression est
@@ -34,15 +46,16 @@
 //! `iam.role_scope_updated` (portées avant/après et différentiel).
 //!
 //! Limites : le filtrage par permission (`role.read`, `role.create`,
-//! `role.update`, `role.delete`) et l'anti-escalade arrivent avec US-03-06 et
-//! US-03-04 ; la décision `iam::portee::autoriser` (permission + portée,
-//! refus d'une ressource hors portée) et le filtrage des listes métier par
-//! portée seront branchés sur les premières routes de ressources scolaires
-//! (US-06 et suivantes) — ce module en livre le modèle, la persistance, le
-//! filtre serveur de la liste des rôles et l'audit. Les entités ciblées par
-//! `scope_id` (école, campus, niveau, grade, section, classe) n'ont pas
-//! encore de tables. L'assignation d'un rôle personnalisé à un utilisateur
-//! (et la validation du code de rôle à l'invitation) arrive avec US-03-06.
+//! `role.update`, `role.delete`) arrive avec US-03-06 ; la décision
+//! `iam::portee::autoriser` (permission + portée, refus d'une ressource hors
+//! portée) et le filtrage des listes métier par portée seront branchés sur
+//! les premières routes de ressources scolaires (US-06 et suivantes) — ce
+//! module en livre le modèle, la persistance, le filtre serveur de la liste
+//! des rôles et l'audit. Les entités ciblées par `scope_id` (école, campus,
+//! niveau, grade, section, classe) n'ont pas encore de tables. L'assignation
+//! d'un rôle personnalisé à un utilisateur (et la validation du code de rôle
+//! à l'invitation, avec le contrôle anti-escalade de l'invitation) arrive
+//! avec US-03-06.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -51,17 +64,19 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    PorteeCible, TypePortee, est_permission_saas, est_permission_valide, est_role_saas_reserve,
-    est_role_systeme, portee_couvre_cible, validate_role_code,
+    DroitsActeur, EcartEscalade, PorteeCible, TypePortee, est_permission_saas,
+    est_permission_valide, est_role_saas_reserve, est_role_systeme, portee_couvre_cible,
+    validate_role_code, verifier_attribution,
 };
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use tenant_db::TenantTx;
 use uuid::Uuid;
 
 use crate::iam::{erreur_interne, est_violation_unique, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
-use crate::session::valider_bearer;
+use crate::session::{ContexteSession, valider_bearer};
 use crate::state::AppState;
 
 const MESSAGE_ROLE_INTROUVABLE: &str = "Le rôle personnalisé demandé est introuvable.";
@@ -69,6 +84,8 @@ const MESSAGE_VALIDATION: &str = "Les données du rôle personnalisé sont inval
 const MESSAGE_ROLE_UTILISE: &str =
     "Ce rôle personnalisé est utilisé : désactivez-le ou confirmez explicitement sa suppression.";
 const MESSAGE_CODE_PRIS: &str = "Un rôle personnalisé de l'établissement utilise déjà ce code.";
+const MESSAGE_ESCALADE: &str =
+    "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
 
 /// Valeur de `scope` lorsque le rôle couvre tout l'établissement (tenant).
 const PORTEE_ETABLISSEMENT: &str = "tenant";
@@ -83,6 +100,7 @@ const ACTION_MODIFICATION_PORTEE: &str = "iam.role_scope_updated";
 const ACTION_ACTIVATION: &str = "iam.role_activated";
 const ACTION_DESACTIVATION: &str = "iam.role_deactivated";
 const ACTION_SUPPRESSION: &str = "iam.role_deleted";
+const ACTION_ESCALADE_REFUSEE: &str = "iam.privilege_escalation_refused";
 
 /// Ligne de `custom_roles` : `(id, code, name, description, active,
 /// created_at, updated_at)` (dates au format ISO 8601 UTC).
@@ -333,13 +351,14 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
 }
 
 /// Écrit une entrée du journal d'audit (FR-AUD-002) dans la transaction
-/// courante ; `metadata` ne contient aucune donnée sensible.
+/// courante ; `metadata` ne contient aucune donnée sensible. `role_id` est
+/// absent lorsque le rôle n'existe pas encore (tentative de création refusée).
 async fn ecrire_audit(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     acteur: Uuid,
     action: &str,
-    role_id: Uuid,
+    role_id: Option<Uuid>,
     metadata: &Value,
     request_id: &str,
 ) -> Result<(), sqlx::Error> {
@@ -359,6 +378,107 @@ async fn ecrire_audit(
     .execute(&mut *conn)
     .await
     .map(|_| ())
+}
+
+/// Charge les droits effectifs de l'acteur dans l'établissement courant
+/// (US-03-04, FR-IAM-006) : le propriétaire (`is_owner = true`, équivalent au
+/// rôle système PROMOTEUR) détient les 91 permissions de tenant en portée
+/// Établissement ; tout autre membre actif ne détient encore aucune permission
+/// (l'attribution des rôles aux membres arrive avec US-03-06). Un appelant
+/// sans appartenance active ne détient aucun droit.
+pub(crate) async fn charger_droits_acteur(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<DroitsActeur, sqlx::Error> {
+    let est_proprietaire: Option<bool> = sqlx::query_scalar(
+        "SELECT is_owner
+         FROM tenant_memberships
+         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if est_proprietaire == Some(true) {
+        let permissions: BTreeSet<String> =
+            sqlx::query_scalar("SELECT code FROM iam_lister_permissions_tenant()")
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .collect();
+        Ok(DroitsActeur {
+            permissions,
+            portees: Vec::new(),
+        })
+    } else {
+        Ok(DroitsActeur::default())
+    }
+}
+
+/// Refuse une tentative d'attribution supérieure aux droits de l'acteur
+/// (US-03-04, FR-IAM-006) : l'entrée d'audit
+/// `iam.privilege_escalation_refused` est écrite puis la transaction est
+/// validée pour que le refus persiste, avant de renvoyer `403
+/// PRIVILEGE_ESCALATION`. Seuls les champs en cause sont signalés ; le détail
+/// des droits détenus par l'acteur n'est jamais exposé.
+#[allow(clippy::too_many_arguments)]
+async fn refuser_escalade(
+    mut tx: TenantTx<'_>,
+    context: &RequestContext,
+    session: &ContexteSession,
+    role_id: Option<Uuid>,
+    code: &str,
+    name: &str,
+    permissions: &[String],
+    scopes: &[PorteeCible],
+    ecart: &EcartEscalade,
+) -> Response {
+    let metadata = json!({
+        "code": code,
+        "name": name,
+        "permissions": permissions,
+        "permissions_not_held": ecart.permissions_manquantes,
+        "scopes": portees_en_json(scopes),
+        "scope_exceeded": ecart.portee_depassee,
+    });
+    if let Err(err) = ecrire_audit(
+        &mut tx,
+        session.tenant_id,
+        session.user_id,
+        ACTION_ESCALADE_REFUSEE,
+        role_id,
+        &metadata,
+        &context.request_id,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(context, &err);
+    }
+    if let Err(err) = tx.commit().await {
+        return erreur_interne(context, &err);
+    }
+    let mut details = Vec::new();
+    if !ecart.permissions_manquantes.is_empty() {
+        details.push(
+            "permissions : Un rôle ne peut contenir que des permissions que vous détenez."
+                .to_string(),
+        );
+    }
+    if ecart.portee_depassee {
+        details.push(
+            "scopes : La portée demandée ne peut pas dépasser la portée qui vous est attribuée."
+                .to_string(),
+        );
+    }
+    reponse_erreur(
+        context,
+        StatusCode::FORBIDDEN,
+        "PRIVILEGE_ESCALATION",
+        MESSAGE_ESCALADE,
+        details,
+    )
 }
 
 /// Valide le code d'un rôle à la création (format, réservations système et
@@ -860,6 +980,28 @@ pub async fn creer_role_personnalise(
         return reponse_donnees_invalides(&context, erreurs_db);
     }
 
+    let droits = match charger_droits_acteur(&mut tx, session.tenant_id, session.user_id).await {
+        Ok(droits) => droits,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    if let Err(ecart) = verifier_attribution(&droits, &saisie.permissions, &saisie.scopes) {
+        return refuser_escalade(
+            tx,
+            &context,
+            &session,
+            None,
+            &code,
+            &saisie.name,
+            &saisie.permissions,
+            &saisie.scopes,
+            &ecart,
+        )
+        .await;
+    }
+
     let role_id = Uuid::now_v7();
     let insertion = sqlx::query(
         "INSERT INTO custom_roles
@@ -928,7 +1070,7 @@ pub async fn creer_role_personnalise(
         session.tenant_id,
         session.user_id,
         ACTION_CREATION,
-        role_id,
+        Some(role_id),
         &metadata,
         &context.request_id,
     )
@@ -1028,6 +1170,28 @@ pub async fn modifier_role_personnalise(
     if !erreurs_db.is_empty() {
         let _ = tx.rollback().await;
         return reponse_donnees_invalides(&context, erreurs_db);
+    }
+
+    let droits = match charger_droits_acteur(&mut tx, session.tenant_id, session.user_id).await {
+        Ok(droits) => droits,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    if let Err(ecart) = verifier_attribution(&droits, &saisie.permissions, &saisie.scopes) {
+        return refuser_escalade(
+            tx,
+            &context,
+            &session,
+            Some(role_id),
+            &code_actuel,
+            &saisie.name,
+            &saisie.permissions,
+            &saisie.scopes,
+            &ecart,
+        )
+        .await;
     }
 
     let anciennes: Vec<String> = match sqlx::query_scalar(
@@ -1152,7 +1316,7 @@ pub async fn modifier_role_personnalise(
         session.tenant_id,
         session.user_id,
         ACTION_MODIFICATION,
-        role_id,
+        Some(role_id),
         &metadata,
         &context.request_id,
     )
@@ -1176,7 +1340,7 @@ pub async fn modifier_role_personnalise(
             session.tenant_id,
             session.user_id,
             ACTION_MODIFICATION_PORTEE,
-            role_id,
+            Some(role_id),
             &metadata_portee,
             &context.request_id,
         )
@@ -1277,7 +1441,7 @@ async fn basculer_activation(
             session.tenant_id,
             session.user_id,
             action,
-            role_id,
+            Some(role_id),
             &metadata,
             &context.request_id,
         )
@@ -1445,7 +1609,7 @@ pub async fn supprimer_role_personnalise(
         session.tenant_id,
         session.user_id,
         ACTION_SUPPRESSION,
-        role_id,
+        Some(role_id),
         &metadata,
         &context.request_id,
     )

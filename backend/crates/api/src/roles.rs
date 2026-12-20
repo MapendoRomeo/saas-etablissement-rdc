@@ -6,7 +6,10 @@
 //!   tenant). Les rôles globaux SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) ne
 //!   sont jamais exposés ici : ils sont totalement séparés des rôles de tenant.
 //! - `GET /api/v1/permissions` : le catalogue des permissions de tenant
-//!   (`domaine.action`) ; le domaine global `saas.*` est exclu.
+//!   (`domaine.action`) ; le domaine global `saas.*` est exclu. La réponse
+//!   porte aussi `attributable` (US-03-04, FR-IAM-006) : les codes que
+//!   l'acteur détient et peut donc attribuer à un rôle personnalisé
+//!   (`iam::escalade`), triés.
 //!
 //! Les deux endpoints exigent une session authentifiée valide
 //! (`valider_bearer`) : une session invalide renvoie `401 SESSION_INVALID`.
@@ -18,10 +21,12 @@ use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
 
 use crate::iam::erreur_interne;
 use crate::observability::RequestContext;
+use crate::roles_personnalises::charger_droits_acteur;
 use crate::session::valider_bearer;
 use crate::state::AppState;
 
@@ -91,15 +96,17 @@ pub async fn lister_roles_systeme(
     (StatusCode::OK, Json(json!({ "roles": roles }))).into_response()
 }
 
-/// `GET /api/v1/permissions` — catalogue des permissions de tenant.
+/// `GET /api/v1/permissions` — catalogue des permissions de tenant et codes
+/// attribuables par l'acteur (US-03-04).
 pub async fn lister_permissions_tenant(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(reponse) = valider_bearer(&state, &context, &headers).await {
-        return reponse;
-    }
+    let session = match valider_bearer(&state, &context, &headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
+    };
 
     let lignes: Vec<LignePermission> = match sqlx::query_as(
         "SELECT code, domain, description
@@ -112,6 +119,28 @@ pub async fn lister_permissions_tenant(
         Err(err) => return erreur_interne(&context, &err),
     };
 
+    let mut tx = match state
+        .tenant_db
+        .begin(
+            TenantId::from_uuid(session.tenant_id),
+            Some(UserId::from_uuid(session.user_id)),
+        )
+        .await
+    {
+        Ok(tx) => tx,
+        Err(err) => return erreur_interne(&context, &err),
+    };
+    let droits = match charger_droits_acteur(&mut tx, session.tenant_id, session.user_id).await {
+        Ok(droits) => droits,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    if let Err(err) = tx.commit().await {
+        return erreur_interne(&context, &err);
+    }
+
     let permissions: Vec<Value> = lignes
         .into_iter()
         .map(|(code, domain, description)| {
@@ -122,6 +151,14 @@ pub async fn lister_permissions_tenant(
             })
         })
         .collect();
+    let attribuable: Vec<String> = droits.permissions.into_iter().collect();
 
-    (StatusCode::OK, Json(json!({ "permissions": permissions }))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({
+            "permissions": permissions,
+            "attributable": attribuable,
+        })),
+    )
+        .into_response()
 }

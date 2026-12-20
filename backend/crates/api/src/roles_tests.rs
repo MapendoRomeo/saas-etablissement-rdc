@@ -13,7 +13,9 @@
 //!   de clé étrangère composite, code SaaS réservé, aucun exposé par
 //!   `GET /api/v1/roles`, code SaaS refusé à l'invitation) ;
 //! - `GET /api/v1/roles` et `GET /api/v1/permissions` exigent une session
-//!   valide et n'exposent aucune donnée `saas.*`.
+//!   valide et n'exposent aucune donnée `saas.*` ; `attributable` (US-03-04)
+//!   liste les permissions détenues par l'acteur (vide pour un membre non
+//!   propriétaire).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -711,6 +713,12 @@ async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> 
     tries.sort();
     assert_eq!(codes_permissions, tries, "permissions triées par code");
     assert_eq!(codes_permissions.len(), 91);
+    // Membre non propriétaire : aucune permission attribuable (US-03-04).
+    assert_eq!(
+        corps["attributable"],
+        json!([]),
+        "un membre sans permission ne doit avoir aucun code attribuable"
+    );
 
     Ok(())
 }

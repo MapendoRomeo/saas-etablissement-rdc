@@ -14,13 +14,14 @@ import { POST as roleDeactivatePOST } from "@/app/api/roles/custom/[id]/deactiva
 
 /**
  * Relais BFF des rôles personnalisés et du catalogue des permissions
- * (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008, UX-IAM-04/05) : en-tête
- * `Authorization: Bearer` issu du cookie `HttpOnly`, refus sans cookie, purge
- * sur `401` amont, assainissement strict (aucune permission `saas.*`, portée
- * `tenant` ou `restricted` cohérente avec ses cibles), identifiant non UUID
- * refusé sans appel API, saisie relayée sans clés superflues (portée comprise),
- * filtre `?scope_type=&scope_id=` validé puis relayé, `?confirmer=` relayé
- * pour la suppression.
+ * (US-03-02, US-03-03, US-03-04, FR-IAM-005, FR-IAM-006, FR-IAM-008,
+ * UX-IAM-04/05) : en-tête `Authorization: Bearer` issu du cookie `HttpOnly`,
+ * refus sans cookie, purge sur `401` amont, assainissement strict (aucune
+ * permission `saas.*`, portée `tenant` ou `restricted` cohérente avec ses
+ * cibles, `attributable` restreint au catalogue sans doublon), identifiant non
+ * UUID refusé sans appel API, saisie relayée sans clés superflues (portée
+ * comprise), filtre `?scope_type=&scope_id=` validé puis relayé, `?confirmer=`
+ * relayé pour la suppression.
  */
 
 const ROLE_ID = "0195f0a0-0000-7000-8000-000000000001";
@@ -136,6 +137,7 @@ describe("BFF — catalogue des permissions de tenant", () => {
               is_global: false,
             },
           ],
+          attributable: ["attendance.read", "student.read"],
           total: 2,
         }),
       ),
@@ -161,6 +163,7 @@ describe("BFF — catalogue des permissions de tenant", () => {
           description: "Consulter les présences.",
         },
       ],
+      attributable: ["attendance.read", "student.read"],
     });
     const texte = JSON.stringify(corps);
     expect(texte).not.toContain("is_global");
@@ -201,6 +204,41 @@ describe("BFF — catalogue des permissions de tenant", () => {
     const corps = await reponse.json();
     expect(corps.code).toBe("INTERNAL_ERROR");
     expect(JSON.stringify(corps)).not.toContain("saas.");
+  });
+
+  it("rejette un champ attributable absent, hors catalogue, en doublon ou saas.*", async () => {
+    const catalogue = [
+      {
+        code: "student.read",
+        domain: "student",
+        description: "Consulter les élèves.",
+      },
+    ];
+    for (const donnees of [
+      { permissions: catalogue },
+      { permissions: catalogue, attributable: "student.read" },
+      { permissions: catalogue, attributable: ["grade.delete"] },
+      { permissions: catalogue, attributable: ["student.read", "student.read"] },
+      { permissions: catalogue, attributable: ["saas.tenant.read"] },
+      { permissions: catalogue, attributable: [""] },
+    ]) {
+      vi.stubEnv("API_URL", "http://backend.test");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          reponseApi(200, JSON.stringify(donnees)),
+        ),
+      );
+
+      const reponse = await permissionsGET(
+        requete("/api/permissions", { cookie: COOKIE_ACCES }),
+      );
+
+      expect(reponse.status).toBe(502);
+      const corps = await reponse.json();
+      expect(corps.code).toBe("INTERNAL_ERROR");
+      expect(JSON.stringify(corps)).not.toContain("saas.");
+    }
   });
 });
 

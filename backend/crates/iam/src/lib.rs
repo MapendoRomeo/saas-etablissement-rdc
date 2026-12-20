@@ -3,7 +3,8 @@
 //! connexion (US-02-02), jeton de vérification d'e-mail (US-02-03),
 //! jeton de réinitialisation de mot de passe (US-02-07), normalisation
 //! d'e-mail, codes de rôle prévu et catalogue de permissions / rôles système
-//! (US-03-01), portées contextuelles des rôles (US-03-03).
+//! (US-03-01), portées contextuelles des rôles (US-03-03) et anti-escalade
+//! de privilèges (US-03-04).
 //!
 //! Le module est volontairement pur (aucune I/O, aucun accès base) : il est
 //! partagé par l'API (endpoints d'invitation, d'activation, de connexion et
@@ -13,6 +14,7 @@
 
 pub mod appareil;
 pub mod email_verification;
+pub mod escalade;
 pub mod invitation;
 pub mod login;
 pub mod mfa;
@@ -25,6 +27,10 @@ pub mod session;
 pub use appareil::{LONGUEUR_MAX_AGENT, extraire_ip_client, libelle_appareil, normaliser_agent};
 pub use email_verification::{
     EMAIL_VERIFICATION_EXPIRATION_HOURS, generate_email_verification_token,
+};
+pub use escalade::{
+    DroitsActeur, EcartEscalade, portee_acteur_couvre_cible, portee_couvre_attribution,
+    verifier_attribution,
 };
 pub use invitation::{
     DEFAULT_EXPIRATION_HOURS, EmailError, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS,

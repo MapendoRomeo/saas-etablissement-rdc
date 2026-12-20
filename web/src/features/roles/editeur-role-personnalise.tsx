@@ -41,19 +41,22 @@ import {
 } from "@/lib/roles/portee";
 
 /**
- * Éditeur d'un rôle personnalisé (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
- * FR-IAM-014, UX-IAM-05).
+ * Éditeur d'un rôle personnalisé (US-03-02, US-03-03, US-03-04, FR-IAM-005,
+ * FR-IAM-006, FR-IAM-008, FR-IAM-014, UX-IAM-05).
  *
  * Sans `roleId`, compose un nouveau rôle ; avec `roleId`, modifie un rôle
  * existant (le code reste immuable). La matrice ne propose que des
- * permissions de tenant (`saas.*` exclues) regroupées par domaine. La portée
- * du rôle est « Établissement » par défaut ; l'éditeur permet de la restreindre
- * à une ou plusieurs cibles parmi école, campus, niveau, grade, section et
- * classe, avec un identifiant facultatif par type (vide = tout le type). Le
- * récapitulatif affiche à tout moment les permissions sélectionnées et la
- * portée courante. Un rôle utilisé peut être désactivé mais sa suppression
- * exige la saisie exacte de son code. Création, modification de portée,
- * bascule et suppression sont auditées côté API.
+ * permissions de tenant (`saas.*` exclues) regroupées par domaine. Seules les
+ * permissions que l'acteur détient (`attribuable`, US-03-04) sont
+ * sélectionnables ; les autres sont désactivées et signalées. La portée du
+ * rôle est « Établissement » par défaut ; l'éditeur permet de la restreindre à
+ * une ou plusieurs cibles parmi école, campus, niveau, grade, section et
+ * classe, avec un identifiant facultatif par type (vide = tout le type) — sans
+ * jamais dépasser la portée détenue par l'acteur (contrôle serveur
+ * `403 PRIVILEGE_ESCALATION`). Le récapitulatif affiche à tout moment les
+ * permissions sélectionnées et la portée courante. Un rôle utilisé peut être
+ * désactivé mais sa suppression exige la saisie exacte de son code. Création,
+ * modification de portée, bascule et suppression sont auditées côté API.
  */
 
 const CODE_ROLE = /^[A-Z][A-Z0-9_]{1,63}$/;
@@ -185,6 +188,7 @@ export function EditeurRolePersonnalise({
 
   const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
   const [catalogue, setCatalogue] = React.useState<PermissionTenant[]>([]);
+  const [attribuables, setAttribuables] = React.useState<string[]>([]);
   const [role, setRole] = React.useState<RolePersonnalise | null>(null);
 
   const [nom, setNom] = React.useState("");
@@ -256,6 +260,7 @@ export function EditeurRolePersonnalise({
     }
 
     setCatalogue(resultatCatalogue.donnees);
+    setAttribuables(resultatCatalogue.attribuables);
     setRecherche("");
     setErreurs({});
     setResumeErreurs([]);
@@ -323,6 +328,11 @@ export function EditeurRolePersonnalise({
     [selection],
   );
 
+  const codesAttribuables = React.useMemo(
+    () => new Set(attribuables),
+    [attribuables],
+  );
+
   function signalerErreurs(prochaines: Erreurs) {
     focuserResumeRef.current = true;
     setErreurs(prochaines);
@@ -365,6 +375,11 @@ export function EditeurRolePersonnalise({
 
     if (selection.length === 0) {
       prochaines.permissions = "Sélectionnez au moins une permission de tenant.";
+    } else if (
+      selection.some((codePermission) => !codesAttribuables.has(codePermission))
+    ) {
+      prochaines.permissions =
+        "Vous ne pouvez sélectionner que des permissions que vous détenez. Retirez les permissions non détenues.";
     }
 
     for (const portee of portees) {
@@ -394,6 +409,24 @@ export function EditeurRolePersonnalise({
       signalerErreurs({
         code: "Ce code est déjà utilisé par un autre rôle personnalisé de l'établissement.",
       });
+      return;
+    }
+    if (codeErreur === "PRIVILEGE_ESCALATION") {
+      const prochaines: Erreurs = {};
+      for (const detail of details) {
+        if (detail.startsWith("permissions")) {
+          prochaines.permissions =
+            "Vous ne pouvez attribuer que des permissions que vous détenez.";
+        } else if (detail.startsWith("scopes")) {
+          prochaines.scopes =
+            "La portée demandée ne peut pas dépasser la portée qui vous est attribuée.";
+        }
+      }
+      if (Object.keys(prochaines).length === 0) {
+        const reference = requestId ? ` (référence : ${requestId})` : "";
+        prochaines.general = `Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.${reference}`;
+      }
+      signalerErreurs(prochaines);
       return;
     }
     if (codeErreur === "VALIDATION_ERROR" && details.length > 0) {
@@ -443,6 +476,7 @@ export function EditeurRolePersonnalise({
   }
 
   function basculerPermission(codePermission: string, coche: boolean) {
+    if (coche && !codesAttribuables.has(codePermission)) return;
     setSelection((precedente) => {
       const suivante = coche
         ? Array.from(new Set([...precedente, codePermission]))
@@ -817,8 +851,10 @@ export function EditeurRolePersonnalise({
             Par défaut, le rôle couvre tout l&apos;établissement. Cochez un ou
             plusieurs types de cible et, si besoin, précisez l&apos;identifiant
             de l&apos;entité visée ; sans identifiant, tout le type est couvert.
-            Les données hors portée sont refusées côté serveur même lorsque la
-            permission est accordée.
+            La portée attribuée ne peut pas dépasser la portée qui vous est
+            attribuée : une portée restreinte ne peut pas accorder la portée
+            Établissement. Les données hors portée sont refusées côté serveur
+            même lorsque la permission est accordée.
           </p>
 
           <fieldset
@@ -911,7 +947,8 @@ export function EditeurRolePersonnalise({
           <p className="text-small text-neutral-700">
             Seules les permissions de tenant sont proposées : un rôle
             personnalisé ne combine jamais de permissions globales de la
-            plateforme SaaS.
+            plateforme SaaS. Vous ne pouvez sélectionner que les permissions que
+            vous détenez : les autres sont désactivées.
           </p>
 
           <FormField
@@ -951,34 +988,61 @@ export function EditeurRolePersonnalise({
                     Domaine : <code>{groupe.domaine}</code>
                   </p>
                   <ul className="flex flex-col gap-2">
-                    {groupe.permissions.map((permission) => (
-                      <li
-                        key={permission.code}
-                        className="flex items-start gap-3"
-                      >
-                        <Checkbox
-                          id={`permission-${permission.code}`}
-                          checked={selection.includes(permission.code)}
-                          onCheckedChange={(valeur) =>
-                            basculerPermission(
-                              permission.code,
-                              valeur === true,
-                            )
-                          }
-                        />
-                        <label
-                          htmlFor={`permission-${permission.code}`}
-                          className="flex flex-col gap-0.5 text-small"
+                    {groupe.permissions.map((permission) => {
+                      const cochee = selection.includes(permission.code);
+                      const attribuable = codesAttribuables.has(
+                        permission.code,
+                      );
+                      const verrouillee = !attribuable && !cochee;
+                      return (
+                        <li
+                          key={permission.code}
+                          className="flex flex-col gap-1"
                         >
-                          <code className="font-medium text-neutral-950">
-                            {permission.code}
-                          </code>
-                          <span className="text-neutral-700">
-                            {permission.description}
-                          </span>
-                        </label>
-                      </li>
-                    ))}
+                          <div className="flex items-start gap-3">
+                            <Checkbox
+                              id={`permission-${permission.code}`}
+                              checked={cochee}
+                              disabled={verrouillee}
+                              aria-describedby={
+                                !attribuable
+                                  ? `permission-${permission.code}-indice`
+                                  : undefined
+                              }
+                              onCheckedChange={(valeur) =>
+                                basculerPermission(
+                                  permission.code,
+                                  valeur === true,
+                                )
+                              }
+                            />
+                            <label
+                              htmlFor={`permission-${permission.code}`}
+                              className="flex flex-col gap-0.5 text-small"
+                            >
+                              <code className="font-medium text-neutral-950">
+                                {permission.code}
+                              </code>
+                              <span className="text-neutral-700">
+                                {permission.description}
+                              </span>
+                            </label>
+                          </div>
+                          {!attribuable ? (
+                            <p
+                              id={`permission-${permission.code}-indice`}
+                              className={`pl-7 text-caption ${
+                                cochee ? "text-danger-600" : "text-neutral-700"
+                              }`}
+                            >
+                              {cochee
+                                ? "Cette permission figure dans le rôle mais vous ne la détenez pas : retirez-la pour pouvoir enregistrer."
+                                : "Vous ne détenez pas cette permission : elle ne peut pas être sélectionnée."}
+                            </p>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               ))
