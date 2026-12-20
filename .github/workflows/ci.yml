@@ -161,6 +161,21 @@ jobs:
       - name: Génération du projet Xcode
         run: xcodegen generate
 
+      - name: Préparer le simulateur iOS
+        run: |
+          if ! xcrun simctl list devices available | grep -q 'iPhone 16 ('; then
+            sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
+            sleep 5
+          fi
+          if ! xcrun simctl list devices available | grep -q 'iPhone 16 ('; then
+            TYPE=$(xcrun simctl list devicetypes | grep '^iPhone 16 (' | sed 's/.*(\(.*\)).*/\1/' | head -1)
+            RUNTIME=$(xcrun simctl list runtimes available | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9][0-9-]*' | head -1)
+            if [ -n "$TYPE" ] && [ -n "$RUNTIME" ]; then
+              xcrun simctl create 'iPhone 16' "$TYPE" "$RUNTIME"
+            fi
+          fi
+          xcrun simctl list devices available | grep 'iPhone 16 ('
+
       - name: Build et tests (simulateur iOS)
         run: |
           xcodebuild \
