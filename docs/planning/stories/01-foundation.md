@@ -1401,7 +1401,16 @@
   `npm run build`, `npm audit --audit-level=high --package-lock-only`
   (0 vulnérabilité) et gitleaks ciblé sans fuite. Documentation mise à jour
   (`docs/runbooks/iam-auth.md`, `docs/security/roles-permissions.md`,
-  `docs/runbooks/dev-setup.md`, `README.md`).
+  `docs/runbooks/dev-setup.md`, `README.md`). CI verte sur la PR #30
+  (exécution `50637044050`, commit `1665be2`) : les dix statuts requis passent
+  (`backend`, `web`, `android`, `ios`, `secrets`, `dependencies`,
+  `images (api)`, `images (worker)`, `images (web)`, `backup-restore`) ; les
+  66 tests du binaire `api` (dont les deux nouveaux scénarios PostgreSQL
+  d'escalade — la session du propriétaire y est créée directement par
+  `session::creer_session`, un propriétaire étant un rôle sensible soumis à
+  l'enrôlement MFA à la connexion — et les garde-fous de migration/isolation
+  contre PostgreSQL 17), les 53 tests du crate `iam` (dont les 5 tests
+  `escalade.rs`) et les 41 fichiers / 348 tests web passent.
 - **Limites** : faute de table d'attribution des rôles aux appartenances
   (US-03-06), les droits de l'acteur sont dérivés de
   `tenant_memberships.is_owner` (le propriétaire détient les 91 permissions
