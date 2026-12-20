@@ -54,6 +54,7 @@ const APP_ROLE_TEST_PASSWORD: &str = "app_rw_test_password";
 
 struct Contexte {
     admin: sqlx::PgPool,
+    state: AppState,
     app: axum::Router,
 }
 
@@ -91,10 +92,8 @@ async fn preparer_contexte() -> anyhow::Result<Contexte> {
         mailer: Arc::new(crate::mail::TransportJournal),
         auth: AuthConfig::pour_tests(),
     };
-    Ok(Contexte {
-        admin,
-        app: crate::build_app(state),
-    })
+    let app = crate::build_app(state.clone());
+    Ok(Contexte { admin, state, app })
 }
 
 fn code_sqlstate(err: &sqlx::Error) -> Option<String> {
@@ -210,11 +209,14 @@ async fn connecter(app: &axum::Router, email: &str, mot_de_passe: &str) -> Strin
         .to_string()
 }
 
-/// Crée un tenant, un utilisateur membre actif et retourne
-/// `(tenant, user_id, email, jeton)`.
+/// Crée un tenant, un utilisateur membre propriétaire actif et retourne
+/// `(tenant, user_id, email, jeton)`. La session est créée directement en base
+/// (`session::creer_session`) : un propriétaire étant un rôle sensible, la
+/// connexion par mot de passe impose l'enrôlement MFA (US-02-08) et n'émet pas
+/// de jeton d'accès.
 async fn preparer_tenant_et_session(
     admin: &sqlx::PgPool,
-    app: &axum::Router,
+    state: &AppState,
     prefixe: &str,
 ) -> anyhow::Result<(TenantId, Uuid, String, String)> {
     let suffixe = Uuid::now_v7().simple().to_string();
@@ -222,9 +224,17 @@ async fn preparer_tenant_et_session(
     let mot_de_passe = "MotDePasseRolesPerso2026";
     let email = format!("{prefixe}-{suffixe}@example.rdc");
     let user = creer_utilisateur(admin, &email, mot_de_passe).await?;
-    creer_appartenance(admin, tenant, user, true).await?;
-    let jeton = connecter(app, &email, mot_de_passe).await;
-    Ok((tenant, user, email, jeton))
+    let membership = creer_appartenance(admin, tenant, user, true).await?;
+    let jetons =
+        crate::session::creer_session(state, user, tenant.as_uuid(), membership, None, None)
+            .await
+            .map_err(|err| match err {
+                crate::session::ErreurSession::NonAutorise => {
+                    anyhow::anyhow!("création de session refusée")
+                }
+                crate::session::ErreurSession::Interne(message) => anyhow::anyhow!(message),
+            })?;
+    Ok((tenant, user, email, jetons.access_token))
 }
 
 fn corps_role(code: &str, name: &str, description: &str, permissions: &[&str]) -> Value {
@@ -332,9 +342,9 @@ async fn les_endpoints_des_roles_personnalises_exigent_une_session_valide() -> a
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-perso").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-perso").await?;
 
     // Création valide : deux permissions de tenant, listées et triées.
     let (status, corps) = envoyer(
@@ -716,9 +726,9 @@ async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> 
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn la_modification_et_les_basculements_sont_audites() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-audit").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-audit").await?;
 
     // Création auditée.
     let (status, corps) = envoyer(
@@ -941,9 +951,9 @@ async fn la_modification_et_les_basculements_sont_audites() -> anyhow::Result<()
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn un_role_utilise_peut_etre_desactive_mais_pas_supprime_sans_controle() -> anyhow::Result<()>
 {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-utilise").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-utilise").await?;
 
     // Rôle utilisé par une invitation en attente.
     let (status, corps) = envoyer(
@@ -1184,11 +1194,11 @@ async fn un_role_utilise_peut_etre_desactive_mais_pas_supprime_sans_controle() -
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn les_roles_personnalises_sont_isoles_par_tenant() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant_a, _user_a, _email_a, jeton_a) =
-        preparer_tenant_et_session(&admin, &app, "roles-iso-a").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-iso-a").await?;
     let (tenant_b, _user_b, _email_b, jeton_b) =
-        preparer_tenant_et_session(&admin, &app, "roles-iso-b").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-iso-b").await?;
 
     // Le même code peut exister dans deux tenants (unique par tenant).
     let (status, corps) = envoyer(
@@ -1344,9 +1354,9 @@ async fn les_roles_personnalises_sont_isoles_par_tenant() -> anyhow::Result<()> 
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn la_portee_d_un_role_cible_les_six_types_et_filtre_les_listes() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, _user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-portee").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-portee").await?;
 
     // Rôle de portée « Établissement » (aucune cible).
     let (status, corps) = envoyer(
@@ -1691,9 +1701,9 @@ async fn la_portee_d_un_role_cible_les_six_types_et_filtre_les_listes() -> anyho
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn les_modifications_de_portee_sont_auditees_et_contraintes_en_base() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-portee-audit").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-portee-audit").await?;
     let id_grade = Uuid::now_v7();
     let id_classe = Uuid::now_v7();
 
@@ -2000,9 +2010,9 @@ async fn les_modifications_de_portee_sont_auditees_et_contraintes_en_base() -> a
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn le_proprietaire_peut_attribuer_toutes_les_permissions_de_tenant() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (_tenant, _user, _email, jeton) =
-        preparer_tenant_et_session(&admin, &app, "roles-escalade-owner").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-escalade-owner").await?;
 
     // Catalogue : 91 permissions de tenant, toutes attribuables par le
     // propriétaire (équivalent PROMOTEUR, portée Établissement).
@@ -2064,9 +2074,9 @@ async fn le_proprietaire_peut_attribuer_toutes_les_permissions_de_tenant() -> an
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn un_membre_sans_droit_ne_peut_pas_attribuer_de_permissions() -> anyhow::Result<()> {
-    let Contexte { admin, app } = preparer_contexte().await?;
+    let Contexte { admin, state, app } = preparer_contexte().await?;
     let (tenant, _proprietaire, _email, jeton_proprietaire) =
-        preparer_tenant_et_session(&admin, &app, "roles-escalade").await?;
+        preparer_tenant_et_session(&admin, &state, "roles-escalade").await?;
 
     // Le propriétaire crée un rôle de référence.
     let (status, corps) = envoyer(
