@@ -596,8 +596,9 @@ async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> 
     assert_eq!(nombre, 1);
 
     // Défense en profondeur en base : un rôle de tenant ne peut contenir de
-    // permission globale SaaS (CHECK) ni citer de code système / SaaS (CHECK),
-    // et une permission globale avec un code de tenant viole la FK composite.
+    // permission globale SaaS (le CHECK `permission_global = false` est évalué
+    // avant la FK composite, donc `23514`), ni citer un code SaaS avec le
+    // drapeau `false` (FK composite → `23503`).
     let role_uuid = Uuid::parse_str(&role_id)?;
     let check_global = sqlx::query(
         "INSERT INTO custom_role_permissions
@@ -625,7 +626,7 @@ async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> 
     .expect_err("permission SaaS sans drapeau global acceptée");
     assert_eq!(code_sqlstate(&fk_saas).as_deref(), Some("23503"));
 
-    let fk_tenant_global = sqlx::query(
+    let check_tenant_global = sqlx::query(
         "INSERT INTO custom_role_permissions
              (id, tenant_id, role_id, permission_code, permission_global)
          VALUES ($1, $2, $3, 'student.read', true)",
@@ -636,7 +637,10 @@ async fn un_role_personnalise_combine_uniquement_des_permissions_de_tenant() -> 
     .execute(&admin)
     .await
     .expect_err("permission de tenant avec drapeau global acceptée");
-    assert_eq!(code_sqlstate(&fk_tenant_global).as_deref(), Some("23503"));
+    assert_eq!(
+        code_sqlstate(&check_tenant_global).as_deref(),
+        Some("23514")
+    );
 
     for code_reserve in ["DIRECTEUR", "SUPER_ADMIN", "SUPER_COMPTABLE"] {
         let erreur = sqlx::query(
