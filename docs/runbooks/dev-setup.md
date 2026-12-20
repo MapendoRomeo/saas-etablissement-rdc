@@ -29,7 +29,12 @@
 > table métier `custom_role_scopes` en migration 0014 sous RLS forcée, module
 > de domaine `portee.rs`, filtrage serveur
 > `GET /api/v1/roles/custom?scope_type=&scope_id=`, audit
-> `iam.role_scope_updated`, sélection de la portée dans l'éditeur web) — voir
+> `iam.role_scope_updated`, sélection de la portée dans l'éditeur web) et
+> **US-03-04** (anti-escalade de privilèges : module pur `iam::escalade`,
+> contrôle permissions/portée en création et modification de rôle avec
+> `403 PRIVILEGE_ESCALATION` et audit `iam.privilege_escalation_refused`,
+> `attributable` dans `GET /api/v1/permissions`, permissions non détenues
+> désactivées dans l'éditeur web) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`iam-auth.md`](iam-auth.md) et
@@ -168,10 +173,12 @@ TOTP/base32, codes de secours hachés SHA-256, chiffrement AES-256-GCM des
 secrets TOTP, tickets MFA/enrôlement et jeton de step-up HS256 — US-02-08,
 catalogue RBAC `rbac.rs` : 106 permissions `domaine.action`, rôles système de
 tenant et rôles SaaS réservés — US-03-01 ; portées `portee.rs` : six types de
-portée, couverture et refus hors portée — US-03-03), `api`
+portée, couverture et refus hors portée — US-03-03 ; anti-escalade
+`escalade.rs` : droits de l'acteur, écart et vérification d'attribution —
+US-03-04), `api`
 (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 à US-03-03 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-03-04 : `POST /api/v1/invitations`,
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
 `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
 `POST /api/v1/auth/request-password-reset`,
@@ -290,7 +297,7 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   (filtre `FiltrePortee` facultatif), `lireRolePersonnalise`,
   `creerRolePersonnalise`, `modifierRolePersonnalise`,
   `basculerActivationRolePersonnalise` et `supprimerRolePersonnalise` (rôles
-  personnalisés et portées, US-03-02, US-03-03) ;
+  personnalisés, portées et codes attribuables, US-03-02, US-03-03, US-03-04) ;
   `src/lib/roles/portee.ts` : types de portée, normalisation, tri et résumés
   humains partagés client/BFF (US-03-03) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
@@ -303,8 +310,8 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   des permissions de tenant et des rôles personnalisés, `?confirmer=`,
   identifiant non UUID → `404`, portées `scope`/`scopes` validées et filtre
   `?scope_type=&scope_id=` (`extraireFiltrePortee`), refus `502` de toute portée
-  incohérente/inconnue ou
-  permission `saas.*` — US-03-02, US-03-03), `selection.ts` (ticket de sélection court en
+  incohérente/inconnue, permission `saas.*` ou code attribuable invalide —
+  US-03-02, US-03-03, US-03-04), `selection.ts` (ticket de sélection court en
   `sessionStorage`, `saas.selection`), `mfa.ts` (défi MFA `saas.mfa.challenge`
   et ticket d'enrôlement `saas.mfa.enrollment` en `sessionStorage` avec purge à
   l'expiration — US-02-08) et `cache-local.ts`
@@ -333,7 +340,9 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   en lecture seule, US-03-01), `roles-personnalises.tsx` (liste des rôles
   personnalisés avec portée, US-03-02, US-03-03) et
   `editeur-role-personnalise.tsx` (création et modification d'un rôle
-  personnalisé avec section « Portée du rôle », US-03-02, US-03-03) ;
+  personnalisé avec section « Portée du rôle », permissions non détenues
+  désactivées et refus `403 PRIVILEGE_ESCALATION` mappé, US-03-02, US-03-03,
+  US-03-04) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/(auth)/connexion/etablissement/page.tsx` : page
@@ -525,8 +534,9 @@ clés étrangères intra-tenant — détails et vérifications dans
   éditeur de permissions de tenant avec récapitulatif de portée, activation,
   désactivation, suppression contrôlée ; US-03-03 : section « Portée du rôle »
   avec les six types de cible et identifiant facultatif, badges de portée
-  dans la liste, filtre de portée validé côté BFF ; tests Vitest — 343 tests /
-  41 fichiers) ;
+  dans la liste, filtre de portée validé côté BFF ; US-03-04 : permissions non
+  détenues désactivées avec indice, blocage local et mappage du refus serveur
+  `PRIVILEGE_ESCALATION` ; tests Vitest — 348 tests / 41 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -537,7 +547,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-03-03 (`POST /api/v1/invitations`,
+  d'US-02-01 à US-03-04 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
@@ -550,8 +560,9 @@ clés étrangères intra-tenant — détails et vérifications dans
   `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
   `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
   `POST /api/v1/auth/step-up`, `GET /api/v1/roles`,
-  `GET /api/v1/permissions` et `/api/v1/roles/custom…` (US-03-02, US-03-03 :
-  filtre `?scope_type=&scope_id=` et portées `scopes`), contexte
+  `GET /api/v1/permissions` et `/api/v1/roles/custom…` (US-03-02, US-03-03,
+  US-03-04 : filtre `?scope_type=&scope_id=`, portées `scopes`, `attributable`
+  et refus `403 PRIVILEGE_ESCALATION` audité), contexte
   appelant intermédiaire `x-tenant-id`/`x-user-id` vérifié en base encore
   utilisé pour la création d'invitation uniquement — voir
   [`iam-auth.md`](iam-auth.md)) ; connexion exclusivement avec le rôle
@@ -561,7 +572,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   `GET /api/v1/permissions` et `/api/v1/roles/custom…` (contrôle d'accès par
   permission : US-03-06) ; métriques en mémoire et pas encore d'exportateur
   OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03)** : tables
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),
   `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
@@ -583,7 +594,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   SHA-256 expirant en 60 min, TOTP HMAC-SHA1/base32, codes de secours hachés,
   chiffrement AES-256-GCM des secrets TOTP, tickets MFA/enrôlement et jeton de
   step-up HS256, catalogue RBAC `rbac.rs` — US-03-01, portées `portee.rs` —
-  US-03-03), endpoints
+  US-03-03, anti-escalade `escalade.rs` — US-03-04), endpoints
   d'invitation/activation, de connexion,
   de vérification d'e-mail, de réinitialisation de mot de passe (demande et
   consommation), de sélection/bascule d'établissement, de
@@ -621,7 +632,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   éditeur limité à une cible par type,
   `used_count` limité aux invitations `pending`/`accepted`, pas encore
   d'attribution aux appartenances ni de catalogue des permissions à l'écran
-  autonome), l'invitation ne valide que le format du code et
+  autonome ; anti-escalade US-03-04 livrée sur la composition des rôles
+  (`403 PRIVILEGE_ESCALATION`, audit `iam.privilege_escalation_refused`,
+  `attributable`) avec droits dérivés de `tenant_memberships.is_owner` tant
+  que l'attribution des rôles n'existe pas — US-03-06 —, un membre non
+  propriétaire ne détenant aucun droit), l'invitation ne valide que le format du code et
   refuse les deux codes SaaS réservés ; pas de fournisseur d'e-mail réel ni d'outbox (e-mail
   d'invitation toujours transmis manuellement ; vérification : port
   `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement

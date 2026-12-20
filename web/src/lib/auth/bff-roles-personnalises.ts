@@ -1,17 +1,21 @@
 /**
  * BFF — assainissement des réponses des rôles personnalisés d'établissement et
- * du catalogue des permissions (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
- * FR-IAM-014, BR-IAM-02, BR-IAM-03, EC-23, UX-IAM-04/05).
+ * du catalogue des permissions (US-03-02, US-03-03, US-03-04, FR-IAM-005,
+ * FR-IAM-006, FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03, EC-23,
+ * UX-IAM-04/05).
  *
  * Le navigateur ne reçoit que les champs nécessaires aux écrans `/roles/
  * personnalises` : identifiant, code, nom, description, état actif, portée
  * (`tenant` ou `restricted` avec ses cibles `scopes`), codes de permissions de
- * tenant, utilisation et horodatages. Toute permission `saas.*`, tout code de
- * rôle SaaS ou toute portée incohérente dans une réponse amont est rejeté
- * (`502`) par défense en profondeur. Une réponse `401` de l'API devient
- * `401 SESSION_INVALID` avec purge des cookies `HttpOnly` ; une panne amont
- * devient `503` générique ; les erreurs métier (`404 ROLE_NOT_FOUND`,
- * `409 ROLE_IN_USE`, `422 VALIDATION_ERROR`) sont relayées telles quelles.
+ * tenant, utilisation et horodatages. Le catalogue des permissions porte aussi
+ * `attributable` (US-03-04) : les codes détenus par l'acteur, obligatoirement
+ * présents dans le catalogue. Toute permission `saas.*`, tout code de rôle
+ * SaaS, tout code attribuable hors catalogue ou toute portée incohérente dans
+ * une réponse amont est rejeté (`502`) par défense en profondeur. Une réponse
+ * `401` de l'API devient `401 SESSION_INVALID` avec purge des cookies
+ * `HttpOnly` ; une panne amont devient `503` générique ; les erreurs métier
+ * (`404 ROLE_NOT_FOUND`, `409 ROLE_IN_USE`, `422 VALIDATION_ERROR`,
+ * `403 PRIVILEGE_ESCALATION`) sont relayées telles quelles.
  */
 
 import {
@@ -247,7 +251,11 @@ export function traiterErreurAmontRole(
   return relayerErreurApi(statusApi, texteApi);
 }
 
-/** Traite `GET /api/v1/permissions` : catalogue des permissions de tenant. */
+/**
+ * Traite `GET /api/v1/permissions` : catalogue des permissions de tenant et
+ * codes attribuables par l'acteur (`attributable`, US-03-04). Chaque code
+ * attribuable doit exister dans le catalogue, sans doublon ni préfixe `saas.`.
+ */
 export function traiterReponsePermissions(
   texteApi: string,
   statusApi: number,
@@ -261,16 +269,33 @@ export function traiterReponsePermissions(
     );
   }
   const donnees = lireObjetJson(texteApi);
-  if (!donnees || !Array.isArray(donnees.permissions)) {
+  if (
+    !donnees ||
+    !Array.isArray(donnees.permissions) ||
+    !Array.isArray(donnees.attributable)
+  ) {
     return reponseIndisponible();
   }
   const permissions: PermissionTenantBff[] = [];
+  const codesCatalogue = new Set<string>();
   for (const element of donnees.permissions) {
     const permission = assainirPermissionTenant(element);
     if (!permission) return reponseIndisponible();
     permissions.push(permission);
+    codesCatalogue.add(permission.code);
   }
-  return reponseJson(200, { permissions });
+  const attributable: string[] = [];
+  const vus = new Set<string>();
+  for (const element of donnees.attributable) {
+    if (!estTexteNonVide(element)) return reponseIndisponible();
+    if (element.startsWith("saas.")) return reponseIndisponible();
+    if (!codesCatalogue.has(element) || vus.has(element)) {
+      return reponseIndisponible();
+    }
+    vus.add(element);
+    attributable.push(element);
+  }
+  return reponseJson(200, { permissions, attributable });
 }
 
 /** Traite `GET /api/v1/roles/custom` : rôles personnalisés du tenant. */

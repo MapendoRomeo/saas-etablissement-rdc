@@ -1345,11 +1345,80 @@
 - **En tant que** plateforme, **je veux** bloquer toute attribution supérieure aux
   droits de l'acteur, **afin de** prévenir l'escalade.
 - **Critères d'acceptation**
-  - [ ] Un créateur ne peut sélectionner que des permissions qu'il possède.
-  - [ ] Une portée attribuée ne peut pas dépasser la sienne.
-  - [ ] Le refus est expliqué sans révéler d'informations sensibles.
-  - [ ] Toute tentative est auditée.
+  - [x] Un créateur ne peut sélectionner que des permissions qu'il possède.
+  - [x] Une portée attribuée ne peut pas dépasser la sienne.
+  - [x] Le refus est expliqué sans révéler d'informations sensibles.
+  - [x] Toute tentative est auditée.
 - **Références** : FR-IAM-006 ; architecture § 7.3.
+- **Progression** : domaine pur `backend/crates/iam/src/escalade.rs`
+  (`DroitsActeur` permissions + portées, `EcartEscalade`
+  `{ permissions_manquantes, portee_depassee }`, `portee_acteur_couvre_cible`,
+  `portee_couvre_attribution`, `verifier_attribution` ; une portée vide
+  « Établissement » n'est attribuable que par un acteur de portée vide, une
+  cible de type sans identifiant couvre toutes les entités du type ; 5 tests
+  unitaires) exporté par `iam` ; API `roles_personnalises.rs` :
+  `charger_droits_acteur` résout les droits de l'acteur dans la transaction
+  tenant (`tenant_memberships.is_owner = true` → les 91 permissions de tenant
+  et portée Établissement ; autre membre actif → aucun droit), contrôle
+  `verifier_attribution` **avant toute écriture** en création (`POST`) et en
+  modification (`PUT`), refus `403 PRIVILEGE_ESCALATION` avec message fixe
+  (« Vous ne pouvez attribuer que des droits que vous détenez, dans une portée
+  au moins égale. ») et `details` génériques préfixés `permissions : ` /
+  `scopes : ` sans citer les codes demandés, audit
+  `iam.privilege_escalation_refused` (acteur de la session, ressource
+  `custom_role` ou `resource_id` nul en création, métadonnées `code`, `name`,
+  `permissions`, `permissions_not_held`, `scopes`, `scope_exceeded`) écrit et
+  commité dans la transaction tenant avant la réponse de refus ; `ecrire_audit`
+  accepte un `resource_id` facultatif ; `GET /api/v1/permissions` expose en
+  plus `attributable` (codes détenus par l'acteur, triés ; 91 pour un
+  propriétaire, vide pour un membre non propriétaire). Web terminé : BFF
+  `traiterReponsePermissions` exige et assainit `attributable` (chaque code
+  dans le catalogue, sans doublon ni préfixe `saas.*`, sinon `502`) ; client
+  `listerPermissionsTenant` renvoie `attribuables` ; éditeur
+  `editeur-role-personnalise.tsx` : cases des permissions non détenues
+  désactivées avec indice (« Vous ne détenez pas cette permission : elle ne
+  peut pas être sélectionnée. »), avertissement quand une permission non
+  détenue figure déjà dans le rôle (« … retirez-la pour pouvoir
+  enregistrer. »), validation locale bloquant l'enregistrement d'une
+  permission non détenue, mappage `403 PRIVILEGE_ESCALATION` sur `permissions`
+  / `scopes` (repli message générique avec référence), encart de portée
+  précisant qu'une portée restreinte ne peut pas accorder la portée
+  Établissement. Tests : `escalade.rs` 5 tests unitaires ;
+  `roles_personnalises_tests.rs` +2 scénarios PostgreSQL
+  (`le_proprietaire_peut_attribuer_toutes_les_permissions_de_tenant`,
+  `un_membre_sans_droit_ne_peut_pas_attribuer_de_permissions` : `403` en
+  création et modification, corps sans code de permission, rôle inchangé,
+  deux audits `iam.privilege_escalation_refused` dont un à `resource_id` nul) ;
+  `roles_tests.rs` vérifie `attributable` vide pour un membre non
+  propriétaire ; web `roles-personnalises-proxy.test.ts` (+1 test rejet d'un
+  `attributable` absent, hors catalogue, en doublon ou `saas.*`) et
+  `editeur-role-personnalise.test.tsx` (+3 tests : permissions non détenues
+  désactivées, blocage local puis enregistrement après retrait, mappage du
+  refus serveur et repli générique) — total web 41 fichiers / 348 tests.
+  Vérifications locales : `cargo fmt --all --check`, `cargo clippy --workspace
+  --all-targets --offline -- -D warnings`, `cargo test --workspace
+  --all-targets --offline`, `npm run lint`, `npm run typecheck`, `npm test`,
+  `npm run build`, `npm audit --audit-level=high --package-lock-only`
+  (0 vulnérabilité) et gitleaks ciblé sans fuite. Documentation mise à jour
+  (`docs/runbooks/iam-auth.md`, `docs/security/roles-permissions.md`,
+  `docs/runbooks/dev-setup.md`, `README.md`).
+- **Limites** : faute de table d'attribution des rôles aux appartenances
+  (US-03-06), les droits de l'acteur sont dérivés de
+  `tenant_memberships.is_owner` (le propriétaire détient les 91 permissions
+  de tenant en portée Établissement) : un membre non propriétaire actif ne
+  détient aucune permission et ne peut donc créer ni modifier aucun rôle
+  personnalisé (`attributable` vide) ; l'anti-escalade couvre la composition
+  des rôles personnalisés (`POST`/`PUT /api/v1/roles/custom`) mais pas encore
+  l'attribution d'un rôle à un utilisateur ni l'invitation (US-03-05/06) ;
+  aucun contrôle de permission (`role.create`, `role.update`) n'est encore
+  appliqué — une session valide suffit, le propriétaire seul passant
+  l'anti-escalade ; la portée de l'acteur n'étant pas encore configurable
+  (seule la portée Établissement existe côté API), le cas « acteur restreint »
+  est couvert par le domaine pur et ses tests unitaires mais pas encore par
+  un scénario d'API/PostgreSQL (il le sera avec l'attribution des rôles
+  restreints en US-03-06) ; les tests PostgreSQL `roles_personnalises_tests.rs`
+  (dont les deux scénarios d'escalade) n'ont pas été exécutés localement
+  (Docker arrêté) et le sont en CI.
 
 ### US-03-05 — Inviter, désactiver et archiver un utilisateur
 

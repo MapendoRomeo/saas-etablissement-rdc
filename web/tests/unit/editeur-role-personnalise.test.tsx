@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditeurRolePersonnalise } from "@/features/roles/editeur-role-personnalise";
 
 /**
- * Éditeur de rôle personnalisé (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
- * UX-IAM-05) : matrice de permissions de tenant avec récapitulatif des
- * permissions sélectionnées et de la portée (Établissement ou cibles école,
- * campus, niveau, grade, section, classe), validation locale et serveur,
- * création puis redirection vers l'éditeur, modification avec code immuable,
+ * Éditeur de rôle personnalisé (US-03-02, US-03-03, US-03-04, FR-IAM-005,
+ * FR-IAM-006, FR-IAM-008, UX-IAM-05) : matrice de permissions de tenant avec
+ * récapitulatif des permissions sélectionnées et de la portée (Établissement
+ * ou cibles école, campus, niveau, grade, section, classe), anti-escalade
+ * (permissions non détenues désactivées et signalées, refus serveur
+ * `PRIVILEGE_ESCALATION`), validation locale et serveur, création puis
+ * redirection vers l'éditeur, modification avec code immuable,
  * activation/désactivation, suppression d'un rôle non utilisé et suppression
  * contrôlée d'un rôle utilisé (saisie exacte du code), rôle introuvable,
  * session expirée.
@@ -44,6 +46,13 @@ const PERMISSIONS = [
     description: "Consulter les élèves.",
   },
 ];
+
+const ATTRIBUABLES = PERMISSIONS.map((permission) => permission.code);
+
+/** Réponse du catalogue des permissions avec les codes attribuables fournis. */
+function catalogue(attribuable: string[] = ATTRIBUABLES): Response {
+  return reponse(200, { permissions: PERMISSIONS, attributable: attribuable });
+}
 
 const ROLE = {
   id: ROLE_ID,
@@ -113,7 +122,7 @@ describe("EditeurRolePersonnalise — création", () => {
       permissions: ["attendance.read", "student.read"],
     };
     const fetchMock = installerFetch(
-      reponse(200, { permissions: PERMISSIONS }),
+      catalogue(),
       reponse(201, { role: roleCree }),
     );
     const user = userEvent.setup();
@@ -208,7 +217,7 @@ describe("EditeurRolePersonnalise — création", () => {
       ],
     };
     const fetchMock = installerFetch(
-      reponse(200, { permissions: PERMISSIONS }),
+      catalogue(),
       reponse(201, { role: roleCree }),
     );
     const user = userEvent.setup();
@@ -286,7 +295,7 @@ describe("EditeurRolePersonnalise — création", () => {
 
   it("signale un code déjà utilisé par l'établissement", async () => {
     const fetchMock = installerFetch(
-      reponse(200, { permissions: PERMISSIONS }),
+      catalogue(),
       erreurApi(409, "ROLE_CODE_TAKEN"),
     );
     const user = userEvent.setup();
@@ -312,7 +321,7 @@ describe("EditeurRolePersonnalise — création", () => {
 
   it("mappe les erreurs de validation serveur sur les champs", async () => {
     installerFetch(
-      reponse(200, { permissions: PERMISSIONS }),
+      catalogue(),
       erreurApi(422, "VALIDATION_ERROR", [
         "name : Ce nom est réservé à un rôle système.",
         "code : Ce code de rôle est réservé à un rôle système.",
@@ -350,12 +359,49 @@ describe("EditeurRolePersonnalise — création", () => {
     await user.click(screen.getByRole("button", { name: "Se connecter" }));
     expect(naviguerMock).toHaveBeenCalledWith("/connexion");
   });
+
+  it("désactive les permissions non détenues et empêche leur sélection", async () => {
+    installerFetch(catalogue(["attendance.read"]));
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise />);
+
+    await screen.findByText("Permissions de l'établissement");
+    const caseDetenue = screen.getByRole("checkbox", {
+      name: /attendance\.read/,
+    });
+    const caseNonDetenue = screen.getByRole("checkbox", {
+      name: /student\.read/,
+    });
+    const caseAutreNonDetenue = screen.getByRole("checkbox", {
+      name: /attendance\.create/,
+    });
+    expect(caseDetenue).toBeEnabled();
+    expect(caseNonDetenue).toBeDisabled();
+    expect(caseAutreNonDetenue).toBeDisabled();
+    expect(
+      screen.getAllByText(
+        "Vous ne détenez pas cette permission : elle ne peut pas être sélectionnée.",
+      ),
+    ).toHaveLength(2);
+
+    await user.click(caseNonDetenue);
+    expect(caseNonDetenue).not.toBeChecked();
+    expect(
+      screen.getByText("Aucune permission sélectionnée pour l'instant."),
+    ).toBeInTheDocument();
+
+    await user.click(caseDetenue);
+    expect(caseDetenue).toBeChecked();
+    expect(
+      screen.getByText("Permissions sélectionnées (1)"),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("EditeurRolePersonnalise — modification", () => {
-  function reponsesChargement(role: unknown = ROLE) {
+  function reponsesChargement(role: unknown = ROLE, attribuable?: string[]) {
     return [
-      reponse(200, { permissions: PERMISSIONS }),
+      catalogue(attribuable),
       reponse(200, { role }),
     ];
   }
@@ -623,9 +669,113 @@ describe("EditeurRolePersonnalise — modification", () => {
     ]);
   });
 
+  it("bloque l'enregistrement tant qu'une permission non détenue figure dans le rôle", async () => {
+    const roleAvecPermissionNonDetenue = {
+      ...ROLE,
+      permissions: ["attendance.read", "student.read"],
+    };
+    const fetchMock = installerFetch(
+      ...reponsesChargement(roleAvecPermissionNonDetenue, ["attendance.read"]),
+      reponse(200, { role: ROLE }),
+    );
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
+
+    await screen.findByDisplayValue("Surveillant adjoint");
+    const caseNonDetenue = screen.getByRole("checkbox", {
+      name: /student\.read/,
+    });
+    // Cochée (présente dans le rôle) mais non détenue : décochable, non
+    // re-sélectionnable.
+    expect(caseNonDetenue).toBeChecked();
+    expect(caseNonDetenue).toBeEnabled();
+    expect(
+      screen.getByText(
+        "Cette permission figure dans le rôle mais vous ne la détenez pas : retirez-la pour pouvoir enregistrer.",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+    expect(
+      await screen.findByText(
+        "Vous ne pouvez sélectionner que des permissions que vous détenez. Retirez les permissions non détenues.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await user.click(caseNonDetenue);
+    expect(caseNonDetenue).not.toBeChecked();
+    expect(caseNonDetenue).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+    expect(
+      await screen.findByText("Le rôle personnalisé a été enregistré."),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      permissions: ["attendance.read"],
+    });
+  });
+
+  it("mappe un refus d'escalade serveur sur les champs concernés", async () => {
+    installerFetch(
+      ...reponsesChargement(),
+      erreurApi(403, "PRIVILEGE_ESCALATION", [
+        "permissions : Un rôle ne peut contenir que des permissions que vous détenez.",
+        "scopes : La portée demandée ne peut pas dépasser la portée qui vous est attribuée.",
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
+
+    await screen.findByDisplayValue("Surveillant adjoint");
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Vous ne pouvez attribuer que des permissions que vous détenez.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "La portée demandée ne peut pas dépasser la portée qui vous est attribuée.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("Message serveur brut");
+    expect(naviguerMock).not.toHaveBeenCalled();
+  });
+
+  it("affiche un refus d'escalade générique sans détail serveur", async () => {
+    installerFetch(
+      ...reponsesChargement(),
+      erreurApi(403, "PRIVILEGE_ESCALATION", [], "req_escalade_1"),
+    );
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
+
+    await screen.findByDisplayValue("Surveillant adjoint");
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale. (référence : req_escalade_1)",
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("Message serveur brut");
+    expect(naviguerMock).not.toHaveBeenCalled();
+  });
+
   it("affiche un état introuvable pour un rôle inexistant ou hors établissement", async () => {
     installerFetch(
-      reponse(200, { permissions: PERMISSIONS }),
+      catalogue(),
       erreurApi(404, "ROLE_NOT_FOUND"),
     );
     const user = userEvent.setup();
