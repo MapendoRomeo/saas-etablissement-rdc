@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditeurRolePersonnalise } from "@/features/roles/editeur-role-personnalise";
 
 /**
- * Éditeur de rôle personnalisé (US-03-02, FR-IAM-005, UX-IAM-05) : matrix de
- * permissions de tenant avec récapitulatif des permissions sélectionnées et de
- * leur portée, validation locale et serveur, création puis redirection vers
- * l'éditeur, modification avec code immuable, activation/désactivation,
- * suppression d'un rôle non utilisé et suppression contrôlée d'un rôle
- * utilisé (saisie exacte du code), rôle introuvable, session expirée.
+ * Éditeur de rôle personnalisé (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
+ * UX-IAM-05) : matrice de permissions de tenant avec récapitulatif des
+ * permissions sélectionnées et de la portée (Établissement ou cibles école,
+ * campus, niveau, grade, section, classe), validation locale et serveur,
+ * création puis redirection vers l'éditeur, modification avec code immuable,
+ * activation/désactivation, suppression d'un rôle non utilisé et suppression
+ * contrôlée d'un rôle utilisé (saisie exacte du code), rôle introuvable,
+ * session expirée.
  */
 
 const { naviguerMock } = vi.hoisted(() => ({ naviguerMock: vi.fn() }));
@@ -21,6 +23,9 @@ vi.mock("@/lib/navigation", () => ({
 
 const ROLE_ID = "0195f0a0-0000-7000-8000-000000000001";
 const ROLE_CREE_ID = "0195f0a0-0000-7000-8000-000000000009";
+const CAMPUS_ID = "0195f0a0-0000-7000-8000-0000000000a1";
+const GRADE_ID = "0195f0a0-0000-7000-8000-0000000000b1";
+const CLASSE_ID = "0195f0a0-0000-7000-8000-0000000000b2";
 
 const PERMISSIONS = [
   {
@@ -47,6 +52,7 @@ const ROLE = {
   description: "Aide à la surveillance des présences.",
   active: true,
   scope: "tenant",
+  scopes: [],
   permissions: ["attendance.read"],
   used: false,
   used_count: 0,
@@ -184,6 +190,97 @@ describe("EditeurRolePersonnalise — création", () => {
       name: "Surveillant adjoint 2",
       description: "Aide renforcée à la surveillance.",
       permissions: ["attendance.read", "student.read"],
+      scopes: [],
+    });
+  });
+
+  it("restreint la portée à des cibles, valide les identifiants et transmet les portées", async () => {
+    const roleCree = {
+      ...ROLE,
+      id: ROLE_CREE_ID,
+      code: "SURVEILLANT_ZONE",
+      name: "Surveillant de zone",
+      description: "Surveillance limitée à des cibles.",
+      scope: "restricted",
+      scopes: [
+        { type: "grade", id: GRADE_ID },
+        { type: "class", id: CLASSE_ID },
+      ],
+    };
+    const fetchMock = installerFetch(
+      reponse(200, { permissions: PERMISSIONS }),
+      reponse(201, { role: roleCree }),
+    );
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise />);
+
+    await screen.findByText("Portée du rôle");
+    expect(screen.getByRole("checkbox", { name: "Grade" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Classe" })).not.toBeChecked();
+
+    await user.type(screen.getByLabelText(/Nom du rôle/), "Surveillant de zone");
+    await user.type(screen.getByLabelText(/Code du rôle/), "SURVEILLANT_ZONE");
+    await user.type(
+      screen.getByLabelText(/^Description/),
+      "Surveillance limitée à des cibles.",
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: /student\.read/ }),
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "Classe" }));
+    await user.click(screen.getByRole("checkbox", { name: "Grade" }));
+    await user.type(
+      screen.getByLabelText("Identifiant Classe (facultatif)"),
+      "pas-un-uuid",
+    );
+
+    // Identifiant invalide : erreur locale, aucun appel de création.
+    await user.click(screen.getByRole("button", { name: "Créer le rôle" }));
+    expect(
+      await screen.findByText(
+        "L'identifiant de la portée « Classe » n'est pas un identifiant valide (UUID attendu).",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const champClasse = screen.getByLabelText("Identifiant Classe (facultatif)");
+    await user.clear(champClasse);
+    await user.type(champClasse, CLASSE_ID);
+    await user.type(
+      screen.getByLabelText("Identifiant Grade (facultatif)"),
+      GRADE_ID,
+    );
+
+    // Récapitulatif : portée restreinte triée par type (grade avant class).
+    const recap = screen
+      .getByText("Permissions sélectionnées (1)")
+      .closest("section");
+    expect(recap?.textContent).toContain(
+      `Portée : Grade (${GRADE_ID}), Classe (${CLASSE_ID})`,
+    );
+    expect(recap?.textContent).not.toContain("Établissement");
+
+    await user.click(screen.getByRole("button", { name: "Créer le rôle" }));
+    await waitFor(() => {
+      expect(naviguerMock).toHaveBeenCalledWith(
+        `/roles/personnalises/${ROLE_CREE_ID}`,
+      );
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("/api/roles/custom");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      code: "SURVEILLANT_ZONE",
+      name: "Surveillant de zone",
+      description: "Surveillance limitée à des cibles.",
+      permissions: ["student.read"],
+      scopes: [
+        { type: "grade", id: GRADE_ID },
+        { type: "class", id: CLASSE_ID },
+      ],
     });
   });
 
@@ -322,8 +419,80 @@ describe("EditeurRolePersonnalise — modification", () => {
       name: "Surveillant adjoint principal",
       description: "Surveillance renforcée des présences.",
       permissions: ["attendance.create", "attendance.read"],
+      scopes: [],
     });
     expect(corps).not.toHaveProperty("code");
+    expect(naviguerMock).not.toHaveBeenCalled();
+  });
+
+  it("charge une portée restreinte et revient à Établissement en décochant les cibles", async () => {
+    const roleRestreint = {
+      ...ROLE,
+      scope: "restricted",
+      scopes: [{ type: "campus", id: CAMPUS_ID }],
+    };
+    const fetchMock = installerFetch(
+      ...reponsesChargement(roleRestreint),
+      reponse(200, { role: { ...ROLE, name: "Surveillant adjoint" } }),
+    );
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
+
+    await screen.findByDisplayValue("Surveillant adjoint");
+    const caseCampus = screen.getByRole("checkbox", { name: "Campus" });
+    expect(caseCampus).toBeChecked();
+    expect(
+      screen.getByLabelText("Identifiant Campus (facultatif)"),
+    ).toHaveValue(CAMPUS_ID);
+    expect(document.body.textContent).toContain(
+      `Portée : Campus (${CAMPUS_ID})`,
+    );
+
+    await user.click(caseCampus);
+    expect(caseCampus).not.toBeChecked();
+    expect(
+      screen.queryByLabelText("Identifiant Campus (facultatif)"),
+    ).not.toBeInTheDocument();
+    const recap = screen
+      .getByText("Permissions sélectionnées (1)")
+      .closest("section");
+    expect(recap?.textContent).toContain("Portée : Établissement");
+
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+    expect(
+      await screen.findByText("Le rôle personnalisé a été enregistré."),
+    ).toBeInTheDocument();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: "Surveillant adjoint",
+      description: ROLE.description,
+      permissions: ["attendance.read"],
+      scopes: [],
+    });
+  });
+
+  it("mappe les erreurs de portée de validation serveur", async () => {
+    installerFetch(
+      ...reponsesChargement(),
+      erreurApi(422, "VALIDATION_ERROR", [
+        "scopes : La portée grade figure plusieurs fois.",
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
+
+    await screen.findByDisplayValue("Surveillant adjoint");
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+
+    expect(
+      await screen.findByText("La portée grade figure plusieurs fois."),
+    ).toBeInTheDocument();
     expect(naviguerMock).not.toHaveBeenCalled();
   });
 

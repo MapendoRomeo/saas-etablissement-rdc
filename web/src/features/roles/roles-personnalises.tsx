@@ -18,13 +18,16 @@ import {
   type RolePersonnalise,
 } from "@/lib/api/roles";
 import { naviguerVers } from "@/lib/navigation";
+import { decrirePortee } from "@/lib/roles/portee";
 
 /**
- * Rôles personnalisés de l'établissement (US-03-02, FR-IAM-005, UX-IAM-04).
+ * Rôles personnalisés de l'établissement (US-03-02, US-03-03, FR-IAM-005,
+ * FR-IAM-008, UX-IAM-04).
  *
  * Liste les rôles composés par l'établissement via le BFF : nom, code, état
  * (actif / désactivé), utilisation (invitations en attente ou acceptées),
- * permissions sélectionnées et leur portée (« Établissement »). Chaque rôle
+ * permissions sélectionnées et leur portée (« Établissement » ou cibles
+ * restreintes : école, campus, niveau, grade, section, classe). Chaque rôle
  * s'ouvre dans l'éditeur ; « Créer un rôle » mène au formulaire de création.
  * Une session invalide ramène à la connexion ; une panne propose
  * « Réessayer ».
@@ -121,7 +124,7 @@ export function RolesPersonnalises() {
         <p className="text-small text-neutral-700">
           {roles.length === 0
             ? "Aucun rôle personnalisé n'est encore défini pour votre établissement."
-            : `${roles.length} rôle${roles.length > 1 ? "s" : ""} personnalisé${roles.length > 1 ? "s" : ""} : permissions de tenant uniquement, portée Établissement.`}
+            : `${roles.length} rôle${roles.length > 1 ? "s" : ""} personnalisé${roles.length > 1 ? "s" : ""} : permissions de tenant uniquement, portée Établissement ou restreinte.`}
         </p>
         <Button
           type="button"
@@ -175,7 +178,9 @@ export function RolesPersonnalises() {
                       </StatusBadge>
                     )}
                     <StatusBadge tone="info" icon={Shield}>
-                      Établissement
+                      {role.scope === "tenant"
+                        ? "Établissement"
+                        : decrirePortee(role.scopes)}
                     </StatusBadge>
                     {role.used ? (
                       <StatusBadge tone="warning" icon={UserCheck}>
@@ -196,7 +201,7 @@ export function RolesPersonnalises() {
                 <div className="flex flex-col gap-1">
                   <p className="text-caption font-medium text-neutral-700">
                     Permissions sélectionnées ({role.permissions.length}) —
-                    portée : Établissement
+                    portée : {decrirePortee(role.scopes)}
                   </p>
                   <ul
                     aria-label={`Permissions du rôle ${role.name}`}

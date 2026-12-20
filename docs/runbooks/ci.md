@@ -28,7 +28,10 @@
 > page `/roles` et relais BFF `/api/roles`), **US-03-02** (rôles personnalisés
 > d'établissement : migration 0013 `custom_roles`/`custom_role_permissions`,
 > endpoints `/api/v1/roles/custom…`, pages `/roles/personnalises…` et relais
-> BFF `/api/permissions` et `/api/roles/custom…`) (architecture § 16.3).
+> BFF `/api/permissions` et `/api/roles/custom…`), **US-03-03** (portées des
+> rôles : migration 0014 `custom_role_scopes`, filtrage serveur
+> `?scope_type=&scope_id=`, audit `iam.role_scope_updated`, sélection de la
+> portée dans l'éditeur web) (architecture § 16.3).
 > Workflow : [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
 > Dernière vérification locale : 2026-12-20.
 
@@ -85,8 +88,8 @@ Notes :
   `ip_address`/`user_agent`), `session_refresh_history`,
   `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`,
   `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`,
-  `saas_roles`, `saas_role_permissions`, `custom_roles` et
-  `custom_role_permissions`, restent
+  `saas_roles`, `saas_role_permissions`, `custom_roles`,
+  `custom_role_permissions` et `custom_role_scopes`, restent
   idempotentes, couvrent toutes
   les tables métier par RLS forcée (`verifier_couverture_rls`) et par des
   clés/relations composites incluant le tenant (`verifier_cles_intra_tenant` :

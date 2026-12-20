@@ -1,16 +1,24 @@
-//! Rôles personnalisés d'un établissement (US-03-02, FR-IAM-005, BR-IAM-02,
-//! BR-IAM-03, EC-23, UC-IAM-002, UX-IAM-04/05).
+//! Rôles personnalisés d'un établissement (US-03-02, US-03-03, FR-IAM-005,
+//! FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03, EC-23, UC-IAM-002,
+//! UX-IAM-04/05/06, architecture § 7.3).
 //!
 //! Endpoints, tous en session authentifiée valide (`valider_bearer`) :
 //! - `GET /api/v1/roles/custom` : rôles personnalisés du tenant courant avec
-//!   leurs permissions de tenant, leur portée (« Établissement ») et leur
-//!   utilisation (invitations en attente ou acceptées référençant le code) ;
+//!   leurs permissions de tenant, leur portée (`scope` = `tenant` ou
+//!   `restricted` et liste `scopes`) et leur utilisation (invitations en
+//!   attente ou acceptées référençant le code) ; filtre serveur facultatif
+//!   `?scope_type=<type>&scope_id=<uuid>` ne renvoyant que les rôles
+//!   applicables à la cible (rôles de portée « Établissement » + rôles dont
+//!   une portée correspond au type et, le cas échéant, à l'identifiant) ;
 //! - `POST /api/v1/roles/custom` : création d'un rôle (`code`, `name`,
-//!   `description`, `permissions`) — permissions de tenant uniquement, code
-//!   non réservé à un rôle système ou SaaS, nom non réservé à un rôle système ;
+//!   `description`, `permissions`, `scopes` facultatif) — permissions de
+//!   tenant uniquement, code non réservé à un rôle système ou SaaS, nom non
+//!   réservé à un rôle système ; `scopes` cible école, campus, niveau, grade,
+//!   section ou classe (identifiant facultatif) et son absence ou une liste
+//!   vide vaut portée « Établissement » ;
 //! - `GET /api/v1/roles/custom/{role_id}` : détail d'un rôle ;
 //! - `PUT /api/v1/roles/custom/{role_id}` : modification (nom, description,
-//!   permissions ; code immuable) ;
+//!   permissions, portée ; code immuable) ;
 //! - `DELETE /api/v1/roles/custom/{role_id}` : suppression — un rôle utilisé
 //!   exige la confirmation explicite `?confirmer=<code>`, sinon `409
 //!   ROLE_IN_USE` (il peut être désactivé) ;
@@ -21,14 +29,20 @@
 //! un rôle d'un autre tenant est introuvable (`404 ROLE_NOT_FOUND`). Chaque
 //! création, modification, activation, désactivation et suppression est
 //! auditée (`iam.role_created`, `iam.role_updated`, `iam.role_activated`,
-//! `iam.role_deactivated`, `iam.role_deleted`, `resource_type = custom_role`).
+//! `iam.role_deactivated`, `iam.role_deleted`, `resource_type = custom_role`) ;
+//! une modification effective de portée produit en plus une entrée dédiée
+//! `iam.role_scope_updated` (portées avant/après et différentiel).
 //!
 //! Limites : le filtrage par permission (`role.read`, `role.create`,
 //! `role.update`, `role.delete`) et l'anti-escalade arrivent avec US-03-06 et
-//! US-03-04 ; la portée fine (niveaux, grades, sections, classes) arrive avec
-//! US-03-03 (portée par défaut : « Établissement »). L'assignation d'un rôle
-//! personnalisé à un utilisateur (et la validation du code de rôle à
-//! l'invitation) arrive avec US-03-06.
+//! US-03-04 ; la décision `iam::portee::autoriser` (permission + portée,
+//! refus d'une ressource hors portée) et le filtrage des listes métier par
+//! portée seront branchés sur les premières routes de ressources scolaires
+//! (US-06 et suivantes) — ce module en livre le modèle, la persistance, le
+//! filtre serveur de la liste des rôles et l'audit. Les entités ciblées par
+//! `scope_id` (école, campus, niveau, grade, section, classe) n'ont pas
+//! encore de tables. L'assignation d'un rôle personnalisé à un utilisateur
+//! (et la validation du code de rôle à l'invitation) arrive avec US-03-06.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -37,8 +51,8 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    est_permission_saas, est_permission_valide, est_role_saas_reserve, est_role_systeme,
-    validate_role_code,
+    PorteeCible, TypePortee, est_permission_saas, est_permission_valide, est_role_saas_reserve,
+    est_role_systeme, portee_couvre_cible, validate_role_code,
 };
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
@@ -56,12 +70,16 @@ const MESSAGE_ROLE_UTILISE: &str =
     "Ce rôle personnalisé est utilisé : désactivez-le ou confirmez explicitement sa suppression.";
 const MESSAGE_CODE_PRIS: &str = "Un rôle personnalisé de l'établissement utilise déjà ce code.";
 
-/// Portée par défaut d'un rôle personnalisé (la portée fine arrive avec
-/// US-03-03) : l'établissement entier, c'est-à-dire le tenant courant.
+/// Valeur de `scope` lorsque le rôle couvre tout l'établissement (tenant).
 const PORTEE_ETABLISSEMENT: &str = "tenant";
+/// Valeur de `scope` lorsqu'au moins une cible de portée restreint le rôle.
+const PORTEE_RESTREINTE: &str = "restricted";
+/// Nombre maximal de cibles de portée portées par un rôle.
+const MAX_PORTEES: usize = 50;
 
 const ACTION_CREATION: &str = "iam.role_created";
 const ACTION_MODIFICATION: &str = "iam.role_updated";
+const ACTION_MODIFICATION_PORTEE: &str = "iam.role_scope_updated";
 const ACTION_ACTIVATION: &str = "iam.role_activated";
 const ACTION_DESACTIVATION: &str = "iam.role_deactivated";
 const ACTION_SUPPRESSION: &str = "iam.role_deleted";
@@ -77,21 +95,39 @@ struct RolePersonnalise {
     name: String,
     description: String,
     active: bool,
+    scopes: Vec<PorteeCible>,
     permissions: Vec<String>,
     used_count: i64,
     created_at: String,
     updated_at: String,
 }
 
+fn portee_en_json(portee: &PorteeCible) -> Value {
+    json!({
+        "type": portee.scope_type.as_str(),
+        "id": portee.scope_id,
+    })
+}
+
+fn portees_en_json(portees: &[PorteeCible]) -> Vec<Value> {
+    portees.iter().map(portee_en_json).collect()
+}
+
 impl RolePersonnalise {
     fn en_json(&self) -> Value {
+        let scope = if self.scopes.is_empty() {
+            PORTEE_ETABLISSEMENT
+        } else {
+            PORTEE_RESTREINTE
+        };
         json!({
             "id": self.id,
             "code": self.code,
             "name": self.name,
             "description": self.description,
             "active": self.active,
-            "scope": PORTEE_ETABLISSEMENT,
+            "scope": scope,
+            "scopes": portees_en_json(&self.scopes),
             "permissions": self.permissions,
             "used": self.used_count > 0,
             "used_count": self.used_count,
@@ -106,6 +142,66 @@ struct SaisieRole {
     name: String,
     description: String,
     permissions: Vec<String>,
+    scopes: Vec<PorteeCible>,
+}
+
+/// Traduit un type de portée lu en base ; une valeur inconnue (impossible
+/// grâce au CHECK de la migration 0014) est signalée comme erreur de décodage.
+fn decoder_type_portee(scope_type: &str) -> Result<TypePortee, sqlx::Error> {
+    TypePortee::parse(scope_type).ok_or_else(|| {
+        sqlx::Error::Decode(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("type de portée inconnu en base : {scope_type}"),
+        )))
+    })
+}
+
+/// Charge les portées d'un rôle (triées : type puis identifiant).
+async fn charger_portees(
+    conn: &mut PgConnection,
+    role_id: Uuid,
+) -> Result<Vec<PorteeCible>, sqlx::Error> {
+    let lignes: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT scope_type, scope_id
+         FROM custom_role_scopes
+         WHERE role_id = $1",
+    )
+    .bind(role_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut portees = Vec::with_capacity(lignes.len());
+    for (scope_type, scope_id) in lignes {
+        portees.push(PorteeCible {
+            scope_type: decoder_type_portee(&scope_type)?,
+            scope_id,
+        });
+    }
+    portees.sort();
+    Ok(portees)
+}
+
+/// Enregistre les portées d'un rôle (après suppression des anciennes).
+async fn enregistrer_portees(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    role_id: Uuid,
+    portees: &[PorteeCible],
+) -> Result<(), sqlx::Error> {
+    for portee in portees {
+        sqlx::query(
+            "INSERT INTO custom_role_scopes
+                 (id, tenant_id, role_id, scope_type, scope_id)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(role_id)
+        .bind(portee.scope_type.as_str())
+        .bind(portee.scope_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Charge un rôle personnalisé du tenant courant (RLS) avec ses permissions
@@ -136,6 +232,7 @@ async fn charger_role(
     .bind(role_id)
     .fetch_all(&mut *conn)
     .await?;
+    let scopes = charger_portees(&mut *conn, role_id).await?;
     let used_count: i64 = sqlx::query_scalar(
         "SELECT count(*)
          FROM tenant_invitations
@@ -150,6 +247,7 @@ async fn charger_role(
         name,
         description,
         active,
+        scopes,
         permissions,
         used_count,
         created_at,
@@ -175,6 +273,13 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     )
     .fetch_all(&mut *conn)
     .await?;
+    let portees: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT role_id, scope_type, scope_id
+         FROM custom_role_scopes
+         ORDER BY role_id, scope_type, scope_id NULLS FIRST",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     let utilisations: Vec<(String, i64)> = sqlx::query_as(
         "SELECT role_code, count(*)
          FROM tenant_invitations
@@ -188,6 +293,19 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     for (role_id, permission_code) in permissions {
         par_role.entry(role_id).or_default().push(permission_code);
     }
+    let mut portees_par_role: HashMap<Uuid, Vec<PorteeCible>> = HashMap::new();
+    for (role_id, scope_type, scope_id) in portees {
+        portees_par_role
+            .entry(role_id)
+            .or_default()
+            .push(PorteeCible {
+                scope_type: decoder_type_portee(&scope_type)?,
+                scope_id,
+            });
+    }
+    for portees_role in portees_par_role.values_mut() {
+        portees_role.sort();
+    }
     let utilisations: HashMap<String, i64> = utilisations.into_iter().collect();
 
     Ok(lignes
@@ -195,6 +313,7 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
         .map(
             |(id, code, name, description, active, created_at, updated_at)| {
                 let permissions = par_role.remove(&id).unwrap_or_default();
+                let scopes = portees_par_role.remove(&id).unwrap_or_default();
                 let used_count = utilisations.get(&code).copied().unwrap_or(0);
                 RolePersonnalise {
                     id,
@@ -202,6 +321,7 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
                     name,
                     description,
                     active,
+                    scopes,
                     permissions,
                     used_count,
                     created_at,
@@ -272,7 +392,113 @@ fn valider_code_role(payload: &Value, details: &mut Vec<String>) -> Option<Strin
     }
 }
 
-/// Valide les champs `name`, `description` et `permissions` d'un rôle
+/// Valide la liste facultative `scopes` d'un rôle personnalisé : chaque cible
+/// précise un type de portée (`school`, `campus`, `education_level`, `grade`,
+/// `section` ou `class`) et facultativement l'identifiant de l'entité visée.
+/// Absence ou liste vide = portée « Établissement ». Les erreurs sont
+/// accumulées avec le préfixe `scopes : `.
+fn valider_portees(payload: &Value, details: &mut Vec<String>) -> Vec<PorteeCible> {
+    let Some(valeur) = payload.get("scopes") else {
+        return Vec::new();
+    };
+    if valeur.is_null() {
+        return Vec::new();
+    }
+    let Some(elements) = valeur.as_array() else {
+        details.push("scopes : La portée doit être une liste de cibles { type, id }.".to_string());
+        return Vec::new();
+    };
+    if elements.len() > MAX_PORTEES {
+        details.push(format!(
+            "scopes : Une portée ne doit pas dépasser {MAX_PORTEES} cibles."
+        ));
+        return Vec::new();
+    }
+
+    let mut portees = Vec::new();
+    let mut vues: HashSet<PorteeCible> = HashSet::new();
+    for element in elements {
+        let Some(objet) = element.as_object() else {
+            details.push(
+                "scopes : Chaque portée doit préciser un type et un identifiant facultatif."
+                    .to_string(),
+            );
+            continue;
+        };
+        if objet.keys().any(|cle| cle != "type" && cle != "id") {
+            details.push("scopes : Chaque portée n'accepte que les champs type et id.".to_string());
+            continue;
+        }
+        let type_brut = objet
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if type_brut.is_empty() {
+            details.push(
+                "scopes : Chaque portée doit préciser un type (school, campus, education_level, \
+                 grade, section ou class)."
+                    .to_string(),
+            );
+            continue;
+        }
+        if type_brut == PORTEE_ETABLISSEMENT {
+            details.push(
+                "scopes : Le type de portée « tenant » n'est pas autorisé ; laissez la liste \
+                 vide pour une portée Établissement."
+                    .to_string(),
+            );
+            continue;
+        }
+        let Some(scope_type) = TypePortee::parse(type_brut) else {
+            details.push(format!(
+                "scopes : Le type de portée « {type_brut} » est invalide (school, campus, \
+                 education_level, grade, section ou class)."
+            ));
+            continue;
+        };
+        let scope_id = match objet.get("id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(brut)) if brut.trim().is_empty() => None,
+            Some(Value::String(brut)) => match Uuid::parse_str(brut.trim()) {
+                Ok(id) => Some(id),
+                Err(_) => {
+                    details.push(format!(
+                        "scopes : L'identifiant de la portée {} n'est pas un identifiant valide.",
+                        scope_type.as_str()
+                    ));
+                    continue;
+                }
+            },
+            Some(_) => {
+                details.push(format!(
+                    "scopes : L'identifiant de la portée {} n'est pas un identifiant valide.",
+                    scope_type.as_str()
+                ));
+                continue;
+            }
+        };
+        let portee = PorteeCible {
+            scope_type,
+            scope_id,
+        };
+        if !vues.insert(portee) {
+            let description = match scope_id {
+                Some(id) => format!("{} ({id})", scope_type.as_str()),
+                None => scope_type.as_str().to_string(),
+            };
+            details.push(format!(
+                "scopes : La portée {description} figure plusieurs fois."
+            ));
+            continue;
+        }
+        portees.push(portee);
+    }
+    portees.sort();
+    portees
+}
+
+/// Valide les champs `name`, `description`, `permissions` et `scopes` d'un rôle
 /// personnalisé (règles pures, sans accès base).
 fn valider_champs_role(payload: &Value) -> Result<SaisieRole, Vec<String>> {
     let mut details = Vec::new();
@@ -372,12 +598,14 @@ fn valider_champs_role(payload: &Value) -> Result<SaisieRole, Vec<String>> {
         }
     }
     permissions.sort();
+    let scopes = valider_portees(payload, &mut details);
 
     if details.is_empty() {
         Ok(SaisieRole {
             name,
             description,
             permissions,
+            scopes,
         })
     } else {
         Err(details)
@@ -445,15 +673,65 @@ fn id_role_valide(role_id: &str) -> Option<Uuid> {
     Uuid::parse_str(role_id.trim()).ok()
 }
 
-/// `GET /api/v1/roles/custom` — rôles personnalisés de l'établissement.
+/// Analyse le filtre serveur facultatif `?scope_type=<type>&scope_id=<uuid>`
+/// de la liste des rôles ; `None` sans filtre.
+fn filtre_portee(requete: &HashMap<String, String>) -> Result<Option<PorteeCible>, Vec<String>> {
+    let scope_type = requete
+        .get("scope_type")
+        .map(|valeur| valeur.trim())
+        .filter(|valeur| !valeur.is_empty());
+    let scope_id = requete
+        .get("scope_id")
+        .map(|valeur| valeur.trim())
+        .filter(|valeur| !valeur.is_empty());
+    let Some(type_brut) = scope_type else {
+        if scope_id.is_some() {
+            return Err(vec![
+                "scope_type : Le type de portée est obligatoire pour filtrer par identifiant."
+                    .to_string(),
+            ]);
+        }
+        return Ok(None);
+    };
+    let Some(scope_type) = TypePortee::parse(type_brut) else {
+        return Err(vec![format!(
+            "scope_type : Le type de portée « {type_brut} » est invalide (school, campus, \
+             education_level, grade, section ou class)."
+        )]);
+    };
+    let scope_id = match scope_id {
+        None => None,
+        Some(brut) => match Uuid::parse_str(brut) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                return Err(vec![
+                    "scope_id : L'identifiant de portée n'est pas un identifiant valide."
+                        .to_string(),
+                ]);
+            }
+        },
+    };
+    Ok(Some(PorteeCible {
+        scope_type,
+        scope_id,
+    }))
+}
+
+/// `GET /api/v1/roles/custom` — rôles personnalisés de l'établissement
+/// (filtrage serveur facultatif par cible de portée).
 pub async fn lister_roles_personnalises(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
+    Query(requete): Query<HashMap<String, String>>,
 ) -> Response {
     let session = match valider_bearer(&state, &context, &headers).await {
         Ok(session) => session,
         Err(reponse) => return reponse,
+    };
+    let filtre = match filtre_portee(&requete) {
+        Ok(filtre) => filtre,
+        Err(details) => return reponse_donnees_invalides(&context, details),
     };
     let mut tx = match state
         .tenant_db
@@ -476,6 +754,14 @@ pub async fn lister_roles_personnalises(
     if let Err(err) = tx.commit().await {
         return erreur_interne(&context, &err);
     }
+    let roles: Vec<RolePersonnalise> = roles
+        .into_iter()
+        .filter(|role| {
+            filtre
+                .as_ref()
+                .is_none_or(|cible| portee_couvre_cible(&role.scopes, cible))
+        })
+        .collect();
     let roles_json: Vec<Value> = roles.iter().map(RolePersonnalise::en_json).collect();
     (StatusCode::OK, Json(json!({ "roles": roles_json }))).into_response()
 }
@@ -623,12 +909,19 @@ pub async fn creer_role_personnalise(
             return erreur_interne(&context, &err);
         }
     }
+    if let Err(err) = enregistrer_portees(&mut tx, session.tenant_id, role_id, &saisie.scopes).await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
 
     let metadata = json!({
         "code": code,
         "name": saisie.name,
         "permissions": saisie.permissions,
         "permission_count": saisie.permissions.len(),
+        "scopes": portees_en_json(&saisie.scopes),
+        "scope_count": saisie.scopes.len(),
     });
     if let Err(err) = ecrire_audit(
         &mut tx,
@@ -764,6 +1057,25 @@ pub async fn modifier_role_personnalise(
         .cloned()
         .collect();
 
+    let anciennes_portees = match charger_portees(&mut tx, role_id).await {
+        Ok(portees) => portees,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    let anciennes_portees_ensemble: BTreeSet<PorteeCible> =
+        anciennes_portees.iter().copied().collect();
+    let nouvelles_portees_ensemble: BTreeSet<PorteeCible> = saisie.scopes.iter().copied().collect();
+    let portees_ajoutees: Vec<PorteeCible> = nouvelles_portees_ensemble
+        .difference(&anciennes_portees_ensemble)
+        .copied()
+        .collect();
+    let portees_retirees: Vec<PorteeCible> = anciennes_portees_ensemble
+        .difference(&nouvelles_portees_ensemble)
+        .copied()
+        .collect();
+
     if let Err(err) = sqlx::query("DELETE FROM custom_role_permissions WHERE role_id = $1")
         .bind(role_id)
         .execute(&mut *tx)
@@ -788,6 +1100,19 @@ pub async fn modifier_role_personnalise(
             let _ = tx.rollback().await;
             return erreur_interne(&context, &err);
         }
+    }
+    if let Err(err) = sqlx::query("DELETE FROM custom_role_scopes WHERE role_id = $1")
+        .bind(role_id)
+        .execute(&mut *tx)
+        .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
+    if let Err(err) = enregistrer_portees(&mut tx, session.tenant_id, role_id, &saisie.scopes).await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
     }
 
     if let Err(err) = sqlx::query(
@@ -817,6 +1142,10 @@ pub async fn modifier_role_personnalise(
         "permissions_added": ajoutees,
         "permissions_removed": retirees,
         "permission_count": saisie.permissions.len(),
+        "scopes": portees_en_json(&saisie.scopes),
+        "scopes_added": portees_en_json(&portees_ajoutees),
+        "scopes_removed": portees_en_json(&portees_retirees),
+        "scope_count": saisie.scopes.len(),
     });
     if let Err(err) = ecrire_audit(
         &mut tx,
@@ -831,6 +1160,31 @@ pub async fn modifier_role_personnalise(
     {
         let _ = tx.rollback().await;
         return erreur_interne(&context, &err);
+    }
+    if !portees_ajoutees.is_empty() || !portees_retirees.is_empty() {
+        let metadata_portee = json!({
+            "code": code_actuel,
+            "name": saisie.name,
+            "previous_scopes": portees_en_json(&anciennes_portees),
+            "scopes": portees_en_json(&saisie.scopes),
+            "scopes_added": portees_en_json(&portees_ajoutees),
+            "scopes_removed": portees_en_json(&portees_retirees),
+            "scope_count": saisie.scopes.len(),
+        });
+        if let Err(err) = ecrire_audit(
+            &mut tx,
+            session.tenant_id,
+            session.user_id,
+            ACTION_MODIFICATION_PORTEE,
+            role_id,
+            &metadata_portee,
+            &context.request_id,
+        )
+        .await
+        {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
     }
 
     let role = match charger_role(&mut tx, role_id).await {
@@ -1069,11 +1423,20 @@ pub async fn supprimer_role_personnalise(
             return erreur_interne(&context, &err);
         }
     };
+    let portees = match charger_portees(&mut tx, role_id).await {
+        Ok(portees) => portees,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
 
     let metadata = json!({
         "code": code,
         "name": name,
         "permissions": permissions,
+        "scopes": portees_en_json(&portees),
+        "scope_count": portees.len(),
         "was_used": used_count > 0,
         "used_count": used_count,
     });

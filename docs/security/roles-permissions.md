@@ -1,12 +1,15 @@
-# Matrice des rôles et permissions (US-03-01, US-03-02)
+# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03)
 
 > Stories : **US-03-01** — Fournir le catalogue de permissions et les rôles
-> système ; **US-03-02** — Créer et modifier un rôle personnalisé (epic E-03,
+> système ; **US-03-02** — Créer et modifier un rôle personnalisé ;
+> **US-03-03** — Limiter un rôle à une portée (epic E-03,
 > sprint S3, profil BE/Web). Références : PRD FR-IAM-004, FR-IAM-005,
-> FR-IAM-007, FR-IAM-012, PRD § 9.1 (permissions), § 9.2 (rôles système),
+> FR-IAM-007, FR-IAM-008, FR-IAM-012, FR-IAM-014, PRD § 9.1 (permissions),
+> § 9.2 (rôles système),
 > § 9.3 (séparation des tâches et portées) ; architecture § 7.3 ; migrations
-> `backend/migrations/0012_iam_permissions_roles.sql` et
-> `backend/migrations/0013_iam_roles_personnalises.sql` ; runbook
+> `backend/migrations/0012_iam_permissions_roles.sql`,
+> `backend/migrations/0013_iam_roles_personnalises.sql` et
+> `backend/migrations/0014_iam_portees_roles.sql` ; runbook
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; story
 > `docs/planning/stories/01-foundation.md`.
 > Dernière mise à jour : 2026-12-20.
@@ -65,12 +68,16 @@
 7. **Portée contextuelle** : la matrice ne remplace pas le contrôle
    `autoriser(acteur, permission, ressource)` (architecture § 7.3) qui
    restreindra par exemple `ENSEIGNANT` aux classes/matières affectées, `PARENT`
-   à ses enfants et `ELEVE` à ses propres données publiées (PRD § 9.3) —
-   livré avec les portées (US-03-03) et l'attribution des rôles (US-03-06).
+   à ses enfants et `ELEVE` à ses propres données publiées (PRD § 9.3). La
+   sémantique de portée est livrée par **US-03-03** (`iam::portee`, stockage
+   `custom_role_scopes`, filtrage serveur des rôles, audit) ; son application
+   aux ressources métier et l'attribution des rôles relèvent d'US-03-06 et des
+   tables de structure scolaire (US-06+).
 8. **Rôles personnalisés d'établissement** (FR-IAM-005, BR-IAM-02, BR-IAM-03,
-   migration 0013) :
+   migrations 0013 et 0014) :
    - un rôle personnalisé appartient à **un seul établissement** (tables métier
-     `custom_roles` / `custom_role_permissions`, RLS activée et forcée) ;
+     `custom_roles`, `custom_role_permissions` et `custom_role_scopes`, RLS
+     activée et forcée) ;
    - son **code** est unique par établissement (`^[A-Z][A-Z0-9_]{1,63}$`),
      **réservé** aux 12 codes de rôles système et aux 2 codes SaaS réservés
      (`CHECK` en base + validation API), et **immuable** après création
@@ -79,14 +86,17 @@
      libellé d'un rôle système ;
    - il combine **uniquement des permissions de tenant** (jamais `saas.*`,
      jamais une permission inconnue du catalogue) ;
-   - sa **portée** est « Établissement » (`scope: "tenant"`) — les portées
-     contextuelles arrivent avec US-03-03 ;
+   - sa **portée** est soit « Établissement » (`scope: "tenant"`, aucune cible),
+     soit **restreinte** (`scope: "restricted"`) à des cibles de type `school`,
+     `campus`, `education_level`, `grade`, `section` ou `class`, chacune avec
+     un identifiant facultatif (`scope_id` nul = tout le type) — US-03-03, § 5.5 ;
    - un rôle **utilisé** (au moins une invitation `pending` ou `accepted`
      portant son code) peut être **désactivé** mais sa **suppression** exige une
      confirmation explicite (`?confirmer=<CODE>`) après `409 ROLE_IN_USE` ;
    - création, modification, activation, désactivation et suppression sont
      **auditées** (`iam.role_created`, `iam.role_updated`, `iam.role_activated`,
-     `iam.role_deactivated`, `iam.role_deleted`, `resource_type = custom_role`).
+     `iam.role_deactivated`, `iam.role_deleted`, `resource_type = custom_role`),
+     ainsi que toute modification de portée (`iam.role_scope_updated`).
 
 ## 2. Catalogue des 106 permissions (PRD § 9.1)
 
@@ -480,43 +490,53 @@ d'invitation, jamais attribuables autrement que par
 Les 15 permissions `saas.*` sont toutes couvertes par au moins un des deux
 rôles (vérifié par `roles_tests.rs`).
 
-## 5. Rôles personnalisés d'établissement (US-03-02)
+## 5. Rôles personnalisés d'établissement (US-03-02, US-03-03)
 
 Un établissement compose ses propres rôles à partir des **91 permissions de
-tenant** uniquement ; les rôles système (§ 3) restent en lecture seule.
+tenant** uniquement ; les rôles système (§ 3) restent en lecture seule. Depuis
+US-03-03, un rôle personnalisé peut en plus être limité à une **portée**
+contextuelle (§ 5.5).
 
-### 5.1 Tables et contraintes (migration 0013)
+### 5.1 Tables et contraintes (migrations 0013 et 0014)
 
 | Table | Colonnes / contraintes |
 |---|---|
 | `custom_roles` (métier, RLS forcée) | `id` (UUIDv7), `tenant_id` (FK `tenants`), `code`, `name`, `description`, `active` (défaut `true`), `created_by`, `updated_by`, `created_at`, `updated_at`, `version` ; `PRIMARY KEY (tenant_id, id)` ; `UNIQUE (tenant_id, code)` ; `CHECK` code `^[A-Z][A-Z0-9_]{1,63}$` ; `CHECK` de refus des 12 codes de rôles système de tenant et des 2 codes SaaS réservés ; nom 1–100, description 1–300 |
 | `custom_role_permissions` (métier, RLS forcée) | `id`, `tenant_id`, `role_id`, `permission_code`, `permission_global` (défaut `false`), `created_at` ; `PRIMARY KEY (tenant_id, id)` ; `UNIQUE (tenant_id, role_id, permission_code)` ; FK composite `(tenant_id, role_id)` → `custom_roles (tenant_id, id)` `ON DELETE CASCADE` ; FK composite `(permission_code, permission_global)` → `permissions (code, is_global)` ; `CHECK (permission_global = false)` |
+| `custom_role_scopes` (métier, RLS forcée, migration 0014) | `id`, `tenant_id`, `role_id`, `scope_type` (`CHECK` dans `school`, `campus`, `education_level`, `grade`, `section`, `class`), `scope_id` (UUID nullable), `created_at` ; `PRIMARY KEY (tenant_id, id)` ; `UNIQUE NULLS NOT DISTINCT (tenant_id, role_id, scope_type, scope_id)` ; FK composite `(tenant_id, role_id)` → `custom_roles (tenant_id, id)` `ON DELETE CASCADE` ; pas de FK sur `scope_id` (tables de structure scolaire : US-06) |
 
-`app_rw` reçoit `SELECT, INSERT, UPDATE, DELETE` sur les deux tables
+`app_rw` reçoit `SELECT, INSERT, UPDATE, DELETE` sur les trois tables
 métier ; la RLS `tenant_isolation` (`USING`/`WITH CHECK tenant_id =
 current_setting('app.tenant_id')::uuid`) empêche toute lecture ou écriture
-hors établissement (vérifié par `cross_tenant_isolation.rs` et
-`roles_personnalises_tests.rs`).
+hors établissement (vérifié par `cross_tenant_isolation.rs`, qui couvre aussi
+la clé étrangère composite inter-tenant de `custom_role_scopes`, et
+`roles_personnalises_tests.rs`, qui vérifie les contraintes `CHECK` et
+d'unicité en base).
 
 ### 5.2 API (`backend/crates/api/src/roles_personnalises.rs`)
 
 | Endpoint | Rôle |
 |---|---|
-| `GET /api/v1/roles/custom` | liste des rôles personnalisés de l'établissement (permissions triées, `scope: "tenant"`, `used`, `used_count`) |
-| `POST /api/v1/roles/custom` | création (`201`) — `422` si permission `saas.*`, inconnue, dupliquée ou vide, code/nom réservé, format invalide ; `409 ROLE_CODE_TAKEN` si code déjà pris |
-| `GET /api/v1/roles/custom/{role_id}` | détail ; `404 ROLE_NOT_FOUND` générique hors établissement |
-| `PUT /api/v1/roles/custom/{role_id}` | modification du nom, de la description et des permissions (remplacement) ; code immuable (`422`) |
+| `GET /api/v1/roles/custom` | liste des rôles personnalisés de l'établissement (permissions triées, `scope: "tenant" \| "restricted"`, `scopes` triés, `used`, `used_count`) ; filtre serveur facultatif `?scope_type=<type>&scope_id=<uuid>` |
+| `POST /api/v1/roles/custom` | création (`201`) — `422` si permission `saas.*`, inconnue, dupliquée ou vide, code/nom réservé, format invalide, portée invalide (`scopes` : liste d'au plus 50 cibles `{ type, id }`, type parmi les six types, `id` nul ou UUID, sans doublon) ; `409 ROLE_CODE_TAKEN` si code déjà pris |
+| `GET /api/v1/roles/custom/{role_id}` | détail (portée `scope`/`scopes` incluse) ; `404 ROLE_NOT_FOUND` générique hors établissement |
+| `PUT /api/v1/roles/custom/{role_id}` | modification du nom, de la description, des permissions et des portées (remplacement complet ; `scopes` absent réinitialise à « Établissement ») ; code immuable (`422`) |
 | `POST /api/v1/roles/custom/{role_id}/activate` \| `/deactivate` | bascule idempotente de `active` (un rôle utilisé peut toujours être désactivé) |
 | `DELETE /api/v1/roles/custom/{role_id}` | suppression ; `409 ROLE_IN_USE` si le rôle est utilisé et que `?confirmer=<CODE>` est absent ou différent du code exact |
 
 Toutes les requêtes passent par `TenantDb::begin` (contexte RLS du tenant issu
 de la session `Bearer`). Chaque opération d'écriture s'accompagne d'un
 événement d'audit dans la même transaction :
-`iam.role_created` (`code`, `name`, `permissions`, `permission_count`),
-`iam.role_updated` (+ `permissions_added`, `permissions_removed`),
-`iam.role_activated` / `iam.role_deactivated` (`code`, `name`, émis seulement
-si l'état change) et `iam.role_deleted` (`code`, `name`, `was_used`,
-`used_count`).
+`iam.role_created` (`code`, `name`, `permissions`, `permission_count`,
+`scopes`, `scope_count`),
+`iam.role_updated` (+ `permissions_added`, `permissions_removed`, `scopes`,
+`scopes_added`, `scopes_removed`, `scope_count`),
+`iam.role_scope_updated` (`code`, `name`, `previous_scopes`, `scopes`,
+`scopes_added`, `scopes_removed`, `scope_count`, émis seulement lorsque
+l'ensemble des cibles change),
+`iam.role_activated` / `iam.role_deactivated` (`code`, `name`, `scopes`,
+`scope_count`, émis seulement si l'état change) et `iam.role_deleted` (`code`,
+`name`, `was_used`, `used_count`, `scopes`, `scope_count`).
 
 ### 5.3 Usage et contrôle de suppression
 
@@ -528,7 +548,8 @@ si l'état change) et `iam.role_deleted` (`code`, `name`, `was_used`,
 - Un rôle **utilisé** peut être désactivé librement ; sa suppression exige
   d'abord `409 ROLE_IN_USE`, puis la saisie **exacte** du code du rôle côté
   écran (qui relaie `?confirmer=<CODE>`), ou l'envoi direct du paramètre.
-- La suppression emporte en cascade les lignes `custom_role_permissions`.
+- La suppression emporte en cascade les lignes `custom_role_permissions` et
+  `custom_role_scopes`.
 
 ### 5.4 Écrans (UX-IAM-04/05)
 
@@ -536,9 +557,37 @@ si l'état change) et `iam.role_deleted` (`code`, `name`, `was_used`,
 `/roles/personnalises/{id}` (éditeur, voir
 [`iam-auth.md`](../runbooks/iam-auth.md) § 8.13) : matrice des permissions de
 tenant groupée par domaine avec recherche, récapitulatif permanent des
-permissions sélectionnées et de leur portée (« Établissement »), validation
+permissions sélectionnées et de leur portée (badge « Établissement » ou cibles
+restreintes), section « Portée du rôle » (cases à cocher par type et
+identifiant facultatif par type, validation UUID locale), validation
 locale et serveur mappée sur les champs, code immuable en modification, commandes
 Activer/Désactiver et Supprimer.
+
+### 5.5 Portées contextuelles (US-03-03)
+
+- **Types** (`iam::portee::TypePortee`, ordre canonique) : `school` (école),
+  `campus`, `education_level` (niveau), `grade`, `section`, `class` (classe).
+  `tenant` n'est pas un type de cible : une liste vide signifie « Établissement »
+  (`scope: "tenant"`).
+- **Cible** (`PorteeCible`) : `{ scope_type, scope_id }` — `scope_id` nul couvre
+  toutes les entités du type ; renseigné, il désigne une entité précise (UUID
+  non vérifié contre une table à ce stade, US-06).
+- **Couverture** (`portee_couvre`) : une portée vide couvre toute ressource du
+  tenant ; une portée restreinte couvre une ressource si une cible partage le
+  type d'une coordonnée de la ressource et, si la cible porte un identifiant,
+  que cet identifiant est celui de la coordonnée.
+- **Décision** (`autoriser`) : refuse `Refus::PermissionManquante` si la
+  permission n'est pas détenue, puis `Refus::HorsPortee` si la ressource est
+  hors portée **même lorsque la permission est détenue** (FR-IAM-014). Cette
+  sémantique est testée unitairement (7 tests) et sera branchée sur les routes
+  de ressources métier avec les tables de structure scolaire (US-06+).
+- **Filtrage serveur** (`portee_couvre_cible`) : `GET /api/v1/roles/custom`
+  avec `?scope_type=&scope_id=` retourne toujours les rôles « Établissement »
+  et ne retourne un rôle restreint que si une cible couvre la cible demandée
+  (même type et identifiant identique, ou cible de portée sans identifiant, ou
+  filtre sans identifiant) ; filtre invalide → `422`.
+- **Audit** : toute modification de l'ensemble des cibles est auditée
+  (`iam.role_scope_updated`), en plus de `iam.role_updated`.
 
 ## 6. Séparation des tâches (PRD § 9.3)
 
@@ -568,39 +617,52 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   FROM PUBLIC` puis `GRANT EXECUTE TO app_rw`) ;
   `backend/migrations/0013_iam_roles_personnalises.sql` — tables métier
   `custom_roles` et `custom_role_permissions` (RLS activée et forcée, `GRANT`
-  `app_rw`, contraintes déclaratives de § 5.1).
+  `app_rw`, contraintes déclaratives de § 5.1) ;
+  `backend/migrations/0014_iam_portees_roles.sql` — table métier
+  `custom_role_scopes` (RLS activée et forcée, `GRANT` `app_rw`, `CHECK` des
+  six types, unicité `NULLS NOT DISTINCT`, FK composite `ON DELETE CASCADE`).
 - **Crate `iam`** (`backend/crates/iam/src/rbac.rs`) : `PERMISSIONS_PRD` (106),
   `PREFIXE_DOMAINE_SAAS`, `ROLES_SAAS`, `ROLES_SYSTEME`, `est_permission_valide`,
   `est_permission_saas`, `est_role_saas_reserve`, `est_role_systeme` ;
   3 tests unitaires (complétude/unicité/format du catalogue, format strict,
-  séparation SaaS/tenant).
+  séparation SaaS/tenant) ; portées (`backend/crates/iam/src/portee.rs`) :
+  `TypePortee`, `PorteeCible`, `RessourcePortee`, `Refus`, `portee_couvre`,
+  `autoriser`, `portee_couvre_cible` — 7 tests unitaires (§ 5.5).
 - **API** (`backend/crates/api/src/roles.rs`, `roles_personnalises.rs`) :
   `GET /api/v1/roles` (12 rôles système de tenant avec permissions,
   `secondary_only`), `GET /api/v1/permissions` (91 permissions de tenant) —
   session `Bearer` obligatoire (`valider_bearer`, `401 SESSION_INVALID`),
   lecture seule, aucune donnée d'établissement ; endpoints
-  `/api/v1/roles/custom…` (§ 5.2). La création d'invitation (`iam.rs`) refuse
+  `/api/v1/roles/custom…` (§ 5.2) avec validation des portées, filtre serveur
+  et audit `iam.role_scope_updated`. La création d'invitation (`iam.rs`) refuse
   les codes SaaS réservés.
 - **Web** : page `/roles` (`RolesSysteme`, badge « Secondaire uniquement »,
   bloc repliable des permissions, `PERSONNEL` « Aucune permission implicite. »),
   relais BFF `GET /api/roles` (`bff-roles.ts`, assainissement et refus de tout
   rôle SaaS ou permission `saas.*` en `502`), bouton « Rôles et permissions »
-  dans `/espace` ; rôles personnalisés : relais BFF `bff-roles-personnalises.ts`
-  (`/api/permissions`, `/api/roles/custom`, `/api/roles/custom/{id}`,
-  `…/{id}/activate`, `…/{id}/deactivate`, refus `502` de toute portée non
-  `tenant`, permission `saas.*` ou code SaaS réservé), écrans
+  dans `/espace` ; rôles personnalisés : module partagé
+  `web/src/lib/roles/portee.ts` (types, normalisation, tri, résumés humains),
+  relais BFF `bff-roles-personnalises.ts`
+  (`/api/permissions`, `/api/roles/custom` avec filtre
+  `?scope_type=&scope_id=` validé, `/api/roles/custom/{id}`,
+  `…/{id}/activate`, `…/{id}/deactivate`, refus `502` de toute portée
+  incohérente ou inconnue, permission `saas.*` ou code SaaS réservé, refus
+  `400` des portées de saisie invalides), écrans
   `/roles/personnalises`, `/roles/personnalises/nouveau`,
   `/roles/personnalises/{id}` (`features/roles/roles-personnalises.tsx`,
-  `editeur-role-personnalise.tsx`).
+  `editeur-role-personnalise.tsx`, section « Portée du rôle »).
 - **Garde-fous CI** : `verifier_fonctions_iam` (32 fonctions `SECURITY DEFINER`,
   aucun privilège `app_rw` sur les 14 tables de plateforme, dont les 5 tables
-  du catalogue), `verifier_modules_isoles` (`custom_roles` et
-  `custom_role_permissions` dans `MODULES_EXPOSES`), `cross_tenant_isolation.rs`
-  (RLS et clés intra-tenant des deux tables), `roles_tests.rs` (matrice,
+  du catalogue), `verifier_modules_isoles` (`custom_roles`,
+  `custom_role_permissions` et `custom_role_scopes` dans `MODULES_EXPOSES`),
+  `cross_tenant_isolation.rs` (RLS, clés intra-tenant et clé étrangère
+  composite inter-tenant des trois tables), `roles_tests.rs` (matrice,
   contraintes déclaratives, endpoints, refus SaaS à l'invitation),
   `roles_personnalises_tests.rs` (session requise, permissions de tenant
   uniquement, contraintes déclaratives, audit, suppression contrôlée,
-  isolation inter-tenant), tests web `roles-personnalises-proxy.test.ts`,
+  isolation inter-tenant, portées des six types, filtrage serveur, audit
+  `iam.role_scope_updated`, contraintes `CHECK`/unicité en base), tests web
+  `portee-roles.test.ts`, `roles-personnalises-proxy.test.ts`,
   `roles-personnalises.test.tsx`, `editeur-role-personnalise.test.tsx`.
 
 ## 8. Limites connues
@@ -620,8 +682,15 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   appartenances (`role.assign`, portées contextuelles et gating : US-03-06 ;
   prévention d'escalade : US-03-04).
 - Les rôles système sont en **lecture seule** ; les rôles personnalisés
-  (§ 5) sont livrés avec US-03-02 : API d'écriture, audit et écrans de
-  composition, mais sans portée contextuelle (US-03-03).
+  (§ 5) sont livrés avec US-03-02 (API d'écriture, audit et écrans de
+  composition) et US-03-03 (portées contextuelles : stockage
+  `custom_role_scopes`, validation, filtre serveur, audit
+  `iam.role_scope_updated`), mais la **sémantique de refus** (`autoriser`,
+  `HorsPortee` / `PermissionManquante`) n'est **pas encore branchée** sur les
+  routes de ressources métier ni sur l'attribution des rôles : aucun effet
+  d'exécution sur les données visibles tant que les rôles ne sont pas attribués
+  (US-03-06) et que les ressources concernées n'existent pas (structure
+  scolaire, US-06+).
 - La création d'invitation refuse les deux codes SaaS réservés mais n'exige pas
   encore que `role_code` existe dans `system_roles` ni dans `custom_roles`
   (US-03-05/06).
@@ -632,5 +701,14 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
 - Pour un rôle personnalisé, `used_count` ne repose que sur les invitations
   `pending`/`accepted` (pas encore de table d'attribution d'appartenance,
   US-03-06) ; le nom n'est pas unique (seul le code l'est) ; le code est
-  immuable après création ; aucune donnée de portée n'est encore portée par
-  `custom_roles` (portée par défaut « Établissement », US-03-03).
+  immuable après création.
+- **Portées (US-03-03)** : `scope_id` n'est **pas vérifié** contre une entité
+  existante ni contre le tenant (aucune table de structure scolaire à ce
+  stade, US-06) — un UUID bien formé arbitraire est accepté et la portée reste
+  sans effet tant que les entités n'existent pas ; l'éditeur web n'offre
+  qu'**une cible facultative par type** (l'API accepte jusqu'à 50 cibles,
+  dont plusieurs du même type) et l'écran liste n'expose pas encore de
+  contrôle de filtre de portée (`listerRolesPersonnalises(filtre)` et le
+  relais BFF `?scope_type=&scope_id=` sont prêts) ; les tests PostgreSQL
+  `roles_personnalises_tests.rs` et `cross_tenant_isolation.rs` (dont
+  `custom_role_scopes`) ne s'exécutent qu'en CI (Docker arrêté localement).

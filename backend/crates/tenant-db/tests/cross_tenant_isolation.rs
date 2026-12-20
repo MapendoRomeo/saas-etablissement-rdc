@@ -110,15 +110,16 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .context("connexion PostgreSQL avec le rôle applicatif app_rw impossible")?;
 
     // Les modules `iam.appartenances`, `iam.invitations`, `audit.journal`,
-    // `iam.roles_personnalises` et `iam.permissions_roles_personnalises`
-    // doivent être déclarés dans la matrice d'isolation (US-04-03, US-02-01,
-    // US-03-02, isolation.rs).
+    // `iam.roles_personnalises`, `iam.permissions_roles_personnalises` et
+    // `iam.portees_roles_personnalises` doivent être déclarés dans la matrice
+    // d'isolation (US-04-03, US-02-01, US-03-02, US-03-03, isolation.rs).
     for table in [
         "tenant_memberships",
         "tenant_invitations",
         "audit_events",
         "custom_roles",
         "custom_role_permissions",
+        "custom_role_scopes",
     ] {
         assert!(
             isolation::MODULES_EXPOSES
@@ -129,8 +130,8 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     }
 
     // Jeu de données : deux tenants, trois utilisateurs, deux appartenances,
-    // une invitation, une entrée d'audit, un rôle personnalisé et une
-    // permission de rôle par tenant.
+    // une invitation, une entrée d'audit, un rôle personnalisé, une permission
+    // de rôle et une portée par tenant.
     let tenant_a = TenantId::new();
     let tenant_b = TenantId::new();
     let user_a = UserId::new();
@@ -146,6 +147,8 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     let role_b = Uuid::now_v7();
     let permission_role_a = Uuid::now_v7();
     let permission_role_b = Uuid::now_v7();
+    let portee_role_a = Uuid::now_v7();
+    let portee_role_b = Uuid::now_v7();
 
     for (tenant, suffix) in [(tenant_a, "a"), (tenant_b, "b")] {
         let code = format!("iso-{suffix}-{}", tenant.as_uuid().simple());
@@ -261,6 +264,23 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("création de la permission de rôle personnalisé de test")?;
     }
+    for (portee, role, tenant, scope_type) in [
+        (portee_role_a, role_a, tenant_a, "grade"),
+        (portee_role_b, role_b, tenant_b, "class"),
+    ] {
+        sqlx::query(
+            "INSERT INTO custom_role_scopes
+                 (id, tenant_id, role_id, scope_type, scope_id)
+             VALUES ($1, $2, $3, $4, NULL)",
+        )
+        .bind(portee)
+        .bind(tenant.as_uuid())
+        .bind(role)
+        .bind(scope_type)
+        .execute(&admin)
+        .await
+        .context("création de la portée de rôle personnalisé de test")?;
+    }
 
     let tenant_db = TenantDb::new(app.clone());
     let mut preuves: Vec<(&str, &'static str, String)> = Vec::new();
@@ -292,6 +312,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         "audit_events",
         "custom_roles",
         "custom_role_permissions",
+        "custom_role_scopes",
     ] {
         let sans_contexte = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table}"
@@ -307,7 +328,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     preuves.push((
         "contexte_db",
         "tenant_db::TenantDb",
-        "SELECT sans contexte sur tenant_memberships, tenant_invitations, audit_events, custom_roles et custom_role_permissions → erreur PostgreSQL (0 ligne)"
+        "SELECT sans contexte sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions et custom_role_scopes → erreur PostgreSQL (0 ligne)"
             .to_string(),
     ));
 
@@ -464,6 +485,38 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         permission_suppr, 0,
         "aucune permission de rôle d'un autre tenant supprimée"
     );
+
+    let portee_lue: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM custom_role_scopes WHERE id = $1")
+            .bind(portee_role_b)
+            .fetch_optional(&mut *tx_a_roles)
+            .await
+            .context("lecture par identifiant d'une portée de rôle d'un autre tenant")?;
+    assert!(
+        portee_lue.is_none(),
+        "le tenant A ne doit pas voir la portée de rôle du tenant B"
+    );
+    let portee_maj =
+        sqlx::query("UPDATE custom_role_scopes SET scope_type = 'grade' WHERE id = $1")
+            .bind(portee_role_b)
+            .execute(&mut *tx_a_roles)
+            .await
+            .context("mise à jour par identifiant d'une portée de rôle d'un autre tenant")?
+            .rows_affected();
+    assert_eq!(
+        portee_maj, 0,
+        "aucune portée de rôle d'un autre tenant modifiée"
+    );
+    let portee_suppr = sqlx::query("DELETE FROM custom_role_scopes WHERE id = $1")
+        .bind(portee_role_b)
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("suppression par identifiant d'une portée de rôle d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(
+        portee_suppr, 0,
+        "aucune portée de rôle d'un autre tenant supprimée"
+    );
     tx_a_roles.commit().await?;
 
     let role_b_apres: (String,) = sqlx::query_as("SELECT name FROM custom_roles WHERE id = $1")
@@ -479,6 +532,13 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
             .await
             .context("vérification admin de l'intégrité de la permission de rôle B")?;
     assert_eq!(permission_role_b_apres.0, "attendance.read");
+    let portee_role_b_apres: (String, Option<Uuid>) =
+        sqlx::query_as("SELECT scope_type, scope_id FROM custom_role_scopes WHERE id = $1")
+            .bind(portee_role_b)
+            .fetch_one(&admin)
+            .await
+            .context("vérification admin de l'intégrité de la portée de rôle B")?;
+    assert_eq!(portee_role_b_apres, ("class".to_string(), None));
 
     // `app_rw` ne détient ni UPDATE ni DELETE sur `audit_events` : refus au
     // niveau privilège (SQLSTATE 42501), avant même le filtrage RLS. Chaque
@@ -524,7 +584,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     preuves.push((
         "identifiant",
         "tenant_db::TenantDb",
-        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions : 0 ligne ou 42501, données B intactes"
+        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes : 0 ligne ou 42501, données B intactes"
             .to_string(),
     ));
 
@@ -680,6 +740,28 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     );
     let _ = tx_payload_permission_role.rollback().await;
 
+    let mut tx_payload_portee = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload portée de rôle)")?;
+    let erreur_portee = sqlx::query(
+        "INSERT INTO custom_role_scopes
+             (id, tenant_id, role_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, 'grade', NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(role_b)
+    .execute(&mut *tx_payload_portee)
+    .await
+    .expect_err("une portée de rôle avec un tenant_id forgé doit être rejetée");
+    assert_eq!(
+        code_sqlstate(&erreur_portee).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_portee:?}"
+    );
+    let _ = tx_payload_portee.rollback().await;
+
     let roles_forges: i64 =
         sqlx::query_scalar("SELECT count(*) FROM custom_roles WHERE code = 'ROLE_FORGE'")
             .fetch_one(&admin)
@@ -694,10 +776,19 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         permissions_role_b, 1,
         "aucune permission de rôle forgée ne doit avoir été créée"
     );
+    let portees_role_b: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custom_role_scopes WHERE role_id = $1")
+            .bind(role_b)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(
+        portees_role_b, 1,
+        "aucune portée de rôle forgée ne doit avoir été créée"
+    );
     preuves.push((
         "payload",
         "tenant_db::TenantDb",
-        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions → SQLSTATE 42501, aucune ligne créée"
+        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes → SQLSTATE 42501, aucune ligne créée"
             .to_string(),
     ));
 

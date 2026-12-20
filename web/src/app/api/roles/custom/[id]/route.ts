@@ -1,10 +1,10 @@
 /**
- * BFF — relais same-origin d'un rôle personnalisé (US-03-02, FR-IAM-005,
- * UX-IAM-05).
+ * BFF — relais same-origin d'un rôle personnalisé (US-03-02, US-03-03,
+ * FR-IAM-005, FR-IAM-008, UX-IAM-05).
  *
- * - `GET /api/roles/custom/{id}` : détail assaini du rôle ;
+ * - `GET /api/roles/custom/{id}` : détail assaini du rôle (portée comprise) ;
  * - `PUT /api/roles/custom/{id}` : modification (nom, description,
- *   permissions ; le code est immuable côté API) ;
+ *   permissions et portée `scopes` ; le code est immuable côté API) ;
  * - `DELETE /api/roles/custom/{id}` : suppression ; le paramètre
  *   `?confirmer=<code>` est relayé à l'API (obligatoire pour un rôle utilisé,
  *   sinon `409 ROLE_IN_USE` relayé). `204` en succès.

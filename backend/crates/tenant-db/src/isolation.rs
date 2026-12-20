@@ -47,6 +47,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         table: "custom_role_permissions",
         tests: "backend/crates/tenant-db/tests/cross_tenant_isolation.rs ; backend/crates/api/src/roles_personnalises_tests.rs",
     },
+    ModuleExpose {
+        code: "iam.portees_roles_personnalises",
+        table: "custom_role_scopes",
+        tests: "backend/crates/tenant-db/tests/cross_tenant_isolation.rs ; backend/crates/api/src/roles_personnalises_tests.rs",
+    },
 ];
 
 /// Vecteurs d'attaque couverts par la suite d'isolation (architecture § 6.6) :
