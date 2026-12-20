@@ -5,8 +5,9 @@
 //! tenant A et prouve qu'aucune donnée n'est lue ni modifiée :
 //!
 //! - `identifiant` : `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne
-//!   (`tenant_memberships`, `tenant_invitations`, `audit_events`) d'un autre
-//!   tenant sous le contexte A ;
+//!   (`tenant_memberships`, `tenant_invitations`, `audit_events`,
+//!   `custom_roles`, `custom_role_permissions`) d'un autre tenant sous le
+//!   contexte A ;
 //! - `payload` : `INSERT`/`UPDATE` avec un `tenant_id` forgé (SQLSTATE `42501`) ;
 //! - append-only : `app_rw` ne peut ni modifier ni supprimer `audit_events` ;
 //! - `contexte_db` : requête sans contexte `SET LOCAL` → erreur PostgreSQL ;
@@ -108,10 +109,17 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("connexion PostgreSQL avec le rôle applicatif app_rw impossible")?;
 
-    // Les modules `iam.appartenances`, `iam.invitations` et `audit.journal`
+    // Les modules `iam.appartenances`, `iam.invitations`, `audit.journal`,
+    // `iam.roles_personnalises` et `iam.permissions_roles_personnalises`
     // doivent être déclarés dans la matrice d'isolation (US-04-03, US-02-01,
-    // isolation.rs).
-    for table in ["tenant_memberships", "tenant_invitations", "audit_events"] {
+    // US-03-02, isolation.rs).
+    for table in [
+        "tenant_memberships",
+        "tenant_invitations",
+        "audit_events",
+        "custom_roles",
+        "custom_role_permissions",
+    ] {
         assert!(
             isolation::MODULES_EXPOSES
                 .iter()
@@ -121,7 +129,8 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     }
 
     // Jeu de données : deux tenants, trois utilisateurs, deux appartenances,
-    // une invitation et une entrée d'audit par tenant.
+    // une invitation, une entrée d'audit, un rôle personnalisé et une
+    // permission de rôle par tenant.
     let tenant_a = TenantId::new();
     let tenant_b = TenantId::new();
     let user_a = UserId::new();
@@ -133,6 +142,10 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     let invitation_b = Uuid::now_v7();
     let audit_a = Uuid::now_v7();
     let audit_b = Uuid::now_v7();
+    let role_a = Uuid::now_v7();
+    let role_b = Uuid::now_v7();
+    let permission_role_a = Uuid::now_v7();
+    let permission_role_b = Uuid::now_v7();
 
     for (tenant, suffix) in [(tenant_a, "a"), (tenant_b, "b")] {
         let code = format!("iso-{suffix}-{}", tenant.as_uuid().simple());
@@ -213,6 +226,41 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("création de l'entrée d'audit de test")?;
     }
+    for (role, tenant, user, code, nom) in [
+        (role_a, tenant_a, user_a, "ROLE_ISO_A", "Rôle isolation A"),
+        (role_b, tenant_b, user_b, "ROLE_ISO_B", "Rôle isolation B"),
+    ] {
+        sqlx::query(
+            "INSERT INTO custom_roles
+                 (id, tenant_id, code, name, description, created_by, updated_by)
+             VALUES ($1, $2, $3, $4, 'Rôle de test d''isolation.', $5, $5)",
+        )
+        .bind(role)
+        .bind(tenant.as_uuid())
+        .bind(code)
+        .bind(nom)
+        .bind(user.as_uuid())
+        .execute(&admin)
+        .await
+        .context("création du rôle personnalisé de test")?;
+    }
+    for (permission, role, tenant, code) in [
+        (permission_role_a, role_a, tenant_a, "student.read"),
+        (permission_role_b, role_b, tenant_b, "attendance.read"),
+    ] {
+        sqlx::query(
+            "INSERT INTO custom_role_permissions
+                 (id, tenant_id, role_id, permission_code, permission_global)
+             VALUES ($1, $2, $3, $4, false)",
+        )
+        .bind(permission)
+        .bind(tenant.as_uuid())
+        .bind(role)
+        .bind(code)
+        .execute(&admin)
+        .await
+        .context("création de la permission de rôle personnalisé de test")?;
+    }
 
     let tenant_db = TenantDb::new(app.clone());
     let mut preuves: Vec<(&str, &'static str, String)> = Vec::new();
@@ -238,7 +286,13 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     ));
 
     // 2. `contexte_db` : sans `SET LOCAL`, toute requête métier échoue.
-    for table in ["tenant_memberships", "tenant_invitations", "audit_events"] {
+    for table in [
+        "tenant_memberships",
+        "tenant_invitations",
+        "audit_events",
+        "custom_roles",
+        "custom_role_permissions",
+    ] {
         let sans_contexte = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table}"
         )))
@@ -253,7 +307,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     preuves.push((
         "contexte_db",
         "tenant_db::TenantDb",
-        "SELECT sans contexte sur tenant_memberships, tenant_invitations et audit_events → erreur PostgreSQL (0 ligne)"
+        "SELECT sans contexte sur tenant_memberships, tenant_invitations, audit_events, custom_roles et custom_role_permissions → erreur PostgreSQL (0 ligne)"
             .to_string(),
     ));
 
@@ -348,6 +402,84 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     );
     tx_a_docs.rollback().await?;
 
+    // Même vecteur sur les rôles personnalisés et leurs permissions
+    // (US-03-02, migration 0013).
+    let mut tx_a_roles = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (rôles personnalisés)")?;
+    let role_lu: Option<Uuid> = sqlx::query_scalar("SELECT id FROM custom_roles WHERE id = $1")
+        .bind(role_b)
+        .fetch_optional(&mut *tx_a_roles)
+        .await
+        .context("lecture par identifiant d'un rôle d'un autre tenant")?;
+    assert!(
+        role_lu.is_none(),
+        "le tenant A ne doit pas voir le rôle personnalisé du tenant B"
+    );
+    let role_maj = sqlx::query("UPDATE custom_roles SET name = 'Piraté' WHERE id = $1")
+        .bind(role_b)
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("mise à jour par identifiant d'un rôle d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(role_maj, 0, "aucun rôle d'un autre tenant modifié");
+    let role_suppr = sqlx::query("DELETE FROM custom_roles WHERE id = $1")
+        .bind(role_b)
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("suppression par identifiant d'un rôle d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(role_suppr, 0, "aucun rôle d'un autre tenant supprimé");
+
+    let permission_lue: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM custom_role_permissions WHERE id = $1")
+            .bind(permission_role_b)
+            .fetch_optional(&mut *tx_a_roles)
+            .await
+            .context("lecture par identifiant d'une permission de rôle d'un autre tenant")?;
+    assert!(
+        permission_lue.is_none(),
+        "le tenant A ne doit pas voir la permission de rôle du tenant B"
+    );
+    let permission_maj = sqlx::query(
+        "UPDATE custom_role_permissions SET permission_code = 'student.read' WHERE id = $1",
+    )
+    .bind(permission_role_b)
+    .execute(&mut *tx_a_roles)
+    .await
+    .context("mise à jour par identifiant d'une permission de rôle d'un autre tenant")?
+    .rows_affected();
+    assert_eq!(
+        permission_maj, 0,
+        "aucune permission de rôle d'un autre tenant modifiée"
+    );
+    let permission_suppr = sqlx::query("DELETE FROM custom_role_permissions WHERE id = $1")
+        .bind(permission_role_b)
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("suppression par identifiant d'une permission de rôle d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(
+        permission_suppr, 0,
+        "aucune permission de rôle d'un autre tenant supprimée"
+    );
+    tx_a_roles.commit().await?;
+
+    let role_b_apres: (String,) = sqlx::query_as("SELECT name FROM custom_roles WHERE id = $1")
+        .bind(role_b)
+        .fetch_one(&admin)
+        .await
+        .context("vérification admin de l'intégrité du rôle B")?;
+    assert_eq!(role_b_apres.0, "Rôle isolation B");
+    let permission_role_b_apres: (String,) =
+        sqlx::query_as("SELECT permission_code FROM custom_role_permissions WHERE id = $1")
+            .bind(permission_role_b)
+            .fetch_one(&admin)
+            .await
+            .context("vérification admin de l'intégrité de la permission de rôle B")?;
+    assert_eq!(permission_role_b_apres.0, "attendance.read");
+
     // `app_rw` ne détient ni UPDATE ni DELETE sur `audit_events` : refus au
     // niveau privilège (SQLSTATE 42501), avant même le filtrage RLS. Chaque
     // instruction en erreur avorte sa transaction : une transaction par essai.
@@ -392,7 +524,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     preuves.push((
         "identifiant",
         "tenant_db::TenantDb",
-        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events : 0 ligne ou 42501, données B intactes"
+        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions : 0 ligne ou 42501, données B intactes"
             .to_string(),
     ));
 
@@ -501,10 +633,71 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
             .fetch_one(&admin)
             .await?;
     assert_eq!(audits_forges, 0);
+
+    // Même vecteur `payload` sur `custom_roles` et `custom_role_permissions`
+    // (US-03-02).
+    let mut tx_payload_role = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload rôle)")?;
+    let erreur_role = sqlx::query(
+        "INSERT INTO custom_roles
+             (id, tenant_id, code, name, description, created_by, updated_by)
+         VALUES ($1, $2, 'ROLE_FORGE', 'Rôle forgé', 'Rôle forgé.', $3, $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(user_a.as_uuid())
+    .execute(&mut *tx_payload_role)
+    .await
+    .expect_err("un rôle avec un tenant_id forgé doit être rejeté");
+    assert_eq!(
+        code_sqlstate(&erreur_role).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_role:?}"
+    );
+    let _ = tx_payload_role.rollback().await;
+
+    let mut tx_payload_permission_role = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload permission de rôle)")?;
+    let erreur_permission_role = sqlx::query(
+        "INSERT INTO custom_role_permissions
+             (id, tenant_id, role_id, permission_code, permission_global)
+         VALUES ($1, $2, $3, 'student.read', false)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(role_b)
+    .execute(&mut *tx_payload_permission_role)
+    .await
+    .expect_err("une permission de rôle avec un tenant_id forgé doit être rejetée");
+    assert_eq!(
+        code_sqlstate(&erreur_permission_role).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_permission_role:?}"
+    );
+    let _ = tx_payload_permission_role.rollback().await;
+
+    let roles_forges: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custom_roles WHERE code = 'ROLE_FORGE'")
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(roles_forges, 0);
+    let permissions_role_b: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custom_role_permissions WHERE role_id = $1")
+            .bind(role_b)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(
+        permissions_role_b, 1,
+        "aucune permission de rôle forgée ne doit avoir été créée"
+    );
     preuves.push((
         "payload",
         "tenant_db::TenantDb",
-        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events → SQLSTATE 42501, aucune ligne créée"
+        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions → SQLSTATE 42501, aucune ligne créée"
             .to_string(),
     ));
 

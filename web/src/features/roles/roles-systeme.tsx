@@ -156,14 +156,24 @@ export function RolesSysteme() {
         ))}
       </ul>
 
-      <Button
-        type="button"
-        variant="secondary"
-        className="w-full"
-        onClick={() => naviguerVers("/espace")}
-      >
-        Retour à mon espace
-      </Button>
+      <div className="flex flex-col gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          onClick={() => naviguerVers("/roles/personnalises")}
+        >
+          Rôles personnalisés
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          onClick={() => naviguerVers("/espace")}
+        >
+          Retour à mon espace
+        </Button>
+      </div>
     </div>
   );
 }

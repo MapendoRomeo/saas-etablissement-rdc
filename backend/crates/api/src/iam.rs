@@ -94,7 +94,7 @@ pub(crate) fn masquer_email(email: &str) -> String {
     }
 }
 
-fn est_violation_unique(err: &sqlx::Error) -> bool {
+pub(crate) fn est_violation_unique(err: &sqlx::Error) -> bool {
     matches!(
         err,
         sqlx::Error::Database(db) if db.code().as_deref() == Some("23505")

@@ -28,7 +28,11 @@
 > `system_roles`, `system_role_permissions`, `saas_roles` et
 > `saas_role_permissions`, sans privilège direct pour `app_rw`, catalogue
 > global en lecture seule sans donnée de tenant, aucune permission `saas.*`
-> exposée à un établissement).
+> exposée à un établissement), et par **US-03-02** aux rôles personnalisés
+> d'établissement (tables métier sous RLS forcée `custom_roles` et
+> `custom_role_permissions`, endpoints `/api/v1/roles/custom…` : un rôle d'un
+> autre établissement est introuvable en `404 ROLE_NOT_FOUND` générique et
+> absent de la liste).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -41,13 +45,13 @@ vecteurs de l'architecture § 6.6 :
 
 | Code vecteur | Test | Preuve attendue |
 |---|---|---|
-| `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant (`tenant_memberships`, `tenant_invitations`, `audit_events`) sous le contexte A : 0 ligne lue, 0 ligne affectée, donnée du tenant B intacte (vérifiée côté admin) |
-| `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` (y compris `tenant_invitations` et `audit_events`) ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` sans données |
+| `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`) sous le contexte A : 0 ligne lue, 0 ligne affectée (ou `42501` pour l'append-only), donnée du tenant B intacte (vérifiée côté admin) ; endpoints `/api/v1/roles/custom…` : rôle d'un autre tenant → `404 ROLE_NOT_FOUND` |
+| `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` (y compris `tenant_invitations`, `audit_events`, `custom_roles` et `custom_role_permissions`) ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` sans données ; rôle personnalisé d'un autre tenant → `404 ROLE_NOT_FOUND` |
 | `path` | `backend/crates/api/src/isolation_tests.rs` + `backend/crates/api/src/iam_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` ; jeton d'invitation altéré (préfixe tenant A + secret du tenant B) → `404` générique sans mention du tenant ni de l'e-mail d'origine |
 | `cache` | `cross_tenant_isolation.rs` | Clés Redis préfixées `t:{tenant_id}:` (`tenant_db::scope::cache_key`) : une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A |
 | `stockage` | `cross_tenant_isolation.rs` | Chemins objet préfixés `tenants/{tenant_id}/` (`tenant_db::scope::storage_key`) : chemins disjoints par tenant, traversée `..`, chemin absolu et séparateur `\` refusés |
 | `job` | `cross_tenant_isolation.rs` | Payload sans tenant ou invalide rejeté (`tenant_db::scope::job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée d'une appartenance du tenant A |
-| `contexte_db` | `cross_tenant_isolation.rs` | Requête sans `SET LOCAL` sur `tenant_memberships`, `tenant_invitations`, `audit_events` → erreur PostgreSQL (aucune ligne) ; append-only : `UPDATE`/`DELETE` sur `audit_events` sous le propre contexte du tenant → SQLSTATE `42501`, lignes intactes |
+| `contexte_db` | `cross_tenant_isolation.rs` | Requête sans `SET LOCAL` sur `tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions` → erreur PostgreSQL (aucune ligne) ; append-only : `UPDATE`/`DELETE` sur `audit_events` sous le propre contexte du tenant → SQLSTATE `42501`, lignes intactes |
 | `role_db` | `cross_tenant_isolation.rs` | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` ne peut ni modifier ni supprimer une entrée d'audit (privilèges `SELECT, INSERT` uniquement) |
 
 Les vecteurs HTTP sont exercés sur un **module de test représentatif**
@@ -120,7 +124,8 @@ aucun fichier de rapport.
 ## 5. Limites connues
 
 - Les seuls endpoints métier réels à ce stade sont ceux d'US-02-01, US-02-02,
-  US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08 et US-03-01 (`POST /api/v1/invitations`,
+  US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01 et
+  US-03-02 (`POST /api/v1/invitations`,
   `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
@@ -132,16 +137,17 @@ aucun fichier de rapport.
   `POST /api/v1/auth/sessions/revoke-others`,
   `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
   `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
-  `POST /api/v1/auth/step-up`, `GET /api/v1/roles` et
-  `GET /api/v1/permissions`), couverts par
+  `POST /api/v1/auth/step-up`, `GET /api/v1/roles`, `GET /api/v1/permissions`
+  et `/api/v1/roles/custom…`), couverts par
   `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`,
   `backend/crates/api/src/email_verification_tests.rs`,
   `backend/crates/api/src/auth_session_tests.rs`,
   `backend/crates/api/src/auth_refresh_tests.rs`,
   `backend/crates/api/src/auth_sessions_tests.rs`,
   `backend/crates/api/src/password_reset_tests.rs`,
-  `backend/crates/api/src/mfa_tests.rs` et
-  `backend/crates/api/src/roles_tests.rs` (pour la connexion : audit
+  `backend/crates/api/src/mfa_tests.rs`,
+  `backend/crates/api/src/roles_tests.rs` et
+  `backend/crates/api/src/roles_personnalises_tests.rs` (pour la connexion : audit
   tenanté par établissement actif, filtrage des établissements suspendus,
   aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
   vérification d'e-mail : jeton propre au compte global, réponse générique au
@@ -170,7 +176,12 @@ aucun fichier de rapport.
   d'établissement, aucun rôle SaaS ni permission `saas.*` exposé, code SaaS
   refusé à l'invitation, aucun privilège direct de `app_rw` sur `permissions`,
   `system_roles`, `system_role_permissions`, `saas_roles` ni
-  `saas_role_permissions`) ; les
+  `saas_role_permissions` ; pour les rôles personnalisés : toutes les requêtes
+  passent par `TenantDb`, un rôle d'un autre établissement est introuvable en
+  GET/PUT/DELETE/activate/deactivate (`404 ROLE_NOT_FOUND` générique) et absent
+  de `GET /api/v1/roles/custom`, clé étrangère composite intra-tenant et
+  cascade `custom_role_permissions` → `custom_roles`, aucun rôle de l'autre
+  établissement modifié ou supprimé) ; les
   autres vecteurs HTTP `path` et `payload` sont exercés sur le module de test
   `isolation_tests.rs` (représentatif, jamais monté en production) ; chaque
   module métier exposé devra ajouter ses propres tests par identifiant d'un

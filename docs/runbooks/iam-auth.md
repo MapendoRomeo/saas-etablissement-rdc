@@ -6,8 +6,9 @@
 > d'établissement, **US-02-05** — Rafraîchir, révoquer et détecter la
 > réutilisation, **US-02-06** — Lister et révoquer ses appareils et
 > **US-02-07** — Réinitialiser un mot de passe oublié, **US-02-08** —
-> Configurer et utiliser le MFA TOTP et **US-03-01** — Fournir le catalogue de
-> permissions et les rôles système (sprint S2, profil BE/Web).
+> Configurer et utiliser le MFA TOTP, **US-03-01** — Fournir le catalogue de
+> permissions et les rôles système et **US-03-02** — Créer et modifier un rôle
+> personnalisé (sprint S2/S3, profil BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché, JWT d'accès court,
 > refresh token opaque 256 bits haché au repos, rotation à chaque usage,
 > détection de réutilisation et révocation de toute la famille), § 7.4 (MFA
@@ -48,7 +49,9 @@
   plateforme, migration `0011_iam_mfa_totp.sql`) + catalogue des permissions et
   rôles système (`permissions`, `system_roles`, `system_role_permissions`,
   `saas_roles`, `saas_role_permissions` — tables de plateforme, migration
-  `0012_iam_permissions_roles.sql`). Un utilisateur global
+  `0012_iam_permissions_roles.sql`) + rôles personnalisés d'établissement
+  (`custom_roles`, `custom_role_permissions` — tables métier sous RLS,
+  migration `0013_iam_roles_personnalises.sql`). Un utilisateur global
   peut donc avoir **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
@@ -105,8 +108,11 @@
   `POST /api/v1/auth/mfa/verify` (second facteur à la connexion),
   `POST /api/v1/auth/step-up` (réauthentification pour action sensible),
   `GET /api/v1/roles` (rôles système de tenant avec leurs permissions,
-  lecture seule) et `GET /api/v1/permissions` (catalogue des permissions de
-  tenant, lecture seule) — la
+  lecture seule), `GET /api/v1/permissions` (catalogue des permissions de
+  tenant, lecture seule) et les rôles personnalisés
+  (`backend/crates/api/src/roles_personnalises.rs` : `GET/POST
+  /api/v1/roles/custom`, `GET/PUT/DELETE /api/v1/roles/custom/{role_id}`,
+  `POST /api/v1/roles/custom/{role_id}/activate` et `/deactivate`) — la
   connexion `POST /api/v1/auth/login` renvoie désormais un ticket de défi MFA
   (`mfa_required`) ou un ticket d'enrôlement obligatoire
   (`mfa_enrollment_required`) pour les rôles sensibles, et la création
@@ -158,7 +164,7 @@
   `HttpOnly` `SameSite=Lax` par le BFF et retirés du corps JSON : le JavaScript
   navigateur ne les voit jamais.
 
-## 2. Tables et contraintes (migrations 0004 à 0012)
+## 2. Tables et contraintes (migrations 0004 à 0013)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -344,6 +350,27 @@ par un établissement (aucune API d'écriture ; tables de plateforme sans
 privilège `app_rw`). La matrice complète rôle × permission et les règles de
 séparation sont dans
 [`docs/security/roles-permissions.md`](../security/roles-permissions.md).
+
+### 2.10 Rôles personnalisés (tables métier sous RLS, migration 0013, US-03-02)
+
+Contrairement au catalogue système (tables de plateforme), les rôles composés
+par un établissement sont des **tables métier** : `tenant_id`, clé primaire
+`(tenant_id, id)`, RLS `ENABLE` + `FORCE` (politique `tenant_isolation` sur
+`current_setting('app.tenant_id')::uuid`), `GRANT SELECT, INSERT, UPDATE,
+DELETE … TO app_rw`. Elles sont accédées via `TenantDb::begin` (contexte RLS du
+tenant de la session), jamais par fonction `SECURITY DEFINER`.
+
+| Table | Colonnes | Rôle |
+|---|---|---|
+| `custom_roles` | `id` (UUIDv7), `tenant_id`, `code` (unique par tenant, `CHECK` format `^[A-Z][A-Z0-9_]{1,63}$`), `name` (1–100), `description` (1–300), `active` (défaut `true`), `created_by`, `updated_by`, `created_at`, `updated_at`, `version` | rôle personnalisé d'un établissement ; `CHECK` de refus des 12 codes de rôles système de tenant et des 2 codes SaaS réservés (`SUPER_ADMIN`, `SUPER_COMPTABLE`, FR-IAM-012) |
+| `custom_role_permissions` | `id`, `tenant_id`, `role_id`, `permission_code`, `permission_global` (toujours `false`), `created_at` ; unique `(tenant_id, role_id, permission_code)` | permissions d'un rôle personnalisé ; FK composite `(tenant_id, role_id) → custom_roles (tenant_id, id) ON DELETE CASCADE` et FK composite `(permission_code, permission_global) → permissions (code, is_global)` + `CHECK (permission_global = false)` : **aucune permission `saas.*` possible** dans un rôle d'établissement |
+
+Un rôle personnalisé porte à ce stade la portée par défaut « Établissement »
+(le tenant) : les portées contextuelles (école, campus, niveau, grade, section,
+classe) arrivent avec US-03-03, l'attribution aux utilisateurs avec US-03-06.
+Les garde-fous CI couvrent ces deux tables : `migrations_integration.rs`
+(tables attendues), `cross_tenant_isolation.rs` (RLS, clés intra-tenant,
+payload forgé `42501`) et `docs/security/isolation-coverage.md`.
 
 ## 3. Chemins plateforme explicites (`SECURITY DEFINER`)
 
@@ -1145,6 +1172,92 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   "description" } ] }`.
 - **Erreurs** : `401 SESSION_INVALID`, `500 INTERNAL_ERROR`.
 - **Limite** : même limite de contrôle par permission que § 4.22 (US-03-06).
+
+### 4.24 `GET /api/v1/roles/custom` — rôles personnalisés de l'établissement (US-03-02)
+
+- **Authentification** : session vérifiée (`Authorization: Bearer`, garde
+  `valider_bearer`) — `401 SESSION_INVALID` sinon ; le tenant vient de la
+  session (`TenantDb::begin`, RLS forcée).
+- **Traitement** (`roles_personnalises.rs`, `lister_roles_personnalises`) :
+  rôles de `custom_roles` triés par nom avec leurs permissions
+  `custom_role_permissions` (triées), `used`/`used_count` = nombre
+  d'invitations du tenant au statut `pending` ou `accepted` portant le code du
+  rôle (les invitations révoquées ou expirées ne comptent pas).
+- **Réponse** : `200 OK` `{ "roles": [ { "id", "code", "name", "description",
+  "active", "scope": "tenant", "permissions": ["domaine.action", …], "used",
+  "used_count", "created_at", "updated_at" } ] }`.
+
+### 4.25 `POST /api/v1/roles/custom` — créer un rôle personnalisé (US-03-02)
+
+- **Corps** : `{ "code": "SURVEILLANT_ADJOINT", "name": "…", "description":
+  "…", "permissions": ["attendance.read", "student.read"] }`.
+- **Validation** (`422 VALIDATION_ERROR`, `details` préfixés `code : `,
+  `name : `, `description : `, `permissions : `) : code obligatoire au format
+  `^[A-Z][A-Z0-9_]{1,63}$` et non réservé (ni rôle système de tenant, ni
+  `SUPER_ADMIN`/`SUPER_COMPTABLE`), nom 1–100, description 1–300, permissions
+  non vides, sans doublon, toutes connues du catalogue de tenant (`permissions :
+  La permission … est inconnue du catalogue des permissions de l'établissement.`)
+  — toute permission `saas.*` est refusée (`permissions : La permission … est
+  globale à la plateforme SaaS et ne peut pas être ajoutée à un rôle
+  d'établissement.`) ; le nom (comparaison insensible à la casse) ne peut pas
+  reprendre le libellé d'un rôle système (`name : Ce nom est réservé à un rôle
+  système.`).
+- **Réponses** : `201 Created` `{ "role": { … } }` (même forme qu'en § 4.24) ;
+  `409 ROLE_CODE_TAKEN` si le code existe déjà dans l'établissement (« Un rôle
+  personnalisé de l'établissement utilise déjà ce code. ») ; `422
+  VALIDATION_ERROR` ; `401 SESSION_INVALID`.
+- **Audit** : `iam.role_created` (ressource `custom_role`, métadonnées `code`,
+  `name`, `permissions`, `permission_count`).
+
+### 4.26 `GET /api/v1/roles/custom/{role_id}` — détail d'un rôle personnalisé (US-03-02)
+
+- **Réponse** : `200 OK` `{ "role": { … } }`. Un identifiant inconnu ou d'un
+  autre établissement → `404 ROLE_NOT_FOUND` générique (« Le rôle personnalisé
+  demandé est introuvable. ») — aucune fuite inter-tenant.
+
+### 4.27 `PUT /api/v1/roles/custom/{role_id}` — modifier un rôle personnalisé (US-03-02)
+
+- **Corps** : `{ "name", "description", "permissions" }` — le **code** est
+  immuable : un `code` différent du code existant est refusé (`422
+  VALIDATION_ERROR`, `code : Le code d'un rôle n'est pas modifiable.`).
+- **Effet** : remplacement des permissions (ajout/retrait), `updated_at`,
+  `updated_by`, `version + 1`.
+- **Réponses** : `200 OK` `{ "role": { … } }`, `404 ROLE_NOT_FOUND`, `422
+  VALIDATION_ERROR`, `401 SESSION_INVALID`.
+- **Audit** : `iam.role_updated` (métadonnées `code`, `name`, `permissions`,
+  `permission_count`, `permissions_added`, `permissions_removed`).
+
+### 4.28 `POST /api/v1/roles/custom/{role_id}/activate` et `/deactivate` — cycle de vie (US-03-02)
+
+- **Traitement** : bascule idempotente de `active` (`true` / `false`,
+  `updated_at`, `updated_by`, `version + 1`). Un rôle **utilisé peut toujours
+  être désactivé** (ses accès sont suspendus ; rien n'est supprimé). Si l'état
+  demandé est déjà l'état courant, rien n'est écrit ni audité.
+- **Réponses** : `200 OK` `{ "role": { … } }`, `404 ROLE_NOT_FOUND`, `401
+  SESSION_INVALID`.
+- **Audit** : `iam.role_activated` / `iam.role_deactivated` (métadonnées
+  `code`, `name`).
+
+### 4.29 `DELETE /api/v1/roles/custom/{role_id}` — supprimer un rôle personnalisé (US-03-02)
+
+- **Contrôle d'usage** : sans paramètre, un rôle utilisé (`used_count > 0`)
+  n'est **pas supprimé** → `409 ROLE_IN_USE` (« Ce rôle personnalisé est
+  utilisé : désactivez-le ou confirmez explicitement sa suppression. »,
+  `details` avec le nombre d'invitations ou utilisateurs). La suppression
+  explicite exige `?confirmer=<CODE>` où
+  `<CODE>` est **exactement** le code du rôle (`409 ROLE_IN_USE` si la
+  confirmation est absente, vide ou différente).
+- **Effet** : suppression de `custom_roles` et, par `ON DELETE CASCADE`, de
+  ses lignes `custom_role_permissions`.
+- **Réponses** : `204 No Content` ; `404 ROLE_NOT_FOUND` ; `409 ROLE_IN_USE` ;
+  `401 SESSION_INVALID`.
+- **Audit** : `iam.role_deleted` (métadonnées `code`, `name`, `was_used`,
+  `used_count`).
+
+**Limite commune (US-03-02)** : aucun contrôle de permission (`role.create`,
+`role.update`, `role.delete`, `role.read`) n'est encore appliqué sur ces
+endpoints — une session valide suffit ; l'attribution des rôles et le gating
+arrivent avec US-03-06, la prévention d'escalade avec US-03-04.
 
 ## 5. Jetons d'invitation et non-énumération
 
@@ -1995,15 +2108,100 @@ Précisions US-02-02 :
   (nom `h2`, code `<code>`, badge `StatusBadge` `info` « Secondaire uniquement »
   si `secondary_only`, description, et soit « Aucune permission implicite. »
   pour `PERSONNEL`, soit un bloc repliable `<details>` « Permissions ({n}) »
-  listant chaque permission en `<code>`) ; bouton « Retour à mon espace »
+  listant chaque permission en `<code>`) ; boutons « Rôles personnalisés »
+  (→ `/roles/personnalises`, US-03-02) et « Retour à mon espace »
   (→ `/espace`).
 - **États** : `401 SESSION_INVALID` → alerte « Votre session n'est pas valide. »
   + « Se connecter » (→ `/connexion`) ; panne → `ErrorState` + « Réessayer » +
   référence `request_id` si fournie.
 - **Limite** : l'écran est en lecture seule (aucune édition d'un rôle système) ;
   le catalogue des permissions de tenant (`GET /api/v1/permissions`) n'a pas
-  encore d'écran dédié (il sera utilisé par l'éditeur de rôles personnalisés,
-  US-03-02).
+  d'écran dédié (il est consommé par l'éditeur de rôles personnalisés,
+  § 8.13).
+
+### 8.13 Rôles personnalisés (FR-IAM-005 — `/roles/personnalises`, US-03-02)
+
+- **Routes** : `web/src/app/roles/personnalises/page.tsx` (liste, titre
+  `Rôles personnalisés`), `web/src/app/roles/personnalises/nouveau/page.tsx`
+  (création) et `web/src/app/roles/personnalises/[id]/page.tsx` (modification,
+  composant serveur synchrone avec `<Suspense>` autour de la lecture de
+  `params` — Cache Components Next 16). Accès par le bouton « Rôles
+  personnalisés » de `/roles` (et depuis les écrans via « Retour aux rôles
+  personnalisés » / « Retour à mon espace »).
+- **Relais BFF** (`web/src/lib/auth/bff-roles-personnalises.ts` :
+  `relayerVersApi`, `assainirRolePersonnalise`, `extraireSaisieRole`,
+  `traiterReponseRolePersonnalise`) :
+  - `GET /api/permissions` (`web/src/app/api/permissions/route.ts`) → catalogue
+    des 91 permissions de tenant, assaini (`code`, `domain`, `description`),
+    `502` si une permission `saas.*` apparaît dans la réponse amont, `503`
+    « Le catalogue des permissions est momentanément indisponible. » en cas de
+    panne ;
+  - `GET/POST /api/roles/custom` (`web/src/app/api/roles/custom/route.ts`) →
+    liste assainie (`id`, `code`, `name`, `description`, `active`,
+    `scope: "tenant"`, `permissions`, `used`, `used_count`, `created_at`,
+    `updated_at`) ; création relayant `code`, `name`, `description`,
+    `permissions` uniquement (`201` conservé) ;
+  - `GET/PUT/DELETE /api/roles/custom/{id}` et
+    `POST /api/roles/custom/{id}/activate` | `/deactivate`
+    (`web/src/app/api/roles/custom/[id]/route.ts`,
+    `.../[id]/activate/route.ts`, `.../[id]/deactivate/route.ts`) : identifiant
+    non UUID → `404 ROLE_NOT_FOUND` sans appel API, `DELETE` relayant
+    `?confirmer=<code>` si fourni, `204` sans corps avec `Cache-Control:
+    no-store`, `409 ROLE_IN_USE` relayé, `404` amont relayé ;
+  - sécurité commune : cookie `HttpOnly` `saas_access` (sinon `401` sans appel),
+    `401` amont → purge des cookies, `≥ 500` ou réseau → `503`, réponse non
+    JSON → `502`, corps > 32 768 octets → `413`, JSON invalide → `400`, rôle
+    amont à portée non `tenant`, portant une permission `saas.*`, un code
+    réservé SaaS ou des dates/compteurs incohérents → `502`.
+- **Écran liste** (`web/src/features/roles/roles-personnalises.tsx`,
+  `listerRolesPersonnalises`) : `role="status"` « Chargement des rôles
+  personnalisés… » ; phrase de synthèse (« {n} rôle(s) personnalisé(s) :
+  permissions de tenant uniquement, portée Établissement. » ou « Aucun rôle
+  personnalisé n'est encore défini pour votre établissement. ») ; bouton
+  primaire « Créer un rôle » (→ `/roles/personnalises/nouveau`) ; une carte
+  `article` par rôle (nom `h2`, code `<code>`, badges `StatusBadge` Actif
+  `success` / Désactivé `neutral`, « Établissement » `info`, « Utilisé (N) »
+  `warning` / « Non utilisé » `neutral`, description, liste « Permissions
+  sélectionnées (N) — portée : Établissement » en `<code>`, bouton « Ouvrir »
+  → `/roles/personnalises/{id}`) ; état vide `EmptyState` « Aucun rôle
+  personnalisé » ; boutons « Voir les rôles système » (→ `/roles`) et « Retour
+  à mon espace » (→ `/espace`).
+- **Éditeur** (`web/src/features/roles/editeur-role-personnalise.tsx`,
+  `EditeurRolePersonnalise roleId?`) : création si `roleId` absent, sinon
+  chargement du catalogue puis du rôle. Champs `FormField` « Nom du rôle »
+  (obligatoire, 100 caractères max), « Code du rôle » (obligatoire en création,
+  normalisé en majuscules, `readOnly` en modification avec l'aide « Le code
+  d'un rôle personnalisé n'est pas modifiable. »), « Description »
+  (obligatoire, 300 caractères max) ; matrice des permissions de tenant groupée
+  par domaine, avec filtre de recherche (« Rechercher une permission ») ;
+  zone fieldset `role-permissions` sur laquelle les erreurs de permissions sont
+  rattachées ; récapitulatif permanent `data-slot="permissions-selectionnees"`
+  « Permissions sélectionnées (N) » avec badge « Portée : Établissement » et
+  chaque permission affichée avec sa description ; validation locale
+  (nom/code/description obligatoires, format `^[A-Z][A-Z0-9_]{1,63}$`, au moins
+  une permission) et résumé d'erreurs `FormErrorSummary` (focus ramené au
+  résumé après une soumission refusée uniquement) ; erreurs serveur mappées sur
+  les champs (`VALIDATION_ERROR` par préfixe `name :`, `code :`,
+  `description :`, `permissions :` ; `ROLE_CODE_TAKEN` → erreur du champ code ;
+  `ROLE_NOT_FOUND` → état « Rôle personnalisé introuvable » ; `SESSION_INVALID`
+  → alerte de session expirée). En modification : section « Cycle de vie du
+  rôle » avec bouton « Désactiver le rôle » / « Activer le rôle » et bouton
+  destructif « Supprimer le rôle » ouvrant un `ConfirmDialog` (sans saisie pour
+  un rôle non utilisé ; avec saisie **exacte** du code — `confirmationText` —
+  pour un rôle utilisé, le bouton restant désactivé sinon ; `409 ROLE_IN_USE`
+  affiché dans le dialogue sans le fermer). Succès affiché en `role="status"`
+  (`data-slot="succes-role"`) : « Le rôle personnalisé a été enregistré. »,
+  « Le rôle personnalisé est désactivé. », « Le rôle personnalisé est
+  activé. » ; après création ou suppression → navigation
+  (`/roles/personnalises/{id}` ou `/roles/personnalises`).
+- **États** : `401 SESSION_INVALID` → alerte « Votre session n'est pas
+  valide. » + « Se connecter » (→ `/connexion`) ; panne → `ErrorState` +
+  « Réessayer » + référence si fournie ; rôle inexistant ou hors établissement
+  → état « Rôle personnalisé introuvable » + « Retour aux rôles
+  personnalisés ».
+- **Limite** : aucun contrôle de permission (`role.create`, `role.update`,
+  `role.delete`) dans l'interface ni côté API (US-03-06) ; la portée éditable
+  reste « Établissement » (US-03-03).
 
 ## 9. Vérifications (tests)
 
@@ -2042,10 +2240,11 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | MFA TOTP (web, BFF, US-02-08) | `web/tests/unit/mfa-proxy.test.ts` | connexion : relais de `mfa_required`/`mfa_enrollment_required` assainis, sans jeton ni cookie, `no-store` ; `POST /api/auth/mfa/verify` : relais `{ mfa_ticket, code }`/`{ mfa_ticket, recovery_code }`, cookies `saas_access`/`saas_refresh` posés et jetons retirés, corps limité aux champs connus, sélection relayée sans cookie, `429`+`Retry-After` et `401 MFA_CODE_INVALID` relayés, `503` sur panne, `400` sur JSON invalide ; `GET /api/auth/mfa` : cookie → `Bearer`, état assaini, sans cookie `401` sans appel ; `POST /api/auth/mfa/enroll` : cookie → `Bearer`+`{}`, ticket → `{ enrollment_ticket }` sans `Authorization`, champs assainis, sans cookie ni ticket `401` sans appel ; `POST /api/auth/mfa/confirm` : ticket → cookies + `recovery_codes` + `selection_required`, cookie → `{ code }`+`Bearer`, erreurs relayées ; `POST /api/auth/step-up` : `200` → cookie `saas_stepup` (`HttpOnly`, `Path=/api`, `Max-Age=300`) et corps `{ verified, expires_in }` sans jeton, sans cookie `401` sans appel, `STEP_UP_FAILED`/`429` relayés sans cookie |
 | MFA TOTP (web, écran, US-02-08) | `web/tests/unit/mfa.test.tsx` | tickets en `sessionStorage` (aller-retour, expiration/corruption purgées, défi et enrôlement) ; `VerificationMfa` : défi expiré sans appel, validation client (vide, non 6 chiffres), vérification TOTP → `/espace` + purge, sélection → `/connexion/etablissement`, bascule code de secours, `MFA_CODE_INVALID` conservé, `MFA_TICKET_INVALID` → expiration + purge, `429`+`Retry-After`, panne + réessayer, annulation ; `ConfigurationMfa` : mode session (état → intro → QR `role="img"` + clé manuelle → validation → confirmation → 10 codes de secours + avertissement → continuer → `/espace`), déjà active, session invalide, mode ticket (sans GET d'état, session ou sélection à la fin), `MFA_CODE_INVALID`/`429`/`MFA_ENROLLMENT_TICKET_INVALID`, panne + réessayer ; `StepUpDialog` : mot de passe, code TOTP, code de secours, `onVerified`, fermeture, erreurs `STEP_UP_FAILED`, `MFA_NOT_ENABLED` (retour mot de passe), `429`+`Retry-After`, panne + réessayer ; `LoginForm` : orientation `mfa_required` → `/connexion/mfa` et `mfa_enrollment_required` → `/mfa/configuration` |
 | Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
-| Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) |
+| Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) ; `custom_roles` et `custom_role_permissions` couvertes (présence dans `MODULES_EXPOSES`, lecture/`UPDATE`/`DELETE` d'une ligne d'un autre tenant invisibles ou en échec sous RLS, insertion avec `tenant_id` étranger refusée, clé intra-tenant refusée) |
+| Rôles personnalisés (unitaire HTTP + PostgreSQL, `#[ignore]` → CI, US-03-02) | `backend/crates/api/src/roles_personnalises_tests.rs` | **session requise** sur les 7 endpoints (`401 SESSION_INVALID` sans jeton, avant toute base) ; **permissions de tenant uniquement** : refus `422` des permissions `saas.*`, inconnues, dupliquées, vides et non chaîne, des codes réservés système/SaaS, des noms de rôle système (insensible à la casse), création `201` assainie (`scope: "tenant"`), `409 ROLE_CODE_TAKEN` sur doublon de code, modification avec code immuable (`422`) et remplacement des permissions, contraintes déclaratives vérifiées en base (FK composite `(permission_code, permission_global)` refusant une permission `saas.*`, `CHECK (permission_global = false)`, unicité `(tenant_id, role_id, permission_code)`, formats de code/nom/description) ; **audit** `iam.role_created`, `iam.role_updated` (`permissions_added`/`permissions_removed`), `iam.role_activated`, `iam.role_deactivated`, `iam.role_deleted` (`was_used`, `used_count`), bascule idempotente sans nouvel audit ; **rôle utilisé** : `used_count` compte les invitations `pending`/`accepted` (révoquées et expirées ignorées), désactivation possible, `DELETE` sans `?confirmer=` → `409 ROLE_IN_USE` (rôle conservé), avec code inexact → `409`, avec code exact → `204` + cascade `custom_role_permissions` ; **isolation inter-tenant** : `404 ROLE_NOT_FOUND` générique pour un rôle d'un autre établissement en GET/PUT/DELETE/activate/deactivate, aucun rôle d'un autre tenant dans `GET /api/v1/roles/custom` |
 | Catalogue RBAC : rôles système et permissions (unitaire, US-03-01) | `backend/crates/iam/src/rbac.rs` | les 106 permissions du PRD § 9.1 sont présentes, uniques, triées et bien formées (91 de tenant + 15 `saas.*`) ; format `domaine.action` strict (segments `[a-z][a-z0-9_]*`, ≥ 2 segments, ≤ 100 caractères, rejet des majuscules, espaces, préfixe/suffixe point, segment vide) ; séparation totale : les 12 rôles système de tenant ne sont jamais des rôles SaaS réservés, `est_role_saas_reserve` n'accepte que `SUPER_ADMIN`/`SUPER_COMPTABLE`, `est_permission_saas` vrai pour toutes les permissions `saas.*` et seulement elles |
 | Catalogue RBAC (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/roles_tests.rs` | `app_rw` sans accès direct aux 5 tables du catalogue (`42501`) ; `GET /api/v1/roles` sans session `401 SESSION_INVALID` ; liste des **12 rôles système de tenant** (codes, noms, descriptions, `secondary_only` pour exactement 4 rôles du secondaire, comptes de permissions par rôle conformes à la matrice, `PERSONNEL` avec `permissions: []`, aucun rôle SaaS `SUPER_ADMIN`/`SUPER_COMPTABLE`, aucune permission `saas.*`), cohérence avec `PERMISSIONS_PRD` ; `GET /api/v1/permissions` sans session `401`, catalogue des **91 permissions de tenant** triées, `domain` = premier segment du code, aucune permission `saas.*`, aucune doublon ; `POST /api/v1/invitations` avec `role_code` SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) → `422 VALIDATION_ERROR` sans création d'invitation (et un code de tenant valide reste accepté en `201`) ; contraintes déclaratives : un rôle système de tenant ne peut pas référencer une permission `saas.*` (FK composite + `CHECK`), un rôle SaaS ne peut pas référencer une permission de tenant, `system_roles` refuse un code réservé (`SUPER_ADMIN`/`SUPER_COMPTABLE`, code `23514`), format `permissions` et cohérence `domain`/`is_global` vérifiés (`23514`/`23503`), seules les deux fonctions de lecture `iam_lister_*` exposées au catalogue pour le préfixe `iam_…permission…`/`iam_…roles…` |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **32** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA et `iam_lister_permissions_tenant`/`iam_lister_roles_systeme`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : les deux tables métier déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions`, `custom_roles` et `custom_role_permissions` présentes avec leurs contraintes `CHECK` ; `verifier_fonctions_iam` : **32** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA et `iam_lister_permissions_tenant`/`iam_lister_roles_systeme`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : toutes les tables métier (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`) déclarées dans `MODULES_EXPOSES` |
 
 Web :
 
@@ -2114,9 +2313,27 @@ relais BFF assaini avec `Bearer`, refus sans cookie, purge sur `401`, panne
 `500`/réseau → `503` générique, rejet d'un rôle SaaS / d'une permission
 `saas.*` / de permissions non tableau / d'un nom vide → `502`, réponse non
 JSON → `502`) et `tests/unit/espace.test.tsx` complété (bouton « Rôles et
-permissions » → `/roles`). Total web : **37 fichiers / 303 tests**.
+permissions » → `/roles`). US-03-02 :
+`tests/unit/roles-personnalises-proxy.test.ts` (14 tests — relais BFF du
+catalogue des permissions, de la liste et de la création assainies, de la
+modification, du détail, de l'activation/désactivation, de la suppression avec
+et sans `?confirmer=`, refus `409 ROLE_IN_USE` relayé, `204` sans corps et
+`no-store`, identifiant non UUID `404` sans appel, corps invalide `400` / trop
+volumineux `413`, purge sur `401`, `503` générique sur panne, rejet `502` d'un
+rôle à portée SaaS, d'une permission `saas.*`, d'un code SaaS réservé ou de
+compteurs incohérents), `tests/unit/roles-personnalises.test.tsx` (4 tests —
+liste avec badges et permissions, états vide / session expirée / panne
+réessayable, navigations vers la création, l'ouverture d'un rôle, `/roles` et
+`/espace`) et `tests/unit/editeur-role-personnalise.test.tsx` (9 tests —
+création : validation locale, code normalisé en majuscules, récapitulatif des
+permissions avec portée, corps `POST` attendu, `409 ROLE_CODE_TAKEN`, mappage
+`422` sur les champs, session expirée ; modification : code `readonly`, corps
+`PUT` sans `code`, succès, désactivation/réactivation, suppression simple,
+suppression contrôlée d'un rôle utilisé avec saisie exacte du code et
+`409 ROLE_IN_USE` affiché sans fermer le dialogue, rôle introuvable).
+Total web : **40 fichiers / 330 tests**.
 
-## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02)
 
 - **Contexte appelant intermédiaire** : la **création d'invitation** s'appuie
   toujours sur les en-têtes `x-tenant-id` et `x-user-id` **non signés** ; l'API
@@ -2176,8 +2393,9 @@ permissions » → `/roles`). Total web : **37 fichiers / 303 tests**.
   établissements) : en cas d'échec de la création, l'utilisateur doit se
   reconnecter. La vérification d'existence de session étant en base
   (`iam_session_valide` à chaque requête authentifiée), une révocation est
-  opposée immédiatement, mais aucun endpoint protégé par rôle n'existe encore
-  au-delà de `/session` (**US-03-01**). Les cartes de sélection n'affichent
+  opposée immédiatement ; les endpoints du catalogue RBAC et des rôles
+  personnalisés exigent une session valide mais aucun contrôle de permission
+  n'y est encore appliqué (**US-03-06**). Les cartes de sélection n'affichent
   que le **nom** de l'établissement : le schéma ne porte pas encore de rôle
   applicatif par appartenance (`role_code` vit sur l'invitation, catalogue en
   US-03-01), ni ville ni date de dernière ouverture (`tenants` sans ville ;
@@ -2317,9 +2535,31 @@ permissions » → `/roles`). Total web : **37 fichiers / 303 tests**.
   (arbitrage QA-11 en attente) ; les invitations refusent seulement les deux
   codes SaaS réservés (`SUPER_ADMIN`, `SUPER_COMPTABLE`) et continuent
   d'accepter tout code de rôle au format valide (aucune vérification que le
-  code existe dans `system_roles` avant US-03-02) ; l'écran `/roles` n'affiche
-  que les rôles système (pas encore de rôles personnalisés, US-03-02, ni de
-  catalogue des permissions à l'écran).
+  code existe dans `system_roles` ni dans `custom_roles` — US-03-05) ; l'écran
+  `/roles` n'affiche que les rôles système (les rôles personnalisés ont leur
+  propre écran `/roles/personnalises`, § 8.13 ; pas de catalogue des
+  permissions à l'écran).
+- **Rôles personnalisés (US-03-02)** : aucun **contrôle de permission**
+  (`role.create`, `role.update`, `role.delete`, `role.read`) n'est encore
+  appliqué sur `GET/POST /api/v1/roles/custom`, `GET/PUT/DELETE
+  /api/v1/roles/custom/{id}` et `activate`/`deactivate`, ni en interface : une
+  session valide suffit (l'attribution des rôles et le gating par permission
+  relèvent d'**US-03-06**, la prévention d'escalade de privilèges d'**US-03-04**)
+  ; la **portée contextuelle** (école, campus, niveau, grade, section, classe)
+  n'est pas encore éditable : un rôle personnalisé porte la portée par défaut
+  « Établissement » (`scope: "tenant"`), les tables de portée arrivent avec
+  **US-03-03** ; `used_count`/`used` comptent les invitations du tenant au
+  statut `pending` ou `accepted` portant le code du rôle (les invitations
+  révoquées ou expirées ne comptent pas), faute de table d'attribution
+  d'appartenance (US-03-06) — un rôle uniquement référencé par une invitation
+  révoquée est donc considéré comme non utilisé ; la création d'invitation ne
+  vérifie pas encore que `role_code` correspond à un rôle personnalisé existant
+  de l'établissement ; **pas d'avertissement de doublon de nom** (seul le code
+  est unique par établissement) ; le **code est immuable** après création ; un
+  rôle personnalisé désactivé n'a encore aucun effet sur les accès (le rôle
+  n'étant pas attribué à des appartenances) ; les tests PostgreSQL
+  `roles_personnalises_tests.rs` et les garde-fous de migration n'ont pas été
+  exécutés localement (Docker arrêté) et le sont en CI.
 - **Abus et sessions** : limitation de débit distribuée (IP, endpoints
   publics, dont `select-tenant`, `logout` et les endpoints MFA) à venir avec
   **US-04-05** ; la limitation anti-force brute existante reste en PostgreSQL
