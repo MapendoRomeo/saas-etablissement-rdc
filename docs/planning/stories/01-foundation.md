@@ -1435,12 +1435,106 @@
 - **En tant qu'** administrateur, **je veux** gérer le cycle de vie des comptes,
   **afin de** retirer l'accès sans perdre l'historique.
 - **Critères d'acceptation**
-  - [ ] Un utilisateur peut être invité, désactivé et archivé.
-  - [ ] La désactivation révoque les sessions et prend effet immédiatement.
-  - [ ] L'historique et l'audit sont conservés.
-  - [ ] Un utilisateur ne peut pas se désactiver lui-même s'il est le dernier
+  - [x] Un utilisateur peut être invité, désactivé et archivé.
+  - [x] La désactivation révoque les sessions et prend effet immédiatement.
+  - [x] L'historique et l'audit sont conservés.
+  - [x] Un utilisateur ne peut pas se désactiver lui-même s'il est le dernier
     administrateur actif.
 - **Références** : FR-IAM-001, FR-IAM-011, FR-IAM-015 ; UX-IAM-01/02/03.
+- **Progression** : migration
+  `backend/migrations/0015_iam_cycle_de_vie_membres.sql` : quatre fonctions
+  `SECURITY DEFINER` (`search_path` figé, `REVOKE ALL … FROM PUBLIC`,
+  `GRANT EXECUTE … TO app_rw`) — `iam_lister_membres_tenant(p_tenant_id uuid)`
+  (membres du tenant : e-mail, statut d'appartenance, `is_owner`,
+  `last_login_at`, `joined_at`, `invited_by`, dates ISO 8601 UTC),
+  `iam_lire_membre(p_tenant_id, p_user_id)` (même forme, une ligne ou aucune —
+  l'appartenance d'un autre tenant reste introuvable),
+  `iam_lister_sessions_membre(p_tenant_id, p_user_id, p_membership_id)`
+  (sessions actives du membre dans ce tenant : appareil, agent,
+  `host(ip_address)`, dates) et
+  `iam_revoquer_sessions_membre(p_tenant_id, p_user_id, p_membership_id,
+  p_raison text)` (révoque en une requête les sessions actives du membre dans
+  ce tenant, `version + 1`, et renvoie les `session_id` révoqués). API
+  `backend/crates/api/src/utilisateurs.rs` : permissions `user.read`,
+  `user.create`, `user.disable`, `user.session.revoke` vérifiées par
+  `acteur_detient` (droits résolus par `charger_droits_acteur` — propriétaire =
+  toutes les permissions de tenant, autre membre = aucune jusqu'à US-03-06) ;
+  `GET /api/v1/users` (membres + invitations `pending` non échues, sans jeton),
+  `GET /api/v1/users/{user_id}`, `POST /api/v1/users/{user_id}/deactivate`
+  (appartenance → `suspended`, sessions révoquées avec `member_deactivated`,
+  `200 { user, sessions_revoked }`), `POST /api/v1/users/{user_id}/archive`
+  (appartenance → `revoked`, présentée `archived`, ligne conservée, sessions
+  révoquées avec `member_archived`), `GET /api/v1/users/{user_id}/sessions`,
+  `POST /api/v1/users/{user_id}/sessions/revoke` (`admin_revoked`) ; transition
+  invalide `409 USER_STATE_INVALID` (désactiver un compte déjà
+  `suspended`/`archived`, archiver un compte déjà archivé), uuid inconnu,
+  malformé ou d'un autre tenant `404 USER_NOT_FOUND`, permission manquante
+  `403 FORBIDDEN` ; garde-fou du dernier administrateur actif :
+  `verrouiller_membre` verrouille les propriétaires actifs (`ORDER BY id FOR
+  UPDATE`) puis refuse en `409 LAST_ACTIVE_ADMIN` la désactivation ou
+  l'archivage d'un propriétaire actif s'il est le seul propriétaire actif de
+  l'établissement (soi-même compris). `POST /api/v1/invitations` réécrit :
+  session Bearer + permission `user.create` (les en-têtes `x-tenant-id` /
+  `x-user-id` ne sont plus acceptés) et envoi de l'e-mail d'activation par
+  `construire_message_invitation` (lien
+  `{WEB_PUBLIC_URL}/activation?token=…`) **après le commit** ; un échec
+  d'envoi n'annule pas l'invitation, la réponse porte
+  `invitation_email_sent: false` et l'incident est journalisé sans jeton.
+  Audit (transaction tenant) : `iam.user_deactivated`, `iam.user_archived`,
+  `iam.user_sessions_revoked` sur `resource_type = 'tenant_membership'`
+  (`resource_id` = appartenance) avec métadonnées `user_id`, `email_masked`,
+  `sessions_revoked`, `self`, `previous_status` (transitions) — jamais
+  d'e-mail en clair ni de jeton. Web : BFF
+  `web/src/lib/auth/bff-utilisateurs.ts` et routes same-origin
+  `GET /api/users`, `GET /api/users/{id}`,
+  `POST /api/users/{id}/deactivate`, `POST /api/users/{id}/archive`,
+  `GET /api/users/{id}/sessions`, `POST /api/users/{id}/sessions/revoke`,
+  `POST /api/invitations` (liste blanche `email`/`role_code`/
+  `expires_in_hours`, identifiant non UUID → `404 USER_NOT_FOUND` sans appel,
+  `401` de l'API → purge des cookies, panne → `503` générique, réponse
+  inexploitable → `502`, **`invitation_token` jamais relayé** au navigateur) ;
+  client `web/src/lib/api/utilisateurs.ts`, messages
+  `features/utilisateurs/messages-utilisateurs.ts`, badge
+  `badge-statut-utilisateur.tsx` ; écrans `/administration/utilisateurs`
+  (UX-IAM-01 : `DataTable` filtrable par statut et rôle, cartes sous 768 px,
+  invitations en attente sans jeton), `/administration/utilisateurs/inviter`
+  (UX-IAM-02 : une colonne, rôles système + rôles personnalisés actifs avec
+  repli si le catalogue personnalisé est indisponible, aperçu, non-révélation
+  d'existence de compte, succès distinguant `invitation_email_sent`, aucun
+  jeton affiché) et `/administration/utilisateurs/[id]` (UX-IAM-03 : en-tête
+  identité/statut/propriétaire, onglets Rôles / Sessions / Audit, désactivation
+  et archivage par `ConfirmDialog` — l'archivage exigeant la saisie exacte de
+  l'e-mail — et révocation de toutes les sessions). Tests :
+  `utilisateurs_tests.rs` +3 scénarios PostgreSQL
+  (`cycle_de_vie_utilisateur_desactive_archive_et_audite`,
+  `dernier_administrateur_actif_est_protege`,
+  `isolation_multi_tenant_et_privileges_app_rw`) ;
+  `migrations_integration.rs` vérifie les quatre nouvelles fonctions
+  (`verifier_fonctions_iam`, 36 fonctions) ; web
+  `utilisateurs-proxy.test.ts` (26 tests) et `utilisateurs.test.tsx`
+  (18 tests) — total web 43 fichiers / 392 tests. Vérifications locales :
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --offline
+  -- -D warnings`, `cargo test --workspace --all-targets --offline`,
+  `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`,
+  `npm audit --audit-level=high --package-lock-only` (0 vulnérabilité) et
+  gitleaks ciblé sans fuite. Documentation mise à jour
+  (`docs/runbooks/iam-auth.md`, `docs/runbooks/dev-setup.md`, `README.md`).
+- **Limites** : aucune suppression physique (l'archivage passe l'appartenance
+  à `revoked`, la ligne d'appartenance, le compte et l'audit sont conservés) ;
+  aucune permission `user.archive` distincte dans le catalogue (migration
+  0012) : l'archivage exige `user.disable` ; faute de table d'attribution des
+  rôles (US-03-06), un membre non propriétaire actif ne détient aucune
+  permission et reçoit `403 FORBIDDEN` sur tous les endpoints (seul un
+  propriétaire peut gérer les utilisateurs) et l'onglet Rôles de la fiche est
+  un texte d'attente ; le filtre « Rôle » de la liste distingue Propriétaire /
+  Membre (pas encore les rôles personnalisés) ; l'onglet Audit de la fiche
+  renvoie à la consultation détaillée ultérieure (US-03-07) ; `users.status`
+  n'est pas modifié (seule l'appartenance change d'état) ; l'e-mail
+  d'invitation passe par le port `TransportEmail` (transport fichier en
+  développement, pas de fournisseur réel — QA-04/US-16-02) et un échec
+  d'envoi laisse l'invitation `pending` ; les tests PostgreSQL
+  `utilisateurs_tests.rs`, `iam_tests.rs` et `migrations_integration.rs` n'ont
+  pas été exécutés localement (Docker arrêté) et le sont en CI.
 
 ### US-03-06 — Attribuer et retirer un rôle avec effet immédiat
 

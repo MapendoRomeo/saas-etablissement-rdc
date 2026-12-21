@@ -980,8 +980,7 @@ async fn un_role_utilise_peut_etre_desactive_mais_pas_supprime_sans_controle() -
         .method("POST")
         .uri(CHEMIN_INVITATIONS)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-tenant-id", tenant.to_string())
-        .header("x-user-id", user.to_string())
+        .header(header::AUTHORIZATION, format!("Bearer {jeton}"))
         .body(Body::from(
             json!({
                 "email": format!("adjoint-{suffixe}@example.rdc"),

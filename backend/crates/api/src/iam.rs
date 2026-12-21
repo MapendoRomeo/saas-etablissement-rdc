@@ -1,11 +1,14 @@
-//! Endpoints IAM — invitations et activation de compte (US-02-01,
-//! FR-IAM-001, FR-IAM-002, UX-AUTH-07).
+//! Endpoints IAM — invitations et activation de compte (US-02-01, US-03-05,
+//! FR-IAM-001, FR-IAM-002, UX-AUTH-07, UX-IAM-02).
 //!
 //! - `POST /api/v1/invitations` : crée une invitation (tenant, e-mail, rôle
-//!   prévu, expiration) sous le contexte d'un membre actif du tenant. La
+//!   prévu, expiration) en session authentifiée valide (`valider_bearer`) et
+//!   sous la permission `user.create` (US-03-05) ; le lien d'activation est
+//!   remis par e-mail après le commit (jeton brut jamais journalisé). La
 //!   réponse est identique que l'e-mail corresponde ou non à un compte existant
-//!   (aucune énumération de comptes) ; le jeton brut n'est renvoyé qu'une fois,
-//!   seul son hachage SHA-256 est stocké.
+//!   (aucune énumération de comptes) ; seul le hachage SHA-256 du jeton est
+//!   stocké. Le jeton brut reste renvoyé à l'API appelante (administration,
+//!   tests) mais le BFF web ne le relaie jamais au navigateur.
 //! - `POST /api/v1/invitations/accept` : active l'invitation, crée ou réactive
 //!   le compte global avec un mot de passe conforme (Argon2id) et crée ou
 //!   réactive l'appartenance au tenant. Un utilisateur global peut cumuler
@@ -15,12 +18,6 @@
 //! Toutes les écritures métier passent par `TenantDb` (RLS, US-04-01) ; les
 //! tables de plateforme `users` et `tenants` ne sont atteintes que par les
 //! fonctions `SECURITY DEFINER` explicites `iam_*` (migration 0004).
-//!
-//! Contexte appelant transitoire : tant que la session authentifiée (US-02-02)
-//! et l'administration des invitations (US-03-05) ne sont pas livrées, la
-//! création d'invitation lit le tenant et l'acteur dans les en-têtes
-//! `x-tenant-id` et `x-user-id` puis vérifie que cet acteur est membre actif du
-//! tenant. Ces en-têtes ne remplacent pas une session signée.
 
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -31,16 +28,15 @@ use iam::{
     generate_invitation_token, hash_password, hash_token, normalize_email, token_tenant,
     validate_password, validate_role_code,
 };
-use kernel::{TenantId, UserId};
+use kernel::TenantId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::mail::MessageEmail;
 use crate::observability::RequestContext;
+use crate::session::valider_bearer;
 use crate::state::AppState;
-
-/// En-têtes transitoires d'identification de l'appelant (jusqu'à US-02-02).
-const HEADER_TENANT_ID: &str = "x-tenant-id";
-const HEADER_USER_ID: &str = "x-user-id";
+use crate::utilisateurs::{PERMISSION_USER_CREATE, acteur_detient};
 
 /// Ligne d'invitation verrouillée par `SELECT … FOR UPDATE` :
 /// `(id, email, role_code, invited_by, statut, expirée)`.
@@ -109,30 +105,20 @@ pub(crate) fn texte_obligatoire(payload: &Value, cle: &str) -> Option<String> {
 }
 
 /// `POST /api/v1/invitations` — crée une invitation pour le tenant de
-/// l'appelant (membre actif) et renvoie le jeton brut une seule fois.
+/// l'appelant (session valide, permission `user.create`), remet le lien
+/// d'activation par e-mail et renvoie le jeton brut une seule fois.
 pub async fn creer_invitation(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    let tenant = headers
-        .get(HEADER_TENANT_ID)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|valeur| valeur.trim().parse::<TenantId>().ok());
-    let acteur = headers
-        .get(HEADER_USER_ID)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|valeur| valeur.trim().parse::<UserId>().ok());
-    let (Some(tenant), Some(acteur)) = (tenant, acteur) else {
-        return reponse_erreur(
-            &context,
-            StatusCode::UNAUTHORIZED,
-            "UNAUTHENTICATED",
-            "Authentification requise.",
-            vec![],
-        );
+    let session = match valider_bearer(&state, &context, &headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
     };
+    let tenant = TenantId::from_uuid(session.tenant_id);
+    let acteur = session.user_id;
 
     let mut details = Vec::new();
     let email = match texte_obligatoire(&payload, "email") {
@@ -206,50 +192,28 @@ pub async fn creer_invitation(
         );
     };
 
-    let mut tx = match state.tenant_db.begin(tenant, Some(acteur)).await {
+    let mut tx = match state
+        .tenant_db
+        .begin(tenant, Some(kernel::UserId::from_uuid(acteur)))
+        .await
+    {
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
 
-    // L'appelant doit être membre actif du tenant (contexte vérifié en base).
-    let membre: Result<Option<Uuid>, sqlx::Error> = sqlx::query_scalar(
-        "SELECT id FROM tenant_memberships WHERE user_id = $1 AND status = 'active'",
-    )
-    .bind(acteur.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await;
-    match membre {
-        Ok(Some(_)) => {}
-        Ok(None) => {
+    // Le contexte de session (valider_bearer → iam_session_valide) garantit
+    // déjà compte, tenant et appartenance actifs ; la permission `user.create`
+    // (US-03-05, US-03-01) est vérifiée sur les droits effectifs de l'acteur.
+    match acteur_detient(&mut tx, &session, PERMISSION_USER_CREATE).await {
+        Ok(true) => {}
+        Ok(false) => {
             let _ = tx.rollback().await;
             return reponse_erreur(
                 &context,
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
-                "Vous n'êtes pas membre actif de cet établissement.",
-                vec![],
-            );
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    }
-
-    let etat_tenant: Result<Option<String>, sqlx::Error> =
-        sqlx::query_scalar("SELECT iam_etat_tenant($1)")
-            .bind(tenant.as_uuid())
-            .fetch_one(&mut *tx)
-            .await;
-    match etat_tenant {
-        Ok(Some(etat)) if etat == "active" => {}
-        Ok(_) => {
-            let _ = tx.rollback().await;
-            return reponse_erreur(
-                &context,
-                StatusCode::FORBIDDEN,
-                "TENANT_INACTIVE",
-                "Cet établissement n'est pas actif.",
+                "Vous n'avez pas la permission requise pour inviter des utilisateurs de cet \
+                 établissement.",
                 vec![],
             );
         }
@@ -288,7 +252,7 @@ pub async fn creer_invitation(
     .bind(&email)
     .bind(&role_code)
     .bind(&jeton_hache)
-    .bind(acteur.as_uuid())
+    .bind(acteur)
     .bind(expires_in_hours)
     .fetch_one(&mut *tx)
     .await;
@@ -320,7 +284,7 @@ pub async fn creer_invitation(
     )
     .bind(Uuid::now_v7())
     .bind(tenant.as_uuid())
-    .bind(acteur.as_uuid())
+    .bind(acteur)
     .bind(invitation_id)
     .bind(&metadata_json)
     .bind(&context.request_id)
@@ -335,6 +299,24 @@ pub async fn creer_invitation(
         return erreur_interne(&context, &err);
     }
 
+    // US-03-05 : remise du lien d'activation par e-mail après le commit
+    // (aucun appel externe dans une transaction ouverte, architecture § 4.3).
+    // Un échec d'envoi n'annule pas l'invitation : elle reste en attente et
+    // l'administration peut la remplacer par une nouvelle invitation.
+    let message =
+        construire_message_invitation(&email, &session.tenant_name, &jeton, expires_in_hours);
+    let invitation_email_sent = match state.mailer.envoyer(&message) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(
+                request_id = %context.request_id,
+                error = %err,
+                "iam_invitation_email_send_failed"
+            );
+            false
+        }
+    };
+
     (
         StatusCode::CREATED,
         Json(json!({
@@ -346,11 +328,39 @@ pub async fn creer_invitation(
                 "expires_at": expires_at,
                 "status": "pending",
             },
-            // Ajouté une seule fois : remise par e-mail à venir (US-02-03/US-03-05).
+            // Conservé côté API (administration, tests) ; le BFF web ne relaie
+            // jamais le jeton au navigateur — le lien est remis par e-mail.
             "invitation_token": jeton,
+            "invitation_email_sent": invitation_email_sent,
         })),
     )
         .into_response()
+}
+
+/// Construit le message e-mail d'invitation (lien `/activation?token=…`).
+/// Le jeton n'apparaît que dans le lien envoyé au destinataire, jamais dans
+/// les journaux ni dans l'audit.
+pub(crate) fn construire_message_invitation(
+    destinataire: &str,
+    tenant_nom: &str,
+    jeton: &str,
+    expires_in_hours: i64,
+) -> MessageEmail {
+    let lien = format!(
+        "{}/activation?token={jeton}",
+        crate::email_verification::url_web_publique()
+    );
+    MessageEmail {
+        destinataire: destinataire.to_string(),
+        sujet: format!("Invitation à rejoindre {tenant_nom}"),
+        corps_texte: format!(
+            "Bonjour,\n\n\
+             {tenant_nom} vous invite à créer votre compte sur la plateforme.\n\
+             Pour activer votre invitation, ouvrez ce lien :\n{lien}\n\n\
+             Ce lien est valable {expires_in_hours} heures et ne peut être utilisé qu'une seule fois.\n\
+             Si vous ne vous attendiez pas à cette invitation, ignorez ce message.\n"
+        ),
+    }
 }
 
 /// `POST /api/v1/invitations/accept` — active une invitation et l'appartenance.

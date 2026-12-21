@@ -52,6 +52,7 @@ const TABLES_CATALOGUE: [&str; 5] = [
 struct Contexte {
     admin: sqlx::PgPool,
     app_rw: sqlx::PgPool,
+    state: AppState,
     app: axum::Router,
 }
 
@@ -94,7 +95,8 @@ async fn preparer_contexte() -> anyhow::Result<Contexte> {
     Ok(Contexte {
         admin,
         app_rw: app_pool,
-        app: crate::build_app(state),
+        app: crate::build_app(state.clone()),
+        state,
     })
 }
 
@@ -154,18 +156,12 @@ async fn get_json(app: &axum::Router, uri: &str, jeton: Option<&str>) -> (Status
     lire_json(reponse).await
 }
 
-async fn poster_invitation(
-    app: &axum::Router,
-    tenant: TenantId,
-    acteur: Uuid,
-    corps: Value,
-) -> (StatusCode, Value) {
+async fn poster_invitation(app: &axum::Router, jeton: &str, corps: Value) -> (StatusCode, Value) {
     let requete = Request::builder()
         .method("POST")
         .uri(CHEMIN_INVITATIONS)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-tenant-id", tenant.to_string())
-        .header("x-user-id", acteur.to_string())
+        .header(header::AUTHORIZATION, format!("Bearer {jeton}"))
         .body(Body::from(corps.to_string()))
         .expect("requête de test valide");
     let reponse = executer(app, requete).await;
@@ -205,16 +201,18 @@ async fn creer_appartenance(
     admin: &sqlx::PgPool,
     tenant: TenantId,
     user_id: Uuid,
+    proprietaire: bool,
 ) -> anyhow::Result<Uuid> {
     let membership_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO tenant_memberships
              (id, tenant_id, user_id, status, is_owner, joined_at)
-         VALUES ($1, $2, $3, 'active', false, now())",
+         VALUES ($1, $2, $3, 'active', $4, now())",
     )
     .bind(membership_id)
     .bind(tenant.as_uuid())
     .bind(user_id)
+    .bind(proprietaire)
     .execute(admin)
     .await?;
     Ok(membership_id)
@@ -609,7 +607,7 @@ async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> 
     let mot_de_passe = "MotDePasseRoles2026";
     let email = format!("roles-{suffixe}@example.rdc");
     let user = creer_utilisateur(&admin, &email, mot_de_passe).await?;
-    creer_appartenance(&admin, tenant, user).await?;
+    creer_appartenance(&admin, tenant, user, false).await?;
 
     // Sans jeton ou avec un jeton invalide : 401 générique.
     for uri in [CHEMIN_ROLES, CHEMIN_PERMISSIONS] {
@@ -726,7 +724,9 @@ async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> 
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn une_invitation_ne_peut_pas_accorder_un_role_saas() -> anyhow::Result<()> {
-    let Contexte { admin, app, .. } = preparer_contexte().await?;
+    let Contexte {
+        admin, state, app, ..
+    } = preparer_contexte().await?;
     let suffixe = Uuid::now_v7().simple().to_string();
     let tenant = creer_tenant(
         &admin,
@@ -737,14 +737,25 @@ async fn une_invitation_ne_peut_pas_accorder_un_role_saas() -> anyhow::Result<()
     let mot_de_passe = "MotDePasseInvitationRoles2026";
     let email_owner = format!("owner-roles-{suffixe}@example.rdc");
     let owner = creer_utilisateur(&admin, &email_owner, mot_de_passe).await?;
-    creer_appartenance(&admin, tenant, owner).await?;
+    let membership_owner = creer_appartenance(&admin, tenant, owner, true).await?;
+    // Session ouverte directement en base : propriétaire soumis au MFA au login.
+    let jetons = crate::session::creer_session(
+        &state,
+        owner,
+        tenant.as_uuid(),
+        membership_owner,
+        None,
+        None,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("création de la session propriétaire refusée"))?;
+    let jeton_owner = jetons.access_token;
 
     let email_invite = format!("invite-roles-{suffixe}@example.rdc");
     for role_reserve in ["SUPER_ADMIN", "SUPER_COMPTABLE"] {
         let (status, corps) = poster_invitation(
             &app,
-            tenant,
-            owner,
+            &jeton_owner,
             json!({ "email": email_invite, "role_code": role_reserve }),
         )
         .await;
@@ -770,8 +781,7 @@ async fn une_invitation_ne_peut_pas_accorder_un_role_saas() -> anyhow::Result<()
     // Un code de rôle de tenant valide reste accepté.
     let (status, corps) = poster_invitation(
         &app,
-        tenant,
-        owner,
+        &jeton_owner,
         json!({ "email": email_invite, "role_code": "ENSEIGNANT" }),
     )
     .await;

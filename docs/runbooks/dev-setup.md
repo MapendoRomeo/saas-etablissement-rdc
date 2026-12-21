@@ -34,7 +34,17 @@
 > contrôle permissions/portée en création et modification de rôle avec
 > `403 PRIVILEGE_ESCALATION` et audit `iam.privilege_escalation_refused`,
 > `attributable` dans `GET /api/v1/permissions`, permissions non détenues
-> désactivées dans l'éditeur web) — voir
+> désactivées dans l'éditeur web) et **US-03-05** (cycle de vie des
+> utilisateurs : migration `0015_iam_cycle_de_vie_membres.sql` avec quatre
+> fonctions `SECURITY DEFINER`, endpoints `GET /api/v1/users`,
+> `GET /api/v1/users/{user_id}`, `POST …/deactivate`, `POST …/archive`,
+> `GET/POST /api/v1/users/{user_id}/sessions[/revoke]`, garde du dernier
+> administrateur actif `409 LAST_ACTIVE_ADMIN`, création d'invitation par
+> session `Bearer` avec `user.create` et e-mail d'invitation via
+> `TransportEmail`, pages `/administration/utilisateurs`,
+> `/administration/utilisateurs/inviter` et
+> `/administration/utilisateurs/{id}` avec relais BFF `/api/users/**` et
+> `POST /api/invitations`) — voir
 > [`multi-tenant-rls.md`](multi-tenant-rls.md),
 > [`isolation-tests.md`](isolation-tests.md),
 > [`iam-auth.md`](iam-auth.md) et
@@ -178,7 +188,8 @@ portée, couverture et refus hors portée — US-03-03 ; anti-escalade
 US-03-04), `api`
 (serveur HTTP Axum) et `worker` (migrations, seed, processus d'arrière-plan).
 Les autres crates métier (`module-*`) seront ajoutés au fil des stories.
-Endpoints IAM d'US-02-01 à US-03-04 : `POST /api/v1/invitations`,
+Endpoints IAM d'US-02-01 à US-03-05 : `POST /api/v1/invitations` (session
+`Bearer` + permission `user.create`, depuis US-03-05),
 `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
 `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
 `POST /api/v1/auth/request-password-reset`,
@@ -194,8 +205,12 @@ Endpoints IAM d'US-02-01 à US-03-04 : `POST /api/v1/invitations`,
 `GET /api/v1/permissions`, `GET /api/v1/roles/custom`,
 `POST /api/v1/roles/custom`, `GET /api/v1/roles/custom/{role_id}`,
 `PUT /api/v1/roles/custom/{role_id}`, `DELETE /api/v1/roles/custom/{role_id}`,
-`POST /api/v1/roles/custom/{role_id}/activate` et
-`POST /api/v1/roles/custom/{role_id}/deactivate` — voir
+`POST /api/v1/roles/custom/{role_id}/activate`,
+`POST /api/v1/roles/custom/{role_id}/deactivate`, `GET /api/v1/users`,
+`GET /api/v1/users/{user_id}`, `POST /api/v1/users/{user_id}/deactivate`,
+`POST /api/v1/users/{user_id}/archive`,
+`GET /api/v1/users/{user_id}/sessions` et
+`POST /api/v1/users/{user_id}/sessions/revoke` — voir
 [`iam-auth.md`](iam-auth.md).
 `POST /refresh` attend `{ "refresh_token": "<jeton opaque>" }` (sans
 `Bearer`) et fait tourner les jetons ; `GET /session`, `GET /sessions`,
@@ -213,7 +228,7 @@ MFA_UNAVAILABLE` (US-02-08).
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe, du MFA TOTP, du catalogue de permissions et rôles système et des rôles personnalisés (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe, du MFA TOTP, du catalogue de permissions et rôles système, des rôles personnalisés et du cycle de vie des membres (`DATABASE_URL` requis ; service Docker démarré) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -298,6 +313,10 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   `creerRolePersonnalise`, `modifierRolePersonnalise`,
   `basculerActivationRolePersonnalise` et `supprimerRolePersonnalise` (rôles
   personnalisés, portées et codes attribuables, US-03-02, US-03-03, US-03-04) ;
+  `src/lib/api/utilisateurs.ts` : `listerUtilisateurs`, `lireUtilisateur`,
+  `desactiverUtilisateur`, `archiverUtilisateur`,
+  `listerSessionsUtilisateur`, `revoquerSessionsUtilisateur` et
+  `creerInvitation` (cycle de vie des membres, US-03-05) ;
   `src/lib/roles/portee.ts` : types de portée, normalisation, tri et résumés
   humains partagés client/BFF (US-03-03) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
@@ -311,7 +330,12 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   identifiant non UUID → `404`, portées `scope`/`scopes` validées et filtre
   `?scope_type=&scope_id=` (`extraireFiltrePortee`), refus `502` de toute portée
   incohérente/inconnue, permission `saas.*` ou code attribuable invalide —
-  US-03-02, US-03-03, US-03-04), `selection.ts` (ticket de sélection court en
+  US-03-02, US-03-03, US-03-04), `bff-utilisateurs.ts` (assainissement des
+  listes et fiches d'utilisateurs et de sessions, relais de la désactivation,
+  de l'archivage, de la révocation des sessions et de l'invitation — jeton
+  `invitation_token` jamais relayé, corps d'invitation limité à
+  `{ email, role_code, expires_in_hours }` — US-03-05), `selection.ts`
+  (ticket de sélection court en
   `sessionStorage`, `saas.selection`), `mfa.ts` (défi MFA `saas.mfa.challenge`
   et ticket d'enrôlement `saas.mfa.enrollment` en `sessionStorage` avec purge à
   l'expiration — US-02-08) et `cache-local.ts`
@@ -343,6 +367,11 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   personnalisé avec section « Portée du rôle », permissions non détenues
   désactivées et refus `403 PRIVILEGE_ESCALATION` mappé, US-03-02, US-03-03,
   US-03-04) ;
+  `src/features/utilisateurs/` : `messages-utilisateurs.ts`,
+  `badge-statut-utilisateur.tsx`, `liste-utilisateurs.tsx` (membres et
+  invitations en attente), `formulaire-invitation.tsx` et
+  `fiche-utilisateur.tsx` (onglets Rôles/Sessions/Audit, désactivation,
+  archivage contrôlé, révocation des sessions — US-03-05) ;
 - `src/app/(auth)/activation/page.tsx` : page `/activation` ;
 - `src/app/(auth)/connexion/page.tsx` : page `/connexion` ;
 - `src/app/(auth)/connexion/etablissement/page.tsx` : page
@@ -367,6 +396,12 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   (liste), `/roles/personnalises/nouveau` (création) et
   `/roles/personnalises/{id}` (modification, `params` lus sous `<Suspense>`
   pour Next 16) des rôles personnalisés (US-03-02) ;
+- `src/app/administration/utilisateurs/page.tsx`,
+  `src/app/administration/utilisateurs/inviter/page.tsx` et
+  `src/app/administration/utilisateurs/[id]/page.tsx` : pages
+  `/administration/utilisateurs` (liste), `…/inviter` (formulaire
+  d'invitation) et `…/{id}` (fiche membre, `params` lus sous `<Suspense>`
+  pour Next 16) — US-03-05 ;
 - `src/app/api/invitations/accept/route.ts` : relais BFF same-origin qui
   transmet `{ token, password }` à l'API interne (`API_URL`, défaut
   `http://127.0.0.1:8081`) sans journaliser le corps — voir
@@ -536,7 +571,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   avec les six types de cible et identifiant facultatif, badges de portée
   dans la liste, filtre de portée validé côté BFF ; US-03-04 : permissions non
   détenues désactivées avec indice, blocage local et mappage du refus serveur
-  `PRIVILEGE_ESCALATION` ; tests Vitest — 348 tests / 41 fichiers) ;
+  `PRIVILEGE_ESCALATION` ; US-03-05 : pages
+  `/administration/utilisateurs`, `…/inviter` et `…/{id}` avec les 7 relais
+  BFF `/api/users/**` et `POST /api/invitations` : liste des membres et
+  invitations en attente, formulaire d'invitation, fiche avec désactivation,
+  archivage contrôlé par e-mail, sessions et révocation ; tests Vitest —
+  392 tests / 43 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -547,8 +587,9 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-03-04 (`POST /api/v1/invitations`,
-  `POST /api/v1/invitations/accept`, `POST /api/v1/auth/login`,
+  d'US-02-01 à US-03-05 (`POST /api/v1/invitations` — session `Bearer` +
+  `user.create` depuis US-03-05, `POST /api/v1/invitations/accept`,
+  `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
   `POST /api/v1/auth/request-password-reset`,
   `POST /api/v1/auth/reset-password`,
@@ -560,19 +601,23 @@ clés étrangères intra-tenant — détails et vérifications dans
   `GET /api/v1/auth/mfa`, `POST /api/v1/auth/mfa/enroll`,
   `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
   `POST /api/v1/auth/step-up`, `GET /api/v1/roles`,
-  `GET /api/v1/permissions` et `/api/v1/roles/custom…` (US-03-02, US-03-03,
+  `GET /api/v1/permissions`, `/api/v1/roles/custom…` (US-03-02, US-03-03,
   US-03-04 : filtre `?scope_type=&scope_id=`, portées `scopes`, `attributable`
-  et refus `403 PRIVILEGE_ESCALATION` audité), contexte
-  appelant intermédiaire `x-tenant-id`/`x-user-id` vérifié en base encore
-  utilisé pour la création d'invitation uniquement — voir
-  [`iam-auth.md`](iam-auth.md)) ; connexion exclusivement avec le rôle
+  et refus `403 PRIVILEGE_ESCALATION` audité) et `/api/v1/users…`
+  (US-03-05 : liste, fiche, désactivation, archivage, sessions et révocation —
+  permissions `user.read`, `user.disable`, `user.session.revoke`) — voir
+  [`iam-auth.md`](iam-auth.md)) ; plus aucun en-tête `x-tenant-id`/`x-user-id`
+  (tous les endpoints d'administration exigent la session `Bearer`) ;
+  connexion exclusivement avec le rôle
   applicatif `app_rw` vérifié au démarrage (US-04-01) ; session authentifiée
-  par jeton d'accès `Bearer` vérifié en base, sans endpoint métier protégé par
-  une permission au-delà de `/session`, `/sessions`, `GET /api/v1/roles`,
-  `GET /api/v1/permissions` et `/api/v1/roles/custom…` (contrôle d'accès par
-  permission : US-03-06) ; métriques en mémoire et pas encore d'exportateur
+  par jeton d'accès `Bearer` vérifié en base, permissions contrôlées sur
+  `/api/v1/invitations` (`user.create`) et `/api/v1/users…` (`user.read`,
+  `user.disable`, `user.session.revoke`) — droits dérivés de
+  `tenant_memberships.is_owner` tant que l'attribution des rôles n'existe pas
+  (US-03-06), les autres endpoints métier restant couverts par « session
+  valide » seule ; métriques en mémoire et pas encore d'exportateur
   OpenTelemetry.
-- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04)** : tables
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),
   `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
@@ -586,7 +631,10 @@ clés étrangères intra-tenant — détails et vérifications dans
   rôles personnalisés — US-03-02) et `custom_role_scopes` (migration 0014,
   RLS forcée, portées des rôles — US-03-03), aucun privilège
   direct pour
-  `app_rw`, trente-deux fonctions plateforme `SECURITY DEFINER` `iam_*`, crate
+  `app_rw`, trente-six fonctions plateforme `SECURITY DEFINER` `iam_*` (dont
+  les quatre fonctions de cycle de vie des membres de la migration 0015 :
+  `iam_lister_membres_tenant`, `iam_lire_membre`,
+  `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`), crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
   SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
   sélection, jeton de rafraîchissement opaque haché rotatif et validation de
@@ -604,24 +652,35 @@ clés étrangères intra-tenant — détails et vérifications dans
   RBAC (rôles système de tenant, permissions de tenant) et des rôles
   personnalisés (`roles_personnalises.rs` : liste avec filtre de portée,
   création, détail, modification des portées, activation/désactivation,
-  suppression contrôlée par code), pages
+  suppression contrôlée par code), cycle de vie des membres
+  (`utilisateurs.rs` : liste, fiche, désactivation, archivage avec garde du
+  dernier administrateur actif `409 LAST_ACTIVE_ADMIN`, sessions du membre et
+  révocation, création d'invitation par session `Bearer` + `user.create` avec
+  e-mail via `TransportEmail` après commit), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
   `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa`,
   `/mfa/configuration`, `/roles`, `/roles/personnalises`,
-  `/roles/personnalises/nouveau` et `/roles/personnalises/{id}` (relais BFF
-  `/api/roles`, `/api/permissions`, `/api/roles/custom…`), port d'e-mail
+  `/roles/personnalises/nouveau`, `/roles/personnalises/{id}`,
+  `/administration/utilisateurs`, `/administration/utilisateurs/inviter` et
+  `/administration/utilisateurs/{id}` (relais BFF `/api/roles`,
+  `/api/permissions`, `/api/roles/custom…`, `/api/users/**`,
+  `/api/invitations`), port d'e-mail
   `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
-  `MAIL_OUTBOX_DIR` en développement) — voir
+  `MAIL_OUTBOX_DIR` en développement ; vérification d'e-mail et invitation
+  émises après commit) — voir
   [`docs/runbooks/iam-auth.md`](iam-auth.md) et
   [`docs/security/roles-permissions.md`](../security/roles-permissions.md).
-  Limites : contexte appelant par
-  en-têtes non signés encore utilisé pour la création d'invitation
-  (remplacement par la session : stories US-03-xx ; les endpoints du catalogue
-  RBAC exigent déjà une session `Bearer` vérifiée en base) ; rôle prévu stocké
+  Limites : rôle prévu stocké
   mais pas encore attribué, attribution des rôles et contrôle d'accès par
   permission non branchés (catalogue livré en US-03-01 ; attribution et garde
-  `role.read` : US-03-06) ; catalogue RBAC en lecture seule : matrice dérivée
+  `role.read` : US-03-06 ; les endpoints `/api/v1/users…` et la création
+  d'invitation contrôlent déjà `user.read`/`user.create`/`user.disable`/
+  `user.session.revoke` avec droits dérivés de `is_owner`, donc seuls les
+  propriétaires passent aujourd'hui) ; archivage logique uniquement (aucune
+  suppression physique, historique et audit conservés), pas de permission
+  `user.archive` distincte, onglets Rôles et Audit de la fiche informatifs
+  (US-03-06/US-03-07) ; catalogue RBAC en lecture seule : matrice dérivée
   du PRD § 9.2/§ 9.3 en attente de la Phase 4, `academic.class_subject.manage`
   (cas d'usage hors PRD § 9.1) et `consent.manage`/`privacy.request.manage`
   (en attente QA-11) non seedés, rôles personnalisés livrés avec US-03-02 et
@@ -637,9 +696,8 @@ clés étrangères intra-tenant — détails et vérifications dans
   `attributable`) avec droits dérivés de `tenant_memberships.is_owner` tant
   que l'attribution des rôles n'existe pas — US-03-06 —, un membre non
   propriétaire ne détenant aucun droit), l'invitation ne valide que le format du code et
-  refuse les deux codes SaaS réservés ; pas de fournisseur d'e-mail réel ni d'outbox (e-mail
-  d'invitation toujours transmis manuellement ; vérification : port
-  `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement
+  refuse les deux codes SaaS réservés ; pas de fournisseur d'e-mail réel ni d'outbox (vérification et
+  invitation via le port `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement
   rotatifs avec détection de réutilisation, mais historique non purgé,
   rafraîchissement concurrent strict détectant la réutilisation comme une
   attaque ; ticket de sélection réutilisable 5 min ; jeton de réinitialisation
