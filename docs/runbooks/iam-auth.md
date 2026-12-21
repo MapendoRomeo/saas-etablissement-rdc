@@ -449,17 +449,16 @@ audit, contraintes `CHECK`/unicité en base) et
 ### 2.11 Niveaux d'enseignement et attributions de rôles (tables métier sous RLS, migration 0016, US-03-06)
 
 Comme les rôles personnalisés, ces trois tables sont des **tables métier** :
-`tenant_id`, clés intra-tenant `PRIMARY KEY (tenant_id, id)` (ou
-`(tenant_id, level_code)`), RLS `ENABLE` + `FORCE` (politique
-`tenant_isolation`), `GRANT SELECT, INSERT, UPDATE, DELETE … TO app_rw`.
-Aucune table de plateforme ni fonction `SECURITY DEFINER` n'est ajoutée. Elles
-sont déclarées dans `MODULES_EXPOSES` (`iam.niveaux_education`,
-`iam.attributions_roles`, `iam.portees_attributions_roles`,
-`docs/security/isolation-coverage.md`).
+`tenant_id`, clés intra-tenant `PRIMARY KEY (tenant_id, id)`, RLS `ENABLE` +
+`FORCE` (politique `tenant_isolation`), `GRANT SELECT, INSERT, UPDATE, DELETE …
+TO app_rw`. Aucune table de plateforme ni fonction `SECURITY DEFINER` n'est
+ajoutée. Elles sont déclarées dans `MODULES_EXPOSES`
+(`iam.niveaux_education`, `iam.attributions_roles`,
+`iam.portees_attributions_roles`, `docs/security/isolation-coverage.md`).
 
 | Table | Colonnes | Rôle |
 |---|---|---|
-| `tenant_education_levels` | `tenant_id`, `level_code` (`CHECK` dans `maternelle`, `primaire`, `secondaire`), `created_at` ; clé primaire `(tenant_id, level_code)` | niveaux activés par l'établissement (FR-TNT-002) ; représentation minimale en attendant les entités scolaires (US-06-04) ; le niveau `secondaire` conditionne l'attribution des rôles système `secondary_only` (FR-IAM-007, BR-IAM-04) ; **aucune ligne par défaut** : un établissement sans niveau configuré refuse les rôles secondaire-only (échec fermé) |
+| `tenant_education_levels` | `id` (UUIDv7), `tenant_id`, `level_code` (`CHECK` dans `maternelle`, `primaire`, `secondaire`), `created_at` ; clé primaire `(tenant_id, id)` ; unicité `(tenant_id, level_code)` | niveaux activés par l'établissement (FR-TNT-002) ; représentation minimale en attendant les entités scolaires (US-06-04) ; le niveau `secondaire` conditionne l'attribution des rôles système `secondary_only` (FR-IAM-007, BR-IAM-04) ; **aucune ligne par défaut** : un établissement sans niveau configuré refuse les rôles secondaire-only (échec fermé) |
 | `membership_role_assignments` | `id` (UUIDv7), `tenant_id`, `membership_id`, `role_kind` (`CHECK` `system` ou `custom`), `role_code` (nullable, rôle système), `custom_role_id` (nullable, rôle personnalisé), `assigned_by` (FK `users`), `assigned_at` ; clé primaire `(tenant_id, id)` ; `CHECK` de cohérence (`system` ⇔ `role_code` non nul et `custom_role_id` nul ; `custom` ⇔ l'inverse) ; unicité `(tenant_id, membership_id, role_kind, role_code, custom_role_id)` | rôle attribué à une appartenance, avec **auteur** (`assigned_by`) et **date** (`assigned_at`) (FR-IAM-003, FR-IAM-009) ; FK composite `(tenant_id, membership_id) → tenant_memberships (tenant_id, id) ON DELETE CASCADE` et `(tenant_id, custom_role_id) → custom_roles (tenant_id, id) ON DELETE CASCADE` (aucun rattachement inter-tenant ; la suppression d'une appartenance ou d'un rôle personnalisé supprime ses attributions) ; `role_code` référencé au catalogue `system_roles` (contrôle référentiel par le propriétaire de la table) |
 | `membership_role_scopes` | `id`, `tenant_id`, `assignment_id`, `scope_type` (`CHECK` dans les six types `school`, `campus`, `education_level`, `grade`, `section`, `class`), `scope_id` (UUID nullable), `created_at` ; unique `NULLS NOT DISTINCT` `(tenant_id, assignment_id, scope_type, scope_id)` ; FK composite `(tenant_id, assignment_id) → membership_role_assignments (tenant_id, id) ON DELETE CASCADE` | portée de l'attribution (identique en forme à `custom_role_scopes`) ; aucune ligne = portée « Établissement » ; `scope_id` nul couvre tout le type — les entités ciblées n'ont pas encore de table (US-06) et `scope_id` n'est pas vérifié contre une entité existante |
 

@@ -291,12 +291,16 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .context("création de la portée de rôle personnalisé de test")?;
     }
     for (tenant, level_code) in [(tenant_a, "primaire"), (tenant_b, "secondaire")] {
-        sqlx::query("INSERT INTO tenant_education_levels (tenant_id, level_code) VALUES ($1, $2)")
-            .bind(tenant.as_uuid())
-            .bind(level_code)
-            .execute(&admin)
-            .await
-            .context("création du niveau d'enseignement de test")?;
+        sqlx::query(
+            "INSERT INTO tenant_education_levels (id, tenant_id, level_code)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant.as_uuid())
+        .bind(level_code)
+        .execute(&admin)
+        .await
+        .context("création du niveau d'enseignement de test")?;
     }
     // Attribution de rôle : système (`ENSEIGNANT`) pour le tenant A,
     // personnalisée (`role_b`) pour le tenant B.
@@ -977,9 +981,10 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("ouverture du contexte tenant A (payload niveau d'enseignement)")?;
     let erreur_niveau = sqlx::query(
-        "INSERT INTO tenant_education_levels (tenant_id, level_code)
-         VALUES ($1, 'primaire')",
+        "INSERT INTO tenant_education_levels (id, tenant_id, level_code)
+         VALUES ($1, $2, 'primaire')",
     )
+    .bind(Uuid::now_v7())
     .bind(tenant_b.as_uuid())
     .execute(&mut *tx_payload_niveau)
     .await

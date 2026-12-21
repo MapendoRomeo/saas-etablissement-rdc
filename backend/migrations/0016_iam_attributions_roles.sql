@@ -36,10 +36,13 @@
 -- Aucune table de plateforme ni fonction `SECURITY DEFINER` n'est ajoutée.
 
 CREATE TABLE tenant_education_levels (
+    id         uuid        NOT NULL,
     tenant_id  uuid        NOT NULL REFERENCES tenants (id),
     level_code text        NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant_id, level_code),
+    PRIMARY KEY (tenant_id, id),
+    CONSTRAINT tenant_education_levels_level_unique
+        UNIQUE (tenant_id, level_code),
     CONSTRAINT tenant_education_levels_code_check
         CHECK (level_code IN ('maternelle', 'primaire', 'secondaire'))
 );

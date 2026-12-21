@@ -322,9 +322,10 @@ pub async fn mettre_a_jour_niveaux_enseignement(
     }
     for code in &niveaux {
         if let Err(err) = sqlx::query(
-            "INSERT INTO tenant_education_levels (tenant_id, level_code)
-             VALUES ($1, $2)",
+            "INSERT INTO tenant_education_levels (id, tenant_id, level_code)
+             VALUES ($1, $2, $3)",
         )
+        .bind(Uuid::now_v7())
         .bind(session.tenant_id)
         .bind(code)
         .execute(&mut *tx)

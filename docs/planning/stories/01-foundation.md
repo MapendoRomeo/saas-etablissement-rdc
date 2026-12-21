@@ -1556,8 +1556,9 @@
 - **Progression** : migration
   `backend/migrations/0016_iam_attributions_roles.sql` : trois tables métier
   sous RLS forcée et `GRANT` `app_rw` — `tenant_education_levels`
-  (`(tenant_id, level_code)` en clé primaire, `CHECK` `maternelle|primaire|
-  secondaire`, aucune ligne par défaut), `membership_role_assignments`
+  (`(tenant_id, id)` en clé primaire, unicité `(tenant_id, level_code)`,
+  `CHECK` `maternelle|primaire|secondaire`, aucune ligne par défaut),
+  `membership_role_assignments`
   (`role_kind` `system|custom`, `CHECK` de cohérence
   `role_code`/`custom_role_id`, unicité `NULLS NOT DISTINCT` par membre/rôle,
   FK composites `ON DELETE CASCADE` vers l'appartenance et le rôle
