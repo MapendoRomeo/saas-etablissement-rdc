@@ -19,8 +19,8 @@
 //!   propriétaire est actif ; autorisés dès qu'un second propriétaire existe ;
 //! - isolation multi-tenant : un membre d'un autre établissement est
 //!   introuvable (404) sur toutes les routes ;
-//! - `app_rw` conserve zéro privilège direct sur `sessions` et le journal
-//!   d'audit reste append-only (aucun UPDATE/DELETE).
+//! - `app_rw` conserve zéro privilège direct sur les tables de plateforme
+//!   (`users`, `tenants`, `sessions`).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -787,23 +787,23 @@ async fn isolation_multi_tenant_et_privileges_app_rw() -> anyhow::Result<()> {
     } = preparer_contexte().await?;
     let suffixe = Uuid::now_v7().simple().to_string();
 
-    // `app_rw` n'a aucun privilège direct sur `sessions` ; le journal d'audit
-    // reste append-only (aucun UPDATE ni DELETE, FR-AUD-002).
-    let acces_sessions = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions")
+    // `app_rw` n'a aucun privilège direct sur les tables de plateforme : les
+    // seuls chemins sont les fonctions `iam_*`. Le caractère append-only du
+    // journal d'audit (FR-AUD-002) est vérifié dans le contexte tenant par
+    // `tenant-db/tests/cross_tenant_isolation.rs`.
+    for table in ["users", "tenants", "sessions"] {
+        let acces = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table}"
+        )))
         .fetch_one(&app_rw)
         .await
-        .expect_err("app_rw ne doit pas lire directement sessions");
-    assert_eq!(code_sqlstate(&acces_sessions).as_deref(), Some("42501"));
-    let maj_audit = sqlx::query("UPDATE audit_events SET action = action")
-        .execute(&app_rw)
-        .await
-        .expect_err("app_rw ne doit pas modifier le journal d'audit");
-    assert_eq!(code_sqlstate(&maj_audit).as_deref(), Some("42501"));
-    let suppression_audit = sqlx::query("DELETE FROM audit_events")
-        .execute(&app_rw)
-        .await
-        .expect_err("app_rw ne doit pas supprimer le journal d'audit");
-    assert_eq!(code_sqlstate(&suppression_audit).as_deref(), Some("42501"));
+        .expect_err("app_rw ne doit pas lire directement une table de plateforme");
+        assert_eq!(
+            code_sqlstate(&acces).as_deref(),
+            Some("42501"),
+            "privilège direct inattendu sur {table} : {acces:?}"
+        );
+    }
 
     // Sans jeton ou avec un jeton invalide : 401 SESSION_INVALID partout.
     let membre_inconnu = Uuid::now_v7();
