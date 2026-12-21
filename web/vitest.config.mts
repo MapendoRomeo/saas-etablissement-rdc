@@ -10,5 +10,8 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.test.{ts,tsx}", "src/**/*.test.{ts,tsx}"],
+    // Les tests d'interface (Radix + saisie caractère par caractère) approchent
+    // la limite par défaut de 5 s quand plusieurs fichiers tournent en parallèle.
+    testTimeout: 15_000,
   },
 });

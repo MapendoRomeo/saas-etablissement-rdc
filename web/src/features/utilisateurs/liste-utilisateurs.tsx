@@ -27,9 +27,10 @@ import { BadgeStatutUtilisateur } from "@/features/utilisateurs/badge-statut-uti
  * Affiche les membres (identité, rôle propriétaire ou membre, statut, dernière
  * connexion) dans un `DataTable` filtrable par statut et rôle, avec cartes
  * sous 768 px, ainsi que les invitations en attente (jamais de jeton exposé).
- * Actions : inviter un utilisateur et ouvrir sa fiche. L'attribution fine des
- * rôles arrive avec US-03-06. Une session invalide ramène à la connexion ; un
- * manque de permission et une panne sont expliqués sans message brut serveur.
+ * Actions : inviter un utilisateur et ouvrir sa fiche (où rôles et portées se
+ * gèrent avec effet immédiat, US-03-06). Une session invalide ramène à la
+ * connexion ; un manque de permission et une panne sont expliqués sans message
+ * brut serveur.
  */
 
 type Etat =
@@ -257,8 +258,8 @@ export function ListeUtilisateurs() {
       </div>
 
       <p className="text-small text-neutral-700">
-        {messageMembres}. Les rôles détaillés de chaque membre seront
-        attribuables depuis sa fiche (US-03-06).
+        {messageMembres}. Ouvrez la fiche d&apos;un membre pour lui attribuer ou
+        retirer un rôle dans une portée donnée, avec effet immédiat.
       </p>
 
       <DataTable

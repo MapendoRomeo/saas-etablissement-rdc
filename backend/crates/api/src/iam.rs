@@ -1,5 +1,6 @@
 //! Endpoints IAM — invitations et activation de compte (US-02-01, US-03-05,
-//! FR-IAM-001, FR-IAM-002, UX-AUTH-07, UX-IAM-02).
+//! US-03-06, FR-IAM-001, FR-IAM-002, FR-IAM-007, FR-IAM-009, UX-AUTH-07,
+//! UX-IAM-02).
 //!
 //! - `POST /api/v1/invitations` : crée une invitation (tenant, e-mail, rôle
 //!   prévu, expiration) en session authentifiée valide (`valider_bearer`) et
@@ -8,12 +9,20 @@
 //!   réponse est identique que l'e-mail corresponde ou non à un compte existant
 //!   (aucune énumération de comptes) ; seul le hachage SHA-256 du jeton est
 //!   stocké. Le jeton brut reste renvoyé à l'API appelante (administration,
-//!   tests) mais le BFF web ne le relaie jamais au navigateur.
+//!   tests) mais le BFF web ne le relaie jamais au navigateur. Le rôle prévu
+//!   doit exister (rôle système ou rôle personnalisé du tenant), être actif et
+//!   applicable (`422 VALIDATION_ERROR` : code inconnu, rôle désactivé, rôle
+//!   `secondary_only` sans niveau `secondaire` activé — FR-IAM-007), et ne pas
+//!   dépasser les droits de l'acteur (`403 PRIVILEGE_ESCALATION` audité,
+//!   FR-IAM-006).
 //! - `POST /api/v1/invitations/accept` : active l'invitation, crée ou réactive
 //!   le compte global avec un mot de passe conforme (Argon2id) et crée ou
-//!   réactive l'appartenance au tenant. Un utilisateur global peut cumuler
-//!   plusieurs appartenances (un tenant différent par appartenance) ; deux
-//!   appartenances actives identiques sont refusées (`409`).
+//!   réactive l'appartenance au tenant, puis attribue le rôle prévu en portée
+//!   Établissement (US-03-06 ; auteur = inviteur, repli : le nouvel
+//!   utilisateur) si le rôle est encore résolvable et applicable. Un
+//!   utilisateur global peut cumuler plusieurs appartenances (un tenant
+//!   différent par appartenance) ; deux appartenances actives identiques sont
+//!   refusées (`409`).
 //!
 //! Toutes les écritures métier passent par `TenantDb` (RLS, US-04-01) ; les
 //! tables de plateforme `users` et `tenants` ne sont atteintes que par les
@@ -24,14 +33,17 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    DEFAULT_EXPIRATION_HOURS, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS, est_role_saas_reserve,
-    generate_invitation_token, hash_password, hash_token, normalize_email, token_tenant,
-    validate_password, validate_role_code,
+    DEFAULT_EXPIRATION_HOURS, EcartEscalade, MAX_EXPIRATION_HOURS, MIN_EXPIRATION_HOURS,
+    est_role_saas_reserve, generate_invitation_token, hash_password, hash_token, normalize_email,
+    token_tenant, validate_password, validate_role_code, verifier_attribution,
 };
 use kernel::TenantId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::attributions_roles::{
+    RoleResolu, charger_droits_acteur, resoudre_role_par_code, tenant_a_secondaire,
+};
 use crate::mail::MessageEmail;
 use crate::observability::RequestContext;
 use crate::session::valider_bearer;
@@ -44,6 +56,27 @@ type InvitationVerrouillee = (Uuid, String, String, Option<Uuid>, String, bool);
 
 const MESSAGE_INVITATION_INVALIDE: &str =
     "Cette invitation est invalide, expirée ou a déjà été utilisée.";
+const MESSAGE_ESCALADE: &str =
+    "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
+
+/// Détails génériques d'un refus d'escalade sur une invitation : seuls les
+/// champs en cause sont signalés, sans détailler les droits détenus.
+fn details_escalade_invitation(ecart: &EcartEscalade) -> Vec<String> {
+    let mut details = Vec::new();
+    if !ecart.permissions_manquantes.is_empty() {
+        details.push(
+            "role_code : Ce rôle contient des permissions que vous ne détenez pas.".to_string(),
+        );
+    }
+    if ecart.portee_depassee {
+        details.push(
+            "role_code : Ce rôle est de portée Établissement, au-delà de la portée qui vous est \
+             attribuée."
+                .to_string(),
+        );
+    }
+    details
+}
 
 pub(crate) fn reponse_erreur(
     context: &RequestContext,
@@ -221,6 +254,118 @@ pub async fn creer_invitation(
             let _ = tx.rollback().await;
             return erreur_interne(&context, &err);
         }
+    }
+
+    // US-03-06 : le rôle prévu doit exister (rôle système ou rôle
+    // personnalisé du tenant), être actif et applicable (niveau `secondaire`
+    // activé pour un rôle secondaire-only, FR-IAM-007), et ne pas dépasser
+    // les droits de l'acteur (anti-escalade, FR-IAM-006).
+    let role = match resoudre_role_par_code(&mut tx, &role_code).await {
+        Ok(Some(role)) => role,
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "VALIDATION_ERROR",
+                "Les données de l'invitation sont invalides.",
+                vec![
+                    "role_code : Ce code ne correspond à aucun rôle système ni à un rôle \
+                     personnalisé de l'établissement."
+                        .to_string(),
+                ],
+            );
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    if !role.est_actif() {
+        let _ = tx.rollback().await;
+        return reponse_erreur(
+            &context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Les données de l'invitation sont invalides.",
+            vec![
+                "role_code : Ce rôle personnalisé est désactivé et ne peut pas être attribué."
+                    .to_string(),
+            ],
+        );
+    }
+    if role.secondaire_only() {
+        match tenant_a_secondaire(&mut tx, tenant.as_uuid()).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = tx.rollback().await;
+                return reponse_erreur(
+                    &context,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "VALIDATION_ERROR",
+                    "Les données de l'invitation sont invalides.",
+                    vec![
+                        "role_code : Ce rôle est réservé au secondaire, or l'établissement n'a \
+                         pas de niveau secondaire activé."
+                            .to_string(),
+                    ],
+                );
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return erreur_interne(&context, &err);
+            }
+        }
+    }
+    let droits = match charger_droits_acteur(&mut tx, session.tenant_id, session.user_id).await {
+        Ok(droits) => droits,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    if let Err(ecart) = verifier_attribution(&droits, role.permissions(), &[]) {
+        let details = details_escalade_invitation(&ecart);
+        let metadata = json!({
+            "email_masked": masquer_email(&email),
+            "role_code": role_code,
+            "role_name": role.name(),
+            "permissions_not_held": ecart.permissions_manquantes,
+            "scope_exceeded": ecart.portee_depassee,
+        });
+        let metadata_json = match serde_json::to_string(&metadata) {
+            Ok(texte) => texte,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return erreur_interne(&context, &err);
+            }
+        };
+        let audit = sqlx::query(
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
+             VALUES ($1, $2, $3, 'iam.privilege_escalation_refused', 'tenant_invitation', NULL, $4::jsonb, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant.as_uuid())
+        .bind(acteur)
+        .bind(&metadata_json)
+        .bind(&context.request_id)
+        .execute(&mut *tx)
+        .await;
+        if let Err(err) = audit {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+        if let Err(err) = tx.commit().await {
+            return erreur_interne(&context, &err);
+        }
+        return reponse_erreur(
+            &context,
+            StatusCode::FORBIDDEN,
+            "PRIVILEGE_ESCALATION",
+            MESSAGE_ESCALADE,
+            details,
+        );
     }
 
     // Une seule invitation active par e-mail et par tenant : les invitations
@@ -659,6 +804,68 @@ pub async fn accepter_invitation(
         }
     };
 
+    // US-03-06 : attribution du rôle prévu par l'invitation, en portée
+    // Établissement (aucune ligne de `membership_role_scopes`), avec pour
+    // auteur l'inviteur — repli sur le nouvel utilisateur si l'invitation
+    // n'en porte pas. Si le rôle n'est plus résolvable ou applicable à
+    // l'acceptation (rôle personnalisé supprimé ou désactivé, secondaire
+    // désactivé), l'activation reste valide et aucune attribution n'est
+    // créée ; une attribution déjà présente (réactivation d'une appartenance)
+    // n'est pas dupliquée.
+    let role = match resoudre_role_par_code(&mut tx, &role_code).await {
+        Ok(role) => role,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+    let mut role_assignment_id: Option<Uuid> = None;
+    if let Some(role) = role {
+        let applicable = if role.secondaire_only() {
+            match tenant_a_secondaire(&mut tx, tenant.as_uuid()).await {
+                Ok(a_secondaire) => a_secondaire,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &err);
+                }
+            }
+        } else {
+            true
+        };
+        if role.est_actif() && applicable {
+            let assignment_id = Uuid::now_v7();
+            let (role_kind, role_code_col, custom_role_id_col) = match &role {
+                RoleResolu::Systeme { code, .. } => ("system", Some(code.as_str()), None),
+                RoleResolu::Personnalise { id, .. } => ("custom", None, Some(*id)),
+            };
+            let auteur_attribution = invited_by.unwrap_or(user_id);
+            let insertion = sqlx::query(
+                "INSERT INTO membership_role_assignments
+                     (id, tenant_id, membership_id, role_kind, role_code, custom_role_id, assigned_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(assignment_id)
+            .bind(tenant.as_uuid())
+            .bind(membership_id)
+            .bind(role_kind)
+            .bind(role_code_col)
+            .bind(custom_role_id_col)
+            .bind(auteur_attribution)
+            .execute(&mut *tx)
+            .await;
+            match insertion {
+                Ok(_) => role_assignment_id = Some(assignment_id),
+                Err(err) if est_violation_unique(&err) => {
+                    // Le rôle est déjà attribué au membre : rien à faire.
+                }
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &err);
+                }
+            }
+        }
+    }
+
     let acceptation = sqlx::query(
         "UPDATE tenant_invitations
          SET status = 'accepted', accepted_at = now(), accepted_by = $1,
@@ -679,6 +886,8 @@ pub async fn accepter_invitation(
         "membership_id": membership_id,
         "role_code": role_code,
         "account_created": account_created,
+        "role_assigned": role_assignment_id.is_some(),
+        "role_assignment_id": role_assignment_id,
     });
     let metadata_json = match serde_json::to_string(&metadata) {
         Ok(texte) => texte,
@@ -740,6 +949,7 @@ pub async fn accepter_invitation(
             "tenant_id": tenant,
             "membership_id": membership_id,
             "role_code": role_code,
+            "role_assigned": role_assignment_id.is_some(),
             "account_created": account_created,
             "verification_email_sent": verification_email_sent,
         })),

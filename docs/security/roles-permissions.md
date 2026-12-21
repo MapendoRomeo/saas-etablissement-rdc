@@ -1,19 +1,22 @@
-# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04)
+# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06)
 
 > Stories : **US-03-01** — Fournir le catalogue de permissions et les rôles
 > système ; **US-03-02** — Créer et modifier un rôle personnalisé ;
 > **US-03-03** — Limiter un rôle à une portée ; **US-03-04** — Empêcher
-> l'escalade de privilèges (epic E-03, sprint S3, profil BE/Web).
-> Références : PRD FR-IAM-004, FR-IAM-005,
-> FR-IAM-006, FR-IAM-007, FR-IAM-008, FR-IAM-012, FR-IAM-014, PRD § 9.1 (permissions),
+> l'escalade de privilèges ; **US-03-06** — Attribuer et retirer un rôle avec
+> effet immédiat (epic E-03, sprint S3, profil BE/Web).
+> Références : PRD FR-IAM-003, FR-IAM-004, FR-IAM-005,
+> FR-IAM-006, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-012, FR-IAM-014,
+> PRD § 9.1 (permissions),
 > § 9.2 (rôles système),
 > § 9.3 (séparation des tâches et portées) ; architecture § 7.3 ; migrations
 > `backend/migrations/0012_iam_permissions_roles.sql`,
-> `backend/migrations/0013_iam_roles_personnalises.sql` et
-> `backend/migrations/0014_iam_portees_roles.sql` ; runbook
+> `backend/migrations/0013_iam_roles_personnalises.sql`,
+> `backend/migrations/0014_iam_portees_roles.sql` et
+> `backend/migrations/0016_iam_attributions_roles.sql` ; runbook
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; story
 > `docs/planning/stories/01-foundation.md`.
-> Dernière mise à jour : 2026-12-20.
+> Dernière mise à jour : 2026-12-21.
 
 ## 1. Règles et invariants
 
@@ -64,16 +67,25 @@
    `iam_lister_roles_systeme()`. Aucune API d'écriture du catalogue n'existe.
 6. **Secondaire uniquement** (FR-IAM-007) : quatre rôles portent
    `secondary_only = true` — `PREFET_ETUDES`, `DIRECTEUR_ETUDES`,
-   `DIRECTEUR_DISCIPLINES`, `SURVEILLANT`. Le contrôle d'applicabilité à
-   l'attribution relève d'US-03-06.
+   `DIRECTEUR_DISCIPLINES`, `SURVEILLANT`. Depuis **US-03-06**, le contrôle
+   d'applicabilité est appliqué : l'établissement doit avoir activé le niveau
+   `secondaire` (`tenant_education_levels`, `GET/PUT
+   /api/v1/tenant/education-levels`), sinon l'attribution répond
+   `422 ROLE_NOT_APPLICABLE`, la création d'invitation `422 VALIDATION_ERROR`
+   et la désactivation du secondaire `409 EDUCATION_LEVEL_IN_USE` tant qu'un
+   rôle secondaire-only est attribué ; un rôle secondaire-only est ignoré par
+   `charger_droits_acteur` si le secondaire n'est pas activé.
 7. **Portée contextuelle** : la matrice ne remplace pas le contrôle
    `autoriser(acteur, permission, ressource)` (architecture § 7.3) qui
    restreindra par exemple `ENSEIGNANT` aux classes/matières affectées, `PARENT`
    à ses enfants et `ELEVE` à ses propres données publiées (PRD § 9.3). La
    sémantique de portée est livrée par **US-03-03** (`iam::portee`, stockage
-   `custom_role_scopes`, filtrage serveur des rôles, audit) ; son application
-   aux ressources métier et l'attribution des rôles relèvent d'US-03-06 et des
-   tables de structure scolaire (US-06+).
+   `custom_role_scopes`, filtrage serveur des rôles, audit) ; l'attribution des
+   rôles avec portée (`membership_role_assignments`/`membership_role_scopes`)
+   est livrée par **US-03-06** et restreint les droits effectifs à
+   l'intersection de la portée du rôle et de celle de l'attribution ; son
+   application aux ressources métier relève des tables de structure scolaire
+   (US-06+).
 8. **Rôles personnalisés d'établissement** (FR-IAM-005, BR-IAM-02, BR-IAM-03,
    migrations 0013 et 0014) :
    - un rôle personnalisé appartient à **un seul établissement** (tables métier
@@ -549,14 +561,16 @@ répondre `403 PRIVILEGE_ESCALATION`.
 
 - `used_count` = nombre d'invitations de l'établissement au statut `pending`
   ou `accepted` portant le code du rôle (les invitations révoquées ou expirées
-  ne comptent pas, faute de table d'attribution d'appartenance — US-03-06).
+  ne comptent pas ; depuis US-03-06, les attributions
+  `membership_role_assignments` ne sont pas comptées non plus).
 - Un rôle **non utilisé** se supprime avec une simple confirmation dans
   `ConfirmDialog`.
 - Un rôle **utilisé** peut être désactivé librement ; sa suppression exige
   d'abord `409 ROLE_IN_USE`, puis la saisie **exacte** du code du rôle côté
   écran (qui relaie `?confirmer=<CODE>`), ou l'envoi direct du paramètre.
-- La suppression emporte en cascade les lignes `custom_role_permissions` et
-  `custom_role_scopes`.
+- La suppression emporte en cascade les lignes `custom_role_permissions`,
+  `custom_role_scopes` et, depuis **US-03-06**, les attributions
+  `membership_role_assignments` (et leurs `membership_role_scopes`).
 
 ### 5.4 Écrans (UX-IAM-04/05)
 
@@ -595,6 +609,14 @@ Activer/Désactiver et Supprimer.
   filtre sans identifiant) ; filtre invalide → `422`.
 - **Audit** : toute modification de l'ensemble des cibles est auditée
   (`iam.role_scope_updated`), en plus de `iam.role_updated`.
+- **Attributions (US-03-06)** : une attribution porte le rôle attribué
+  (`membership_role_assignments`) et sa propre portée
+  (`membership_role_scopes`, vide = Établissement). `charger_droits_acteur`
+  calcule les droits effectifs dans la portée du rôle **et** de l'attribution :
+  pour un rôle restreint, une attribution en portée Établissement ne
+  l'élargit pas, et une attribution restreinte ne peut pas dépasser la portée
+  du rôle personnalisé (`422 VALIDATION_ERROR`,
+  `scopes : La portée demandée dépasse celle du rôle personnalisé.`).
 
 ### 5.6 Anti-escalade (US-03-04, FR-IAM-006, architecture § 7.3)
 
@@ -609,30 +631,46 @@ Activer/Désactiver et Supprimer.
   vide ; sinon chaque cible demandée doit être couverte) et
   `verifier_attribution(droits, permissions, portees) -> Result<(), EcartEscalade>`
   (5 tests unitaires).
-- **Droits de l'acteur** (`charger_droits_acteur`, API) : lus dans la
-  transaction tenant depuis `tenant_memberships` du tenant de la session —
-  `is_owner = true` et statut actif → les 91 permissions de tenant (via
-  `iam_lister_permissions_tenant()`) et une portée « Établissement » ; autre
-  membre actif (ou appartenance absente/inactive) → `DroitsActeur::default()`
-  (aucun droit). Faute de table d'attribution de rôles (US-03-06), c'est la
-  seule source de droits à ce stade.
+- **Droits de l'acteur** (`charger_droits_acteur`, API, US-03-06) : lus dans la
+  transaction tenant depuis `tenant_memberships` et les attributions du tenant
+  de la session — `is_owner = true` et statut actif → les 91 permissions de
+  tenant (via `iam_lister_permissions_tenant()`) et une portée
+  « Établissement » ; autre membre actif → union des permissions de ses rôles
+  système applicables (un rôle `secondary_only` est ignoré sans niveau
+  secondaire activé) et de ses rôles personnalisés actifs, chacune restreinte
+  à la portée effective (intersection portée du rôle ∩ portée de
+  l'attribution) ; appartenance absente/inactive ou membre sans attribution →
+  `DroitsActeur::default()` (aucun droit). Les droits sont rechargés à chaque
+  requête : un retrait de rôle prend effet immédiatement.
 - **Contrôle serveur** : `POST /api/v1/roles/custom` et
-  `PUT /api/v1/roles/custom/{role_id}` appellent `verifier_attribution` **avant
-  toute écriture** (après la validation du catalogue). En cas d'écart :
+  `PUT /api/v1/roles/custom/{role_id}`, ainsi que depuis US-03-06
+  `POST /api/v1/users/{user_id}/roles` et `POST /api/v1/invitations`
+  (rôle prévu), appellent `verifier_attribution` **avant toute écriture**
+  (après la validation du catalogue / du corps). En cas d'écart :
   `403 PRIVILEGE_ESCALATION`, message fixe « Vous ne pouvez attribuer que des
   droits que vous détenez, dans une portée au moins égale. », `details`
   génériques préfixés (`permissions : Un rôle ne peut contenir que des
   permissions que vous détenez.`, `scopes : La portée demandée ne peut pas
-  dépasser la portée qui vous est attribuée.`) — **aucun code de permission ni
-  identifiant de cible** dans la réponse ; le rôle n'est ni créé ni modifié.
+  dépasser la portée qui vous est attribuée.` ; sur l'invitation :
+  `role_code : Ce rôle contient des permissions que vous ne détenez pas.` /
+  `role_code : Ce rôle est de portée Établissement, au-delà de la portée qui
+  vous est attribuée.`) — **aucun code de permission ni identifiant de cible**
+  dans la réponse ; le rôle n'est ni créé ni modifié, l'attribution n'est pas
+  créée et l'invitation n'est pas créée.
 - **Audit** : chaque refus écrit et commité une ligne
   `iam.privilege_escalation_refused` dans `audit_events` (tenant de la session,
   acteur = utilisateur de la session ; métadonnées `code`, `name`,
   `permissions` demandées, `permissions_not_held`, `scopes` demandées,
-  `scope_exceeded`).
+  `scope_exceeded` ; sur l'attribution : `user_id`, `email_masked`,
+  `role_kind`, `role_code`, `role_name`, `custom_role_id`, `permissions`,
+  `permissions_not_held`, `scopes`, `scope_exceeded` ; sur la création
+  d'invitation, ressource `tenant_invitation` avec `resource_id` nul et
+  métadonnées `email_masked`, `role_code`, `role_name`,
+  `permissions_not_held`, `scope_exceeded`).
 - **Exposition des droits** (`GET /api/v1/permissions`) : en plus des
   `permissions`, la réponse porte `attributable` — codes triés détenus par
-  l'acteur (91 pour un propriétaire, vide pour un membre non propriétaire).
+  l'acteur (91 pour un propriétaire, union effective des rôles attribués pour
+  un membre non propriétaire, vide sans attribution).
 - **Écran** (`/roles/personnalises/nouveau`, `/roles/personnalises/{id}`) :
   les cases des permissions non détenues sont désactivées avec un indice (ou un
   avertissement si la permission figure déjà dans le rôle : elle reste
@@ -674,7 +712,12 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   `app_rw`, contraintes déclaratives de § 5.1) ;
   `backend/migrations/0014_iam_portees_roles.sql` — table métier
   `custom_role_scopes` (RLS activée et forcée, `GRANT` `app_rw`, `CHECK` des
-  six types, unicité `NULLS NOT DISTINCT`, FK composite `ON DELETE CASCADE`).
+  six types, unicité `NULLS NOT DISTINCT`, FK composite `ON DELETE CASCADE`) ;
+  `backend/migrations/0016_iam_attributions_roles.sql` — tables métier
+  `tenant_education_levels`, `membership_role_assignments` et
+  `membership_role_scopes` (RLS activée et forcée, `GRANT` `app_rw`, `CHECK`
+  de cohérence `role_kind`/`role_code`/`custom_role_id` et des six types de
+  portée, unicité `NULLS NOT DISTINCT`, FK composites `ON DELETE CASCADE`).
 - **Crate `iam`** (`backend/crates/iam/src/rbac.rs`) : `PERMISSIONS_PRD` (106),
   `PREFIXE_DOMAINE_SAAS`, `ROLES_SAAS`, `ROLES_SYSTEME`, `est_permission_valide`,
   `est_permission_saas`, `est_role_saas_reserve`, `est_role_systeme` ;
@@ -685,17 +728,29 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   anti-escalade (`backend/crates/iam/src/escalade.rs`) : `DroitsActeur`,
   `EcartEscalade`, `portee_acteur_couvre_cible`, `portee_couvre_attribution`,
   `verifier_attribution` — 5 tests unitaires (§ 5.6).
-- **API** (`backend/crates/api/src/roles.rs`, `roles_personnalises.rs`) :
+- **API** (`backend/crates/api/src/roles.rs`, `roles_personnalises.rs`,
+  `attributions_roles.rs`, `etablissement.rs`) :
   `GET /api/v1/roles` (12 rôles système de tenant avec permissions,
   `secondary_only`), `GET /api/v1/permissions` (91 permissions de tenant +
   `attributable` des codes détenus par l'acteur, US-03-04) —
-  session `Bearer` obligatoire (`valider_bearer`, `401 SESSION_INVALID`),
-  lecture seule, aucune donnée d'établissement ; endpoints
+  session `Bearer` obligatoire (`valider_bearer`, `401 SESSION_INVALID`) et
+  permission `role.read` dans la transaction tenant depuis US-03-06
+  (`403 FORBIDDEN`), lecture seule, aucune donnée d'établissement ; endpoints
   `/api/v1/roles/custom…` (§ 5.2) avec validation des portées, filtre serveur,
-  audit `iam.role_scope_updated` et contrôle anti-escalade
+  audit `iam.role_scope_updated`, gating `role.read`/`role.create`/
+  `role.update`/`role.delete` (US-03-06) et contrôle anti-escalade
   (`charger_droits_acteur`, `verifier_attribution`, `403 PRIVILEGE_ESCALATION`,
-  audit `iam.privilege_escalation_refused`). La création d'invitation
-  (`iam.rs`) refuse les codes SaaS réservés.
+  audit `iam.privilege_escalation_refused`) ; attributions :
+  `GET/POST /api/v1/users/{user_id}/roles`, `DELETE
+  /api/v1/users/{user_id}/roles/{assignment_id}` (`user.read` / `role.assign`,
+  audits `iam.role_assigned` / `iam.role_removed`, anti-escalade) ;
+  niveaux d'enseignement : `GET/PUT /api/v1/tenant/education-levels`
+  (`tenant.settings.read` / `tenant.settings.update`, audit
+  `tenant.education_levels_updated`, `409 EDUCATION_LEVEL_IN_USE`). La création
+  d'invitation (`iam.rs`) refuse les codes SaaS réservés, valide le rôle
+  (existence, activité, applicabilité secondaire, anti-escalade) et l'attribue
+  en portée Établissement à l'acceptation (`role_assigned`,
+  `role_assignment_id` dans l'audit `iam.invitation_accepted`).
 - **Web** : page `/roles` (`RolesSysteme`, badge « Secondaire uniquement »,
   bloc repliable des permissions, `PERSONNEL` « Aucune permission implicite. »),
   relais BFF `GET /api/roles` (`bff-roles.ts`, assainissement et refus de tout
@@ -713,77 +768,99 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   `editeur-role-personnalise.tsx`, section « Portée du rôle », permissions non
   détenues désactivées et validées localement, refus `403
   PRIVILEGE_ESCALATION` mappé).
-- **Garde-fous CI** : `verifier_fonctions_iam` (32 fonctions `SECURITY DEFINER`,
+- **Garde-fous CI** : `verifier_fonctions_iam` (36 fonctions `SECURITY DEFINER`,
   aucun privilège `app_rw` sur les 14 tables de plateforme, dont les 5 tables
   du catalogue), `verifier_modules_isoles` (`custom_roles`,
-  `custom_role_permissions` et `custom_role_scopes` dans `MODULES_EXPOSES`),
-  `cross_tenant_isolation.rs` (RLS, clés intra-tenant et clé étrangère
-  composite inter-tenant des trois tables), `roles_tests.rs` (matrice,
-  contraintes déclaratives, endpoints, refus SaaS à l'invitation,
-  `attributable` vide sans droit), `roles_personnalises_tests.rs` (session
-  requise, permissions de tenant uniquement, contraintes déclaratives, audit,
-  suppression contrôlée, isolation inter-tenant, portées des six types,
-  filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité
-  en base, anti-escalade : propriétaire peut tout attribuer, membre sans droit
-  refusé en `403 PRIVILEGE_ESCALATION` sans fuite avec deux audits), tests web
-  `portee-roles.test.ts`, `roles-personnalises-proxy.test.ts`,
-  `roles-personnalises.test.tsx`, `editeur-role-personnalise.test.tsx`.
+  `custom_role_permissions`, `custom_role_scopes`, `tenant_education_levels`,
+  `membership_role_assignments` et `membership_role_scopes` dans
+  `MODULES_EXPOSES`), `cross_tenant_isolation.rs` (RLS, clés intra-tenant et
+  clé étrangère composite inter-tenant des six tables, payloads forgés
+  `42501`), `roles_tests.rs` (matrice, contraintes déclaratives, endpoints,
+  refus SaaS à l'invitation, `attributable`), `roles_personnalises_tests.rs`
+  (session requise, permissions de tenant uniquement, contraintes
+  déclaratives, audit, suppression contrôlée, isolation inter-tenant, portées
+  des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes
+  `CHECK`/unicité en base, anti-escalade : propriétaire peut tout attribuer,
+  membre sans droit refusé en `403 PRIVILEGE_ESCALATION` sans fuite avec deux
+  audits), `attributions_roles_tests.rs` (US-03-06 : attribution/retrait,
+  effet immédiat sur le jeton en cours, audits, gating `role.*`, règles
+  d'attribution, anti-escalade d'un acteur restreint, niveaux d'enseignement
+  et acceptation d'invitation), tests web `portee-roles.test.ts`,
+  `roles-personnalises-proxy.test.ts`, `roles-personnalises.test.tsx`,
+  `editeur-role-personnalise.test.tsx`, `utilisateurs-proxy.test.ts`,
+  `utilisateurs.test.tsx`.
 
 ## 8. Limites connues
 
 - La **matrice rôle × permission** du PRD est différée à la Phase 4 : celle
   ci-dessus est **dérivée du PRD § 9.2/§ 9.3** (descriptions des rôles,
   séparation des tâches et cas d'usage) et devra être réconciliée avec la revue
-  PO/UX avant l'attribution réelle des rôles (US-03-06).
+  PO/UX.
 - La permission `academic.class_subject.manage` citée dans des cas d'usage
   n'apparaît pas dans le PRD § 9.1 : elle n'est **pas seedée**.
 - `consent.manage` et `privacy.request.manage` ne sont pas seedées : arbitrage
   QA-11 en attente.
-- **Aucun contrôle par permission** n'est encore appliqué aux endpoints :
-  `GET /api/v1/roles`, `GET /api/v1/permissions` et les endpoints
-  `/api/v1/roles/custom…` exigent seulement une session valide ; les rôles
-  système comme les rôles personnalisés ne sont pas encore attribués aux
-  appartenances (`role.assign`, portées contextuelles et gating : US-03-06).
+- **Contrôle par permission (US-03-06)** : livré sur les endpoints
+  d'administration — `GET /api/v1/roles` et `GET /api/v1/permissions`
+  (`role.read`), `/api/v1/roles/custom…` (`role.read`, `role.create`,
+  `role.update`, `role.delete`), `/api/v1/users…` (`user.read`,
+  `user.disable`, `user.session.revoke`), `/api/v1/users/{user_id}/roles…`
+  (`user.read`, `role.assign`), `/api/v1/tenant/education-levels`
+  (`tenant.settings.read`, `tenant.settings.update`) et
+  `POST /api/v1/invitations` (`user.create`) — mais **pas encore** sur les
+  routes de ressources métier ni sur les autres endpoints existants, qui le
+  brancheront en US-06+ ; les droits effectifs sont rechargés à chaque requête
+  (`charger_droits_acteur`).
 - Les rôles système sont en **lecture seule** ; les rôles personnalisés
   (§ 5) sont livrés avec US-03-02 (API d'écriture, audit et écrans de
   composition), US-03-03 (portées contextuelles : stockage
   `custom_role_scopes`, validation, filtre serveur, audit
-  `iam.role_scope_updated`) et US-03-04 (anti-escalade : contrôle serveur
+  `iam.role_scope_updated`), US-03-04 (anti-escalade : contrôle serveur
   permissions/portée, `403 PRIVILEGE_ESCALATION`, audit
-  `iam.privilege_escalation_refused`, `attributable` exposé, écran bloquant),
+  `iam.privilege_escalation_refused`, `attributable` exposé, écran bloquant)
+  et US-03-06 (attribution aux appartenances, portées d'attribution, gating),
   mais la **sémantique de refus** (`autoriser`,
   `HorsPortee` / `PermissionManquante`) n'est **pas encore branchée** sur les
-  routes de ressources métier ni sur l'attribution des rôles : aucun effet
-  d'exécution sur les données visibles tant que les rôles ne sont pas attribués
-  (US-03-06) et que les ressources concernées n'existent pas (structure
-  scolaire, US-06+).
-- **Anti-escalade (US-03-04)** : les droits de l'acteur sont dérivés de
-  `tenant_memberships.is_owner` (propriétaire = 91 permissions de tenant en
-  portée Établissement ; membre non propriétaire actif = aucun droit), faute de
-  table d'attribution des rôles (US-03-06) ; le contrôle couvre la composition
-  des rôles personnalisés (`POST`/`PUT /api/v1/roles/custom`) mais pas encore
-  l'attribution d'un rôle à un utilisateur ni l'invitation (US-03-05/06) ; la
-  portée de l'acteur n'étant pas encore configurable, le cas « acteur
-  restreint » n'est couvert que par le domaine pur et ses tests unitaires
-  (`iam::escalade`), pas encore par un scénario d'API/PostgreSQL.
-- La création d'invitation refuse les deux codes SaaS réservés mais n'exige pas
-  encore que `role_code` existe dans `system_roles` ni dans `custom_roles`
-  (US-03-05/06).
+  routes de ressources métier : aucun effet d'exécution sur les données visibles
+  tant que les ressources concernées n'existent pas (structure scolaire, US-06+).
+- **Attributions et niveaux d'enseignement (US-03-06)** : le retrait d'un rôle
+  prend effet immédiatement sur les permissions, mais la session du membre
+  reste valide jusqu'à son expiration ou sa révocation explicite ; une
+  attribution est supprimée physiquement (l'historique reste dans l'audit
+  `iam.role_assigned`/`iam.role_removed`) ; `is_owner` n'est pas modifié par
+  une attribution ou un retrait ; les niveaux d'enseignement n'ont ni écran web
+  ni relais BFF (`GET/PUT /api/v1/tenant/education-levels` par API seulement) ;
+  le dialogue d'attribution web n'offre qu'une cible facultative par type pour
+  une portée restreinte sur un rôle système ; les invitations n'attribuent le
+  rôle qu'en portée Établissement et l'omission est silencieuse
+  (`role_assigned: false`) si le rôle n'est plus actif ou applicable à
+  l'acceptation.
+- **Anti-escalade (US-03-04, US-03-06)** : les droits de l'acteur sont chargés
+  par `charger_droits_acteur` (propriétaire = 91 permissions de tenant en
+  portée Établissement ; membre non propriétaire = union effective de ses rôles
+  attribués) ; le contrôle couvre la composition des rôles personnalisés
+  (`POST`/`PUT /api/v1/roles/custom`), l'attribution d'un rôle
+  (`POST /api/v1/users/{user_id}/roles`) et la création d'invitation
+  (`POST /api/v1/invitations`) ; un acteur restreint est atteignable par API
+  via une attribution restreinte et couvert par les tests PostgreSQL
+  `attributions_roles_tests.rs`.
 - `GET /api/v1/roles` n'expose toujours que les rôles système (les rôles
   personnalisés ont leur endpoint `GET /api/v1/roles/custom`) ;
-  `secondary_only` est exposé mais son application à l'attribution reste à
-  faire (US-03-06).
+  `secondary_only` est désormais appliqué à l'attribution, à l'invitation et
+  au calcul des droits effectifs.
 - Pour un rôle personnalisé, `used_count` ne repose que sur les invitations
-  `pending`/`accepted` (pas encore de table d'attribution d'appartenance,
-  US-03-06) ; le nom n'est pas unique (seul le code l'est) ; le code est
-  immuable après création.
-- **Portées (US-03-03)** : `scope_id` n'est **pas vérifié** contre une entité
-  existante ni contre le tenant (aucune table de structure scolaire à ce
-  stade, US-06) — un UUID bien formé arbitraire est accepté et la portée reste
-  sans effet tant que les entités n'existent pas ; l'éditeur web n'offre
-  qu'**une cible facultative par type** (l'API accepte jusqu'à 50 cibles,
-  dont plusieurs du même type) et l'écran liste n'expose pas encore de
-  contrôle de filtre de portée (`listerRolesPersonnalises(filtre)` et le
-  relais BFF `?scope_type=&scope_id=` sont prêts) ; les tests PostgreSQL
-  `roles_personnalises_tests.rs` et `cross_tenant_isolation.rs` (dont
-  `custom_role_scopes`) ne s'exécutent qu'en CI (Docker arrêté localement).
+  `pending`/`accepted` (les attributions ne sont pas comptées) ; le nom n'est
+  pas unique (seul le code l'est) ; le code est immuable après création.
+- **Portées (US-03-03, US-03-06)** : `scope_id` n'est **pas vérifié** contre
+  une entité existante ni contre le tenant (aucune table de structure scolaire
+  à ce stade, US-06) — un UUID bien formé arbitraire est accepté et la portée
+  reste sans effet d'exécution tant que les entités n'existent pas ;
+  l'éditeur web n'offre qu'**une cible facultative par type** (l'API accepte
+  jusqu'à 50 cibles, dont plusieurs du même type) et l'écran liste n'expose pas
+  encore de contrôle de filtre de portée (`listerRolesPersonnalises(filtre)` et
+  le relais BFF `?scope_type=&scope_id=` sont prêts) ; les tests PostgreSQL
+  `roles_personnalises_tests.rs`, `attributions_roles_tests.rs` et
+  `cross_tenant_isolation.rs` (dont `custom_role_scopes`,
+  `membership_role_scopes`, `membership_role_assignments`,
+  `tenant_education_levels`) ne s'exécutent qu'en CI (Docker arrêté
+  localement).

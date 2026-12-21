@@ -16,8 +16,20 @@
  * (`403 FORBIDDEN`, `404 USER_NOT_FOUND`, `409 LAST_ACTIVE_ADMIN`,
  * `409 USER_STATE_INVALID`, `422 VALIDATION_ERROR`) sont relayées telles
  * quelles.
+ *
+ * US-03-06 (FR-IAM-003, FR-IAM-007, FR-IAM-009, UX-IAM-06) : les rôles d'un
+ * membre (`GET/POST /api/users/{id}/roles`, `DELETE
+ * /api/users/{id}/roles/{assignmentId}`) sont assainis de la même façon :
+ * rôle, portée (`scopes`), permissions de tenant (jamais `saas.*`), auteur et
+ * date d'attribution. La saisie d'attribution est limitée à `role_code` OU
+ * `custom_role_id` (UUID), plus `scopes` facultatif ; les refus métier
+ * (`403 PRIVILEGE_ESCALATION`, `409 ROLE_INACTIVE`,
+ * `409 ROLE_ALREADY_ASSIGNED`, `409 USER_STATE_INVALID`, `404 ROLE_NOT_FOUND`,
+ * `404 ASSIGNMENT_NOT_FOUND`, `422 ROLE_NOT_APPLICABLE`,
+ * `422 VALIDATION_ERROR`) sont relayés tels quels.
  */
 
+import { ROLES_SAAS_RESERVES } from "@/lib/auth/bff-roles-personnalises";
 import {
   COOKIE_ACCES,
   MESSAGE_SESSION_INVALIDE,
@@ -29,6 +41,12 @@ import {
   reponseSessionInvalideAvecPurge,
   relayerErreurApi,
 } from "@/lib/auth/bff-session";
+import {
+  estIdentifiantUuid,
+  estTypePortee,
+  normaliserPortees,
+  type PorteeRole,
+} from "@/lib/roles/portee";
 
 export const MESSAGE_UTILISATEURS_INDISPONIBLE =
   "La gestion des utilisateurs est momentanément indisponible.";
@@ -36,6 +54,10 @@ export const MESSAGE_INVITATION_INDISPONIBLE =
   "Le service des invitations est momentanément indisponible.";
 export const MESSAGE_UTILISATEUR_INTROUVABLE =
   "Cet utilisateur est introuvable dans cet établissement.";
+export const MESSAGE_ROLES_MEMBRE_INDISPONIBLE =
+  "La gestion des rôles du membre est momentanément indisponible.";
+export const MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE =
+  "L'attribution de rôle demandée est introuvable.";
 
 const STATUTS_UTILISATEUR = new Set([
   "invited",
@@ -55,6 +77,18 @@ export function estIdentifiantUtilisateurValide(valeur: string): boolean {
 /** Réponse `404 USER_NOT_FOUND` générique (identifiant invalide ou inconnu). */
 export function reponseUtilisateurIntrouvable(): Response {
   return reponseErreurBff(404, "USER_NOT_FOUND", MESSAGE_UTILISATEUR_INTROUVABLE);
+}
+
+/**
+ * Réponse `404 ASSIGNMENT_NOT_FOUND` générique (identifiant d'attribution
+ * invalide ou inconnu).
+ */
+export function reponseAttributionRoleIntrouvable(): Response {
+  return reponseErreurBff(
+    404,
+    "ASSIGNMENT_NOT_FOUND",
+    MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE,
+  );
 }
 
 export type StatutUtilisateurBff =
@@ -101,6 +135,21 @@ export type InvitationCreeeBff = {
   role_code: string;
   expires_at: string;
   status: "pending";
+};
+
+export type RoleAttributionBff = {
+  id: string;
+  kind: "system" | "custom";
+  role_code: string;
+  role_name: string;
+  custom_role_id: string | null;
+  secondary_only: boolean;
+  active: boolean;
+  scope: "tenant" | "restricted";
+  scopes: PorteeRole[];
+  permissions: string[];
+  assigned_by: string;
+  assigned_at: string;
 };
 
 function estTexteNonVide(valeur: unknown): valeur is string {
@@ -214,6 +263,67 @@ function assainirInvitationCreee(valeur: unknown): InvitationCreeeBff | null {
     role_code: objet.role_code,
     expires_at: objet.expires_at,
     status: "pending",
+  };
+}
+
+function assainirPermissionsAttribution(valeur: unknown): string[] | null {
+  if (!Array.isArray(valeur)) return null;
+  const permissions: string[] = [];
+  for (const element of valeur) {
+    if (!estTexteNonVide(element)) return null;
+    if (element.startsWith("saas.")) return null;
+    permissions.push(element);
+  }
+  return permissions;
+}
+
+/**
+ * Assainit une attribution de rôle ; `null` si la forme, la portée ou les
+ * permissions diffèrent (rôle SaaS réservé ou permission `saas.*` rejetés
+ * par défense en profondeur).
+ */
+export function assainirRoleAttribution(
+  valeur: unknown,
+): RoleAttributionBff | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const objet = valeur as Record<string, unknown>;
+  if (
+    !estTexteNonVide(objet.id) ||
+    (objet.kind !== "system" && objet.kind !== "custom") ||
+    !estTexteNonVide(objet.role_code) ||
+    ROLES_SAAS_RESERVES.has(objet.role_code) ||
+    !estTexteNonVide(objet.role_name) ||
+    !estOptionTexte(objet.custom_role_id) ||
+    typeof objet.secondary_only !== "boolean" ||
+    typeof objet.active !== "boolean" ||
+    !estTexteNonVide(objet.assigned_by) ||
+    !estTexteNonVide(objet.assigned_at)
+  ) {
+    return null;
+  }
+  if (objet.scope !== "tenant" && objet.scope !== "restricted") return null;
+  if (objet.kind === "system" && objet.custom_role_id !== null) return null;
+  if (objet.kind === "custom" && !estTexteNonVide(objet.custom_role_id)) {
+    return null;
+  }
+  const scopes = normaliserPortees(objet.scopes);
+  if (!scopes) return null;
+  if ((objet.scope === "tenant") !== (scopes.length === 0)) return null;
+  const permissions = assainirPermissionsAttribution(objet.permissions);
+  if (!permissions) return null;
+  return {
+    id: objet.id,
+    kind: objet.kind,
+    role_code: objet.role_code,
+    role_name: objet.role_name,
+    custom_role_id: objet.custom_role_id,
+    secondary_only: objet.secondary_only,
+    active: objet.active,
+    scope: objet.scope,
+    scopes,
+    permissions,
+    assigned_by: objet.assigned_by,
+    assigned_at: objet.assigned_at,
   };
 }
 
@@ -439,6 +549,91 @@ export function traiterReponseRevocationSessionsMembre(
 }
 
 /**
+ * Traite `GET /api/v1/users/{id}/roles` : ne relaie que
+ * `{ user_id, membership_id, is_owner, roles }` assainis.
+ */
+export function traiterReponseRolesMembre(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_ROLES_MEMBRE_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (
+    !donnees ||
+    !estTexteNonVide(donnees.user_id) ||
+    !estTexteNonVide(donnees.membership_id) ||
+    typeof donnees.is_owner !== "boolean" ||
+    !Array.isArray(donnees.roles)
+  ) {
+    return reponseIndisponible();
+  }
+  const roles: RoleAttributionBff[] = [];
+  for (const element of donnees.roles) {
+    const role = assainirRoleAttribution(element);
+    if (!role) return reponseIndisponible();
+    roles.push(role);
+  }
+  return reponseJson(200, {
+    user_id: donnees.user_id,
+    membership_id: donnees.membership_id,
+    is_owner: donnees.is_owner,
+    roles,
+  });
+}
+
+/**
+ * Traite `POST /api/v1/users/{id}/roles` (`201`) : ne relaie que
+ * `{ assignment }` assaini (rôle, portée retenue, permissions, auteur, date).
+ */
+export function traiterReponseAttributionRole(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 201) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_ROLES_MEMBRE_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (!donnees) return reponseIndisponible();
+  const assignment = assainirRoleAttribution(donnees.assignment);
+  if (!assignment) return reponseIndisponible();
+  return reponseJson(201, { assignment });
+}
+
+/**
+ * Traite `DELETE /api/v1/users/{id}/roles/{assignmentId}` (`204`) : aucune
+ * donnée n'est relayée, seul le statut de succès est renvoyé.
+ */
+export function traiterReponseRetraitRole(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi === 204) {
+    return new Response(null, {
+      status: 204,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  return traiterErreurAmont(
+    texteApi,
+    statusApi,
+    MESSAGE_ROLES_MEMBRE_INDISPONIBLE,
+  );
+}
+
+/**
  * Traite `POST /api/v1/invitations` (`201`) : ne relaie que l'invitation
  * assainie et `invitation_email_sent`. Le jeton brut `invitation_token` est
  * volontairement écarté — le lien d'activation n'est remis que par e-mail.
@@ -531,6 +726,117 @@ export function extraireSaisieInvitation(
       };
     }
     saisie.expires_in_hours = source.expires_in_hours;
+  }
+  return { corps: saisie };
+}
+
+/**
+ * Extrait et normalise la saisie d'attribution de rôle transmise par l'écran
+ * (US-03-06, UX-IAM-06) : exactement un rôle — `role_code` (rôle système ou
+ * personnalisé par code) OU `custom_role_id` (UUID de rôle personnalisé) — et
+ * une portée facultative `scopes` (tableau de `{ type, id }`, `id` nul ou UUID,
+ * vide = Établissement). Toute autre clé est ignorée ; la validation métier
+ * (rôle connu, actif, applicable au secondaire, anti-escalade) reste celle de
+ * l'API.
+ */
+export function extraireSaisieAttribution(
+  texteBrut: string,
+): { corps: Record<string, unknown> } | { reponse: Response } {
+  if (texteBrut.length > 16_384) {
+    return {
+      reponse: reponseErreurBff(
+        413,
+        "VALIDATION_ERROR",
+        "La requête est trop volumineuse.",
+      ),
+    };
+  }
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteBrut);
+  } catch {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête n'est pas un document JSON valide.",
+      ),
+    };
+  }
+  if (typeof corps !== "object" || corps === null || Array.isArray(corps)) {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête n'est pas un document JSON valide.",
+      ),
+    };
+  }
+  const source = corps as Record<string, unknown>;
+  const invalide = (): { reponse: Response } => ({
+    reponse: reponseErreurBff(
+      400,
+      "VALIDATION_ERROR",
+      "La requête est invalide.",
+    ),
+  });
+  let roleCode: string | null = null;
+  if (source.role_code !== undefined && source.role_code !== null) {
+    if (typeof source.role_code !== "string") return invalide();
+    const code = source.role_code.trim();
+    if (code !== "") roleCode = code;
+  }
+  let customRoleId: string | null = null;
+  if (source.custom_role_id !== undefined && source.custom_role_id !== null) {
+    if (typeof source.custom_role_id !== "string") return invalide();
+    const brut = source.custom_role_id.trim();
+    if (brut !== "") {
+      if (!estIdentifiantUuid(brut)) return invalide();
+      customRoleId = brut;
+    }
+  }
+  if ((roleCode === null) === (customRoleId === null)) {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "Indiquez soit un code de rôle système (role_code), soit un identifiant de rôle personnalisé (custom_role_id), pas les deux.",
+      ),
+    };
+  }
+  const saisie: Record<string, unknown> = {};
+  if (roleCode !== null) saisie.role_code = roleCode;
+  if (customRoleId !== null) saisie.custom_role_id = customRoleId;
+  if (source.scopes !== undefined) {
+    if (!Array.isArray(source.scopes)) return invalide();
+    const scopes: PorteeRole[] = [];
+    for (const element of source.scopes) {
+      if (
+        typeof element !== "object" ||
+        element === null ||
+        Array.isArray(element)
+      ) {
+        return invalide();
+      }
+      const portee = element as Record<string, unknown>;
+      for (const cle of Object.keys(portee)) {
+        if (cle !== "type" && cle !== "id") return invalide();
+      }
+      if (!estTypePortee(portee.type)) return invalide();
+      if (portee.id === undefined || portee.id === null) {
+        scopes.push({ type: portee.type, id: null });
+        continue;
+      }
+      if (typeof portee.id !== "string") return invalide();
+      const idNettoye = portee.id.trim();
+      if (idNettoye === "") {
+        scopes.push({ type: portee.type, id: null });
+        continue;
+      }
+      if (!estIdentifiantUuid(idNettoye)) return invalide();
+      scopes.push({ type: portee.type, id: idNettoye });
+    }
+    saisie.scopes = scopes;
   }
   return { corps: saisie };
 }

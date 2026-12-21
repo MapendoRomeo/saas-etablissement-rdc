@@ -11,6 +11,8 @@
  * du serveur n'est jamais affiché. Aucune fonction ne lève d'exception.
  */
 
+import { normaliserPortees, type PorteeRole } from "@/lib/roles/portee";
+
 /** Route BFF same-origin de la liste des utilisateurs de l'établissement. */
 export const ROUTE_BFF_UTILISATEURS = "/api/users";
 
@@ -71,6 +73,44 @@ export type SaisieInvitation = {
   expires_in_hours?: number;
 };
 
+/**
+ * Rôle attribué à un membre de l'établissement courant (US-03-06). `scopes`
+ * vide signifie portée « Établissement » ; sinon `scopes` liste les cibles
+ * effectives (intersection de la portée du rôle et de l'attribution).
+ * `assigned_by` est l'auteur de l'attribution.
+ */
+export type RoleAttribution = {
+  id: string;
+  kind: "system" | "custom";
+  role_code: string;
+  role_name: string;
+  custom_role_id: string | null;
+  secondary_only: boolean;
+  active: boolean;
+  scope: "tenant" | "restricted";
+  scopes: PorteeRole[];
+  permissions: string[];
+  assigned_by: string;
+  assigned_at: string;
+};
+
+/** Rôles attribués à un membre (le propriétaire détient en plus tous les droits). */
+export type RolesMembre = {
+  user_id: string;
+  membership_id: string;
+  is_owner: boolean;
+  roles: RoleAttribution[];
+};
+
+/**
+ * Saisie d'attribution d'un rôle : exactement un rôle — code système
+ * (`role_code`) ou rôle personnalisé (`custom_role_id`) — et une portée
+ * facultative (`scopes` vide ou absent = Établissement).
+ */
+export type SaisieAttributionRole =
+  | { role_code: string; scopes?: PorteeRole[] }
+  | { custom_role_id: string; scopes?: PorteeRole[] };
+
 type EchecAppel = {
   ok: false;
   code: string;
@@ -107,6 +147,19 @@ export type ResultatRevocationSessionsMembre =
 export type ResultatCreationInvitation =
   | { ok: true; invitation: InvitationCreee; emailSent: boolean }
   | EchecAppel;
+
+/** Résultat normalisé des rôles attribués à un membre. */
+export type ResultatRolesMembre =
+  | { ok: true; rolesMembre: RolesMembre }
+  | EchecAppel;
+
+/** Résultat normalisé de l'attribution d'un rôle à un membre. */
+export type ResultatAttributionRole =
+  | { ok: true; attribution: RoleAttribution }
+  | EchecAppel;
+
+/** Résultat normalisé du retrait d'un rôle à un membre. */
+export type ResultatRetraitRole = { ok: true } | EchecAppel;
 
 function texteOuIndefini(valeur: unknown): string | undefined {
   return typeof valeur === "string" && valeur.trim() !== ""
@@ -244,6 +297,53 @@ function normaliserInvitationCreee(valeur: unknown): InvitationCreee | null {
     role_code: invitation.role_code,
     expires_at: invitation.expires_at,
     status: "pending",
+  };
+}
+
+function normaliserRoleAttribution(valeur: unknown): RoleAttribution | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const role = valeur as Record<string, unknown>;
+  if (
+    typeof role.id !== "string" ||
+    role.id.trim() === "" ||
+    (role.kind !== "system" && role.kind !== "custom") ||
+    typeof role.role_code !== "string" ||
+    role.role_code.trim() === "" ||
+    typeof role.role_name !== "string" ||
+    role.role_name.trim() === "" ||
+    !estOptionTexte(role.custom_role_id) ||
+    typeof role.secondary_only !== "boolean" ||
+    typeof role.active !== "boolean" ||
+    (role.scope !== "tenant" && role.scope !== "restricted") ||
+    !Array.isArray(role.permissions) ||
+    !role.permissions.every(
+      (permission) => typeof permission === "string" && permission.trim() !== "",
+    ) ||
+    typeof role.assigned_by !== "string" ||
+    role.assigned_by.trim() === "" ||
+    typeof role.assigned_at !== "string" ||
+    role.assigned_at.trim() === ""
+  ) {
+    return null;
+  }
+  const scopes = normaliserPortees(role.scopes);
+  if (!scopes) return null;
+  if ((role.scope === "tenant") !== (scopes.length === 0)) return null;
+  if (role.kind === "system" && role.custom_role_id !== null) return null;
+  if (role.kind === "custom" && role.custom_role_id === null) return null;
+  return {
+    id: role.id,
+    kind: role.kind,
+    role_code: role.role_code,
+    role_name: role.role_name,
+    custom_role_id: role.custom_role_id,
+    secondary_only: role.secondary_only,
+    active: role.active,
+    scope: role.scope,
+    scopes,
+    permissions: role.permissions as string[],
+    assigned_by: role.assigned_by,
+    assigned_at: role.assigned_at,
   };
 }
 
@@ -479,4 +579,103 @@ export async function creerInvitation(
     invitation,
     emailSent: enveloppe.invitation_email_sent,
   };
+}
+
+/**
+ * Charge les rôles attribués à un membre de l'établissement courant
+ * (`user.read`) : rôle, portée effective, permissions, auteur et date
+ * d'attribution.
+ */
+export async function listerRolesUtilisateur(
+  id: string,
+): Promise<ResultatRolesMembre> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/roles`,
+    "GET",
+  );
+  if (!resultat.ok) return resultat.echec;
+  if (typeof resultat.corps !== "object" || resultat.corps === null) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const enveloppe = resultat.corps as Record<string, unknown>;
+  if (
+    typeof enveloppe.user_id !== "string" ||
+    enveloppe.user_id.trim() === "" ||
+    typeof enveloppe.membership_id !== "string" ||
+    enveloppe.membership_id.trim() === "" ||
+    typeof enveloppe.is_owner !== "boolean" ||
+    !Array.isArray(enveloppe.roles)
+  ) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const roles: RoleAttribution[] = [];
+  for (const element of enveloppe.roles) {
+    const role = normaliserRoleAttribution(element);
+    if (!role) {
+      return { ok: false, code: "INTERNAL_ERROR", details: [] };
+    }
+    roles.push(role);
+  }
+  return {
+    ok: true,
+    rolesMembre: {
+      user_id: enveloppe.user_id,
+      membership_id: enveloppe.membership_id,
+      is_owner: enveloppe.is_owner,
+      roles,
+    },
+  };
+}
+
+/**
+ * Attribue un rôle système (`role_code`) ou personnalisé (`custom_role_id`)
+ * dans une portée facultative (`role.assign`). L'attribution prend effet
+ * immédiatement pour les requêtes suivantes du membre.
+ */
+export async function attribuerRoleUtilisateur(
+  id: string,
+  saisie: SaisieAttributionRole,
+): Promise<ResultatAttributionRole> {
+  const corps: Record<string, unknown> =
+    "role_code" in saisie
+      ? { role_code: saisie.role_code }
+      : { custom_role_id: saisie.custom_role_id };
+  if (saisie.scopes !== undefined) {
+    corps.scopes = saisie.scopes;
+  }
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/roles`,
+    "POST",
+    corps,
+  );
+  if (!resultat.ok) return resultat.echec;
+  if (typeof resultat.corps !== "object" || resultat.corps === null) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  const attribution = normaliserRoleAttribution(
+    (resultat.corps as Record<string, unknown>).assignment,
+  );
+  if (!attribution) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return { ok: true, attribution };
+}
+
+/**
+ * Retire immédiatement une attribution de rôle à un membre (`role.assign`).
+ * Le retrait est effectif sans attendre l'expiration du jeton du membre.
+ */
+export async function retirerRoleUtilisateur(
+  id: string,
+  assignmentId: string,
+): Promise<ResultatRetraitRole> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/roles/${encodeURIComponent(assignmentId)}`,
+    "DELETE",
+  );
+  if (!resultat.ok) return resultat.echec;
+  if (resultat.reponse.status !== 204) {
+    return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  }
+  return { ok: true };
 }

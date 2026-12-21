@@ -152,7 +152,8 @@ permission, aucune écriture), audit `iam.privilege_escalation_refused` pour
 chaque tentative refusée, `attributable` exposé par `GET /api/v1/permissions`,
 permissions non détenues désactivées et signalées dans l'éditeur web avec
 blocage local et mappage du refus serveur ; droits de l'acteur dérivés de
-`tenant_memberships.is_owner` en attendant l'attribution des rôles, US-03-06)
+`tenant_memberships.is_owner` en US-03-04 puis des attributions de rôles avec
+US-03-06)
 et **US-03-05** (cycle de vie des utilisateurs — migration
 `0015_iam_cycle_de_vie_membres.sql` avec quatre fonctions `SECURITY DEFINER`
 `iam_lister_membres_tenant`, `iam_lire_membre`,
@@ -170,6 +171,26 @@ administrateur actif `409 LAST_ACTIVE_ADMIN`, création d'invitation par session
 `/administration/utilisateurs`, `/administration/utilisateurs/inviter` et
 `/administration/utilisateurs/{id}` avec relais BFF `/api/users/**` et
 `POST /api/invitations` — voir
+[runbook IAM](docs/runbooks/iam-auth.md)) et **US-03-06** (attribution et
+retrait de rôles à effet immédiat — migration
+`0016_iam_attributions_roles.sql` avec les tables métier
+`tenant_education_levels`, `membership_role_assignments` et
+`membership_role_scopes` sous RLS forcée, endpoints `GET/POST
+/api/v1/users/{user_id}/roles` et `DELETE
+/api/v1/users/{user_id}/roles/{assignment_id}` (`user.read`, `role.assign`),
+retrait effectif sur les permissions dès la requête suivante, gating par
+permission `role.read`/`role.create`/`role.update`/`role.delete` des endpoints
+de rôles et rôles personnalisés, droits effectifs calculés à chaque requête
+(`charger_droits_acteur` : propriétaire = 91 permissions, membre = union de ses
+rôles applicables restreinte à la portée), anti-escalade à l'attribution et à
+la création d'invitation, validation du rôle prévu et attribution du rôle à
+l'acceptation de l'invitation, `GET/PUT /api/v1/tenant/education-levels`
+(refus `422 ROLE_NOT_APPLICABLE` d'un rôle secondaire-only sans niveau
+secondaire, `409 EDUCATION_LEVEL_IN_USE` avant désactivation du secondaire),
+audits `iam.role_assigned`, `iam.role_removed` et
+`tenant.education_levels_updated`, onglet « Rôles » de la fiche utilisateur
+avec attribution/retrait et préremplissage `?role=`, relais BFF
+`/api/users/{id}/roles…` — voir
 [runbook IAM](docs/runbooks/iam-auth.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
@@ -216,8 +237,8 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade et cycle de vie des utilisateurs (US-02-01 à US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
-| 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées et anti-escalade (US-03-01, US-03-02, US-03-03, US-03-04) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles et niveaux d'enseignement (US-02-01 à US-02-08, US-03-01 à US-03-06) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade et attributions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
@@ -251,7 +272,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
-  security/        # Isolation croisée (US-04-03), rôle/permissions, portées et anti-escalade (US-03-01, US-03-02, US-03-03, US-03-04)
+  security/        # Isolation croisée (US-04-03), rôle/permissions, portées, anti-escalade et attributions (US-03-01 à US-03-04, US-03-06)
 backend/           # Workspace Rust : crates kernel, tenant-db, iam, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/

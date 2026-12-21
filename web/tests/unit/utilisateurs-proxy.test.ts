@@ -5,22 +5,29 @@ import { POST as deactivatePOST } from "@/app/api/users/[id]/deactivate/route";
 import { POST as archivePOST } from "@/app/api/users/[id]/archive/route";
 import { GET as sessionsGET } from "@/app/api/users/[id]/sessions/route";
 import { POST as revokeSessionsPOST } from "@/app/api/users/[id]/sessions/revoke/route";
+import { GET as userRolesGET, POST as userRolesPOST } from "@/app/api/users/[id]/roles/route";
+import { DELETE as userRoleDELETE } from "@/app/api/users/[id]/roles/[assignmentId]/route";
 import { POST as invitationsPOST } from "@/app/api/invitations/route";
 import {
+  MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE,
   MESSAGE_INVITATION_INDISPONIBLE,
+  MESSAGE_ROLES_MEMBRE_INDISPONIBLE,
   MESSAGE_UTILISATEURS_INDISPONIBLE,
   MESSAGE_UTILISATEUR_INTROUVABLE,
 } from "@/lib/auth/bff-utilisateurs";
 
 /**
- * Relais BFF du cycle de vie des utilisateurs (US-03-05, FR-IAM-001,
- * FR-IAM-011, FR-IAM-013, FR-IAM-015, UX-IAM-01/02/03) : liste assainie des
- * membres et invitations en attente, fiche, désactivation, archivage logique,
- * sessions d'un membre et révocation, création d'invitation avec liste blanche
- * de la saisie et suppression du jeton brut. En-tête `Authorization: Bearer`
- * issu du cookie `HttpOnly`, refus sans cookie ou avec identifiant non UUID
- * sans appel API, purge sur `401`, pannes amont traduites génériquement et
- * erreurs métier relayées telles quelles. Aucune donnée réelle.
+ * Relais BFF du cycle de vie des utilisateurs (US-03-05, US-03-06,
+ * FR-IAM-001, FR-IAM-003, FR-IAM-007, FR-IAM-009, FR-IAM-011, FR-IAM-013,
+ * FR-IAM-015, UX-IAM-01/02/03/06) : liste assainie des membres et invitations
+ * en attente, fiche, désactivation, archivage logique, sessions d'un membre et
+ * révocation, rôles attribués d'un membre (lecture, attribution, retrait) avec
+ * liste blanche de la saisie et défense en profondeur sur les rôles SaaS,
+ * création d'invitation avec suppression du jeton brut. En-tête
+ * `Authorization: Bearer` issu du cookie `HttpOnly`, refus sans cookie ou avec
+ * identifiant non UUID sans appel API, purge sur `401`, pannes amont traduites
+ * génériquement et erreurs métier relayées telles quelles. Aucune donnée
+ * réelle.
  */
 
 const UUID = "0195f000-0000-7000-8000-000000000010";
@@ -805,5 +812,599 @@ describe("BFF — création d'invitation", () => {
 
     expect(reponse.status).toBe(502);
     expect((await reponse.json()).code).toBe("INTERNAL_ERROR");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Rôles attribués aux membres (US-03-06, UX-IAM-06)                          */
+/* -------------------------------------------------------------------------- */
+
+const ASSIGNMENT_ID = "0195f000-0000-7000-8000-000000000060";
+
+const ROLE_LIEN_DIRECTEUR = {
+  id: ASSIGNMENT_ID,
+  kind: "system",
+  role_code: "DIRECTEUR",
+  role_name: "Directeur",
+  custom_role_id: null,
+  secondary_only: false,
+  active: true,
+  scope: "tenant",
+  scopes: [],
+  permissions: ["audit.read"],
+  assigned_by: "0195f000-0000-7000-8000-000000000011",
+  assigned_at: "2026-12-20T10:00:00Z",
+};
+
+const ROLE_LIEN_BIBLIO_RESTREINT = {
+  id: "0195f000-0000-7000-8000-000000000061",
+  kind: "custom",
+  role_code: "BIBLIO_AIDE",
+  role_name: "Aide bibliothèque",
+  custom_role_id: "0195f000-0000-7000-8000-000000000050",
+  secondary_only: false,
+  active: true,
+  scope: "restricted",
+  scopes: [{ type: "grade", id: null }],
+  permissions: ["library.read"],
+  assigned_by: "0195f000-0000-7000-8000-000000000011",
+  assigned_at: "2026-12-21T10:00:00Z",
+};
+
+const ROLES_MEMBRE_REPONSE = {
+  user_id: UUID,
+  membership_id: UTILISATEUR.membership_id,
+  is_owner: false,
+  roles: [ROLE_LIEN_DIRECTEUR, ROLE_LIEN_BIBLIO_RESTREINT],
+};
+
+function corpsSansCookie(): string {
+  return JSON.stringify({ role_code: "DIRECTEUR" });
+}
+
+function requeteRoles(
+  options: {
+    method?: string;
+    corps?: string;
+    cookie?: string;
+  } = {},
+): Request {
+  return requete(
+    options.method === "DELETE"
+      ? `/api/users/${UUID}/roles/${ASSIGNMENT_ID}`
+      : `/api/users/${UUID}/roles`,
+    options,
+  );
+}
+
+describe("BFF — rôles attribués à un membre", () => {
+  it("relaie les rôles assainis avec l'en-tête Bearer du cookie", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi.fn().mockResolvedValue(
+      reponseApi(
+        200,
+        JSON.stringify({
+          ...ROLES_MEMBRE_REPONSE,
+          total: 2,
+          roles: [
+            { ...ROLE_LIEN_DIRECTEUR, tenant_id: "ne-doit-pas-fuiter" },
+            { ...ROLE_LIEN_BIBLIO_RESTREINT, notes_internes: "non-plus" },
+          ],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await userRolesGET(
+      requeteRoles({ cookie: `autre=1; ${COOKIE_ACCES}` }),
+      CONTEXTE,
+    );
+
+    expect(reponse.status).toBe(200);
+    expect(reponse.headers.get("Cache-Control")).toBe("no-store");
+    const corps = await reponse.json();
+    expect(corps).toEqual(ROLES_MEMBRE_REPONSE);
+    const texte = JSON.stringify(corps);
+    expect(texte).not.toContain("ne-doit-pas-fuiter");
+    expect(texte).not.toContain("non-plus");
+    expect(texte).not.toContain("total");
+
+    const { url, init } = entetesAppel(fetchMock);
+    expect(url).toBe(`http://backend.test/api/v1/users/${UUID}/roles`);
+    expect(init.method).toBe("GET");
+    const entetes = init.headers as Record<string, string>;
+    expect(entetes.Authorization).toBe("Bearer jeton-acces-cookie");
+    expect(entetes.Accept).toBe("application/json");
+  });
+
+  it("refuse un identifiant utilisateur non UUID sans appeler l'API", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const lecture = await userRolesGET(
+      requete("/api/users/x/roles", { cookie: COOKIE_ACCES }),
+      { params: Promise.resolve({ id: "x" }) },
+    );
+    expect(lecture.status).toBe(404);
+    const corpsLecture = await lecture.json();
+    expect(corpsLecture.code).toBe("USER_NOT_FOUND");
+    expect(corpsLecture.message).toBe(MESSAGE_UTILISATEUR_INTROUVABLE);
+
+    const attribution = await userRolesPOST(
+      requete("/api/users/x/roles", {
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: corpsSansCookie(),
+      }),
+      { params: Promise.resolve({ id: "x" }) },
+    );
+    expect(attribution.status).toBe(404);
+    expect((await attribution.json()).code).toBe("USER_NOT_FOUND");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejette en 502 une attribution portant un rôle SaaS réservé ou une permission saas.*", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        reponseApi(
+          200,
+          JSON.stringify({
+            ...ROLES_MEMBRE_REPONSE,
+            roles: [
+              { ...ROLE_LIEN_DIRECTEUR, permissions: ["saas.billing.read"] },
+            ],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        reponseApi(
+          200,
+          JSON.stringify({
+            ...ROLES_MEMBRE_REPONSE,
+            roles: [{ ...ROLE_LIEN_DIRECTEUR, role_code: "SUPER_ADMIN" }],
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const permissionSaas = await userRolesGET(
+      requeteRoles({ cookie: COOKIE_ACCES }),
+      CONTEXTE,
+    );
+    expect(permissionSaas.status).toBe(502);
+    expect((await permissionSaas.json()).code).toBe("INTERNAL_ERROR");
+
+    const roleReserve = await userRolesGET(
+      requeteRoles({ cookie: COOKIE_ACCES }),
+      CONTEXTE,
+    );
+    expect(roleReserve.status).toBe(502);
+    expect((await roleReserve.json()).code).toBe("INTERNAL_ERROR");
+  });
+
+  it("refuse l'attribution sans cookie d'accès sans appeler l'API", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await userRolesPOST(
+      requeteRoles({ method: "POST", corps: corpsSansCookie() }),
+      CONTEXTE,
+    );
+
+    expect(reponse.status).toBe(401);
+    expect((await reponse.json()).code).toBe("SESSION_INVALID");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("relaie l'attribution avec liste blanche de la saisie et nettoyage des espaces", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi.fn().mockResolvedValue(
+      reponseApi(
+        201,
+        JSON.stringify({
+          assignment: {
+            ...ROLE_LIEN_BIBLIO_RESTREINT,
+            metadata_interne: "ne-doit-pas-fuiter",
+          },
+          audit_event_id: "secret-audit-id",
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await userRolesPOST(
+      requeteRoles({
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: JSON.stringify({
+          role_code: "  SURVEILLANT  ",
+          scopes: [
+            { type: "grade", id: null },
+            {
+              type: "class",
+              id: " 0195f000-0000-7000-8000-000000000070 ",
+            },
+            { type: "school", id: "  " },
+          ],
+          is_owner: true,
+          tenant_id: "autre-etablissement",
+        }),
+      }),
+      CONTEXTE,
+    );
+
+    expect(reponse.status).toBe(201);
+    const corps = await reponse.json();
+    expect(corps).toEqual({ assignment: ROLE_LIEN_BIBLIO_RESTREINT });
+    const texte = JSON.stringify(corps);
+    expect(texte).not.toContain("ne-doit-pas-fuiter");
+    expect(texte).not.toContain("secret-audit-id");
+
+    const { url, init } = entetesAppel(fetchMock);
+    expect(url).toBe(`http://backend.test/api/v1/users/${UUID}/roles`);
+    expect(init.method).toBe("POST");
+    const entetes = init.headers as Record<string, string>;
+    expect(entetes.Authorization).toBe("Bearer jeton-acces-cookie");
+    expect(entetes["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(String(init.body))).toEqual({
+      role_code: "SURVEILLANT",
+      scopes: [
+        { type: "grade", id: null },
+        { type: "class", id: "0195f000-0000-7000-8000-000000000070" },
+        { type: "school", id: null },
+      ],
+    });
+  });
+
+  it("relaie custom_role_id sans clé scopes quand la portée est absente", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi.fn().mockResolvedValue(
+      reponseApi(
+        201,
+        JSON.stringify({ assignment: ROLE_LIEN_BIBLIO_RESTREINT }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await userRolesPOST(
+      requeteRoles({
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: JSON.stringify({
+          custom_role_id: " 0195f000-0000-7000-8000-000000000050 ",
+          role_code: "   ",
+        }),
+      }),
+      CONTEXTE,
+    );
+
+    expect(reponse.status).toBe(201);
+    const { init } = entetesAppel(fetchMock);
+    expect(JSON.parse(String(init.body))).toEqual({
+      custom_role_id: "0195f000-0000-7000-8000-000000000050",
+    });
+  });
+
+  it("refuse les saisies d'attribution invalides sans appeler l'API", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const cas: Array<{ corps: string; status: number }> = [
+      { corps: "pas-json", status: 400 },
+      { corps: "[]", status: 400 },
+      { corps: JSON.stringify({}), status: 400 },
+      { corps: JSON.stringify({ scopes: [] }), status: 400 },
+      {
+        corps: JSON.stringify({
+          role_code: "DIRECTEUR",
+          custom_role_id: ASSIGNMENT_ID,
+        }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({ role_code: 12 }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({ custom_role_id: "pas-un-uuid" }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({ role_code: "DIRECTEUR", scopes: "grade" }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({
+          role_code: "DIRECTEUR",
+          scopes: [{ type: "inconnu", id: null }],
+        }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({
+          role_code: "DIRECTEUR",
+          scopes: [{ type: "grade", id: "pas-un-uuid" }],
+        }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({
+          role_code: "DIRECTEUR",
+          scopes: [{ type: "grade", id: null, extra: true }],
+        }),
+        status: 400,
+      },
+      {
+        corps: JSON.stringify({
+          role_code: "DIRECTEUR",
+          bourrage: "x".repeat(16_500),
+        }),
+        status: 413,
+      },
+    ];
+
+    for (const { corps, status } of cas) {
+      const reponse = await userRolesPOST(
+        requeteRoles({ method: "POST", cookie: COOKIE_ACCES, corps }),
+        CONTEXTE,
+      );
+      expect(reponse.status).toBe(status);
+      expect((await reponse.json()).code).toBe("VALIDATION_ERROR");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("relaie les refus métier (escalade, rôle non applicable, déjà attribué)", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        reponseApi(403, erreurApiJson("PRIVILEGE_ESCALATION")),
+      )
+      .mockResolvedValueOnce(
+        reponseApi(422, erreurApiJson("ROLE_NOT_APPLICABLE")),
+      )
+      .mockResolvedValueOnce(
+        reponseApi(409, erreurApiJson("ROLE_ALREADY_ASSIGNED")),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const attendus: Array<[number, string]> = [
+      [403, "PRIVILEGE_ESCALATION"],
+      [422, "ROLE_NOT_APPLICABLE"],
+      [409, "ROLE_ALREADY_ASSIGNED"],
+    ];
+    for (const [status, code] of attendus) {
+      const reponse = await userRolesPOST(
+        requeteRoles({
+          method: "POST",
+          cookie: COOKIE_ACCES,
+          corps: corpsSansCookie(),
+        }),
+        CONTEXTE,
+      );
+      expect(reponse.status).toBe(status);
+      expect((await reponse.json()).code).toBe(code);
+      expect(reponse.headers.getSetCookie()).toEqual([]);
+    }
+  });
+
+  it("traduit une panne amont de l'attribution en 503 générique", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(reponseApi(500, "pool saturé: secret")),
+    );
+
+    const reponse = await userRolesPOST(
+      requeteRoles({
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: corpsSansCookie(),
+      }),
+      CONTEXTE,
+    );
+
+    expect(reponse.status).toBe(503);
+    const corps = await reponse.json();
+    expect(corps.code).toBe("SERVICE_UNAVAILABLE");
+    expect(corps.message).toBe(MESSAGE_ROLES_MEMBRE_INDISPONIBLE);
+    expect(JSON.stringify(corps)).not.toContain("pool saturé");
+  });
+
+  it("rejette une attribution 201 sans assignment exploitable en 502", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        reponseApi(201, JSON.stringify({ audit_event_id: "secret" })),
+      )
+      .mockResolvedValueOnce(
+        reponseApi(
+          201,
+          JSON.stringify({
+            assignment: {
+              ...ROLE_LIEN_BIBLIO_RESTREINT,
+              scope: "tenant",
+              scopes: [{ type: "grade", id: null }],
+            },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const absence = await userRolesPOST(
+      requeteRoles({
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: corpsSansCookie(),
+      }),
+      CONTEXTE,
+    );
+    expect(absence.status).toBe(502);
+    expect((await absence.json()).code).toBe("INTERNAL_ERROR");
+
+    const porteeIncoherente = await userRolesPOST(
+      requeteRoles({
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: corpsSansCookie(),
+      }),
+      CONTEXTE,
+    );
+    expect(porteeIncoherente.status).toBe(502);
+    expect((await porteeIncoherente.json()).code).toBe("INTERNAL_ERROR");
+  });
+
+  it("relaie le retrait en 204 sans corps, avec Bearer et Cache-Control no-store", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi.fn().mockResolvedValue(reponseApi(204, ""));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await userRoleDELETE(
+      requeteRoles({ method: "DELETE", cookie: COOKIE_ACCES }),
+      { params: Promise.resolve({ id: UUID, assignmentId: ASSIGNMENT_ID }) },
+    );
+
+    expect(reponse.status).toBe(204);
+    expect(reponse.headers.get("Cache-Control")).toBe("no-store");
+    expect(await reponse.text()).toBe("");
+
+    const { url, init } = entetesAppel(fetchMock);
+    expect(url).toBe(
+      `http://backend.test/api/v1/users/${UUID}/roles/${ASSIGNMENT_ID}`,
+    );
+    expect(init.method).toBe("DELETE");
+    expect((init.headers as Record<string, string>).Authorization).toBe(
+      "Bearer jeton-acces-cookie",
+    );
+  });
+
+  it("refuse les identifiants non UUID du retrait sans appeler l'API", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const utilisateurInvalide = await userRoleDELETE(
+      requete("/api/users/x/roles/0195f000-0000-7000-8000-000000000060", {
+        method: "DELETE",
+        cookie: COOKIE_ACCES,
+      }),
+      {
+        params: Promise.resolve({
+          id: "x",
+          assignmentId: ASSIGNMENT_ID,
+        }),
+      },
+    );
+    expect(utilisateurInvalide.status).toBe(404);
+    expect((await utilisateurInvalide.json()).code).toBe("USER_NOT_FOUND");
+
+    const attributionInvalide = await userRoleDELETE(
+      requete(`/api/users/${UUID}/roles/x`, {
+        method: "DELETE",
+        cookie: COOKIE_ACCES,
+      }),
+      { params: Promise.resolve({ id: UUID, assignmentId: "x" }) },
+    );
+    expect(attributionInvalide.status).toBe(404);
+    const corpsAttribution = await attributionInvalide.json();
+    expect(corpsAttribution.code).toBe("ASSIGNMENT_NOT_FOUND");
+    expect(corpsAttribution.message).toBe(MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("relaie 404 ASSIGNMENT_NOT_FOUND et traduit une panne du retrait en 503", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        reponseApi(404, erreurApiJson("ASSIGNMENT_NOT_FOUND")),
+      )
+      .mockResolvedValueOnce(reponseApi(502, "amont indisponible: secret"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const introuvable = await userRoleDELETE(
+      requeteRoles({ method: "DELETE", cookie: COOKIE_ACCES }),
+      { params: Promise.resolve({ id: UUID, assignmentId: ASSIGNMENT_ID }) },
+    );
+    expect(introuvable.status).toBe(404);
+    expect((await introuvable.json()).code).toBe("ASSIGNMENT_NOT_FOUND");
+
+    const panne = await userRoleDELETE(
+      requeteRoles({ method: "DELETE", cookie: COOKIE_ACCES }),
+      { params: Promise.resolve({ id: UUID, assignmentId: ASSIGNMENT_ID }) },
+    );
+    expect(panne.status).toBe(503);
+    const corpsPanne = await panne.json();
+    expect(corpsPanne.code).toBe("SERVICE_UNAVAILABLE");
+    expect(corpsPanne.message).toBe(MESSAGE_ROLES_MEMBRE_INDISPONIBLE);
+    expect(JSON.stringify(corpsPanne)).not.toContain("secret");
+  });
+
+  it("purge les cookies quand l'API répond 401 sur la lecture, l'attribution ou le retrait", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async () => reponseApi(401, CORPS_ERREUR_SESSION)),
+    );
+
+    const lecture = await userRolesGET(
+      requeteRoles({ cookie: COOKIE_ACCES }),
+      CONTEXTE,
+    );
+    expect(lecture.status).toBe(401);
+    expect((await lecture.json()).code).toBe("SESSION_INVALID");
+    verifierPurge(lecture.headers.getSetCookie());
+
+    const attribution = await userRolesPOST(
+      requeteRoles({
+        method: "POST",
+        cookie: COOKIE_ACCES,
+        corps: corpsSansCookie(),
+      }),
+      CONTEXTE,
+    );
+    expect(attribution.status).toBe(401);
+    expect((await attribution.json()).code).toBe("SESSION_INVALID");
+    verifierPurge(attribution.headers.getSetCookie());
+
+    const retrait = await userRoleDELETE(
+      requeteRoles({ method: "DELETE", cookie: COOKIE_ACCES }),
+      { params: Promise.resolve({ id: UUID, assignmentId: ASSIGNMENT_ID }) },
+    );
+    expect(retrait.status).toBe(401);
+    expect((await retrait.json()).code).toBe("SESSION_INVALID");
+    verifierPurge(retrait.headers.getSetCookie());
+  });
+
+  it("relaie 403 FORBIDDEN en lecture et rejette une enveloppe de rôles inexploitable en 502", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reponseApi(403, erreurApiJson("FORBIDDEN")))
+      .mockResolvedValueOnce(
+        reponseApi(200, JSON.stringify({ user_id: UUID, roles: "aucun" })),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const interdit = await userRolesGET(
+      requeteRoles({ cookie: COOKIE_ACCES }),
+      CONTEXTE,
+    );
+    expect(interdit.status).toBe(403);
+    expect((await interdit.json()).code).toBe("FORBIDDEN");
+
+    const inexploitable = await userRolesGET(
+      requeteRoles({ cookie: COOKIE_ACCES }),
+      CONTEXTE,
+    );
+    expect(inexploitable.status).toBe(502);
+    expect((await inexploitable.json()).code).toBe("INTERNAL_ERROR");
   });
 });
