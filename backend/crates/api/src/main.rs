@@ -30,6 +30,7 @@ mod roles;
 mod roles_personnalises;
 mod session;
 mod state;
+mod utilisateurs;
 mod version;
 
 #[cfg(test)]
@@ -58,6 +59,8 @@ mod roles_tests;
 mod session_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod utilisateurs_tests;
 
 use metrics::Metrics;
 use state::{AppState, AuthConfig, ReadinessConfig};
@@ -192,6 +195,27 @@ fn build_app(state: AppState) -> Router {
         .route("/api/v1/auth/step-up", post(mfa::step_up))
         .route("/api/v1/invitations", post(iam::creer_invitation))
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
+        .route("/api/v1/users", get(utilisateurs::lister_utilisateurs))
+        .route(
+            "/api/v1/users/{user_id}",
+            get(utilisateurs::lire_utilisateur),
+        )
+        .route(
+            "/api/v1/users/{user_id}/deactivate",
+            post(utilisateurs::desactiver_utilisateur),
+        )
+        .route(
+            "/api/v1/users/{user_id}/archive",
+            post(utilisateurs::archiver_utilisateur),
+        )
+        .route(
+            "/api/v1/users/{user_id}/sessions",
+            get(utilisateurs::lister_sessions_membre),
+        )
+        .route(
+            "/api/v1/users/{user_id}/sessions/revoke",
+            post(utilisateurs::revoquer_sessions_membre),
+        )
         .route("/api/v1/roles", get(roles::lister_roles_systeme))
         .route("/api/v1/permissions", get(roles::lister_permissions_tenant))
         .route(

@@ -1,0 +1,536 @@
+/**
+ * BFF — assainissement des réponses du cycle de vie des utilisateurs
+ * (US-03-05, FR-IAM-001, FR-IAM-011, FR-IAM-015, UX-IAM-01/02/03).
+ *
+ * Le navigateur ne reçoit que les champs nécessaires aux écrans
+ * `/administration/utilisateurs` : identité, appartenance, statut
+ * (`invited`, `active`, `suspended`, `archived`), indicateur propriétaire,
+ * horodatages, invitations en attente sans jeton, sessions d'un membre sans
+ * jeton ni hachage, compteur de sessions révoquées et confirmation
+ * d'invitation. Le jeton d'invitation brut renvoyé par l'API n'est JAMAIS
+ * relayé au navigateur : le lien d'activation n'est remis que par e-mail.
+ *
+ * Une réponse `401` de l'API devient `401 SESSION_INVALID` avec purge des
+ * cookies `HttpOnly` ; une panne amont devient `503` générique ; une réponse
+ * inattendue ou illisible devient `502` générique ; les erreurs métier
+ * (`403 FORBIDDEN`, `404 USER_NOT_FOUND`, `409 LAST_ACTIVE_ADMIN`,
+ * `409 USER_STATE_INVALID`, `422 VALIDATION_ERROR`) sont relayées telles
+ * quelles.
+ */
+
+import {
+  COOKIE_ACCES,
+  MESSAGE_SESSION_INVALIDE,
+  baseApi,
+  lireCookie,
+  reponseErreurBff,
+  reponseIndisponible,
+  reponseJson,
+  reponseSessionInvalideAvecPurge,
+  relayerErreurApi,
+} from "@/lib/auth/bff-session";
+
+export const MESSAGE_UTILISATEURS_INDISPONIBLE =
+  "La gestion des utilisateurs est momentanément indisponible.";
+export const MESSAGE_INVITATION_INDISPONIBLE =
+  "Le service des invitations est momentanément indisponible.";
+export const MESSAGE_UTILISATEUR_INTROUVABLE =
+  "Cet utilisateur est introuvable dans cet établissement.";
+
+const STATUTS_UTILISATEUR = new Set([
+  "invited",
+  "active",
+  "suspended",
+  "archived",
+]);
+
+const FORMAT_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Un identifiant d'utilisateur est un UUID ; tout autre chemin est refusé. */
+export function estIdentifiantUtilisateurValide(valeur: string): boolean {
+  return FORMAT_UUID.test(valeur);
+}
+
+/** Réponse `404 USER_NOT_FOUND` générique (identifiant invalide ou inconnu). */
+export function reponseUtilisateurIntrouvable(): Response {
+  return reponseErreurBff(404, "USER_NOT_FOUND", MESSAGE_UTILISATEUR_INTROUVABLE);
+}
+
+export type StatutUtilisateurBff =
+  | "invited"
+  | "active"
+  | "suspended"
+  | "archived";
+
+export type UtilisateurBff = {
+  id: string;
+  membership_id: string;
+  email: string;
+  status: StatutUtilisateurBff;
+  is_owner: boolean;
+  last_login_at: string | null;
+  joined_at: string | null;
+  invited_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type InvitationEnAttenteBff = {
+  id: string;
+  email: string;
+  role_code: string;
+  expires_at: string;
+  created_at: string;
+};
+
+export type SessionMembreBff = {
+  id: string;
+  current: boolean;
+  device: string;
+  agent: string | null;
+  ip_address: string | null;
+  created_at: string;
+  last_activity_at: string;
+  expires_at: string;
+};
+
+export type InvitationCreeeBff = {
+  id: string;
+  email: string;
+  role_code: string;
+  expires_at: string;
+  status: "pending";
+};
+
+function estTexteNonVide(valeur: unknown): valeur is string {
+  return typeof valeur === "string" && valeur.trim() !== "";
+}
+
+function estOptionTexte(valeur: unknown): valeur is string | null {
+  return valeur === null || estTexteNonVide(valeur);
+}
+
+function estStatutUtilisateur(valeur: unknown): valeur is StatutUtilisateurBff {
+  return typeof valeur === "string" && STATUTS_UTILISATEUR.has(valeur);
+}
+
+export function assainirUtilisateur(valeur: unknown): UtilisateurBff | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const objet = valeur as Record<string, unknown>;
+  if (
+    !estTexteNonVide(objet.id) ||
+    !estTexteNonVide(objet.membership_id) ||
+    !estTexteNonVide(objet.email) ||
+    !estStatutUtilisateur(objet.status) ||
+    typeof objet.is_owner !== "boolean" ||
+    !estOptionTexte(objet.last_login_at) ||
+    !estOptionTexte(objet.joined_at) ||
+    !estOptionTexte(objet.invited_by) ||
+    !estTexteNonVide(objet.created_at) ||
+    !estTexteNonVide(objet.updated_at)
+  ) {
+    return null;
+  }
+  return {
+    id: objet.id,
+    membership_id: objet.membership_id,
+    email: objet.email,
+    status: objet.status,
+    is_owner: objet.is_owner,
+    last_login_at: objet.last_login_at,
+    joined_at: objet.joined_at,
+    invited_by: objet.invited_by,
+    created_at: objet.created_at,
+    updated_at: objet.updated_at,
+  };
+}
+
+function assainirInvitationEnAttente(
+  valeur: unknown,
+): InvitationEnAttenteBff | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const objet = valeur as Record<string, unknown>;
+  if (
+    !estTexteNonVide(objet.id) ||
+    !estTexteNonVide(objet.email) ||
+    !estTexteNonVide(objet.role_code) ||
+    !estTexteNonVide(objet.expires_at) ||
+    !estTexteNonVide(objet.created_at)
+  ) {
+    return null;
+  }
+  return {
+    id: objet.id,
+    email: objet.email,
+    role_code: objet.role_code,
+    expires_at: objet.expires_at,
+    created_at: objet.created_at,
+  };
+}
+
+function assainirSessionMembre(valeur: unknown): SessionMembreBff | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const objet = valeur as Record<string, unknown>;
+  if (
+    !estTexteNonVide(objet.id) ||
+    typeof objet.current !== "boolean" ||
+    !estTexteNonVide(objet.device) ||
+    !(objet.agent === null || typeof objet.agent === "string") ||
+    !(objet.ip_address === null || typeof objet.ip_address === "string") ||
+    !estTexteNonVide(objet.created_at) ||
+    !estTexteNonVide(objet.last_activity_at) ||
+    !estTexteNonVide(objet.expires_at)
+  ) {
+    return null;
+  }
+  return {
+    id: objet.id,
+    current: objet.current,
+    device: objet.device,
+    agent: objet.agent,
+    ip_address: objet.ip_address,
+    created_at: objet.created_at,
+    last_activity_at: objet.last_activity_at,
+    expires_at: objet.expires_at,
+  };
+}
+
+function assainirInvitationCreee(valeur: unknown): InvitationCreeeBff | null {
+  if (typeof valeur !== "object" || valeur === null) return null;
+  const objet = valeur as Record<string, unknown>;
+  if (
+    !estTexteNonVide(objet.id) ||
+    !estTexteNonVide(objet.email) ||
+    !estTexteNonVide(objet.role_code) ||
+    !estTexteNonVide(objet.expires_at) ||
+    objet.status !== "pending"
+  ) {
+    return null;
+  }
+  return {
+    id: objet.id,
+    email: objet.email,
+    role_code: objet.role_code,
+    expires_at: objet.expires_at,
+    status: "pending",
+  };
+}
+
+function lireObjetJson(texteApi: string): Record<string, unknown> | null {
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteApi);
+  } catch {
+    return null;
+  }
+  if (typeof corps !== "object" || corps === null || Array.isArray(corps)) {
+    return null;
+  }
+  return corps as Record<string, unknown>;
+}
+
+function estEntierPositifOuNul(valeur: unknown): valeur is number {
+  return typeof valeur === "number" && Number.isInteger(valeur) && valeur >= 0;
+}
+
+function traiterErreurAmont(
+  texteApi: string,
+  statusApi: number,
+  messageIndisponible: string,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi >= 500) {
+    return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
+  }
+  if (lireObjetJson(texteApi) === null) {
+    return reponseIndisponible();
+  }
+  return relayerErreurApi(statusApi, texteApi);
+}
+
+const DELAI_IMPLICITE_MS = 10_000;
+
+function signalDelai(): AbortSignal | undefined {
+  return typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
+    : undefined;
+}
+
+/**
+ * Relais serveur vers l'API : lit le cookie `HttpOnly` `saas_access`, appelle
+ * `cheminApi` avec `Authorization: Bearer`, puis confie la réponse au
+ * traiteur fourni. Sans cookie, `401 SESSION_INVALID` sans appel API ; API
+ * injoignable ou illisible → `503`/`502` génériques.
+ */
+export async function relayerVersApiUtilisateurs(
+  request: Request,
+  cheminApi: string,
+  init: { method: string; body?: string },
+  traiter: (texteApi: string, statusApi: number) => Response,
+  messageIndisponible: string = MESSAGE_UTILISATEURS_INDISPONIBLE,
+): Promise<Response> {
+  const accessToken = lireCookie(request, COOKIE_ACCES);
+  if (!accessToken) {
+    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
+  }
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (init.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  let reponseApi: Response;
+  try {
+    reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
+      method: init.method,
+      headers,
+      body: init.body,
+      cache: "no-store",
+      signal: signalDelai(),
+    });
+  } catch {
+    return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
+  }
+  let texte: string;
+  try {
+    texte = await reponseApi.text();
+  } catch {
+    return reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
+  }
+  return traiter(texte, reponseApi.status);
+}
+
+/**
+ * Traite `GET /api/v1/users` : ne relaie que `{ users, invitations }`
+ * assainis (jamais de jeton ni de champ inattendu).
+ */
+export function traiterReponseListeUtilisateurs(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (
+    !donnees ||
+    !Array.isArray(donnees.users) ||
+    !Array.isArray(donnees.invitations)
+  ) {
+    return reponseIndisponible();
+  }
+  const users: UtilisateurBff[] = [];
+  for (const element of donnees.users) {
+    const utilisateur = assainirUtilisateur(element);
+    if (!utilisateur) return reponseIndisponible();
+    users.push(utilisateur);
+  }
+  const invitations: InvitationEnAttenteBff[] = [];
+  for (const element of donnees.invitations) {
+    const invitation = assainirInvitationEnAttente(element);
+    if (!invitation) return reponseIndisponible();
+    invitations.push(invitation);
+  }
+  return reponseJson(200, { users, invitations });
+}
+
+/** Traite `GET /api/v1/users/{id}` : ne relaie que `{ user }` assaini. */
+export function traiterReponseUtilisateur(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (!donnees) return reponseIndisponible();
+  const user = assainirUtilisateur(donnees.user);
+  if (!user) return reponseIndisponible();
+  return reponseJson(200, { user });
+}
+
+/**
+ * Traite `POST /api/v1/users/{id}/deactivate` et `/archive` : ne relaie que
+ * `{ user, sessions_revoked }` assainis.
+ */
+export function traiterReponseTransitionUtilisateur(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (!donnees || !estEntierPositifOuNul(donnees.sessions_revoked)) {
+    return reponseIndisponible();
+  }
+  const user = assainirUtilisateur(donnees.user);
+  if (!user) return reponseIndisponible();
+  return reponseJson(200, {
+    user,
+    sessions_revoked: donnees.sessions_revoked,
+  });
+}
+
+/** Traite `GET /api/v1/users/{id}/sessions` : ne relaie que `{ sessions }`. */
+export function traiterReponseSessionsMembre(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (!donnees || !Array.isArray(donnees.sessions)) {
+    return reponseIndisponible();
+  }
+  const sessions: SessionMembreBff[] = [];
+  for (const element of donnees.sessions) {
+    const session = assainirSessionMembre(element);
+    if (!session) return reponseIndisponible();
+    sessions.push(session);
+  }
+  return reponseJson(200, { sessions });
+}
+
+/**
+ * Traite `POST /api/v1/users/{id}/sessions/revoke` : ne relaie que le
+ * compteur `{ sessions_revoked }`.
+ */
+export function traiterReponseRevocationSessionsMembre(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (!donnees || !estEntierPositifOuNul(donnees.sessions_revoked)) {
+    return reponseIndisponible();
+  }
+  return reponseJson(200, { sessions_revoked: donnees.sessions_revoked });
+}
+
+/**
+ * Traite `POST /api/v1/invitations` (`201`) : ne relaie que l'invitation
+ * assainie et `invitation_email_sent`. Le jeton brut `invitation_token` est
+ * volontairement écarté — le lien d'activation n'est remis que par e-mail.
+ */
+export function traiterReponseInvitationCreee(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 201) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_INVITATION_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  if (!donnees || typeof donnees.invitation_email_sent !== "boolean") {
+    return reponseIndisponible();
+  }
+  const invitation = assainirInvitationCreee(donnees.invitation);
+  if (!invitation) return reponseIndisponible();
+  return reponseJson(201, {
+    invitation,
+    invitation_email_sent: donnees.invitation_email_sent,
+  });
+}
+
+/**
+ * Extrait et normalise la saisie d'invitation transmise par l'écran : seuls
+ * `email`, `role_code` et `expires_in_hours` (facultatif) sont relayés à
+ * l'API. Toute autre clé est ignorée ; la validation métier (format de
+ * l'e-mail, rôle autorisé, bornes de durée) reste celle de l'API.
+ */
+export function extraireSaisieInvitation(
+  texteBrut: string,
+): { corps: Record<string, unknown> } | { reponse: Response } {
+  if (texteBrut.length > 8_192) {
+    return {
+      reponse: reponseErreurBff(
+        413,
+        "VALIDATION_ERROR",
+        "La requête est trop volumineuse.",
+      ),
+    };
+  }
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteBrut);
+  } catch {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête n'est pas un document JSON valide.",
+      ),
+    };
+  }
+  if (typeof corps !== "object" || corps === null || Array.isArray(corps)) {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête n'est pas un document JSON valide.",
+      ),
+    };
+  }
+  const source = corps as Record<string, unknown>;
+  if (typeof source.email !== "string" || typeof source.role_code !== "string") {
+    return {
+      reponse: reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête est invalide.",
+      ),
+    };
+  }
+  const saisie: Record<string, unknown> = {
+    email: source.email.trim(),
+    role_code: source.role_code.trim(),
+  };
+  if (source.expires_in_hours !== undefined && source.expires_in_hours !== null) {
+    if (typeof source.expires_in_hours !== "number") {
+      return {
+        reponse: reponseErreurBff(
+          400,
+          "VALIDATION_ERROR",
+          "La requête est invalide.",
+        ),
+      };
+    }
+    saisie.expires_in_hours = source.expires_in_hours;
+  }
+  return { corps: saisie };
+}

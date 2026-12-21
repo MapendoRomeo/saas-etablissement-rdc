@@ -152,7 +152,25 @@ permission, aucune écriture), audit `iam.privilege_escalation_refused` pour
 chaque tentative refusée, `attributable` exposé par `GET /api/v1/permissions`,
 permissions non détenues désactivées et signalées dans l'éditeur web avec
 blocage local et mappage du refus serveur ; droits de l'acteur dérivés de
-`tenant_memberships.is_owner` en attendant l'attribution des rôles, US-03-06),
+`tenant_memberships.is_owner` en attendant l'attribution des rôles, US-03-06)
+et **US-03-05** (cycle de vie des utilisateurs — migration
+`0015_iam_cycle_de_vie_membres.sql` avec quatre fonctions `SECURITY DEFINER`
+`iam_lister_membres_tenant`, `iam_lire_membre`,
+`iam_lister_sessions_membre` et `iam_revoquer_sessions_membre`, endpoints
+`GET /api/v1/users`, `GET /api/v1/users/{user_id}`,
+`POST /api/v1/users/{user_id}/deactivate` et `/archive`,
+`GET /api/v1/users/{user_id}/sessions` et `POST …/sessions/revoke` (session
+`Bearer` + permissions `user.read`, `user.disable`, `user.session.revoke`),
+désactivation effective immédiatement avec révocation des sessions, archivage
+logique qui conserve l'historique et l'audit (`iam.user_deactivated`,
+`iam.user_archived`, `iam.user_sessions_revoked`), garde du dernier
+administrateur actif `409 LAST_ACTIVE_ADMIN`, création d'invitation par session
+`Bearer` avec `user.create` et envoi de l'e-mail d'invitation via
+`TransportEmail` après commit (`invitation_email_sent`), pages web
+`/administration/utilisateurs`, `/administration/utilisateurs/inviter` et
+`/administration/utilisateurs/{id}` avec relais BFF `/api/users/**` et
+`POST /api/invitations` — voir
+[runbook IAM](docs/runbooks/iam-auth.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -198,7 +216,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées et anti-escalade (US-02-01 à US-02-08, US-03-01, US-03-02, US-03-03, US-03-04) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade et cycle de vie des utilisateurs (US-02-01 à US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées et anti-escalade (US-03-01, US-03-02, US-03-03, US-03-04) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 

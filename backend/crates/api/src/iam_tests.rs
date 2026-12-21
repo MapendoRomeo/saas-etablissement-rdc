@@ -1,12 +1,14 @@
 //! Test d'intégration HTTP des invitations et de l'activation (US-02-01,
-//! FR-IAM-001, FR-IAM-002, UX-AUTH-07).
+//! US-03-05, FR-IAM-001, FR-IAM-002, UX-AUTH-07).
 //!
 //! Exécuté par la CI contre PostgreSQL 17 éphémère (`--include-ignored`).
 //! Couvre :
-//! - création d'invitation : contexte appelant (401/403), validation (422),
-//!   réponse identique que l'e-mail corresponde ou non à un compte existant
-//!   (non-énumération), jeton brut renvoyé une seule fois, hachage SHA-256
-//!   stocké, audit `iam.invitation_created` sans jeton ni e-mail complet ;
+//! - création d'invitation : session Bearer exigée (401 SESSION_INVALID),
+//!   permission `user.create` (403 FORBIDDEN pour un membre sans permission),
+//!   validation (422), réponse identique que l'e-mail corresponde ou non à un
+//!   compte existant (non-énumération), jeton brut haché SHA-256 en base,
+//!   remise du lien d'activation par e-mail (`invitation_email_sent`), audit
+//!   `iam.invitation_created` sans jeton ni e-mail complet ;
 //! - activation : politique de mot de passe (422), Argon2id, compte créé ou
 //!   existant réutilisé (`account_created`), appartenance créée/réactivée,
 //!   invitation à usage unique (rejeu → 404), expiration, révocation par une
@@ -29,16 +31,36 @@ use tenant_db::TenantDb;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::mail::{TransportCapture, TransportEmail};
 use crate::metrics::Metrics;
 use crate::state::{AppState, ReadinessConfig};
 
-const HEADER_TENANT_ID: &str = "x-tenant-id";
-const HEADER_USER_ID: &str = "x-user-id";
 const APP_ROLE: &str = "app_rw";
 const APP_ROLE_TEST_PASSWORD: &str = "app_rw_test_password";
 
 const CHEMIN_INVITATIONS: &str = "/api/v1/invitations";
 const CHEMIN_ACTIVATION: &str = "/api/v1/invitations/accept";
+
+/// En-tête `Authorization` porteur du jeton d'accès d'une session de test.
+fn porteur(jetons: &crate::session::JetonsSession) -> (header::HeaderName, String) {
+    (
+        header::AUTHORIZATION,
+        format!("Bearer {}", jetons.access_token),
+    )
+}
+
+/// Crée une session directement en base (`session::creer_session`) : les
+/// propriétaires sont soumis à l'enrôlement MFA au login (US-02-08).
+async fn ouvrir_session(
+    state: &AppState,
+    user_id: Uuid,
+    tenant_id: uuid::Uuid,
+    membership_id: uuid::Uuid,
+) -> crate::session::JetonsSession {
+    crate::session::creer_session(state, user_id, tenant_id, membership_id, None, Some("test"))
+        .await
+        .unwrap_or_else(|_| panic!("création de session pour {user_id}"))
+}
 
 fn requete_json(uri: &str, headers: &[(&str, &str)], corps: Value) -> Request<Body> {
     let mut builder = Request::builder()
@@ -102,14 +124,16 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         .await
         .expect("connexion PostgreSQL avec le rôle applicatif app_rw");
     drop(garde_provisionnement);
+    let capture = Arc::new(TransportCapture::default());
+    let mailer: Arc<dyn TransportEmail> = capture.clone();
     let state = AppState {
         tenant_db: TenantDb::new(app_pool.clone()),
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
-        mailer: Arc::new(crate::mail::TransportCapture::default()),
+        mailer,
         auth: crate::state::AuthConfig::pour_tests(),
     };
-    let app = crate::build_app(state);
+    let app = crate::build_app(state.clone());
 
     // `app_rw` n'a aucun privilège direct sur les tables de plateforme : les
     // seuls chemins sont les fonctions `iam_*` (migrations 0004 et 0005).
@@ -139,10 +163,12 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     let hash_existant = hash_password("MotDePasseExistant2026").expect("hachage existant");
     let hash_desactive = hash_password("MotDePasseDesactive2026").expect("hachage désactivé");
 
+    // Le tenant C est créé actif pour ouvrir une session, puis suspendu afin
+    // de vérifier qu'une session devient immédiatement invalide (401).
     for (tenant, nom, statut) in [
         (tenant_a, "a", "active"),
         (tenant_b, "b", "active"),
-        (tenant_c, "c", "suspended"),
+        (tenant_c, "c", "active"),
     ] {
         sqlx::query("INSERT INTO tenants (id, code, name, status) VALUES ($1, $2, $3, $4)")
             .bind(tenant.as_uuid())
@@ -192,12 +218,16 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
             .execute(&admin)
             .await?;
     }
-    // owner_a est membre actif du tenant A ; propr_c du tenant C (suspendu) ;
-    // existant est membre actif du tenant A (compte global déjà actif).
+    // owner_a est membre actif du tenant A ; propr_c du tenant C ;
+    // existant est membre actif du tenant A (compte global déjà actif,
+    // non propriétaire : aucune permission tant que US-03-06 n'est pas livrée).
+    let membership_owner_a = Uuid::now_v7();
+    let membership_propr_c = Uuid::now_v7();
+    let membership_existant = Uuid::now_v7();
     for (membership_owner, tenant, user, is_owner) in [
-        (Uuid::now_v7(), tenant_a, owner_a, true),
-        (Uuid::now_v7(), tenant_c, propr_c, true),
-        (Uuid::now_v7(), tenant_a, existant, false),
+        (membership_owner_a, tenant_a, owner_a, true),
+        (membership_propr_c, tenant_c, propr_c, true),
+        (membership_existant, tenant_a, existant, false),
     ] {
         sqlx::query(
             "INSERT INTO tenant_memberships
@@ -212,16 +242,28 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         .await?;
     }
 
+    // Sessions ouvertes directement en base (propriétaires soumis au MFA au
+    // login). Le tenant C est suspendu après ouverture de la session de propr_c.
+    let session_owner_a =
+        ouvrir_session(&state, owner_a, tenant_a.as_uuid(), membership_owner_a).await;
+    let session_propr_c =
+        ouvrir_session(&state, propr_c, tenant_c.as_uuid(), membership_propr_c).await;
+    let session_existant_a =
+        ouvrir_session(&state, existant, tenant_a.as_uuid(), membership_existant).await;
+    sqlx::query("UPDATE tenants SET status = 'suspended' WHERE id = $1")
+        .bind(tenant_c.as_uuid())
+        .execute(&admin)
+        .await?;
+
+    let (_, bearer_owner_a) = porteur(&session_owner_a);
+    let (_, bearer_propr_c) = porteur(&session_propr_c);
+    let (_, bearer_existant_a) = porteur(&session_existant_a);
     let tenant_a_txt = tenant_a.to_string();
     let tenant_b_txt = tenant_b.to_string();
-    let tenant_c_txt = tenant_c.to_string();
-    let owner_a_txt = owner_a.to_string();
-    let propr_c_txt = propr_c.to_string();
-    let outsider_txt = outsider.to_string();
     let existant_email = format!("existant-{suffixe}@example.rdc");
     let desactive_email = format!("desactive-{suffixe}@example.rdc");
 
-    // 1. Sans en-têtes d'identification → 401 UNAUTHENTICATED.
+    // 1. Sans jeton de session → 401 SESSION_INVALID.
     let (status, corps) = lire_json(
         app.clone()
             .oneshot(requete_json(
@@ -233,7 +275,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(corps["code"], "UNAUTHENTICATED");
+    assert_eq!(corps["code"], "SESSION_INVALID");
     assert!(
         corps["request_id"]
             .as_str()
@@ -241,46 +283,43 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     );
     assert_eq!(corps["details"], json!([]));
 
-    // 2. Appelant non membre du tenant → 403 FORBIDDEN.
+    // 2. Membre actif sans la permission `user.create` → 403 FORBIDDEN
+    //    (US-03-05 : droits effectifs, un non-propriétaire n'en détient
+    //    aucune tant que US-03-06 n'est pas livrée).
     let (status, corps) = lire_json(
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_a_txt),
-                    (HEADER_USER_ID, &outsider_txt),
-                ],
+                &[("authorization", &bearer_existant_a)],
                 json!({ "email": "x@example.rdc", "role_code": "ENSEIGNANT" }),
             ))
             .await?,
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::FORBIDDEN, "corps : {corps}");
     assert_eq!(corps["code"], "FORBIDDEN");
 
-    // 3. Tenant suspendu → 403 TENANT_INACTIVE (même pour son propriétaire).
+    // 3. Tenant suspendu après ouverture de session → 401 SESSION_INVALID
+    //    (même pour son propriétaire).
     let (status, corps) = lire_json(
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_c_txt),
-                    (HEADER_USER_ID, &propr_c_txt),
-                ],
+                &[("authorization", &bearer_propr_c)],
                 json!({ "email": "x@example.rdc", "role_code": "ENSEIGNANT" }),
             ))
             .await?,
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(corps["code"], "TENANT_INACTIVE");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(corps["code"], "SESSION_INVALID");
 
     // 4. Validation de la création → 422 VALIDATION_ERROR avec détails.
     let (status, corps) = lire_json(
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[(HEADER_TENANT_ID, &tenant_a_txt), (HEADER_USER_ID, &owner_a_txt)],
+                &[("authorization", &bearer_owner_a)],
                 json!({ "email": "pas-un-email", "role_code": "enseignant", "expires_in_hours": 0 }),
             ))
             .await?,
@@ -295,17 +334,14 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     );
 
     // 5. Création valide d'une invitation (e-mail normalisé, jeton haché,
-    //    audit sans jeton ni e-mail complet).
+    //    lien remis par e-mail, audit sans jeton ni e-mail complet).
     let nouvel_email = format!("Nouvel.Utilisateur-{suffixe}@Ecole.Rdc");
     let nouvel_email_normalise = nouvel_email.to_lowercase();
     let (status, corps) = lire_json(
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_a_txt),
-                    (HEADER_USER_ID, &owner_a_txt),
-                ],
+                &[("authorization", &bearer_owner_a)],
                 json!({ "email": nouvel_email, "role_code": "ENSEIGNANT" }),
             ))
             .await?,
@@ -316,6 +352,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     assert_eq!(corps["invitation"]["email"], nouvel_email_normalise);
     assert_eq!(corps["invitation"]["role_code"], "ENSEIGNANT");
     assert_eq!(corps["invitation"]["status"], "pending");
+    assert_eq!(corps["invitation_email_sent"], true);
     let expires_at = corps["invitation"]["expires_at"]
         .as_str()
         .expect("expires_at présent")
@@ -331,6 +368,31 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     assert_eq!(token_tenant(&jeton_nouvel), Some(tenant_a));
     let invitation_nouvel_id =
         Uuid::parse_str(corps["invitation"]["id"].as_str().expect("id invitation"))?;
+
+    // E-mail d'invitation : destinataire, lien `/activation?token=…`, jamais
+    // le hachage. Le jeton n'apparaît que dans le corps du message.
+    let messages = capture.messages();
+    let message_invitation = messages
+        .iter()
+        .find(|message| message.destinataire == nouvel_email_normalise)
+        .expect("e-mail d'invitation envoyé");
+    assert!(
+        message_invitation.sujet.contains("Invitation"),
+        "sujet d'invitation : {}",
+        message_invitation.sujet
+    );
+    assert!(
+        message_invitation
+            .corps_texte
+            .contains(&format!("/activation?token={jeton_nouvel}")),
+        "lien d'activation attendu dans l'e-mail : {}",
+        message_invitation.corps_texte
+    );
+    assert!(
+        !message_invitation
+            .corps_texte
+            .contains(&hash_token(&jeton_nouvel))
+    );
 
     let ligne: (String, String, String, Option<Uuid>, String) = sqlx::query_as(
         "SELECT email, role_code, status, invited_by, token_hash
@@ -501,16 +563,13 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
             app.clone()
                 .oneshot(requete_json(
                     CHEMIN_INVITATIONS,
-                    &[
-                        (HEADER_TENANT_ID, &tenant_b_txt),
-                        (HEADER_USER_ID, &owner_a_txt),
-                    ],
+                    &[("authorization", &bearer_existant_a)],
                     json!({ "email": email, "role_code": "COMPTABLE", "expires_in_hours": 24 }),
                 ))
                 .await?,
         )
         .await;
-        // owner_a n'est pas membre du tenant B : 403 identique pour les deux.
+        // Membre sans permission `user.create` : 403 identique pour les deux.
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(corps["code"], "FORBIDDEN");
         corps_comparaison.push(corps);
@@ -520,9 +579,8 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         corps_comparaison[1]["details"]
     );
 
-    // Création réelle dans le tenant B par un membre actif de B : on ajoute
-    // owner_a comme membre actif de B via le parcours d'activation (invitation
-    // existante impossible sans membre) — on seede directement l'appartenance.
+    // Création réelle dans le tenant B par un propriétaire actif de B : on
+    // seede directement l'appartenance et la session (propriétaire = MFA).
     let owner_b = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO users (id, email, password_hash, status) VALUES ($1, $2, $3, 'active')",
@@ -532,16 +590,19 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     .bind(&hash_existant)
     .execute(&admin)
     .await?;
+    let membership_owner_b = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, joined_at)
          VALUES ($1, $2, $3, 'active', true, now())",
     )
-    .bind(Uuid::now_v7())
+    .bind(membership_owner_b)
     .bind(tenant_b.as_uuid())
     .bind(owner_b)
     .execute(&admin)
     .await?;
-    let owner_b_txt = owner_b.to_string();
+    let session_owner_b =
+        ouvrir_session(&state, owner_b, tenant_b.as_uuid(), membership_owner_b).await;
+    let (_, bearer_owner_b) = porteur(&session_owner_b);
 
     let mut reponses_creation = Vec::new();
     let mut jetons_creation = Vec::new();
@@ -550,10 +611,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
             app.clone()
                 .oneshot(requete_json(
                     CHEMIN_INVITATIONS,
-                    &[
-                        (HEADER_TENANT_ID, &tenant_b_txt),
-                        (HEADER_USER_ID, &owner_b_txt),
-                    ],
+                    &[("authorization", &bearer_owner_b)],
                     json!({ "email": email, "role_code": "COMPTABLE" }),
                 ))
                 .await?,
@@ -638,10 +696,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_b_txt),
-                    (HEADER_USER_ID, &owner_b_txt),
-                ],
+                &[("authorization", &bearer_owner_b)],
                 json!({ "email": existant_email, "role_code": "COMPTABLE" }),
             ))
             .await?,
@@ -685,10 +740,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_a_txt),
-                    (HEADER_USER_ID, &owner_a_txt),
-                ],
+                &[("authorization", &bearer_owner_a)],
                 json!({ "email": remplace_email, "role_code": "ENSEIGNANT" }),
             ))
             .await?,
@@ -703,10 +755,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_a_txt),
-                    (HEADER_USER_ID, &owner_a_txt),
-                ],
+                &[("authorization", &bearer_owner_a)],
                 json!({ "email": remplace_email, "role_code": "ENSEIGNANT" }),
             ))
             .await?,
@@ -760,10 +809,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_a_txt),
-                    (HEADER_USER_ID, &owner_a_txt),
-                ],
+                &[("authorization", &bearer_owner_a)],
                 json!({ "email": expiree_email, "role_code": "ENSEIGNANT", "expires_in_hours": 1 }),
             ))
             .await?,
@@ -810,10 +856,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_b_txt),
-                    (HEADER_USER_ID, &owner_b_txt),
-                ],
+                &[("authorization", &bearer_owner_b)],
                 json!({ "email": croise_email, "role_code": "ENSEIGNANT" }),
             ))
             .await?,
@@ -870,10 +913,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[
-                    (HEADER_TENANT_ID, &tenant_a_txt),
-                    (HEADER_USER_ID, &owner_a_txt),
-                ],
+                &[("authorization", &bearer_owner_a)],
                 json!({ "email": desactive_email, "role_code": "ENSEIGNANT" }),
             ))
             .await?,
