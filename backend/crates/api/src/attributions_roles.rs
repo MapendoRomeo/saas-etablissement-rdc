@@ -830,12 +830,12 @@ async fn refuser_escalade(
     portees: &[PorteeCible],
     ecart: &EcartEscalade,
 ) -> Response {
-    let (role_kind, role_code, custom_role_id) = descripteur_role(role);
+    let (role_kind, _role_code_colonne, custom_role_id) = descripteur_role(role);
     let metadata = json!({
         "user_id": cible_user_id,
         "email_masked": masquer_email(&membre.email),
         "role_kind": role_kind,
-        "role_code": role_code,
+        "role_code": role.code(),
         "role_name": role.name(),
         "custom_role_id": custom_role_id,
         "permissions": role.permissions(),
