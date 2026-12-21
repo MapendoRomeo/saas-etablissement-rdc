@@ -1519,6 +1519,12 @@
   `npm audit --audit-level=high --package-lock-only` (0 vulnérabilité) et
   gitleaks ciblé sans fuite. Documentation mise à jour
   (`docs/runbooks/iam-auth.md`, `docs/runbooks/dev-setup.md`, `README.md`).
+  **CI verte** (PR #31, run GitHub Actions `50821373157`, commit `f6cb200`) :
+  les 10 contrôles requis passent (`backend` — 69 tests PostgreSQL dont les 3
+  scénarios `utilisateurs_tests.rs` et 36 fonctions vérifiées dans
+  `migrations_integration.rs` —, `web`, `android`, `ios`, `secrets`,
+  `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+  `backup-restore`).
 - **Limites** : aucune suppression physique (l'archivage passe l'appartenance
   à `revoked`, la ligne d'appartenance, le compte et l'audit sont conservés) ;
   aucune permission `user.archive` distincte dans le catalogue (migration
