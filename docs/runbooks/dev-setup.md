@@ -587,7 +587,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-03-05 (`POST /api/v1/invitations` — session `Bearer` +
+  d'US-02-01 à US-03-06 (`POST /api/v1/invitations` — session `Bearer` +
   `user.create` depuis US-03-05, `POST /api/v1/invitations/accept`,
   `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
@@ -603,20 +603,124 @@ clés étrangères intra-tenant — détails et vérifications dans
   `POST /api/v1/auth/step-up`, `GET /api/v1/roles`,
   `GET /api/v1/permissions`, `/api/v1/roles/custom…` (US-03-02, US-03-03,
   US-03-04 : filtre `?scope_type=&scope_id=`, portées `scopes`, `attributable`
-  et refus `403 PRIVILEGE_ESCALATION` audité) et `/api/v1/users…`
-  (US-03-05 : liste, fiche, désactivation, archivage, sessions et révocation —
-  permissions `user.read`, `user.disable`, `user.session.revoke`) — voir
+  et refus `403 PRIVILEGE_ESCALATION` audité), `/api/v1/users…`
+  (US-03-05 : liste, fiche, désactivation, archivage, sessions et révocation)
+  et, depuis US-03-06, `GET/POST /api/v1/users/{user_id}/roles`,
+  `DELETE /api/v1/users/{user_id}/roles/{assignment_id}` et
+  `GET/PUT /api/v1/tenant/education-levels` — voir
   [`iam-auth.md`](iam-auth.md)) ; plus aucun en-tête `x-tenant-id`/`x-user-id`
   (tous les endpoints d'administration exigent la session `Bearer`) ;
   connexion exclusivement avec le rôle
   applicatif `app_rw` vérifié au démarrage (US-04-01) ; session authentifiée
   par jeton d'accès `Bearer` vérifié en base, permissions contrôlées sur
-  `/api/v1/invitations` (`user.create`) et `/api/v1/users…` (`user.read`,
-  `user.disable`, `user.session.revoke`) — droits dérivés de
-  `tenant_memberships.is_owner` tant que l'attribution des rôles n'existe pas
-  (US-03-06), les autres endpoints métier restant couverts par « session
-  valide » seule ; métriques en mémoire et pas encore d'exportateur
-  OpenTelemetry.
+  `/api/v1/invitations` (`user.create`), `/api/v1/users…` (`user.read`,
+  `user.disable`, `user.session.revoke`, `role.assign`), le catalogue RBAC et
+  les rôles personnalisés (`role.read`, `role.create`, `role.update`,
+  `role.delete`) et les niveaux d'enseignement (`tenant.settings.read`,
+  `tenant.settings.update`) — droits effectifs chargés à chaque requête par
+  `charger_droits_acteur` (US-03-06 : propriétaire = 91 permissions de tenant
+  en portée Établissement ; membre non propriétaire = union de ses rôles
+  système applicables et de ses rôles personnalisés actifs, restreinte à la
+  portée effective ; aucune attribution = aucune permission), les autres
+  endpoints métier restant couverts par « session valide » seule ; métriques
+  en mémoire et pas encore d'exportateur OpenTelemetry.
+- **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05, US-03-06)** : tables
+  `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
+  append-only), tables de plateforme `login_throttles` (migration 0005),
+  `email_verifications` (migration 0006), `sessions` (migration 0007, colonnes
+  `ip_address`/`user_agent` en migration 0009), `session_refresh_history`
+  (migration 0008), `password_reset_tokens` (migration 0010),
+  `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes` et
+  `mfa_challenges` (migration 0011), `permissions`, `system_roles`,
+  `system_role_permissions`, `saas_roles` et `saas_role_permissions`
+  (migration 0012, catalogue RBAC en lecture seule), tables métier
+  `custom_roles` et `custom_role_permissions` (migration 0013, RLS forcée,
+  rôles personnalisés — US-03-02), `custom_role_scopes` (migration 0014,
+  RLS forcée, portées des rôles — US-03-03), `tenant_education_levels`,
+  `membership_role_assignments` et `membership_role_scopes` (migration 0016,
+  RLS forcée, niveaux d'enseignement, attributions et portées des attributions
+  — US-03-06), aucun privilège
+  direct pour
+  `app_rw`, trente-six fonctions plateforme `SECURITY DEFINER` `iam_*` (dont
+  les quatre fonctions de cycle de vie des membres de la migration 0015 :
+  `iam_lister_membres_tenant`, `iam_lire_membre`,
+  `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`), crate
+  `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
+  SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
+  sélection, jeton de rafraîchissement opaque haché rotatif et validation de
+  format, capture d'appareil, jeton de réinitialisation de mot de passe haché
+  SHA-256 expirant en 60 min, TOTP HMAC-SHA1/base32, codes de secours hachés,
+  chiffrement AES-256-GCM des secrets TOTP, tickets MFA/enrôlement et jeton de
+  step-up HS256, catalogue RBAC `rbac.rs` — US-03-01, portées `portee.rs` —
+  US-03-03, anti-escalade `escalade.rs` — US-03-04), endpoints
+  d'invitation/activation (US-03-06 : validation du rôle prévu à la création —
+  existence, activité, applicabilité secondaire, anti-escalade — et attribution
+  du rôle en portée Établissement à l'acceptation), de connexion,
+  de vérification d'e-mail, de réinitialisation de mot de passe (demande et
+  consommation), de sélection/bascule d'établissement, de
+  rafraîchissement rotatif, de session courante, de déconnexion, de
+  sessions/appareils (liste, révocation ciblée, révocation des autres), de
+  MFA (état, enrôlement, confirmation, vérification, step-up), du catalogue
+  RBAC (rôles système de tenant, permissions de tenant — gardés par
+  `role.read`), des rôles personnalisés (`roles_personnalises.rs` : liste avec
+  filtre de portée, création, détail, modification des portées,
+  activation/désactivation, suppression contrôlée par code — gardés par
+  `role.read`/`role.create`/`role.update`/`role.delete`), cycle de vie des
+  membres (`utilisateurs.rs` : liste, fiche, désactivation, archivage avec
+  garde du dernier administrateur actif `409 LAST_ACTIVE_ADMIN`, sessions du
+  membre et révocation, création d'invitation par session `Bearer` +
+  `user.create` avec e-mail via `TransportEmail` après commit), attributions
+  de rôles (`attributions_roles.rs` : liste des rôles d'un membre, attribution
+  avec portée et anti-escalade, retrait à effet immédiat, droits effectifs
+  `charger_droits_acteur`) et niveaux d'enseignement (`etablissement.rs` :
+  `GET/PUT /api/v1/tenant/education-levels`, retrait du secondaire bloqué par
+  `409 EDUCATION_LEVEL_IN_USE`), pages
+  web `/activation`, `/connexion`, `/verifier-email`,
+  `/connexion/etablissement`, `/espace`, `/compte/sessions`,
+  `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa`,
+  `/mfa/configuration`, `/roles`, `/roles/personnalises`,
+  `/roles/personnalises/nouveau`, `/roles/personnalises/{id}`,
+  `/administration/utilisateurs`, `/administration/utilisateurs/inviter` et
+  `/administration/utilisateurs/{id}` (onglet Rôles fonctionnel — US-03-06 —
+  avec filtre `?role=` préremplissant le dialogue d'attribution ; relais BFF
+  `/api/roles`, `/api/permissions`, `/api/roles/custom…`, `/api/users/**`
+  (dont `/api/users/{id}/roles…`), `/api/invitations`), port d'e-mail
+  `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
+  `MAIL_OUTBOX_DIR` en développement ; vérification d'e-mail et invitation
+  émises après commit) — voir
+  [`docs/runbooks/iam-auth.md`](iam-auth.md) et
+  [`docs/security/roles-permissions.md`](../security/roles-permissions.md).
+  Limites : attributions et gating par permission `role.*`/`role.assign`/
+  `tenant.settings.*` livrés (US-03-06) mais appliqués uniquement aux
+  endpoints d'administration — les routes métier les brancheront en US-06+ ;
+  aucun écran web ni relais BFF pour `GET/PUT /api/v1/tenant/education-levels`
+  (secondaire activable seulement par API) ; la portée d'une attribution est
+  enregistrée et restreint les droits effectifs mais n'est pas encore vérifiée
+  contre une entité (`scope_id` libre) ni consommée par les routes métier ;
+  archivage logique uniquement (aucune suppression physique, historique et
+  audit conservés), pas de permission `user.archive` distincte, onglet Audit de
+  la fiche informatif (US-03-07) ; catalogue RBAC en lecture seule : matrice
+  dérivée du PRD § 9.2/§ 9.3 en attente de la Phase 4,
+  `academic.class_subject.manage` (cas d'usage hors PRD § 9.1) et
+  `consent.manage`/`privacy.request.manage` (en attente QA-11) non seedés ;
+  rôles personnalisés livrés avec US-03-02 et portées avec US-03-03 (`used_count`
+  limité aux invitations `pending`/`accepted`, pas de catalogue des permissions
+  à l'écran autonome ; anti-escalade US-03-04 livrée sur la composition des
+  rôles, l'attribution et la création d'invitation avec droits effectifs issus
+  des attributions, `403 PRIVILEGE_ESCALATION`, audit
+  `iam.privilege_escalation_refused`), dialogue d'attribution limité à une
+  cible par type pour une portée restreinte ; pas de fournisseur d'e-mail réel
+  ni d'outbox (vérification et
+  invitation via le port `TransportEmail`, fournisseur QA-04/US-16-02) ; jetons de rafraîchissement
+  rotatifs avec détection de réutilisation, mais historique non purgé,
+  rafraîchissement concurrent strict détectant la réutilisation comme une
+  attaque ; ticket de sélection réutilisable 5 min ; jeton de réinitialisation
+  de mot de passe transmis par le même port e-mail sans envoi réel en
+  développement, sans limitation dédiée des demandes de réinitialisation
+  (limiteur distribué/IP : US-04-05) et non purgé ; la vérification
+  d'e-mail n'est pas encore bloquante à la connexion ; limitation des tentatives
+  en PostgreSQL uniquement (limiteur distribué/IP : US-04-05) ; échecs et
+  événements sans établissement actif journalisés sans ligne d'audit tenantée ;
 - **IAM (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05)** : tables
   `tenant_invitations` et `audit_events` (migration 0004, RLS forcée, audit
   append-only), tables de plateforme `login_throttles` (migration 0005),

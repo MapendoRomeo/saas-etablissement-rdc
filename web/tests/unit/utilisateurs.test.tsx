@@ -5,15 +5,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FicheUtilisateur } from "@/features/utilisateurs/fiche-utilisateur";
 import { FormulaireInvitation } from "@/features/utilisateurs/formulaire-invitation";
 import { ListeUtilisateurs } from "@/features/utilisateurs/liste-utilisateurs";
+import { formatDate, formatTime } from "@/lib/format";
 
 /**
- * Écrans du cycle de vie des utilisateurs (US-03-05, FR-IAM-001, FR-IAM-011,
- * FR-IAM-013, FR-IAM-015, UX-IAM-01/02/03) : liste filtrable avec invitations
- * en attente, formulaire d'invitation (validation, rôles système et
- * personnalisés, succès avec ou sans e-mail, jeton jamais affiché), fiche
- * utilisateur (onglets, désactivation, archivage avec saisie de l'e-mail,
- * révocation des sessions, dernier administrateur actif, session expirée,
- * utilisateur introuvable). Aucune donnée réelle ; identifiants synthétiques.
+ * Écrans du cycle de vie des utilisateurs (US-03-05, US-03-06, FR-IAM-001,
+ * FR-IAM-003, FR-IAM-007, FR-IAM-009, FR-IAM-011, FR-IAM-013, FR-IAM-015,
+ * UX-IAM-01/02/03/06) : liste filtrable avec invitations en attente,
+ * formulaire d'invitation (validation, rôles système et personnalisés, succès
+ * avec ou sans e-mail, jeton jamais affiché), fiche utilisateur (onglets,
+ * rôles attribués chargés à la demande, attribution d'un rôle système ou
+ * personnalisé dans une portée, retrait confirmé avec effet immédiat,
+ * désactivation, archivage avec saisie de l'e-mail, révocation des sessions,
+ * dernier administrateur actif, session expirée, utilisateur introuvable).
+ * Aucune donnée réelle ; identifiants synthétiques.
  */
 
 const { naviguerMock } = vi.hoisted(() => ({ naviguerMock: vi.fn() }));
@@ -129,6 +133,81 @@ const ROLES_PERSONNALISES = [
   },
 ];
 
+const ROLE_PERSONNALISE_RESTREINT = {
+  id: "0195f000-0000-7000-8000-000000000052",
+  code: "PROF_6E",
+  name: "Professeur de 6e",
+  description: "Cahier de textes et notes de la 6e.",
+  active: true,
+  scope: "restricted",
+  scopes: [{ type: "grade", id: null }],
+  permissions: ["grades.write"],
+  used: false,
+  used_count: 0,
+  created_at: "2026-12-20T10:00:00Z",
+  updated_at: "2026-12-20T10:00:00Z",
+};
+
+const ROLE_DIRECTEUR = {
+  id: "0195f000-0000-7000-8000-000000000060",
+  kind: "system",
+  role_code: "DIRECTEUR",
+  role_name: "Directeur",
+  custom_role_id: null,
+  secondary_only: false,
+  active: true,
+  scope: "tenant",
+  scopes: [],
+  permissions: ["audit.read"],
+  assigned_by: OWNER_ID,
+  assigned_at: "2026-12-20T10:00:00Z",
+};
+
+const ROLE_BIBLIO_RESTREINT = {
+  id: "0195f000-0000-7000-8000-000000000061",
+  kind: "custom",
+  role_code: "BIBLIO_AIDE",
+  role_name: "Aide bibliothèque",
+  custom_role_id: "0195f000-0000-7000-8000-000000000050",
+  secondary_only: false,
+  active: true,
+  scope: "restricted",
+  scopes: [{ type: "grade", id: null }],
+  permissions: ["library.read"],
+  assigned_by: OWNER_ID,
+  assigned_at: "2026-12-21T10:00:00Z",
+};
+
+const ROLE_SURVEILLANT_ATTRIBUE = {
+  id: "0195f000-0000-7000-8000-000000000062",
+  kind: "system",
+  role_code: "SURVEILLANT",
+  role_name: "Surveillant",
+  custom_role_id: null,
+  secondary_only: true,
+  active: true,
+  scope: "tenant",
+  scopes: [],
+  permissions: ["attendance.read"],
+  assigned_by: OWNER_ID,
+  assigned_at: "2026-12-20T11:00:00Z",
+};
+
+const ROLE_ANCIEN_DESACTIVE = {
+  id: "0195f000-0000-7000-8000-000000000063",
+  kind: "custom",
+  role_code: "ANCIEN_ROLE",
+  role_name: "Ancien rôle",
+  custom_role_id: "0195f000-0000-7000-8000-000000000051",
+  secondary_only: false,
+  active: false,
+  scope: "tenant",
+  scopes: [],
+  permissions: ["student.read"],
+  assigned_by: OWNER_ID,
+  assigned_at: "2026-12-19T11:00:00Z",
+};
+
 function reponse(status: number, corps: unknown): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -165,6 +244,19 @@ function installerFetch(...reponses: Array<Response | Error>) {
   return fetchMock;
 }
 
+function installerFetchRoutes(
+  routeur: (url: string, init?: RequestInit) => Response | undefined,
+) {
+  const fetchMock = vi.fn((url: string, init?: RequestInit) =>
+    Promise.resolve(
+      routeur(String(url), init) ??
+        reponse(500, { code: "INTERNAL_ERROR", message: "URL inattendue" }),
+    ),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   naviguerMock.mockReset();
@@ -190,7 +282,9 @@ describe("ListeUtilisateurs", () => {
     ).toBeGreaterThan(0);
     expect(screen.getAllByText(MEMBRE.email).length).toBeGreaterThan(0);
     expect(
-      screen.getByText("2 membres dans l'établissement. Les rôles détaillés de chaque membre seront attribuables depuis sa fiche (US-03-06)."),
+      screen.getByText(
+        "2 membres dans l'établissement. Ouvrez la fiche d'un membre pour lui attribuer ou retirer un rôle dans une portée donnée, avec effet immédiat.",
+      ),
     ).toBeInTheDocument();
 
     // Statuts et rôle propriétaire.
@@ -496,10 +590,32 @@ function reponsesFiche(
   ];
 }
 
+function reponseRolesMembre(
+  roles: unknown[] = [ROLE_DIRECTEUR, ROLE_BIBLIO_RESTREINT],
+  isOwner = false,
+) {
+  return reponse(200, {
+    user_id: USER_ID,
+    membership_id: MEMBRE.membership_id,
+    is_owner: isOwner,
+    roles,
+  });
+}
+
+function reponsesCatalogue() {
+  return [
+    reponse(200, { roles: ROLES_SYSTEME }),
+    reponse(200, {
+      roles: [...ROLES_PERSONNALISES, ROLE_PERSONNALISE_RESTREINT],
+    }),
+  ];
+}
+
 describe("FicheUtilisateur", () => {
   it("affiche l'identité, les sessions actives et les onglets", async () => {
     const fetchMock = installerFetch(
       ...reponsesFiche({ ...MEMBRE, status: "active" }, [SESSION_1, SESSION_2]),
+      reponseRolesMembre([ROLE_DIRECTEUR, ROLE_BIBLIO_RESTREINT]),
     );
     const user = userEvent.setup();
     render(<FicheUtilisateur userId={USER_ID} />);
@@ -522,11 +638,17 @@ describe("FicheUtilisateur", () => {
       `/api/users/${USER_ID}/sessions`,
     );
 
-    // Onglet Rôles.
+    // Onglet Rôles chargé à la demande depuis l'API.
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
-    expect(
-      screen.getByRole("tabpanel").textContent,
-    ).toContain("US-03-06");
+    expect(await screen.findByText("Rôle système")).toBeInTheDocument();
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      `/api/users/${USER_ID}/roles`,
+    );
+    const panneauRoles = screen.getByRole("tabpanel");
+    expect(panneauRoles.textContent).toContain("Directeur");
+    expect(panneauRoles.textContent).toContain("Aide bibliothèque");
+    expect(panneauRoles.textContent).toContain("Grade");
+    expect(panneauRoles.textContent).toContain(OWNER_ID);
 
     // Onglet Audit.
     await user.click(screen.getByRole("tab", { name: "Audit" }));
@@ -745,5 +867,488 @@ describe("FicheUtilisateur", () => {
     expect(
       await screen.findByRole("heading", { name: MEMBRE.email }),
     ).toBeInTheDocument();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Rôles des membres : attribution et retrait (US-03-06, UX-IAM-06)           */
+/* -------------------------------------------------------------------------- */
+
+describe("FicheUtilisateur — rôles (US-03-06)", () => {
+  it("affiche les rôles attribués et retire un rôle après confirmation", async () => {
+    const fetchMock = installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      reponseRolesMembre([
+        ROLE_DIRECTEUR,
+        ROLE_BIBLIO_RESTREINT,
+        ROLE_SURVEILLANT_ATTRIBUE,
+        ROLE_ANCIEN_DESACTIVE,
+      ]),
+      reponse(204, null),
+      reponseRolesMembre([
+        ROLE_BIBLIO_RESTREINT,
+        ROLE_SURVEILLANT_ATTRIBUE,
+        ROLE_ANCIEN_DESACTIVE,
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<FicheUtilisateur userId={USER_ID} />);
+
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+
+    expect(
+      (await screen.findAllByText("Rôle système")).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("Rôle personnalisé").length).toBeGreaterThan(0);
+    expect(screen.getByText("Secondaire uniquement")).toBeInTheDocument();
+    expect(screen.getByText("Rôle désactivé")).toBeInTheDocument();
+    expect(screen.getAllByText("Grade").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Établissement").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText(
+        (contenu) =>
+          contenu.includes(formatDate(ROLE_DIRECTEUR.assigned_at)) &&
+          contenu.includes(formatTime(ROLE_DIRECTEUR.assigned_at)),
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText(OWNER_ID).length).toBeGreaterThan(0);
+
+    // Retrait : confirmation explicite, effet immédiat et audit annoncés.
+    await user.click(
+      screen.getByRole("button", {
+        name: "Retirer le rôle Directeur (DIRECTEUR)",
+      }),
+    );
+    const dialogue = await screen.findByRole("alertdialog");
+    expect(within(dialogue).getByText("Retirer ce rôle")).toBeInTheDocument();
+    expect(dialogue.textContent).toContain(
+      "sans attendre l'expiration du jeton",
+    );
+    expect(dialogue.textContent).toContain("journal d'audit");
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Retirer le rôle" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Rôle « Directeur » retiré. Le retrait est effectif immédiatement.",
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Directeur" }),
+      ).not.toBeInTheDocument();
+    });
+
+    const [urlRetrait, initRetrait] = fetchMock.mock.calls[3] as [
+      string,
+      RequestInit,
+    ];
+    expect(urlRetrait).toBe(`/api/users/${USER_ID}/roles/${ROLE_DIRECTEUR.id}`);
+    expect(initRetrait.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(`/api/users/${USER_ID}/roles`);
+  });
+
+  it("attribue un rôle personnalisé restreint dans la portée sélectionnée", async () => {
+    const fetchMock = installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      reponseRolesMembre([]),
+      ...reponsesCatalogue(),
+      reponse(201, { assignment: ROLE_BIBLIO_RESTREINT }),
+      reponseRolesMembre([ROLE_BIBLIO_RESTREINT]),
+    );
+    const user = userEvent.setup();
+    render(<FicheUtilisateur userId={USER_ID} />);
+
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    expect(
+      await screen.findByText("Aucun rôle attribué"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Attribuer un rôle" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    const selectRole = await within(dialogue).findByRole("combobox", {
+      name: /^Rôle/,
+    });
+    await user.click(selectRole);
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Professeur de 6e (PROF_6E)",
+      }),
+    );
+    expect(
+      screen.queryByRole("option", { name: /Ancien rôle/ }),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.getByRole("heading", { name: "Portée de l'attribution" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Portée du rôle : Grade/)).toBeInTheDocument();
+    const caseGrade = screen.getByRole("checkbox", { name: "Grade" });
+    expect(caseGrade).toBeChecked();
+
+    // Au moins une cible est exigée pour un rôle à portée restreinte.
+    await user.click(caseGrade);
+    expect(caseGrade).not.toBeChecked();
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+    expect(
+      await screen.findByText(
+        "Sélectionnez au moins une cible couverte par le rôle.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    await user.click(caseGrade);
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Rôle « Aide bibliothèque » attribué. L'attribution prend effet immédiatement.",
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+    const [urlPost, initPost] = fetchMock.mock.calls[5] as [
+      string,
+      RequestInit,
+    ];
+    expect(urlPost).toBe(`/api/users/${USER_ID}/roles`);
+    expect(initPost.method).toBe("POST");
+    expect(JSON.parse(String(initPost.body))).toEqual({
+      custom_role_id: ROLE_PERSONNALISE_RESTREINT.id,
+      scopes: [{ type: "grade", id: null }],
+    });
+    expect(fetchMock.mock.calls[6]?.[0]).toBe(`/api/users/${USER_ID}/roles`);
+    expect(
+      screen.getByRole("heading", { name: "Aide bibliothèque" }),
+    ).toBeInTheDocument();
+  });
+
+  it("attribue un rôle système avec une portée restreinte saisie", async () => {
+    const fetchMock = installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      reponseRolesMembre([]),
+      ...reponsesCatalogue(),
+      reponse(201, {
+        assignment: {
+          ...ROLE_DIRECTEUR,
+          id: "0195f000-0000-7000-8000-000000000064",
+          scope: "restricted",
+          scopes: [{ type: "education_level", id: null }],
+        },
+      }),
+      reponseRolesMembre([
+        {
+          ...ROLE_DIRECTEUR,
+          id: "0195f000-0000-7000-8000-000000000064",
+          scope: "restricted",
+          scopes: [{ type: "education_level", id: null }],
+        },
+      ]),
+    );
+    const user = userEvent.setup();
+    render(<FicheUtilisateur userId={USER_ID} />);
+
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    await screen.findByText("Aucun rôle attribué");
+    await user.click(
+      screen.getByRole("button", { name: "Attribuer un rôle" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+    );
+
+    // Portée Établissement par défaut, puis bascule vers une portée restreinte.
+    expect(screen.getAllByText("Établissement").length).toBeGreaterThan(0);
+    await user.click(
+      within(dialogue).getByRole("combobox", { name: /^Portée/ }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Portée restreinte (type de cible)",
+      }),
+    );
+
+    const champId = await screen.findByLabelText(
+      "Identifiant de la cible (facultatif)",
+    );
+    await user.type(champId, "pas-un-uuid");
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+    expect(
+      await screen.findByText(
+        "Saisissez un identifiant UUID ou laissez vide pour cibler tout le type.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    await user.clear(champId);
+    await user.click(
+      within(dialogue).getByRole("combobox", { name: /^Type de cible/ }),
+    );
+    await user.click(await screen.findByRole("option", { name: "Niveau" }));
+    expect(screen.getAllByText("Niveau").length).toBeGreaterThan(0);
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Rôle « Directeur » attribué. L'attribution prend effet immédiatement.",
+      ),
+    ).toBeInTheDocument();
+
+    const [urlPost, initPost] = fetchMock.mock.calls[5] as [
+      string,
+      RequestInit,
+    ];
+    expect(urlPost).toBe(`/api/users/${USER_ID}/roles`);
+    expect(initPost.method).toBe("POST");
+    expect(JSON.parse(String(initPost.body))).toEqual({
+      role_code: "DIRECTEUR",
+      scopes: [{ type: "education_level", id: null }],
+    });
+  });
+
+  it("traduit un refus d'escalade de privilèges sans message brut serveur", async () => {
+    installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      reponseRolesMembre([]),
+      ...reponsesCatalogue(),
+      erreurApi(403, "PRIVILEGE_ESCALATION"),
+    );
+    const user = userEvent.setup();
+    render(<FicheUtilisateur userId={USER_ID} />);
+
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    await screen.findByText("Aucun rôle attribué");
+    await user.click(
+      screen.getByRole("button", { name: "Attribuer un rôle" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+    );
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+
+    expect(
+      await within(dialogue).findByText(
+        "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByText(/Message serveur brut/)).not.toBeInTheDocument();
+  });
+
+  it("signale un rôle secondaire non applicable à l'établissement", async () => {
+    installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      reponseRolesMembre([]),
+      ...reponsesCatalogue(),
+      erreurApi(422, "ROLE_NOT_APPLICABLE"),
+    );
+    const user = userEvent.setup();
+    render(<FicheUtilisateur userId={USER_ID} />);
+
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    await screen.findByText("Aucun rôle attribué");
+    await user.click(
+      screen.getByRole("button", { name: "Attribuer un rôle" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Surveillant (SURVEILLANT)" }),
+    );
+    expect(
+      within(dialogue).getByText(/Rôle réservé au secondaire/),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+
+    expect(
+      await within(dialogue).findByText(
+        "Ce rôle est réservé au secondaire, or l'établissement n'a pas de niveau secondaire activé.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("ramène à la connexion si la session expire pendant l'attribution", async () => {
+    installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      reponseRolesMembre([]),
+      ...reponsesCatalogue(),
+      erreurApi(401, "SESSION_INVALID"),
+    );
+    const user = userEvent.setup();
+    render(<FicheUtilisateur userId={USER_ID} />);
+
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    await screen.findByText("Aucun rôle attribué");
+    await user.click(
+      screen.getByRole("button", { name: "Attribuer un rôle" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+    );
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+
+    expect(
+      await screen.findByText("Votre session n'est pas valide."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Se connecter" }));
+    expect(naviguerMock).toHaveBeenCalledWith("/connexion");
+  });
+
+  it("explique un refus et propose de réessayer après une panne sur les rôles", async () => {
+    installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      erreurApi(403, "FORBIDDEN"),
+    );
+    const user = userEvent.setup();
+    const premier = render(<FicheUtilisateur userId={USER_ID} />);
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    expect(
+      await screen.findByText(
+        "Vous n'avez pas la permission requise pour consulter les rôles de ce membre.",
+      ),
+    ).toBeInTheDocument();
+    premier.unmount();
+
+    const fetchMock = installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
+      erreurApi(503, "SERVICE_UNAVAILABLE", "req_roles_1"),
+      reponseRolesMembre([ROLE_DIRECTEUR]),
+    );
+    render(<FicheUtilisateur userId={USER_ID} />);
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    expect(await screen.findByText("req_roles_1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Réessayer" }));
+    expect(
+      (await screen.findAllByText("Directeur")).length,
+    ).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(`/api/users/${USER_ID}/roles`);
+  });
+
+  it("signale le propriétaire et désactive l'attribution pour un membre inactif", async () => {
+    installerFetch(
+      ...reponsesFiche({ ...OWNER, status: "active" }, []),
+      reponseRolesMembre([], true),
+    );
+    const user = userEvent.setup();
+    const premier = render(<FicheUtilisateur userId={OWNER_ID} />);
+    await screen.findByRole("heading", { name: OWNER.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    expect(
+      await screen.findByText("Aucun rôle attribué"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/il détient l'ensemble des permissions, en plus/),
+    ).toBeInTheDocument();
+    premier.unmount();
+
+    installerFetch(
+      ...reponsesFiche({ ...MEMBRE, status: "suspended" }, []),
+      reponseRolesMembre([ROLE_ANCIEN_DESACTIVE]),
+    );
+    render(<FicheUtilisateur userId={USER_ID} />);
+    await screen.findByRole("heading", { name: MEMBRE.email });
+    await user.click(screen.getByRole("tab", { name: "Rôles" }));
+    expect(await screen.findByText("Rôle désactivé")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Attribuer un rôle" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Un rôle ne peut être attribué qu'à un membre actif de l'établissement.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("présélectionne le rôle de ?role=… dans le dialogue d'attribution", async () => {
+    installerFetchRoutes((url) => {
+      if (url === `/api/users/${USER_ID}`) {
+        return reponse(200, { user: { ...MEMBRE, status: "active" } });
+      }
+      if (url === `/api/users/${USER_ID}/sessions`) {
+        return reponse(200, { sessions: [] });
+      }
+      if (url === `/api/users/${USER_ID}/roles`) {
+        return reponseRolesMembre([]);
+      }
+      if (url === "/api/roles") {
+        return reponse(200, { roles: ROLES_SYSTEME });
+      }
+      if (url === "/api/roles/custom") {
+        return reponse(200, { roles: ROLES_PERSONNALISES });
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(
+      <FicheUtilisateur userId={USER_ID} roleInitial="SURVEILLANT" />,
+    );
+
+    const dialogue = await screen.findByRole("dialog");
+    expect(
+      screen.getByRole("tab", {
+        name: "Rôles",
+        selected: true,
+        hidden: true,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      await within(dialogue).findByRole("heading", {
+        name: "Portée de l'attribution",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialogue).getAllByText("Surveillant (SURVEILLANT)").length,
+    ).toBeGreaterThan(0);
+    expect(
+      within(dialogue).getByText(/Rôle réservé au secondaire/),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Annuler" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
   });
 });

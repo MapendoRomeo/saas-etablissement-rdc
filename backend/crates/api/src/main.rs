@@ -17,8 +17,10 @@ use axum::{Router, middleware};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
+mod attributions_roles;
 mod auth;
 mod email_verification;
+mod etablissement;
 mod health;
 mod iam;
 mod mail;
@@ -33,6 +35,8 @@ mod state;
 mod utilisateurs;
 mod version;
 
+#[cfg(test)]
+mod attributions_roles_tests;
 #[cfg(test)]
 mod auth_refresh_tests;
 #[cfg(test)]
@@ -215,6 +219,20 @@ fn build_app(state: AppState) -> Router {
         .route(
             "/api/v1/users/{user_id}/sessions/revoke",
             post(utilisateurs::revoquer_sessions_membre),
+        )
+        .route(
+            "/api/v1/users/{user_id}/roles",
+            get(attributions_roles::lister_roles_membre)
+                .post(attributions_roles::attribuer_role_membre),
+        )
+        .route(
+            "/api/v1/users/{user_id}/roles/{assignment_id}",
+            delete(attributions_roles::retirer_role_membre),
+        )
+        .route(
+            "/api/v1/tenant/education-levels",
+            get(etablissement::lire_niveaux_enseignement)
+                .put(etablissement::mettre_a_jour_niveaux_enseignement),
         )
         .route("/api/v1/roles", get(roles::lister_roles_systeme))
         .route("/api/v1/permissions", get(roles::lister_permissions_tenant))

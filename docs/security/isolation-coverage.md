@@ -33,12 +33,21 @@
 > `custom_role_scopes`, ciblage école, campus, niveau, grade, section ou classe,
 > filtrage serveur de la liste `GET /api/v1/roles/custom?scope_type=&scope_id=`,
 > refus hors portée via `iam::portee::autoriser`, audit
-> `iam.role_scope_updated`).
+> `iam.role_scope_updated`) et **US-03-06** (niveaux d'enseignement activés
+> `GET`/`PUT /api/v1/tenant/education-levels`, table métier
+> `tenant_education_levels` ; attributions de rôles
+> `GET`/`POST /api/v1/users/{user_id}/roles`,
+> `DELETE /api/v1/users/{user_id}/roles/{assignment_id}`, tables métier
+> `membership_role_assignments` et `membership_role_scopes` : rôle système ou
+> personnalisé dans un périmètre, auteur et date enregistrés, retrait effectif
+> immédiat sans attendre l'expiration du jeton, refus `422 ROLE_NOT_APPLICABLE`
+> d'un rôle secondaire-only sans niveau `secondaire`, anti-escalade et audit
+> `iam.role_assigned` / `iam.role_removed`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md).
-> Dernière mise à jour : 2026-12-20.
+> Dernière mise à jour : 2026-12-21.
 
 Ce rapport est **vérifié en CI** : le test unitaire
 `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -57,10 +66,13 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `iam.roles_personnalises` | `custom_roles` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/roles_personnalises_tests.rs` (HTTP : liste, identifiant d'un autre tenant → `404 ROLE_NOT_FOUND`, code réservé, audit) | Couvert |
 | `iam.permissions_roles_personnalises` | `custom_role_permissions` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/roles_personnalises_tests.rs` (permissions de tenant uniquement, `saas.*` refusé et interdit en base) | Couvert |
 | `iam.portees_roles_personnalises` | `custom_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade, clé étrangère composite inter-tenant) ; `backend/crates/api/src/roles_personnalises_tests.rs` (portées des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité en base) | Couvert |
+| `iam.niveaux_education` | `tenant_education_levels` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/attributions_roles_tests.rs` (HTTP : lecture, remplacement validé, audit, `409 EDUCATION_LEVEL_IN_USE`) | Couvert |
+| `iam.attributions_roles` | `membership_role_assignments` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/attributions_roles_tests.rs` (HTTP : attribution, retrait effectif immédiat, anti-escalade, identifiant d'un autre tenant → `404`, audit) | Couvert |
+| `iam.portees_attributions_roles` | `membership_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/attributions_roles_tests.rs` (portées d'attribution validées, couverture par le rôle personnalisé, audit `iam.role_assigned`) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
 endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06,
-US-02-07, US-02-08, US-03-01, US-03-02 et US-03-03
+US-02-07, US-02-08, US-03-01, US-03-02, US-03-03 et US-03-06
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`,
@@ -77,13 +89,22 @@ US-02-07, US-02-08, US-03-01, US-03-02 et US-03-03
 `GET /api/v1/roles/custom/{role_id}`, `PUT /api/v1/roles/custom/{role_id}`,
 `DELETE /api/v1/roles/custom/{role_id}`,
 `POST /api/v1/roles/custom/{role_id}/activate`,
-`POST /api/v1/roles/custom/{role_id}/deactivate`) existent à ce stade.
+`POST /api/v1/roles/custom/{role_id}/deactivate`,
+`GET /api/v1/users/{user_id}/roles`, `POST /api/v1/users/{user_id}/roles`,
+`DELETE /api/v1/users/{user_id}/roles/{assignment_id}`,
+`GET /api/v1/tenant/education-levels`,
+`PUT /api/v1/tenant/education-levels`) existent à ce stade.
 Les tables `custom_roles` et `custom_role_permissions` (migration 0013) ainsi
 que `custom_role_scopes` (migration 0014) sont
 des tables métier rattachées au tenant (RLS `tenant_isolation`, `GRANT
 SELECT, INSERT, UPDATE, DELETE` à `app_rw`) et non des tables de plateforme :
 elles sont donc déclarées dans `MODULES_EXPOSES` et couvertes par la suite
-d'isolation croisée.
+d'isolation croisée. Il en va de même pour `tenant_education_levels`,
+`membership_role_assignments` et `membership_role_scopes` (migration 0016,
+US-03-06) : tables métier tenantées sous RLS forcée et `GRANT` à `app_rw`,
+déclarées dans `MODULES_EXPOSES` (`iam.niveaux_education`,
+`iam.attributions_roles`, `iam.portees_attributions_roles`) et couvertes par
+la suite d'isolation croisée.
 Les tables de plateforme `login_throttles` (migration 0005),
 `email_verifications` (migration 0006), `sessions` (migrations 0007 et 0009),
 `session_refresh_history` (migration 0008), `password_reset_tokens`
@@ -98,16 +119,16 @@ n'est pas déclarée et couverte.
 
 ## 2. Matrice vecteurs × modules
 
-| Code vecteur | Libellé (architecture § 6.6) | `iam.appartenances` | `iam.invitations` | `audit.journal` | `iam.roles_personnalises` | `iam.permissions_roles_personnalises` | `iam.portees_roles_personnalises` | Preuve |
-|---|---|---|---|---|---|---|---|---|
-| `identifiant` | Accès par identifiant d'un autre tenant | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant sous le contexte A : 0 ligne, `UPDATE`/`DELETE` 0 ligne affectée, donnée intacte (vérifiée côté admin) ; rôles personnalisés : lignes de `custom_roles`, `custom_role_permissions` et `custom_role_scopes` du tenant A invisibles depuis le contexte B |
-| `path` | Accès par changement de paramètre ou de chemin | Couvert | Couvert | Sans objet (aucune route par identifiant) | Couvert | Couvert | Couvert | HTTP : `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemin forgé (`%2e%2e`, préfixe d'un autre tenant) → `404` sans données ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` générique ; rôle personnalisé d'un autre tenant (`GET`/`PUT`/`DELETE`/`activate`/`deactivate`) → `404 ROLE_NOT_FOUND` sans données ; filtre de portée invalide → `422` détaillé sans donnée |
-| `payload` | Ajout d'un `tenant_id` forgé dans un payload | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Base : `INSERT`/`UPDATE` avec `tenant_id` d'un autre tenant sous contexte A → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; les endpoints de rôles personnalisés dérivent le tenant de la session, jamais du corps de requête ; portée dont le `role_id` appartient au tenant B refusée par la clé étrangère composite (`23503`) |
-| `cache` | Lecture via le mauvais cache Redis | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `cache_key` préfixe `t:{tenant_id}:` : une lecture du tenant B sur la même clé logique ne retourne pas la valeur du tenant A |
-| `stockage` | Accès à une URL S3 signée d'un autre tenant | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `storage_key` préfixe `tenants/{tenant_id}/` : chemins distincts par tenant, traversée (`..`, absolu, `\`) refusée |
-| `job` | Exécution d'un job avec un tenant forgé | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Payload sans tenant ou invalide rejeté (`job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée du tenant A |
-| `contexte_db` | Oubli du contexte `SET LOCAL` | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Requête `SELECT`/`INSERT` sans contexte sur les tables métier → erreur PostgreSQL (aucune ligne) |
-| `role_db` | Rôle DB applicatif sans politique RLS | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` n'a que `SELECT, INSERT` sur `audit_events` (append-only : `UPDATE`/`DELETE` refusés en SQLSTATE `42501`) |
+| Code vecteur | Libellé (architecture § 6.6) | `iam.appartenances` | `iam.invitations` | `audit.journal` | `iam.roles_personnalises` | `iam.permissions_roles_personnalises` | `iam.portees_roles_personnalises` | `iam.niveaux_education` | `iam.attributions_roles` | `iam.portees_attributions_roles` | Preuve |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `identifiant` | Accès par identifiant d'un autre tenant | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant sous le contexte A : 0 ligne, `UPDATE`/`DELETE` 0 ligne affectée, donnée intacte (vérifiée côté admin) ; rôles personnalisés : lignes de `custom_roles`, `custom_role_permissions` et `custom_role_scopes` du tenant A invisibles depuis le contexte B ; niveaux d'enseignement, attributions de rôles et portées d'attribution du tenant B introuvables depuis le contexte A |
+| `path` | Accès par changement de paramètre ou de chemin | Couvert | Couvert | Sans objet (aucune route par identifiant) | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | HTTP : `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemin forgé (`%2e%2e`, préfixe d'un autre tenant) → `404` sans données ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` générique ; rôle personnalisé d'un autre tenant (`GET`/`PUT`/`DELETE`/`activate`/`deactivate`) → `404 ROLE_NOT_FOUND` sans données ; membre ou attribution d'un autre tenant dans le chemin (`/users/{user_id}/roles`, `/users/{user_id}/roles/{assignment_id}`) → `404 USER_NOT_FOUND` / `404 ASSIGNMENT_NOT_FOUND` génériques ; filtre de portée invalide → `422` détaillé sans donnée |
+| `payload` | Ajout d'un `tenant_id` forgé dans un payload | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Base : `INSERT`/`UPDATE` avec `tenant_id` d'un autre tenant sous contexte A → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; les endpoints de rôles personnalisés et d'attributions dérivent le tenant de la session, jamais du corps de requête ; portée dont le `role_id` appartient au tenant B refusée par la clé étrangère composite (`23503`) |
+| `cache` | Lecture via le mauvais cache Redis | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `cache_key` préfixe `t:{tenant_id}:` : une lecture du tenant B sur la même clé logique ne retourne pas la valeur du tenant A |
+| `stockage` | Accès à une URL S3 signée d'un autre tenant | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `storage_key` préfixe `tenants/{tenant_id}/` : chemins distincts par tenant, traversée (`..`, absolu, `\`) refusée |
+| `job` | Exécution d'un job avec un tenant forgé | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Payload sans tenant ou invalide rejeté (`job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée du tenant A |
+| `contexte_db` | Oubli du contexte `SET LOCAL` | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Requête `SELECT`/`INSERT` sans contexte sur les tables métier → erreur PostgreSQL (aucune ligne) |
+| `role_db` | Rôle DB applicatif sans politique RLS | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` n'a que `SELECT, INSERT` sur `audit_events` (append-only : `UPDATE`/`DELETE` refusés en SQLSTATE `42501`) |
 
 ## 3. Assertions « sans données »
 
@@ -187,6 +208,21 @@ n'est pas déclarée et couverte.
   filtrage de liste (`?scope_type=&scope_id=`) et les portées renvoyées ne
   concernent que les rôles du tenant courant. `scope_id` désigne une entité
   de structure scolaire (US-06) et n'a pas encore de clé étrangère.
+  Les niveaux d'enseignement, les attributions de rôles et leurs portées
+  (`tenant_education_levels`, `membership_role_assignments`,
+  `membership_role_scopes`, migration 0016, US-03-06) suivent le même régime :
+  lecture et écriture exclusivement via `TenantDb` sous RLS `tenant_isolation`
+  forcée ; clé étrangère composite `(tenant_id, membership_id)` vers
+  `tenant_memberships` et `(tenant_id, custom_role_id)` vers `custom_roles`
+  interdisant tout rattachement inter-tenant ; cascade à la suppression de
+  l'appartenance ou du rôle personnalisé ; unicité `NULLS NOT DISTINCT` sur
+  l'attribution et la portée ; `role_code` contrôlé par le catalogue de
+  plateforme `system_roles` sans privilège direct pour `app_rw`. Les endpoints
+  `/api/v1/users/{user_id}/roles*` dérivent le tenant et l'acteur de la
+  session vérifiée, ne renvoient jamais de donnée d'un autre tenant
+  (`404 USER_NOT_FOUND` / `404 ASSIGNMENT_NOT_FOUND` génériques) et
+  recalculent les droits effectifs à chaque requête (`charger_droits_acteur`),
+  si bien qu'un retrait est effectif immédiatement.
 
 ## 4. Exécution et blocage CI
 

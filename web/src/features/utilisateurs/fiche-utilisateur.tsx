@@ -6,7 +6,10 @@ import {
   CircleAlert,
   CircleCheck,
   CircleSlash,
+  Plus,
+  Shield,
   ShieldCheck,
+  UserMinus,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import {
@@ -21,31 +24,41 @@ import {
   archiverUtilisateur,
   desactiverUtilisateur,
   lireUtilisateur,
+  listerRolesUtilisateur,
   listerSessionsUtilisateur,
+  retirerRoleUtilisateur,
   revoquerSessionsUtilisateur,
+  type RoleAttribution,
+  type RolesMembre,
   type SessionMembre,
   type Utilisateur,
 } from "@/lib/api/utilisateurs";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { decrirePortee } from "@/lib/roles/portee";
 import { BadgeStatutUtilisateur } from "@/features/utilisateurs/badge-statut-utilisateur";
+import { DialogueAttributionRole } from "@/features/utilisateurs/dialogue-attribution-role";
 import {
+  messageErreurAttributionRole,
   messageErreurUtilisateur,
   messageSessionsRevoquees,
 } from "@/features/utilisateurs/messages-utilisateurs";
 
 /**
- * Fiche d'un utilisateur de l'établissement (US-03-05, FR-IAM-011, FR-IAM-013,
- * FR-IAM-015, UX-IAM-03).
+ * Fiche d'un utilisateur de l'établissement (US-03-05, US-03-06, FR-IAM-003,
+ * FR-IAM-007, FR-IAM-009, FR-IAM-011, FR-IAM-013, FR-IAM-015, UX-IAM-03/06).
  *
- * En-tête : identité, statut et indicateur propriétaire. Onglets Rôles
- * (attribution fine livrée avec US-03-06), Sessions (sessions actives avec
- * révocation immédiate) et Audit (consultation détaillée à venir). Actions de
- * cycle de vie : désactivation avec confirmation simple, archivage logique
- * avec saisie exacte de l'adresse e-mail (l'historique et l'audit sont
- * conservés, aucune suppression physique). Les refus métier
- * (`LAST_ACTIVE_ADMIN`, `USER_STATE_INVALID`, `USER_NOT_FOUND`, `FORBIDDEN`)
- * sont traduits en français sans afficher le message brut du serveur.
+ * En-tête : identité, statut et indicateur propriétaire. Onglet Rôles :
+ * liste des rôles attribués (rôle, portée, auteur, date), attribution d'un
+ * rôle système ou personnalisé dans une portée (dialogue, `?role=…`
+ * présélectionne le rôle) et retrait avec confirmation — effet immédiat sans
+ * attendre l'expiration du jeton, opérations auditées. Onglet Sessions :
+ * sessions actives avec révocation immédiate. Onglet Audit : consultation
+ * détaillée à venir. Actions de cycle de vie : désactivation avec
+ * confirmation simple, archivage logique avec saisie exacte de l'adresse
+ * e-mail (l'historique et l'audit sont conservés, aucune suppression
+ * physique). Les refus métier sont traduits en français sans afficher le
+ * message brut du serveur.
  */
 
 type Etat =
@@ -62,6 +75,13 @@ type Etat =
 
 type Onglet = "roles" | "sessions" | "audit";
 type Dialogue = "aucun" | "desactiver" | "archiver" | "sessions";
+
+type EtatRoles =
+  | { phase: "inactif" }
+  | { phase: "chargement" }
+  | { phase: "pret"; donnees: RolesMembre }
+  | { phase: "interdit" }
+  | { phase: "panne"; requestId?: string };
 
 const ONGLETS: Array<{ id: Onglet; libelle: string }> = [
   { id: "roles", libelle: "Rôles" },
@@ -113,16 +133,34 @@ function messageSuccesTransition(
   return `Compte archivé. L'historique et l'audit sont conservés.${suffixe}`;
 }
 
-export function FicheUtilisateur({ userId }: { userId: string }) {
+export function FicheUtilisateur({
+  userId,
+  roleInitial,
+}: {
+  userId: string;
+  /** Code de rôle présélectionné depuis `?role=…` (UX-IAM-06). */
+  roleInitial?: string;
+}) {
   const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
-  const [onglet, setOnglet] = React.useState<Onglet>("sessions");
+  const [onglet, setOnglet] = React.useState<Onglet>(() =>
+    roleInitial && roleInitial.trim() !== "" ? "roles" : "sessions",
+  );
+  const [etatRoles, setEtatRoles] = React.useState<EtatRoles>({
+    phase: "inactif",
+  });
   const [dialogue, setDialogue] = React.useState<Dialogue>("aucun");
+  const [dialogueAttribution, setDialogueAttribution] = React.useState(
+    () => Boolean(roleInitial && roleInitial.trim() !== ""),
+  );
+  const [roleARetirer, setRoleARetirer] =
+    React.useState<RoleAttribution | null>(null);
   const [enAction, setEnAction] = React.useState(false);
   const [erreurDialogue, setErreurDialogue] = React.useState<string | null>(
     null,
   );
   const [succes, setSucces] = React.useState<string | null>(null);
   const lanceRef = React.useRef(false);
+  const rolesLancesRef = React.useRef(false);
 
   const charger = React.useCallback(async () => {
     setEtat({ phase: "chargement" });
@@ -155,6 +193,101 @@ export function FicheUtilisateur({ userId }: { userId: string }) {
     lanceRef.current = true;
     void charger();
   }, [charger]);
+
+  const chargerRoles = React.useCallback(async () => {
+    setEtatRoles({ phase: "chargement" });
+    const resultat = await listerRolesUtilisateur(userId);
+    if (resultat.ok) {
+      setEtatRoles({ phase: "pret", donnees: resultat.rolesMembre });
+      return;
+    }
+    if (resultat.code === "SESSION_INVALID") {
+      setEtat({ phase: "expiree" });
+      return;
+    }
+    if (resultat.code === "FORBIDDEN") {
+      setEtatRoles({ phase: "interdit" });
+      return;
+    }
+    setEtatRoles({ phase: "panne", requestId: resultat.requestId });
+  }, [userId]);
+
+  const rafraichirRoles = React.useCallback(async () => {
+    const resultat = await listerRolesUtilisateur(userId);
+    if (resultat.ok) {
+      setEtatRoles({ phase: "pret", donnees: resultat.rolesMembre });
+      return;
+    }
+    if (resultat.code === "SESSION_INVALID") {
+      setEtat({ phase: "expiree" });
+      return;
+    }
+    if (resultat.code === "FORBIDDEN") {
+      setEtatRoles({ phase: "interdit" });
+      return;
+    }
+    setEtatRoles({ phase: "panne", requestId: resultat.requestId });
+  }, [userId]);
+
+  React.useEffect(() => {
+    if (onglet !== "roles") return;
+    if (etat.phase !== "pret") return;
+    if (rolesLancesRef.current) return;
+    rolesLancesRef.current = true;
+    void chargerRoles();
+  }, [onglet, etat, chargerRoles]);
+
+  function surAttribution(attribution: RoleAttribution) {
+    setDialogueAttribution(false);
+    setSucces(
+      `Rôle « ${attribution.role_name} » attribué. L'attribution prend effet immédiatement.`,
+    );
+    void rafraichirRoles();
+  }
+
+  function surSessionExpireeAttribution() {
+    setDialogueAttribution(false);
+    setEtat({ phase: "expiree" });
+  }
+
+  function demanderRetraitRole(role: RoleAttribution) {
+    setErreurDialogue(null);
+    setSucces(null);
+    setRoleARetirer(role);
+  }
+
+  function fermerRetraitRole(ouvert: boolean) {
+    if (!ouvert && !enAction) {
+      setRoleARetirer(null);
+      setErreurDialogue(null);
+    }
+  }
+
+  async function confirmerRetraitRole() {
+    if (enAction || !roleARetirer) return;
+    setEnAction(true);
+    setErreurDialogue(null);
+    try {
+      const resultat = await retirerRoleUtilisateur(userId, roleARetirer.id);
+      if (resultat.ok) {
+        const nom = roleARetirer.role_name;
+        setRoleARetirer(null);
+        setSucces(
+          `Rôle « ${nom} » retiré. Le retrait est effectif immédiatement.`,
+        );
+        await rafraichirRoles();
+        return;
+      }
+      if (resultat.code === "SESSION_INVALID") {
+        setRoleARetirer(null);
+        setEtat({ phase: "expiree" });
+        return;
+      }
+      setErreurDialogue(messageErreurAttributionRole(resultat.code));
+    } finally {
+      setEnAction(false);
+    }
+  }
 
   function ouvrirDialogue(type: Exclude<Dialogue, "aucun">) {
     setErreurDialogue(null);
@@ -535,25 +668,184 @@ export function FicheUtilisateur({ userId }: { userId: string }) {
           role="tabpanel"
           id="panneau-roles"
           aria-labelledby="onglet-roles"
-          className="flex flex-col gap-2 text-small text-neutral-700"
+          className="flex flex-col gap-4"
         >
-          {utilisateur.is_owner ? (
-            <p>
-              Ce membre est{" "}
-              <span className="font-medium text-neutral-950">propriétaire</span>{" "}
-              de l&apos;établissement : il détient l&apos;ensemble des
-              permissions.
+          {etatRoles.phase === "inactif" ||
+          etatRoles.phase === "chargement" ? (
+            <p role="status" className="text-small text-neutral-700">
+              Chargement des rôles du membre…
             </p>
-          ) : (
-            <p>
-              Ce membre ne détient aucun rôle attribué à ce stade.
-            </p>
-          )}
-          <p>
-            L&apos;attribution et le retrait des rôles avec effet immédiat
-            seront disponibles avec l&apos;écran de gestion des rôles des
-            membres (US-03-06).
-          </p>
+          ) : null}
+
+          {etatRoles.phase === "interdit" ? (
+            <div
+              role="alert"
+              data-slot="acces-refuse-roles"
+              className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
+            >
+              <CircleAlert
+                aria-hidden="true"
+                className="mt-0.5 size-5 shrink-0 text-danger-600"
+              />
+              <div className="flex flex-1 flex-col gap-1">
+                <p className="text-small font-semibold text-neutral-950">
+                  Accès non autorisé
+                </p>
+                <p className="text-small text-neutral-700">
+                  Vous n&apos;avez pas la permission requise pour consulter les
+                  rôles de ce membre.
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {etatRoles.phase === "panne" ? (
+            <ErrorState
+              description="Le chargement des rôles du membre n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+              requestId={etatRoles.requestId}
+              onRetry={() => {
+                void chargerRoles();
+              }}
+            />
+          ) : null}
+
+          {etatRoles.phase === "pret" ? (
+            <>
+              <p className="text-small text-neutral-700">
+                L&apos;attribution et le retrait d&apos;un rôle prennent effet
+                immédiatement, sans attendre l&apos;expiration du jeton du
+                membre. Chaque opération est enregistrée dans le journal
+                d&apos;audit avec l&apos;auteur, le rôle et la portée.
+              </p>
+              {etatRoles.donnees.is_owner ? (
+                <p className="text-small text-neutral-700">
+                  Ce membre est{" "}
+                  <span className="font-medium text-neutral-950">
+                    propriétaire
+                  </span>{" "}
+                  de l&apos;établissement : il détient l&apos;ensemble des
+                  permissions, en plus des rôles attribués ci-dessous.
+                </p>
+              ) : null}
+              {etatRoles.donnees.roles.length === 0 ? (
+                <EmptyState
+                  icon={Shield}
+                  title="Aucun rôle attribué"
+                  description={
+                    etatRoles.donnees.is_owner
+                      ? "Ce membre est propriétaire : il détient l'ensemble des permissions sans rôle attribué."
+                      : "Ce membre ne détient aucun rôle attribué. Attribuez-lui un rôle pour lui donner les permissions nécessaires."
+                  }
+                />
+              ) : (
+                <ul
+                  aria-label="Rôles attribués au membre"
+                  className="flex flex-col gap-3"
+                >
+                  {etatRoles.donnees.roles.map((role) => (
+                    <li key={role.id}>
+                      <article
+                        data-slot="role-attribution"
+                        className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex flex-col gap-0.5">
+                            <h3 className="text-body font-semibold text-neutral-950">
+                              {role.role_name}
+                            </h3>
+                            <p className="text-caption text-neutral-700">
+                              <code>{role.role_code}</code>
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusBadge tone="neutral" icon={Shield}>
+                              {role.kind === "system"
+                                ? "Rôle système"
+                                : "Rôle personnalisé"}
+                            </StatusBadge>
+                            {role.secondary_only ? (
+                              <StatusBadge tone="warning" icon={Shield}>
+                                Secondaire uniquement
+                              </StatusBadge>
+                            ) : null}
+                            {!role.active ? (
+                              <StatusBadge tone="neutral" icon={CircleAlert}>
+                                Rôle désactivé
+                              </StatusBadge>
+                            ) : null}
+                            <StatusBadge tone="info" icon={Shield}>
+                              {decrirePortee(role.scopes)}
+                            </StatusBadge>
+                          </div>
+                        </div>
+                        <dl className="flex flex-col gap-1 text-caption text-neutral-700">
+                          <div className="flex flex-wrap gap-1">
+                            <dt className="font-medium text-neutral-950">
+                              Portée :
+                            </dt>
+                            <dd>{decrirePortee(role.scopes)}</dd>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            <dt className="font-medium text-neutral-950">
+                              Attribué le :
+                            </dt>
+                            <dd>
+                              le {formatDate(role.assigned_at)} à{" "}
+                              {formatTime(role.assigned_at)}
+                            </dd>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            <dt className="font-medium text-neutral-950">
+                              Auteur :
+                            </dt>
+                            <dd>
+                              <code className="break-all">
+                                {role.assigned_by}
+                              </code>
+                            </dd>
+                          </div>
+                        </dl>
+                        <div>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={enAction}
+                            aria-label={`Retirer le rôle ${role.role_name} (${role.role_code})`}
+                            onClick={() => demanderRetraitRole(role)}
+                          >
+                            <UserMinus aria-hidden="true" className="size-4" />
+                            Retirer le rôle
+                          </Button>
+                        </div>
+                      </article>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-col gap-1">
+                <div>
+                  <Button
+                    type="button"
+                    disabled={enAction || utilisateur.status !== "active"}
+                    onClick={() => {
+                      setSucces(null);
+                      setDialogueAttribution(true);
+                    }}
+                  >
+                    <Plus aria-hidden="true" className="size-4" />
+                    Attribuer un rôle
+                  </Button>
+                </div>
+                {utilisateur.status !== "active" ? (
+                  <p className="text-caption text-neutral-700">
+                    Un rôle ne peut être attribué qu&apos;à un membre actif de
+                    l&apos;établissement.
+                  </p>
+                ) : null}
+              </div>
+            </>
+          ) : null}
         </section>
       ) : null}
 
@@ -739,6 +1031,52 @@ export function FicheUtilisateur({ userId }: { userId: string }) {
         onConfirm={() => {
           void confirmerRevocationSessions();
         }}
+      />
+
+      <ConfirmDialog
+        open={roleARetirer !== null}
+        onOpenChange={fermerRetraitRole}
+        title="Retirer ce rôle"
+        description={
+          roleARetirer ? (
+            <>
+              <p>
+                Le rôle{" "}
+                <span className="font-medium">
+                  {roleARetirer.role_name} ({roleARetirer.role_code})
+                </span>{" "}
+                attribué à{" "}
+                <span className="font-medium">{utilisateur.email}</span> sera
+                retiré immédiatement.
+              </p>
+              <p>
+                Le retrait prend effet sans attendre l&apos;expiration du jeton
+                du membre et est enregistré dans le journal d&apos;audit.
+              </p>
+            </>
+          ) : (
+            <p />
+          )
+        }
+        confirmLabel="Retirer le rôle"
+        loadingLabel="Retrait…"
+        variant="destructive"
+        loading={enAction}
+        error={erreurDialogue ?? undefined}
+        onConfirm={() => {
+          void confirmerRetraitRole();
+        }}
+      />
+
+      <DialogueAttributionRole
+        open={dialogueAttribution}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) setDialogueAttribution(false);
+        }}
+        utilisateur={utilisateur}
+        roleInitial={roleInitial}
+        onAttribution={surAttribution}
+        onSessionExpiree={surSessionExpireeAttribution}
       />
     </div>
   );

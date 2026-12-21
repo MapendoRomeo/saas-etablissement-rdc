@@ -13,9 +13,10 @@
 //!   de clé étrangère composite, code SaaS réservé, aucun exposé par
 //!   `GET /api/v1/roles`, code SaaS refusé à l'invitation) ;
 //! - `GET /api/v1/roles` et `GET /api/v1/permissions` exigent une session
-//!   valide et n'exposent aucune donnée `saas.*` ; `attributable` (US-03-04)
-//!   liste les permissions détenues par l'acteur (vide pour un membre non
-//!   propriétaire).
+//!   valide et la permission `role.read` (US-03-06 : `403 FORBIDDEN` pour un
+//!   membre sans permission) et n'exposent aucune donnée `saas.*` ;
+//!   `attributable` (US-03-04) liste les permissions détenues par l'acteur
+//!   (les 91 pour le propriétaire).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -601,7 +602,9 @@ async fn les_contraintes_interdisent_les_melanges_saas_tenant_et_les_codes_reser
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> anyhow::Result<()> {
-    let Contexte { admin, app, .. } = preparer_contexte().await?;
+    let Contexte {
+        admin, state, app, ..
+    } = preparer_contexte().await?;
     let suffixe = Uuid::now_v7().simple().to_string();
     let tenant = creer_tenant(&admin, format!("roles-{suffixe}"), "École Rôles").await?;
     let mot_de_passe = "MotDePasseRoles2026";
@@ -619,6 +622,8 @@ async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> 
         assert_eq!(corps["code"], "SESSION_INVALID");
     }
 
+    // Membre non propriétaire sans rôle attribué : aucune permission
+    // (US-03-06, gating `role.read`).
     let (status, connexion) = post_json(
         &app,
         CHEMIN_CONNEXION,
@@ -627,10 +632,35 @@ async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> 
     )
     .await;
     assert_eq!(status, StatusCode::OK, "connexion : {connexion}");
-    let jeton = connexion["access_token"]
+    let jeton_membre = connexion["access_token"]
         .as_str()
         .expect("jeton")
         .to_string();
+    for uri in [CHEMIN_ROLES, CHEMIN_PERMISSIONS] {
+        let (status, corps) = get_json(&app, uri, Some(&jeton_membre)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri} → {corps}");
+        assert_eq!(corps["code"], "FORBIDDEN");
+        assert_eq!(
+            corps["message"],
+            "Vous n'avez pas la permission requise pour gérer les rôles de cet établissement."
+        );
+    }
+
+    // Propriétaire : détient `role.read` et les 91 permissions de tenant.
+    let email_owner = format!("owner-roles-{suffixe}@example.rdc");
+    let owner = creer_utilisateur(&admin, &email_owner, "MotDePasseOwnerRoles2026").await?;
+    let membership_owner = creer_appartenance(&admin, tenant, owner, true).await?;
+    let jetons_owner = crate::session::creer_session(
+        &state,
+        owner,
+        tenant.as_uuid(),
+        membership_owner,
+        None,
+        None,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("création de la session propriétaire refusée"))?;
+    let jeton = jetons_owner.access_token;
 
     let (status, corps) = get_json(&app, CHEMIN_ROLES, Some(&jeton)).await;
     assert_eq!(status, StatusCode::OK, "GET {CHEMIN_ROLES} → {corps}");
@@ -711,11 +741,20 @@ async fn les_endpoints_exigent_une_session_et_exposent_seulement_le_tenant() -> 
     tries.sort();
     assert_eq!(codes_permissions, tries, "permissions triées par code");
     assert_eq!(codes_permissions.len(), 91);
-    // Membre non propriétaire : aucune permission attribuable (US-03-04).
+    // Propriétaire : les 91 permissions de tenant sont attribuables (US-03-04).
+    let attribuables: Vec<String> = corps["attributable"]
+        .as_array()
+        .expect("tableau attributable")
+        .iter()
+        .map(|code| code.as_str().expect("code attribuable").to_string())
+        .collect();
+    let attendus: Vec<String> = codes_permissions
+        .iter()
+        .map(|code| (*code).to_string())
+        .collect();
     assert_eq!(
-        corps["attributable"],
-        json!([]),
-        "un membre sans permission ne doit avoir aucun code attribuable"
+        attribuables, attendus,
+        "le propriétaire détient toutes les permissions de tenant, triées"
     );
 
     Ok(())

@@ -35,11 +35,10 @@
 //!
 //! Limites : le catalogue de permissions (migration 0012) ne contient pas de
 //! permission `user.archive` dédiée : l'archivage exige `user.disable`. Les
-//! droits effectifs proviennent de `charger_droits_acteur` (US-03-04) : à ce
-//! stade seul le propriétaire détient les permissions ; l'attribution des
-//! rôles aux membres arrive avec US-03-06, qui branchera ces endpoints sur
-//! les rôles et portées attribués. La suppression physique n'est jamais
-//! proposée (conservation de l'historique et de l'audit).
+//! droits effectifs proviennent de `charger_droits_acteur` (US-03-04,
+//! US-03-06) : propriétaire = les 91 permissions de tenant ; autre membre =
+//! union des rôles attribués (`attributions_roles`). La suppression physique
+//! n'est jamais proposée (conservation de l'historique et de l'audit).
 
 use axum::Json;
 use axum::extract::{Extension, Path, State};
@@ -51,9 +50,9 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::attributions_roles::charger_droits_acteur;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur};
 use crate::observability::RequestContext;
-use crate::roles_personnalises::charger_droits_acteur;
 use crate::session::{ContexteSession, valider_bearer};
 use crate::state::AppState;
 

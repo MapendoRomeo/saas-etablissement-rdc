@@ -20,11 +20,13 @@
 //!   suppression sont auditées (`iam.role_*`, `resource_type = custom_role`) ;
 //! - anti-escalade (US-03-04) : le propriétaire détient les 91 permissions
 //!   de tenant (`attributable` de `GET /api/v1/permissions`) et peut créer ou
-//!   modifier un rôle dans sa portée ; un membre non propriétaire ne détient
-//!   aucune permission, sa tentative de création ou de modification est
-//!   refusée `403 PRIVILEGE_ESCALATION` sans exposer les droits en cause et
-//!   auditée (`iam.privilege_escalation_refused`, `resource_type =
-//!   custom_role`) ;
+//!   modifier un rôle dans sa portée ; un membre non propriétaire qui détient
+//!   `role.read`, `role.create` et `role.update` (via un rôle personnalisé
+//!   attribué, US-03-06) mais pas les permissions qu'il tente d'attribuer est
+//!   refusé `403 PRIVILEGE_ESCALATION` sans exposer les droits en cause et
+//!   audité (`iam.privilege_escalation_refused`, `resource_type =
+//!   custom_role`) ; sans ces permissions, la tentative est refusée
+//!   `403 FORBIDDEN` (gating `role.*`) ;
 //! - les rôles personnalisés sont isolés par tenant (RLS) et les codes
 //!   système / SaaS sont réservés.
 
@@ -2098,16 +2100,58 @@ async fn un_membre_sans_droit_ne_peut_pas_attribuer_de_permissions() -> anyhow::
         .to_string();
     let role_uuid = Uuid::parse_str(&role_id)?;
 
-    // Un second utilisateur, membre actif non propriétaire, ne détient aucune
-    // permission à ce stade (attribution des rôles à US-03-06).
+    // Un second utilisateur, membre actif non propriétaire, sans rôle : il ne
+    // peut même pas lire le catalogue (US-03-06, gating `role.read`).
     let suffixe = Uuid::now_v7().simple().to_string();
     let mot_de_passe = "MotDePasseRolesPerso2026";
     let email_membre = format!("membre-{suffixe}@example.rdc");
     let membre = creer_utilisateur(&admin, &email_membre, mot_de_passe).await?;
     creer_appartenance(&admin, tenant, membre, false).await?;
     let jeton_membre = connecter(&app, &email_membre, mot_de_passe).await;
+    let (status, corps) = envoyer(
+        &app,
+        "GET",
+        "/api/v1/permissions",
+        Some(&jeton_membre),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{corps:?}");
+    assert_eq!(corps.expect("corps")["code"], "FORBIDDEN");
 
-    // Catalogue : tout est visible, rien n'est attribuable.
+    // Le propriétaire lui attribue un rôle personnalisé ne contenant que les
+    // permissions de gestion des rôles (pas les permissions métier) : le
+    // catalogue devient lisible mais l'anti-escalade reste la seule barrière.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_ROLES_PERSONNALISES,
+        Some(&jeton_proprietaire),
+        Some(corps_role(
+            "GESTION_ROLES",
+            "Gestion des rôles",
+            "Lecture et création des rôles personnalisés.",
+            &["role.read", "role.create", "role.update"],
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{corps:?}");
+    let role_gestion_id = corps.expect("création")["role"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        &format!("/api/v1/users/{membre}/roles"),
+        Some(&jeton_proprietaire),
+        Some(json!({ "custom_role_id": role_gestion_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "attribution : {corps:?}");
+
+    // Catalogue : les 91 permissions sont visibles, seules celles détenues
+    // sont attribuables.
     let (status, corps) = envoyer(
         &app,
         "GET",
@@ -2125,7 +2169,10 @@ async fn un_membre_sans_droit_ne_peut_pas_attribuer_de_permissions() -> anyhow::
             .len(),
         91
     );
-    assert_eq!(corps["attributable"], json!([]));
+    assert_eq!(
+        corps["attributable"],
+        json!(["role.create", "role.read", "role.update"])
+    );
 
     // Tentative de création : refusée 403, expliquée sans exposer les droits.
     let (status, corps) = envoyer(

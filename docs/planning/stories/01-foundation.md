@@ -1548,11 +1548,101 @@
 - **En tant qu'** administrateur, **je veux** attribuer un rôle dans un périmètre,
   **afin de** donner le bon accès.
 - **Critères d'acceptation**
-  - [ ] L'attribution enregistre le rôle, la portée et l'auteur.
-  - [ ] Le retrait est effectif sans attendre l'expiration du token.
-  - [ ] Un rôle secondaire-only est refusé si l'école n'a pas de secondaire.
-  - [ ] L'opération est auditée.
+  - [x] L'attribution enregistre le rôle, la portée et l'auteur.
+  - [x] Le retrait est effectif sans attendre l'expiration du token.
+  - [x] Un rôle secondaire-only est refusé si l'école n'a pas de secondaire.
+  - [x] L'opération est auditée.
 - **Références** : FR-IAM-003, FR-IAM-007, FR-IAM-009 ; UX-IAM-06.
+- **Progression** : migration
+  `backend/migrations/0016_iam_attributions_roles.sql` : trois tables métier
+  sous RLS forcée et `GRANT` `app_rw` — `tenant_education_levels`
+  (`(tenant_id, level_code)` en clé primaire, `CHECK` `maternelle|primaire|
+  secondaire`, aucune ligne par défaut), `membership_role_assignments`
+  (`role_kind` `system|custom`, `CHECK` de cohérence
+  `role_code`/`custom_role_id`, unicité `NULLS NOT DISTINCT` par membre/rôle,
+  FK composites `ON DELETE CASCADE` vers l'appartenance et le rôle
+  personnalisé, `role_code` vers `system_roles` en `RESTRICT`, auteur et date
+  d'attribution) et `membership_role_scopes` (unicité `NULLS NOT DISTINCT`,
+  six types de portée, cascade) ; aucune nouvelle fonction `SECURITY DEFINER`
+  (36 inchangées). Isolation : trois entrées dans `MODULES_EXPOSES`
+  (`iam.niveaux_education`, `iam.attributions_roles`,
+  `iam.portees_attributions_roles`) et scénarios RLS/clés/payload forgé
+  ajoutés à `cross_tenant_isolation.rs`. API
+  `backend/crates/api/src/attributions_roles.rs` : `charger_droits_acteur`
+  (propriétaire = 91 permissions de tenant en portée Établissement ; membre =
+  union de ses rôles système applicables — `secondary_only` ignoré sans niveau
+  secondaire activé — et de ses rôles personnalisés actifs, restreinte à la
+  portée effective intersection rôle ∩ attribution), `exiger_permission`
+  (`403 FORBIDDEN`), `GET /api/v1/users/{user_id}/roles` (`user.read`),
+  `POST /api/v1/users/{user_id}/roles` (`role.assign`, corps
+  `{ role_code | custom_role_id, scopes? }`, `201`, `404 USER_NOT_FOUND`,
+  `409 USER_STATE_INVALID`/`ROLE_INACTIVE`/`ROLE_ALREADY_ASSIGNED`,
+  `422 VALIDATION_ERROR`/`ROLE_NOT_APPLICABLE`, `403 PRIVILEGE_ESCALATION` avec
+  audit `iam.privilege_escalation_refused`), `DELETE
+  /api/v1/users/{user_id}/roles/{assignment_id}` (`role.assign`, `204`,
+  `404 ASSIGNMENT_NOT_FOUND`), audits `iam.role_assigned`/`iam.role_removed`
+  (rôle, portée, auteur, `self`, e-mail masqué). La suppression d'une
+  attribution libère immédiatement les permissions : le jeton d'accès émis
+  avant le retrait est refusé dès la requête suivante. API
+  `backend/crates/api/src/etablissement.rs` : `GET/PUT
+  /api/v1/tenant/education-levels` (`tenant.settings.read`/
+  `tenant.settings.update`, validation avant permis, idempotence sans audit,
+  `409 EDUCATION_LEVEL_IN_USE` si un rôle secondaire-only est attribué, audit
+  `tenant.education_levels_updated`). Gating par permission ajouté sur
+  `/api/v1/roles`, `/api/v1/permissions` (`role.read`) et
+  `/api/v1/roles/custom…` (`role.read`, `role.create`, `role.update`,
+  `role.delete`), anti-escalade des rôles personnalisés rebranchée sur
+  `charger_droits_acteur`. `POST /api/v1/invitations` valide le rôle prévu
+  (existence système ou personnalisée, activité, applicabilité secondaire,
+  anti-escalade auditée) et `POST /api/v1/invitations/accept` attribue le rôle
+  en portée Établissement (`assigned_by` = inviteur ou utilisateur,
+  `role_assigned` dans la réponse et l'audit `iam.invitation_accepted`).
+  `backend/crates/worker/tests/migrations_integration.rs` complété avec les
+  trois tables attendues. Tests : `attributions_roles_tests.rs`
+  (4 scénarios PostgreSQL `#[ignore]` → CI : attribution/retrait effectif et
+  audité ; gating `role.*` ; règles d'attribution et anti-escalade ;
+  niveaux d'enseignement et acceptation d'invitation) et
+  `roles_tests.rs`/`roles_personnalises_tests.rs`/`utilisateurs_tests.rs`
+  adaptés au gating. Web : BFF `web/src/lib/auth/bff-utilisateurs.ts` et
+  routes same-origin `GET/POST /api/users/{id}/roles`, `DELETE
+  /api/users/{id}/roles/{assignmentId}` (`Cache-Control: no-store`, liste
+  blanche du corps, rejet `502` des permissions `saas.*`/codes SaaS réservés,
+  erreurs métier relayées, panne `503` générique), client
+  `web/src/lib/api/utilisateurs.ts`, `dialogue-attribution-role.tsx`
+  (catalogue système/personnalisé, portée restreinte, messages dédiés),
+  onglet « Rôles » de la fiche (`fiche-utilisateur.tsx` : chargement à la
+  première ouverture, badges, retrait par `ConfirmDialog`, attribution
+  désactivée pour un membre non actif), préremplissage `?role=`
+  (`page.tsx`, `liste-utilisateurs.tsx`, `messages-utilisateurs.ts`).
+  Vérifications locales : `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --offline -- -D warnings`,
+  `cargo test --workspace --all-targets --offline`, `npm run lint`,
+  `npm run typecheck`, `npm test` (43 fichiers / 416 tests après passage de
+  `vitest.config.mts` à `testTimeout: 15_000`), `npm run build`,
+  `npm audit --audit-level=high --package-lock-only` (0 vulnérabilité) et
+  gitleaks ciblé sans fuite. Documentation mise à jour
+  (`docs/runbooks/iam-auth.md`, `docs/runbooks/dev-setup.md`,
+  `docs/security/roles-permissions.md`,
+  `docs/security/isolation-coverage.md`, `README.md`).
+- **Limites** : aucun écran web ni relais BFF pour
+  `GET/PUT /api/v1/tenant/education-levels` (le secondaire ne s'active que par
+  API) ; la portée d'une attribution restreint les droits effectifs mais n'est
+  pas encore consommée par les routes de ressources métier (US-06+) et
+  `scope_id` n'est pas vérifié contre une entité existante ; le dialogue
+  d'attribution web n'offre qu'une cible facultative par type pour une portée
+  restreinte sur un rôle système ; `used_count` des rôles personnalisés compte
+  toujours les invitations `pending`/`accepted` (pas les attributions) ; un
+  rôle personnalisé supprimé entraîne en cascade ses attributions ; les écrans
+  `/roles` et `/roles/personnalises` n'ont pas d'état « Accès non autorisé »
+  dédié sur `403 role.*` (panne générique avec référence) ; les invitations
+  n'attribuent le rôle qu'en portée Établissement et l'omission est silencieuse
+  (`role_assigned: false`) si le rôle n'est plus actif ou applicable à
+  l'acceptation ; le retrait prend effet sur les permissions sans révoquer la
+  session du membre ; `is_owner` n'est pas modifiable par attribution ; les
+  tests PostgreSQL (`attributions_roles_tests.rs`, `roles_tests.rs`,
+  `roles_personnalises_tests.rs`, `utilisateurs_tests.rs`, `iam_tests.rs`,
+  `migrations_integration.rs`, `cross_tenant_isolation.rs`) sont `#[ignore]`
+  localement (Docker arrêté) et exécutés en CI.
 
 ### US-03-07 — Auditer et consulter les changements d'accès
 

@@ -1,29 +1,30 @@
 //! Rôles personnalisés d'un établissement (US-03-02, US-03-03, US-03-04,
-//! FR-IAM-005, FR-IAM-006, FR-IAM-008, FR-IAM-014, BR-IAM-02, BR-IAM-03,
-//! EC-23, UC-IAM-002, UX-IAM-04/05/06, architecture § 7.3).
+//! US-03-06, FR-IAM-005, FR-IAM-006, FR-IAM-008, FR-IAM-014, BR-IAM-02,
+//! BR-IAM-03, EC-23, UC-IAM-002, UX-IAM-04/05/06, architecture § 7.3).
 //!
-//! Endpoints, tous en session authentifiée valide (`valider_bearer`) :
-//! - `GET /api/v1/roles/custom` : rôles personnalisés du tenant courant avec
-//!   leurs permissions de tenant, leur portée (`scope` = `tenant` ou
-//!   `restricted` et liste `scopes`) et leur utilisation (invitations en
+//! Endpoints, tous en session authentifiée valide (`valider_bearer`) et
+//! soumis à une permission du catalogue :
+//! - `GET /api/v1/roles/custom` (`role.read`) : rôles personnalisés du tenant
+//!   courant avec leurs permissions de tenant, leur portée (`scope` = `tenant`
+//!   ou `restricted` et liste `scopes`) et leur utilisation (invitations en
 //!   attente ou acceptées référençant le code) ; filtre serveur facultatif
 //!   `?scope_type=<type>&scope_id=<uuid>` ne renvoyant que les rôles
 //!   applicables à la cible (rôles de portée « Établissement » + rôles dont
 //!   une portée correspond au type et, le cas échéant, à l'identifiant) ;
-//! - `POST /api/v1/roles/custom` : création d'un rôle (`code`, `name`,
-//!   `description`, `permissions`, `scopes` facultatif) — permissions de
-//!   tenant uniquement, code non réservé à un rôle système ou SaaS, nom non
-//!   réservé à un rôle système ; `scopes` cible école, campus, niveau, grade,
-//!   section ou classe (identifiant facultatif) et son absence ou une liste
-//!   vide vaut portée « Établissement » ;
-//! - `GET /api/v1/roles/custom/{role_id}` : détail d'un rôle ;
-//! - `PUT /api/v1/roles/custom/{role_id}` : modification (nom, description,
-//!   permissions, portée ; code immuable) ;
-//! - `DELETE /api/v1/roles/custom/{role_id}` : suppression — un rôle utilisé
-//!   exige la confirmation explicite `?confirmer=<code>`, sinon `409
-//!   ROLE_IN_USE` (il peut être désactivé) ;
-//! - `POST /api/v1/roles/custom/{role_id}/activate` et `/deactivate` :
-//!   activation et désactivation idempotentes.
+//! - `POST /api/v1/roles/custom` (`role.create`) : création d'un rôle (`code`,
+//!   `name`, `description`, `permissions`, `scopes` facultatif) — permissions
+//!   de tenant uniquement, code non réservé à un rôle système ou SaaS, nom
+//!   non réservé à un rôle système ; `scopes` cible école, campus, niveau,
+//!   grade, section ou classe (identifiant facultatif) et son absence ou une
+//!   liste vide vaut portée « Établissement » ;
+//! - `GET /api/v1/roles/custom/{role_id}` (`role.read`) : détail d'un rôle ;
+//! - `PUT /api/v1/roles/custom/{role_id}` (`role.update`) : modification (nom,
+//!   description, permissions, portée ; code immuable) ;
+//! - `DELETE /api/v1/roles/custom/{role_id}` (`role.delete`) : suppression —
+//!   un rôle utilisé exige la confirmation explicite `?confirmer=<code>`,
+//!   sinon `409 ROLE_IN_USE` (il peut être désactivé) ;
+//! - `POST /api/v1/roles/custom/{role_id}/activate` et `/deactivate`
+//!   (`role.update`) : activation et désactivation idempotentes.
 //!
 //! Anti-escalade (US-03-04, FR-IAM-006, architecture § 7.3) : à la création
 //! comme à la modification, le rôle résultant ne peut contenir que des
@@ -32,10 +33,11 @@
 //! PRIVILEGE_ESCALATION` avec un message générique (seuls les champs en cause
 //! sont signalés, sans détailler les droits détenus) et est audité
 //! (`iam.privilege_escalation_refused`). Les droits de l'acteur sont résolus
-//! depuis l'appartenance active : à ce stade, seul le propriétaire de
-//! l'établissement (`is_owner = true`, équivalent PROMOTEUR) détient les 91
-//! permissions de tenant en portée Établissement ; un autre membre ne détient
-//! encore aucune permission (l'attribution de rôles arrive avec US-03-06).
+//! depuis l'appartenance active par `charger_droits_acteur` (US-03-06) : le
+//! propriétaire de l'établissement (`is_owner = true`, équivalent PROMOTEUR)
+//! détient les 91 permissions de tenant en portée Établissement ; un autre
+//! membre détient l'union des permissions de ses rôles attribués, dans les
+//! portées effectives de ces rôles.
 //!
 //! Toutes les lectures et écritures passent par `TenantDb` (RLS, US-04-01) :
 //! un rôle d'un autre tenant est introuvable (`404 ROLE_NOT_FOUND`). Chaque
@@ -45,17 +47,14 @@
 //! une modification effective de portée produit en plus une entrée dédiée
 //! `iam.role_scope_updated` (portées avant/après et différentiel).
 //!
-//! Limites : le filtrage par permission (`role.read`, `role.create`,
-//! `role.update`, `role.delete`) arrive avec US-03-06 ; la décision
-//! `iam::portee::autoriser` (permission + portée, refus d'une ressource hors
-//! portée) et le filtrage des listes métier par portée seront branchés sur
-//! les premières routes de ressources scolaires (US-06 et suivantes) — ce
-//! module en livre le modèle, la persistance, le filtre serveur de la liste
-//! des rôles et l'audit. Les entités ciblées par `scope_id` (école, campus,
-//! niveau, grade, section, classe) n'ont pas encore de tables. L'assignation
-//! d'un rôle personnalisé à un utilisateur (et la validation du code de rôle
-//! à l'invitation, avec le contrôle anti-escalade de l'invitation) arrive
-//! avec US-03-06.
+//! Limites : la décision `iam::portee::autoriser` (permission + portée, refus
+//! d'une ressource hors portée) et le filtrage des listes métier par portée
+//! seront branchés sur les premières routes de ressources scolaires (US-06 et
+//! suivantes) — ce module en livre le modèle, la persistance, le filtre serveur
+//! de la liste des rôles et l'audit. Les entités ciblées par `scope_id`
+//! (école, campus, niveau, grade, section, classe) n'ont pas encore de tables.
+//! L'attribution d'un rôle à un utilisateur est portée par
+//! `attributions_roles` (US-03-06).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -64,9 +63,9 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    DroitsActeur, EcartEscalade, PorteeCible, TypePortee, est_permission_saas,
-    est_permission_valide, est_role_saas_reserve, est_role_systeme, portee_couvre_cible,
-    validate_role_code, verifier_attribution,
+    EcartEscalade, PorteeCible, TypePortee, est_permission_saas, est_permission_valide,
+    est_role_saas_reserve, est_role_systeme, portee_couvre_cible, validate_role_code,
+    verifier_attribution,
 };
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
@@ -74,6 +73,10 @@ use sqlx::PgConnection;
 use tenant_db::TenantTx;
 use uuid::Uuid;
 
+use crate::attributions_roles::{
+    PERMISSION_ROLE_CREATE, PERMISSION_ROLE_DELETE, PERMISSION_ROLE_READ, PERMISSION_ROLE_UPDATE,
+    charger_droits_acteur, exiger_permission,
+};
 use crate::iam::{erreur_interne, est_violation_unique, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
 use crate::session::{ContexteSession, valider_bearer};
@@ -84,13 +87,15 @@ const MESSAGE_VALIDATION: &str = "Les données du rôle personnalisé sont inval
 const MESSAGE_ROLE_UTILISE: &str =
     "Ce rôle personnalisé est utilisé : désactivez-le ou confirmez explicitement sa suppression.";
 const MESSAGE_CODE_PRIS: &str = "Un rôle personnalisé de l'établissement utilise déjà ce code.";
+const MESSAGE_PERMISSION_REFUSEE: &str =
+    "Vous n'avez pas la permission requise pour gérer les rôles de cet établissement.";
 const MESSAGE_ESCALADE: &str =
     "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
 
 /// Valeur de `scope` lorsque le rôle couvre tout l'établissement (tenant).
-const PORTEE_ETABLISSEMENT: &str = "tenant";
+pub(crate) const PORTEE_ETABLISSEMENT: &str = "tenant";
 /// Valeur de `scope` lorsqu'au moins une cible de portée restreint le rôle.
-const PORTEE_RESTREINTE: &str = "restricted";
+pub(crate) const PORTEE_RESTREINTE: &str = "restricted";
 /// Nombre maximal de cibles de portée portées par un rôle.
 const MAX_PORTEES: usize = 50;
 
@@ -127,7 +132,7 @@ fn portee_en_json(portee: &PorteeCible) -> Value {
     })
 }
 
-fn portees_en_json(portees: &[PorteeCible]) -> Vec<Value> {
+pub(crate) fn portees_en_json(portees: &[PorteeCible]) -> Vec<Value> {
     portees.iter().map(portee_en_json).collect()
 }
 
@@ -165,7 +170,7 @@ struct SaisieRole {
 
 /// Traduit un type de portée lu en base ; une valeur inconnue (impossible
 /// grâce au CHECK de la migration 0014) est signalée comme erreur de décodage.
-fn decoder_type_portee(scope_type: &str) -> Result<TypePortee, sqlx::Error> {
+pub(crate) fn decoder_type_portee(scope_type: &str) -> Result<TypePortee, sqlx::Error> {
     TypePortee::parse(scope_type).ok_or_else(|| {
         sqlx::Error::Decode(Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -380,42 +385,6 @@ async fn ecrire_audit(
     .map(|_| ())
 }
 
-/// Charge les droits effectifs de l'acteur dans l'établissement courant
-/// (US-03-04, FR-IAM-006) : le propriétaire (`is_owner = true`, équivalent au
-/// rôle système PROMOTEUR) détient les 91 permissions de tenant en portée
-/// Établissement ; tout autre membre actif ne détient encore aucune permission
-/// (l'attribution des rôles aux membres arrive avec US-03-06). Un appelant
-/// sans appartenance active ne détient aucun droit.
-pub(crate) async fn charger_droits_acteur(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    user_id: Uuid,
-) -> Result<DroitsActeur, sqlx::Error> {
-    let est_proprietaire: Option<bool> = sqlx::query_scalar(
-        "SELECT is_owner
-         FROM tenant_memberships
-         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
-    )
-    .bind(tenant_id)
-    .bind(user_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if est_proprietaire == Some(true) {
-        let permissions: BTreeSet<String> =
-            sqlx::query_scalar("SELECT code FROM iam_lister_permissions_tenant()")
-                .fetch_all(&mut *conn)
-                .await?
-                .into_iter()
-                .collect();
-        Ok(DroitsActeur {
-            permissions,
-            portees: Vec::new(),
-        })
-    } else {
-        Ok(DroitsActeur::default())
-    }
-}
-
 /// Refuse une tentative d'attribution supérieure aux droits de l'acteur
 /// (US-03-04, FR-IAM-006) : l'entrée d'audit
 /// `iam.privilege_escalation_refused` est écrite puis la transaction est
@@ -517,7 +486,7 @@ fn valider_code_role(payload: &Value, details: &mut Vec<String>) -> Option<Strin
 /// `section` ou `class`) et facultativement l'identifiant de l'entité visée.
 /// Absence ou liste vide = portée « Établissement ». Les erreurs sont
 /// accumulées avec le préfixe `scopes : `.
-fn valider_portees(payload: &Value, details: &mut Vec<String>) -> Vec<PorteeCible> {
+pub(crate) fn valider_portees(payload: &Value, details: &mut Vec<String>) -> Vec<PorteeCible> {
     let Some(valeur) = payload.get("scopes") else {
         return Vec::new();
     };
@@ -864,6 +833,18 @@ pub async fn lister_roles_personnalises(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
+    if let Err(reponse) = exiger_permission(
+        &mut tx,
+        &context,
+        &session,
+        PERMISSION_ROLE_READ,
+        MESSAGE_PERMISSION_REFUSEE,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
     let roles = match charger_roles(&mut tx).await {
         Ok(roles) => roles,
         Err(err) => {
@@ -911,6 +892,18 @@ pub async fn lire_role_personnalise(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
+    if let Err(reponse) = exiger_permission(
+        &mut tx,
+        &context,
+        &session,
+        PERMISSION_ROLE_READ,
+        MESSAGE_PERMISSION_REFUSEE,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
     let role = match charger_role(&mut tx, role_id).await {
         Ok(role) => role,
         Err(err) => {
@@ -966,6 +959,18 @@ pub async fn creer_role_personnalise(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
+    if let Err(reponse) = exiger_permission(
+        &mut tx,
+        &context,
+        &session,
+        PERMISSION_ROLE_CREATE,
+        MESSAGE_PERMISSION_REFUSEE,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
 
     let erreurs_db =
         match verifier_catalogue_et_nom(&mut tx, &saisie.name, &saisie.permissions).await {
@@ -1130,6 +1135,18 @@ pub async fn modifier_role_personnalise(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
+    if let Err(reponse) = exiger_permission(
+        &mut tx,
+        &context,
+        &session,
+        PERMISSION_ROLE_UPDATE,
+        MESSAGE_PERMISSION_REFUSEE,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
 
     let verrou: Result<Option<(String, String)>, sqlx::Error> =
         sqlx::query_as("SELECT code, name FROM custom_roles WHERE id = $1 FOR UPDATE")
@@ -1395,6 +1412,18 @@ async fn basculer_activation(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(context, &err),
     };
+    if let Err(reponse) = exiger_permission(
+        &mut tx,
+        context,
+        &session,
+        PERMISSION_ROLE_UPDATE,
+        MESSAGE_PERMISSION_REFUSEE,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
     let verrou: Result<Option<(String, String, bool)>, sqlx::Error> =
         sqlx::query_as("SELECT code, name, active FROM custom_roles WHERE id = $1 FOR UPDATE")
             .bind(role_id)
@@ -1519,6 +1548,18 @@ pub async fn supprimer_role_personnalise(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
+    if let Err(reponse) = exiger_permission(
+        &mut tx,
+        &context,
+        &session,
+        PERMISSION_ROLE_DELETE,
+        MESSAGE_PERMISSION_REFUSEE,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
 
     let verrou: Result<Option<(String, String)>, sqlx::Error> =
         sqlx::query_as("SELECT code, name FROM custom_roles WHERE id = $1 FOR UPDATE")

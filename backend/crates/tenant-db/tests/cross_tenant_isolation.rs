@@ -110,9 +110,11 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .context("connexion PostgreSQL avec le rôle applicatif app_rw impossible")?;
 
     // Les modules `iam.appartenances`, `iam.invitations`, `audit.journal`,
-    // `iam.roles_personnalises`, `iam.permissions_roles_personnalises` et
-    // `iam.portees_roles_personnalises` doivent être déclarés dans la matrice
-    // d'isolation (US-04-03, US-02-01, US-03-02, US-03-03, isolation.rs).
+    // `iam.roles_personnalises`, `iam.permissions_roles_personnalises`,
+    // `iam.portees_roles_personnalises`, `iam.niveaux_education`,
+    // `iam.attributions_roles` et `iam.portees_attributions_roles` doivent
+    // être déclarés dans la matrice d'isolation (US-04-03, US-02-01, US-03-02,
+    // US-03-03, US-03-06, isolation.rs).
     for table in [
         "tenant_memberships",
         "tenant_invitations",
@@ -120,6 +122,9 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         "custom_roles",
         "custom_role_permissions",
         "custom_role_scopes",
+        "tenant_education_levels",
+        "membership_role_assignments",
+        "membership_role_scopes",
     ] {
         assert!(
             isolation::MODULES_EXPOSES
@@ -149,6 +154,10 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     let permission_role_b = Uuid::now_v7();
     let portee_role_a = Uuid::now_v7();
     let portee_role_b = Uuid::now_v7();
+    let attribution_a = Uuid::now_v7();
+    let attribution_b = Uuid::now_v7();
+    let portee_attribution_a = Uuid::now_v7();
+    let portee_attribution_b = Uuid::now_v7();
 
     for (tenant, suffix) in [(tenant_a, "a"), (tenant_b, "b")] {
         let code = format!("iso-{suffix}-{}", tenant.as_uuid().simple());
@@ -281,6 +290,58 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         .await
         .context("création de la portée de rôle personnalisé de test")?;
     }
+    for (tenant, level_code) in [(tenant_a, "primaire"), (tenant_b, "secondaire")] {
+        sqlx::query("INSERT INTO tenant_education_levels (tenant_id, level_code) VALUES ($1, $2)")
+            .bind(tenant.as_uuid())
+            .bind(level_code)
+            .execute(&admin)
+            .await
+            .context("création du niveau d'enseignement de test")?;
+    }
+    // Attribution de rôle : système (`ENSEIGNANT`) pour le tenant A,
+    // personnalisée (`role_b`) pour le tenant B.
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, custom_role_id, assigned_by)
+         VALUES ($1, $2, $3, 'system', 'ENSEIGNANT', NULL, $4)",
+    )
+    .bind(attribution_a)
+    .bind(tenant_a.as_uuid())
+    .bind(membership_a)
+    .bind(user_a.as_uuid())
+    .execute(&admin)
+    .await
+    .context("création de l'attribution de rôle système de test")?;
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, custom_role_id, assigned_by)
+         VALUES ($1, $2, $3, 'custom', NULL, $4, $5)",
+    )
+    .bind(attribution_b)
+    .bind(tenant_b.as_uuid())
+    .bind(membership_b)
+    .bind(role_b)
+    .bind(user_b.as_uuid())
+    .execute(&admin)
+    .await
+    .context("création de l'attribution de rôle personnalisé de test")?;
+    for (portee, attribution, tenant, scope_type) in [
+        (portee_attribution_a, attribution_a, tenant_a, "grade"),
+        (portee_attribution_b, attribution_b, tenant_b, "class"),
+    ] {
+        sqlx::query(
+            "INSERT INTO membership_role_scopes
+                 (id, tenant_id, assignment_id, scope_type, scope_id)
+             VALUES ($1, $2, $3, $4, NULL)",
+        )
+        .bind(portee)
+        .bind(tenant.as_uuid())
+        .bind(attribution)
+        .bind(scope_type)
+        .execute(&admin)
+        .await
+        .context("création de la portée d'attribution de test")?;
+    }
 
     let tenant_db = TenantDb::new(app.clone());
     let mut preuves: Vec<(&str, &'static str, String)> = Vec::new();
@@ -313,6 +374,9 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         "custom_roles",
         "custom_role_permissions",
         "custom_role_scopes",
+        "tenant_education_levels",
+        "membership_role_assignments",
+        "membership_role_scopes",
     ] {
         let sans_contexte = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table}"
@@ -328,7 +392,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     preuves.push((
         "contexte_db",
         "tenant_db::TenantDb",
-        "SELECT sans contexte sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions et custom_role_scopes → erreur PostgreSQL (0 ligne)"
+        "SELECT sans contexte sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes, tenant_education_levels, membership_role_assignments et membership_role_scopes → erreur PostgreSQL (0 ligne)"
             .to_string(),
     ));
 
@@ -517,6 +581,105 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         portee_suppr, 0,
         "aucune portée de rôle d'un autre tenant supprimée"
     );
+
+    // Même vecteur sur les niveaux d'enseignement, les attributions de rôles
+    // et leurs portées (US-03-06, migration 0016).
+    let niveau_lu: Option<String> =
+        sqlx::query_scalar("SELECT level_code FROM tenant_education_levels WHERE tenant_id = $1")
+            .bind(tenant_b.as_uuid())
+            .fetch_optional(&mut *tx_a_roles)
+            .await
+            .context("lecture d'un niveau d'enseignement d'un autre tenant")?;
+    assert!(
+        niveau_lu.is_none(),
+        "le tenant A ne doit pas voir les niveaux d'enseignement du tenant B"
+    );
+    let niveau_maj = sqlx::query(
+        "UPDATE tenant_education_levels SET level_code = 'maternelle' WHERE tenant_id = $1",
+    )
+    .bind(tenant_b.as_uuid())
+    .execute(&mut *tx_a_roles)
+    .await
+    .context("mise à jour d'un niveau d'enseignement d'un autre tenant")?
+    .rows_affected();
+    assert_eq!(
+        niveau_maj, 0,
+        "aucun niveau d'enseignement d'un autre tenant modifié"
+    );
+    let niveau_suppr = sqlx::query("DELETE FROM tenant_education_levels WHERE tenant_id = $1")
+        .bind(tenant_b.as_uuid())
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("suppression d'un niveau d'enseignement d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(
+        niveau_suppr, 0,
+        "aucun niveau d'enseignement d'un autre tenant supprimé"
+    );
+
+    let attribution_lue: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM membership_role_assignments WHERE id = $1")
+            .bind(attribution_b)
+            .fetch_optional(&mut *tx_a_roles)
+            .await
+            .context("lecture par identifiant d'une attribution de rôle d'un autre tenant")?;
+    assert!(
+        attribution_lue.is_none(),
+        "le tenant A ne doit pas voir l'attribution de rôle du tenant B"
+    );
+    let attribution_maj =
+        sqlx::query("UPDATE membership_role_assignments SET assigned_at = now() WHERE id = $1")
+            .bind(attribution_b)
+            .execute(&mut *tx_a_roles)
+            .await
+            .context("mise à jour par identifiant d'une attribution de rôle d'un autre tenant")?
+            .rows_affected();
+    assert_eq!(
+        attribution_maj, 0,
+        "aucune attribution de rôle d'un autre tenant modifiée"
+    );
+    let attribution_suppr = sqlx::query("DELETE FROM membership_role_assignments WHERE id = $1")
+        .bind(attribution_b)
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("suppression par identifiant d'une attribution de rôle d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(
+        attribution_suppr, 0,
+        "aucune attribution de rôle d'un autre tenant supprimée"
+    );
+
+    let portee_attribution_lue: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM membership_role_scopes WHERE id = $1")
+            .bind(portee_attribution_b)
+            .fetch_optional(&mut *tx_a_roles)
+            .await
+            .context("lecture par identifiant d'une portée d'attribution d'un autre tenant")?;
+    assert!(
+        portee_attribution_lue.is_none(),
+        "le tenant A ne doit pas voir la portée d'attribution du tenant B"
+    );
+    let portee_attribution_maj =
+        sqlx::query("UPDATE membership_role_scopes SET scope_type = 'grade' WHERE id = $1")
+            .bind(portee_attribution_b)
+            .execute(&mut *tx_a_roles)
+            .await
+            .context("mise à jour par identifiant d'une portée d'attribution d'un autre tenant")?
+            .rows_affected();
+    assert_eq!(
+        portee_attribution_maj, 0,
+        "aucune portée d'attribution d'un autre tenant modifiée"
+    );
+    let portee_attribution_suppr = sqlx::query("DELETE FROM membership_role_scopes WHERE id = $1")
+        .bind(portee_attribution_b)
+        .execute(&mut *tx_a_roles)
+        .await
+        .context("suppression par identifiant d'une portée d'attribution d'un autre tenant")?
+        .rows_affected();
+    assert_eq!(
+        portee_attribution_suppr, 0,
+        "aucune portée d'attribution d'un autre tenant supprimée"
+    );
     tx_a_roles.commit().await?;
 
     let role_b_apres: (String,) = sqlx::query_as("SELECT name FROM custom_roles WHERE id = $1")
@@ -539,6 +702,27 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
             .await
             .context("vérification admin de l'intégrité de la portée de rôle B")?;
     assert_eq!(portee_role_b_apres, ("class".to_string(), None));
+    let niveau_b_apres: (String,) =
+        sqlx::query_as("SELECT level_code FROM tenant_education_levels WHERE tenant_id = $1")
+            .bind(tenant_b.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .context("vérification admin de l'intégrité du niveau d'enseignement B")?;
+    assert_eq!(niveau_b_apres.0, "secondaire");
+    let attribution_b_apres: (Uuid,) =
+        sqlx::query_as("SELECT custom_role_id FROM membership_role_assignments WHERE id = $1")
+            .bind(attribution_b)
+            .fetch_one(&admin)
+            .await
+            .context("vérification admin de l'intégrité de l'attribution de rôle B")?;
+    assert_eq!(attribution_b_apres.0, role_b);
+    let portee_attribution_b_apres: (String, Option<Uuid>) =
+        sqlx::query_as("SELECT scope_type, scope_id FROM membership_role_scopes WHERE id = $1")
+            .bind(portee_attribution_b)
+            .fetch_one(&admin)
+            .await
+            .context("vérification admin de l'intégrité de la portée d'attribution B")?;
+    assert_eq!(portee_attribution_b_apres, ("class".to_string(), None));
 
     // `app_rw` ne détient ni UPDATE ni DELETE sur `audit_events` : refus au
     // niveau privilège (SQLSTATE 42501), avant même le filtrage RLS. Chaque
@@ -584,7 +768,7 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
     preuves.push((
         "identifiant",
         "tenant_db::TenantDb",
-        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes : 0 ligne ou 42501, données B intactes"
+        "SELECT/UPDATE/DELETE par id B sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes, tenant_education_levels, membership_role_assignments, membership_role_scopes : 0 ligne ou 42501, données B intactes"
             .to_string(),
     ));
 
@@ -785,10 +969,105 @@ async fn la_suite_d_isolation_croisee_bloque_les_acces_inter_tenant() -> anyhow:
         portees_role_b, 1,
         "aucune portée de rôle forgée ne doit avoir été créée"
     );
+
+    // Même vecteur `payload` sur `tenant_education_levels`,
+    // `membership_role_assignments` et `membership_role_scopes` (US-03-06).
+    let mut tx_payload_niveau = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload niveau d'enseignement)")?;
+    let erreur_niveau = sqlx::query(
+        "INSERT INTO tenant_education_levels (tenant_id, level_code)
+         VALUES ($1, 'primaire')",
+    )
+    .bind(tenant_b.as_uuid())
+    .execute(&mut *tx_payload_niveau)
+    .await
+    .expect_err("un niveau d'enseignement avec un tenant_id forgé doit être rejeté");
+    assert_eq!(
+        code_sqlstate(&erreur_niveau).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_niveau:?}"
+    );
+    let _ = tx_payload_niveau.rollback().await;
+
+    let mut tx_payload_attribution = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload attribution de rôle)")?;
+    let erreur_attribution = sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, custom_role_id, assigned_by)
+         VALUES ($1, $2, $3, 'system', 'ENSEIGNANT', NULL, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(membership_b)
+    .bind(user_a.as_uuid())
+    .execute(&mut *tx_payload_attribution)
+    .await
+    .expect_err("une attribution de rôle avec un tenant_id forgé doit être rejetée");
+    assert_eq!(
+        code_sqlstate(&erreur_attribution).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_attribution:?}"
+    );
+    let _ = tx_payload_attribution.rollback().await;
+
+    let mut tx_payload_portee_attribution = tenant_db
+        .begin(tenant_a, Some(user_a))
+        .await
+        .context("ouverture du contexte tenant A (payload portée d'attribution)")?;
+    let erreur_portee_attribution = sqlx::query(
+        "INSERT INTO membership_role_scopes
+             (id, tenant_id, assignment_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, 'grade', NULL)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(attribution_b)
+    .execute(&mut *tx_payload_portee_attribution)
+    .await
+    .expect_err("une portée d'attribution avec un tenant_id forgé doit être rejetée");
+    assert_eq!(
+        code_sqlstate(&erreur_portee_attribution).as_deref(),
+        Some("42501"),
+        "violation RLS attendue (SQLSTATE 42501) : {erreur_portee_attribution:?}"
+    );
+    let _ = tx_payload_portee_attribution.rollback().await;
+
+    let niveaux_forges: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tenant_education_levels WHERE tenant_id = $1 AND level_code = 'primaire'",
+    )
+    .bind(tenant_b.as_uuid())
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(
+        niveaux_forges, 0,
+        "aucun niveau d'enseignement forgé ne doit avoir été créé"
+    );
+    let attributions_role_b: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM membership_role_assignments WHERE tenant_id = $1")
+            .bind(tenant_b.as_uuid())
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(
+        attributions_role_b, 1,
+        "aucune attribution de rôle forgée ne doit avoir été créée"
+    );
+    let portees_attribution_b: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM membership_role_scopes WHERE assignment_id = $1")
+            .bind(attribution_b)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(
+        portees_attribution_b, 1,
+        "aucune portée d'attribution forgée ne doit avoir été créée"
+    );
     preuves.push((
         "payload",
         "tenant_db::TenantDb",
-        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes → SQLSTATE 42501, aucune ligne créée"
+        "INSERT/UPDATE avec tenant_id forgé sous contexte A sur tenant_memberships, tenant_invitations, audit_events, custom_roles, custom_role_permissions, custom_role_scopes, tenant_education_levels, membership_role_assignments, membership_role_scopes → SQLSTATE 42501, aucune ligne créée"
             .to_string(),
     ));
 
