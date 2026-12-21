@@ -1625,6 +1625,14 @@
   (`docs/runbooks/iam-auth.md`, `docs/runbooks/dev-setup.md`,
   `docs/security/roles-permissions.md`,
   `docs/security/isolation-coverage.md`, `README.md`).
+  **CI verte** (PR #32, run GitHub Actions `50864678846`, commit `7dcfbfb`) :
+  les 10 contrôles requis passent (`backend` — 73 tests API dont les 4
+  scénarios `attributions_roles_tests.rs`, 53 tests `tenant-db` dont
+  `cross_tenant_isolation.rs`, `migrations_integration.rs` vert avec les trois
+  tables de la migration 0016 vérifiées par les garde-fous RLS, clés
+  intra-tenant et `MODULES_EXPOSES` —, `web`, `android`, `ios`, `secrets`,
+  `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+  `backup-restore`).
 - **Limites** : aucun écran web ni relais BFF pour
   `GET/PUT /api/v1/tenant/education-levels` (le secondaire ne s'active que par
   API) ; la portée d'une attribution restreint les droits effectifs mais n'est
