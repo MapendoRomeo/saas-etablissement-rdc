@@ -1715,6 +1715,12 @@
   (`docs/runbooks/iam-auth.md`, `docs/runbooks/dev-setup.md`,
   `docs/security/roles-permissions.md`,
   `docs/security/isolation-coverage.md`, `README.md`).
+  **CI verte** (PR #33, run GitHub Actions `51087688846`, commit `9fe841a`) :
+  les 10 contrôles requis passent (`backend` — 79 tests API dont les 2
+  scénarios PostgreSQL `audit_tests.rs` et le test HTTP de lecture seule,
+  `tenant-db` dont `cross_tenant_isolation.rs`, `migrations_integration.rs` —,
+  `web`, `android`, `ios`, `secrets`, `dependencies`, `images (api)`,
+  `images (worker)`, `images (web)`, `backup-restore`).
 - **Limites** : la permission requise est `audit.read` (aucune permission
   `audit.export` distincte dans le catalogue 0012 : l'export exige la même
   permission que la consultation, mais il est lui-même audité `audit.exported`) ;
