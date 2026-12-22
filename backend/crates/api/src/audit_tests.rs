@@ -594,7 +594,10 @@ async fn journal_d_audit_filtre_par_tenant_et_permission_et_export_audite() -> a
             2,
         ),
         (format!("{CHEMIN_AUDIT}?to={hier}"), 0),
-        (format!("{CHEMIN_AUDIT}?from=2024-02-29"), 0),
+        // 2024 est bissextile : la borne `from` est acceptée sans erreur et
+        // inclut les événements créés après cette date.
+        (format!("{CHEMIN_AUDIT}?from=2024-02-29"), 2),
+        (format!("{CHEMIN_AUDIT}?from=2100-01-01"), 0),
     ];
     for (uri, attendu) in cas_filtres {
         let (status, reponse) = envoyer(&app, "GET", &uri, Some(&bearer_owner_a), None).await;
@@ -895,7 +898,10 @@ async fn export_plafonne_et_journal_d_audit_append_only_en_base() -> anyhow::Res
     assert_eq!(reponse["pagination"]["total_pages"], 51);
 
     // 3. Append-only en base (FR-AUD-002, AC3) : app_rw ne peut ni modifier ni
-    // supprimer une entrée d'audit (SQLSTATE 42501, privilège refusé).
+    // supprimer une entrée d'audit (SQLSTATE 42501, privilège refusé). Le
+    // contexte tenant est posé dans une transaction par requête : PostgreSQL
+    // évalue la politique RLS avant le contrôle de privilège et exigerait
+    // sinon `app.tenant_id` (42704) au lieu de refuser l'écriture.
     let cible: Uuid = sqlx::query_scalar(
         "SELECT id FROM audit_events WHERE tenant_id = $1 ORDER BY created_at, id LIMIT 1",
     )
@@ -903,27 +909,27 @@ async fn export_plafonne_et_journal_d_audit_append_only_en_base() -> anyhow::Res
     .fetch_one(&admin)
     .await?;
 
-    let update = sqlx::query("UPDATE audit_events SET action = 'iam.role_removed' WHERE id = $1")
-        .bind(cible)
-        .execute(&app_rw)
-        .await
-        .expect_err("app_rw ne doit pas pouvoir modifier audit_events");
-    assert_eq!(
-        code_sqlstate(&update).as_deref(),
-        Some("42501"),
-        "UPDATE refusé : {update}"
-    );
-
-    let suppression = sqlx::query("DELETE FROM audit_events WHERE id = $1")
-        .bind(cible)
-        .execute(&app_rw)
-        .await
-        .expect_err("app_rw ne doit pas pouvoir supprimer audit_events");
-    assert_eq!(
-        code_sqlstate(&suppression).as_deref(),
-        Some("42501"),
-        "DELETE refusé : {suppression}"
-    );
+    let tenant_db = TenantDb::new(app_rw.clone());
+    for (libelle, requete) in [
+        (
+            "UPDATE refusé",
+            "UPDATE audit_events SET action = 'iam.role_removed' WHERE id = $1",
+        ),
+        ("DELETE refusé", "DELETE FROM audit_events WHERE id = $1"),
+    ] {
+        let mut tx = tenant_db.begin(tenant, None).await?;
+        let erreur = sqlx::query(requete)
+            .bind(cible)
+            .execute(&mut *tx)
+            .await
+            .expect_err("app_rw ne doit pas pouvoir modifier audit_events");
+        assert_eq!(
+            code_sqlstate(&erreur).as_deref(),
+            Some("42501"),
+            "{libelle} : {erreur}"
+        );
+        tx.rollback().await?;
+    }
 
     // L'entrée est intacte.
     let action_restante: String =
