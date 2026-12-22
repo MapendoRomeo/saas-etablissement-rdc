@@ -191,7 +191,16 @@ audits `iam.role_assigned`, `iam.role_removed` et
 `tenant.education_levels_updated`, onglet « Rôles » de la fiche utilisateur
 avec attribution/retrait et préremplissage `?role=`, relais BFF
 `/api/users/{id}/roles…` — voir
-[runbook IAM](docs/runbooks/iam-auth.md)),
+[runbook IAM](docs/runbooks/iam-auth.md)) et **US-03-07** (consultation et
+export du journal d'audit des changements d'accès — `GET /api/v1/audit/events`
+filtré par action, acteur, ressource, cible et période avec pagination
+serveur, `GET /api/v1/audit/events/export` en CSV UTF-8 avec BOM, échappement
+RFC 4180 et neutralisation des formules, plafonné à 5 000 entrées et
+lui-même audité `audit.exported`, permission `audit.read`, isolation par
+tenant, lecture seule append-only — page web `/administration/audit` avec
+`DataTable`, filtres, panneau de détail et export, lien depuis l'onglet Audit
+de la fiche `?cible=<user_id>`, relais BFF `/api/audit` et `/api/audit/export`
+à liste blanche stricte — voir [runbook IAM](docs/runbooks/iam-auth.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -237,8 +246,8 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles et niveaux d'enseignement (US-02-01 à US-02-08, US-03-01 à US-03-06) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
-| 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade et attributions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles, niveaux d'enseignement et journal d'audit des changements d'accès (US-02-01 à US-02-08, US-03-01 à US-03-07) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade, attributions et permission `audit.read` (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
@@ -272,7 +281,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
-  security/        # Isolation croisée (US-04-03), rôle/permissions, portées, anti-escalade et attributions (US-03-01 à US-03-04, US-03-06)
+  security/        # Isolation croisée (US-04-03), rôle/permissions, portées, anti-escalade, attributions et journal d'audit (US-03-01 à US-03-04, US-03-06, US-03-07)
 backend/           # Workspace Rust : crates kernel, tenant-db, iam, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/

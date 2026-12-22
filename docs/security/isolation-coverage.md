@@ -42,12 +42,17 @@
 > personnalisé dans un périmètre, auteur et date enregistrés, retrait effectif
 > immédiat sans attendre l'expiration du jeton, refus `422 ROLE_NOT_APPLICABLE`
 > d'un rôle secondaire-only sans niveau `secondaire`, anti-escalade et audit
-> `iam.role_assigned` / `iam.role_removed`).
+> `iam.role_assigned` / `iam.role_removed`) et **US-03-07** (consultation et
+> export du journal d'audit : `GET /api/v1/audit/events` et
+> `GET /api/v1/audit/events/export`, permission `audit.read`, transaction
+> `TenantDb` sous RLS + filtre explicite `tenant_id`, aucun événement d'un
+> autre établissement même via les filtres, lecture seule et export CSV
+> plafonné à 5 000 entrées audité `audit.exported`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md).
-> Dernière mise à jour : 2026-12-21.
+> Dernière mise à jour : 2026-12-22.
 
 Ce rapport est **vérifié en CI** : le test unitaire
 `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -62,7 +67,7 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 |---|---|---|---|
 | `iam.appartenances` | `tenant_memberships` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (base, cache, stockage, job) ; `backend/crates/api/src/isolation_tests.rs` (HTTP : path, payload, 404/403) | Couvert |
 | `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) | Couvert |
-| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) | Couvert |
+| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/api/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported`) | Couvert |
 | `iam.roles_personnalises` | `custom_roles` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/roles_personnalises_tests.rs` (HTTP : liste, identifiant d'un autre tenant → `404 ROLE_NOT_FOUND`, code réservé, audit) | Couvert |
 | `iam.permissions_roles_personnalises` | `custom_role_permissions` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/roles_personnalises_tests.rs` (permissions de tenant uniquement, `saas.*` refusé et interdit en base) | Couvert |
 | `iam.portees_roles_personnalises` | `custom_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade, clé étrangère composite inter-tenant) ; `backend/crates/api/src/roles_personnalises_tests.rs` (portées des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité en base) | Couvert |
@@ -72,7 +77,7 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
 endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06,
-US-02-07, US-02-08, US-03-01, US-03-02, US-03-03 et US-03-06
+US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-06 et US-03-07
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`,
@@ -93,7 +98,8 @@ US-02-07, US-02-08, US-03-01, US-03-02, US-03-03 et US-03-06
 `GET /api/v1/users/{user_id}/roles`, `POST /api/v1/users/{user_id}/roles`,
 `DELETE /api/v1/users/{user_id}/roles/{assignment_id}`,
 `GET /api/v1/tenant/education-levels`,
-`PUT /api/v1/tenant/education-levels`) existent à ce stade.
+`PUT /api/v1/tenant/education-levels`, `GET /api/v1/audit/events`,
+`GET /api/v1/audit/events/export`) existent à ce stade.
 Les tables `custom_roles` et `custom_role_permissions` (migration 0013) ainsi
 que `custom_role_scopes` (migration 0014) sont
 des tables métier rattachées au tenant (RLS `tenant_isolation`, `GRANT
@@ -223,6 +229,15 @@ n'est pas déclarée et couverte.
   (`404 USER_NOT_FOUND` / `404 ASSIGNMENT_NOT_FOUND` génériques) et
   recalculent les droits effectifs à chaque requête (`charger_droits_acteur`),
   si bien qu'un retrait est effectif immédiatement.
+  La consultation et l'export du journal d'audit (`GET /api/v1/audit/events`,
+  `GET /api/v1/audit/events/export`, US-03-07) s'exécutent dans une
+  transaction `TenantDb` sous RLS `tenant_isolation` forcée **et** filtrent
+  explicitement `tenant_id = $1` (tenant dérivé de la session vérifiée,
+  jamais d'un paramètre) ; la permission `audit.read` est contrôlée avant
+  toute lecture (`403 FORBIDDEN`), les filtres (`action`, `actor_user_id`,
+  `resource_type`, `resource_id`, `target_user_id`, `from`, `to`) sont des
+  paramètres liés et aucun événement d'un autre établissement n'est renvoyé,
+  y compris via les filtres ou l'export (`audit_tests.rs`).
 
 ## 4. Exécution et blocage CI
 

@@ -1659,11 +1659,85 @@
 - **En tant qu'** administrateur, **je veux** voir qui a modifié quel accès, **afin
   de** contrôler les privilèges.
 - **Critères d'acceptation**
-  - [ ] Chaque attribution/retrait affiche acteur, cible, rôle, portée et date.
-  - [ ] Les entrées sont filtrées par tenant et permission.
-  - [ ] Les entrées ne peuvent pas être modifiées ou supprimées.
-  - [ ] L'export respecte les permissions.
+  - [x] Chaque attribution/retrait affiche acteur, cible, rôle, portée et date.
+  - [x] Les entrées sont filtrées par tenant et permission.
+  - [x] Les entrées ne peuvent pas être modifiées ou supprimées.
+  - [x] L'export respecte les permissions.
 - **Références** : FR-AUD-001..004 ; UX-IAM-07.
+- **Progression** : API `backend/crates/api/src/audit.rs` :
+  `GET /api/v1/audit/events` (session Bearer + permission `audit.read`,
+  `403 FORBIDDEN` sinon ; transaction `TenantDb` sous RLS + filtre explicite
+  `tenant_id = $1` ; filtres facultatifs `action`, `actor_user_id`,
+  `resource_type`, `resource_id`, `target_user_id`, `from`, `to`, validation
+  calendaire et de codes stricte, `422 VALIDATION_ERROR` ; pagination `page`/
+  `page_size` (20 par défaut, 100 max) avec `{ events, pagination: { page,
+  page_size, total, total_pages } }` ; chaque événement expose `id`,
+  `created_at`, `actor_user_id`, `actor_email` résolu par `iam_lire_membre`,
+  `action`, `resource_type`, `resource_id`, `request_id` et `metadata` (cible,
+  rôle, portée, `email_masked`) — lecture seule, aucune méthode d'écriture) et
+  `GET /api/v1/audit/events/export` (mêmes filtres et garde `audit.read`,
+  `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées, CSV UTF-8 avec BOM,
+  en-tête `date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees`,
+  échappement RFC 4180 et neutralisation des formules tableur, pièce jointe
+  `journal-audit.csv` `Cache-Control: no-store` ; chaque export réussi écrit
+  `audit.exported` dans la même transaction, ressource `audit_journal`,
+  métadonnées `format`, `rows`, `filters`). Tests :
+  `backend/crates/api/src/audit_tests.rs` (1 test HTTP non ignoré —
+  session exigée et routes en lecture seule, `405`/`404` — et 2 scénarios
+  PostgreSQL `#[ignore]` → CI : permission `audit.read` refusée `403`/accordée
+  au propriétaire et au rôle `DIRECTEUR`, événements d'attribution/retrait
+  complets avec cible/rôle/portée/date, isolation multi-tenant y compris via
+  filtres, filtres et pagination, validation `422`, export respectant filtres
+  et permission, audit `audit.exported`, plafond 5 000, `UPDATE`/`DELETE`
+  `audit_events` refusés `42501` ; plus tests unitaires des codes et dates et
+  de l'échappement CSV). Web : BFF `web/src/lib/auth/bff-audit.ts` et routes
+  same-origin `GET /api/audit` et `GET /api/audit/export` (liste blanche
+  stricte des paramètres, assainissement des événements et de la pagination,
+  export relayé seulement si l'en-tête CSV attendu est présent, `Cache-Control:
+  no-store`, erreurs métier `403`/`422` relayées, panne `503` générique, purge
+  sur `401`), client `web/src/lib/api/audit.ts`, libellés
+  `web/src/features/audit/actions-audit.ts`, messages
+  `web/src/features/audit/messages-audit.ts`, écran
+  `web/src/features/audit/journal-audit.tsx` et page
+  `web/src/app/administration/audit/page.tsx` (filtres action/période, puce
+  `?cible=<user_id>`, `DataTable` en lecture seule avec cartes mobiles,
+  pagination serveur, dialogue de détail, export CSV avec bandeau et
+  rechargement), onglet Audit de la fiche utilisateur pointant vers
+  `/administration/audit?cible=<id>`. Tests : `web/tests/unit/audit-proxy.test.ts`
+  (13 tests), `web/tests/unit/journal-audit.test.tsx` (9 tests),
+  `web/tests/unit/utilisateurs.test.tsx` complété. Vérifications locales :
+  `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --offline -- -D warnings`,
+  `cargo test --workspace --all-targets --offline`, `npm run lint`,
+  `npm run typecheck`, `npm test` (45 fichiers / 438 tests), `npm run build`,
+  `npm audit --audit-level=high --package-lock-only` (0 vulnérabilité) et
+  gitleaks ciblé sans fuite. Documentation mise à jour
+  (`docs/runbooks/iam-auth.md`, `docs/runbooks/dev-setup.md`,
+  `docs/security/roles-permissions.md`,
+  `docs/security/isolation-coverage.md`, `README.md`).
+  **CI verte** (PR #33, run GitHub Actions `51087688846`, commit `9fe841a`) :
+  les 10 contrôles requis passent (`backend` — 79 tests API dont les 2
+  scénarios PostgreSQL `audit_tests.rs` et le test HTTP de lecture seule,
+  `tenant-db` dont `cross_tenant_isolation.rs`, `migrations_integration.rs` —,
+  `web`, `android`, `ios`, `secrets`, `dependencies`, `images (api)`,
+  `images (worker)`, `images (web)`, `backup-restore`).
+- **Limites** : la permission requise est `audit.read` (aucune permission
+  `audit.export` distincte dans le catalogue 0012 : l'export exige la même
+  permission que la consultation, mais il est lui-même audité `audit.exported`) ;
+  l'export CSV est synchrone et plafonné à 5 000 entrées filtrées (`422
+  EXPORT_TOO_LARGE`, pas d'export asynchrone ni partiel) ; `audit_events` ne
+  porte ni adresse IP, ni appareil, ni valeurs avant/après structurées
+  (US-18-01/US-18-03) et la matrice de couverture des actions reste à établir
+  (US-18-02) ; les filtres exposés sont un sous-ensemble (`action`,
+  `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`, `from`,
+  `to`, pagination) — l'écran n'en propose que action, période et membre
+  ciblé (`?cible=`), le relais BFF acceptant aussi acteur/ressource/pagination ;
+  `actor_email` est nul lorsque l'acteur n'est plus membre de l'établissement
+  (repli sur l'identifiant ou « Système ») ; un refus `403 FORBIDDEN` de
+  `audit.read` n'est pas audité ; l'écran recharge la liste après un export
+  réussi pour afficher `audit.exported` ; les tests PostgreSQL
+  `audit_tests.rs` (2 scénarios `#[ignore]`) sont exécutés en CI (Docker arrêté
+  localement).
 
 ---
 

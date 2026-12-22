@@ -1,0 +1,513 @@
+import * as React from "react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { JournalAudit } from "@/features/audit/journal-audit";
+
+/**
+ * Écran du journal d'audit (US-03-07, FR-AUD-001..004, UX-IAM-07) :
+ * `DataTable` en lecture seule (append-only) avec acteur, cible, rôle/portée et
+ * `request_id`, filtres action et dates (plage inversée refusée), filtre de
+ * cible présélectionné par `?cible=` et retirable, panneau de détail avec
+ * métadonnées JSON, pagination serveur, export CSV journalisé (succès et refus
+ * `EXPORT_TOO_LARGE` / `FORBIDDEN`), session expirée, accès refusé et panne.
+ * Aucune donnée réelle ; identifiants synthétiques.
+ */
+
+const { naviguerMock } = vi.hoisted(() => ({ naviguerMock: vi.fn() }));
+
+vi.mock("@/lib/navigation", () => ({
+  naviguerVers: naviguerMock,
+}));
+
+const EVENEMENT_ID_1 = "0195f000-0000-7000-8000-000000000100";
+const EVENEMENT_ID_2 = "0195f000-0000-7000-8000-000000000101";
+const EVENEMENT_ID_3 = "0195f000-0000-7000-8000-000000000102";
+const ACTOR_ID = "0195f000-0000-7000-8000-000000000010";
+const TARGET_ID = "0195f000-0000-7000-8000-000000000020";
+const MEMBERSHIP_ID = "0195f000-0000-7000-8000-000000000030";
+
+const ENTETE_CSV =
+  "﻿date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees";
+const CSV_EXPORT = `${ENTETE_CSV}\n2026-12-21T10:00:00Z,owner@example.rdc,iam.role_assigned,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Enseignant,Établissement,req_audit_1,"{""role_code"":""ENSEIGNANT""}"\n2026-12-20T09:00:00Z,owner@example.rdc,iam.role_removed,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Aide bibliothèque,Grade,req_audit_2,"{""role_code"":""BIBLIO_AIDE""}"\n`;
+
+const EVENEMENT_ASSIGNATION = {
+  id: EVENEMENT_ID_1,
+  created_at: "2026-12-21T10:00:00Z",
+  actor_user_id: ACTOR_ID,
+  actor_email: "owner@example.rdc",
+  action: "iam.role_assigned",
+  resource_type: "tenant_membership",
+  resource_id: MEMBERSHIP_ID,
+  request_id: "req_audit_1",
+  metadata: {
+    assignment_id: "0195f000-0000-7000-8000-000000000040",
+    user_id: TARGET_ID,
+    email_masked: "m***@example.rdc",
+    role_kind: "system",
+    role_code: "ENSEIGNANT",
+    role_name: "Enseignant",
+    scope: "tenant",
+    scopes: [],
+    assigned_by: ACTOR_ID,
+    self: false,
+  },
+};
+
+const EVENEMENT_RETRAIT = {
+  id: EVENEMENT_ID_2,
+  created_at: "2026-12-20T09:00:00Z",
+  actor_user_id: ACTOR_ID,
+  actor_email: "owner@example.rdc",
+  action: "iam.role_removed",
+  resource_type: "tenant_membership",
+  resource_id: MEMBERSHIP_ID,
+  request_id: "req_audit_2",
+  metadata: {
+    user_id: TARGET_ID,
+    email_masked: "m***@example.rdc",
+    role_code: "BIBLIO_AIDE",
+    role_name: "Aide bibliothèque",
+    scope: "restricted",
+    scopes: [{ type: "grade", id: null }],
+    removed_by: ACTOR_ID,
+  },
+};
+
+const EVENEMENT_SYSTEME = {
+  id: EVENEMENT_ID_3,
+  created_at: "2026-12-19T08:00:00Z",
+  actor_user_id: null,
+  actor_email: null,
+  action: "iam.future_action",
+  resource_type: "tenant_invitation",
+  resource_id: null,
+  request_id: null,
+  metadata: {},
+};
+
+function page(
+  events: Array<unknown>,
+  pagination: Partial<{
+    page: number;
+    page_size: number;
+    total: number;
+    total_pages: number;
+  }> = {},
+): Response {
+  return reponse(200, {
+    events,
+    pagination: {
+      page: 1,
+      page_size: 20,
+      total: events.length,
+      total_pages: events.length === 0 ? 0 : 1,
+      ...pagination,
+    },
+  });
+}
+
+function reponse(status: number, corps: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(),
+    json: async () => corps,
+    text: async () => JSON.stringify(corps),
+  } as Response;
+}
+
+function reponseCsv(texte: string): Response {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="journal-audit.csv"',
+    }),
+    text: async () => texte,
+    json: async () => ({}),
+  } as Response;
+}
+
+function erreurApi(status: number, code: string, requestId?: string): Response {
+  return reponse(status, {
+    code,
+    message: "Message serveur brut (ne doit jamais être affiché).",
+    details: [],
+    request_id: requestId ?? null,
+    trace_id: "trace-test",
+  });
+}
+
+function installerFetch(
+  routeur: (url: string) => Response | undefined,
+): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn((url: string) =>
+    Promise.resolve(
+      routeur(String(url)) ??
+        reponse(500, { code: "INTERNAL_ERROR", message: "URL inattendue" }),
+    ),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function urlsAppelees(fetchMock: ReturnType<typeof vi.fn>): string[] {
+  return fetchMock.mock.calls.map((appel) => String(appel[0]));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  naviguerMock.mockReset();
+});
+
+describe("JournalAudit", () => {
+  it("affiche les événements en lecture seule avec acteur, cible, rôle, portée et request_id", async () => {
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit")
+        ? page([EVENEMENT_ASSIGNATION, EVENEMENT_RETRAIT, EVENEMENT_SYSTEME], {
+            total: 42,
+            total_pages: 3,
+          })
+        : undefined,
+    );
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("Retrait de rôle").length).toBeGreaterThan(0);
+    // Action inconnue : le code brut est affiché tel quel.
+    expect(screen.getAllByText("iam.future_action").length).toBeGreaterThan(0);
+    // Acteur résolu par e-mail, cible masquée, repli « Système ».
+    expect(screen.getAllByText("owner@example.rdc").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Système").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("m***@example.rdc").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("Enseignant · Établissement").length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("Aide bibliothèque · Grade").length,
+    ).toBeGreaterThan(0);
+    expect(screen.getAllByText("req_audit_1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("req_audit_2").length).toBeGreaterThan(0);
+
+    expect(
+      screen.getByText(/Journal en lecture seule : aucune entrée ne peut être modifiée ni supprimée/),
+    ).toBeInTheDocument();
+    // Aucune action destructrice dans le tableau (append-only).
+    expect(
+      screen.queryByRole("button", { name: /supprimer|modifier/i }),
+    ).not.toBeInTheDocument();
+
+    expect(urlsAppelees(fetchMock)[0]).toBe("/api/audit?page=1&page_size=20");
+    expect(screen.getByText("42 entrées")).toBeInTheDocument();
+
+    // Pagination serveur : page 1 sur 3, Précédent désactivé.
+    const pagination = screen.getByRole("navigation", {
+      name: "Pagination du journal d'audit",
+    });
+    expect(within(pagination).getByText("Page 1 sur 3")).toBeInTheDocument();
+    expect(
+      within(pagination).getByRole("button", { name: "Précédent" }),
+    ).toBeDisabled();
+
+    const fetchMockSuivant = installerFetch((url) =>
+      url.startsWith("/api/audit")
+        ? page([EVENEMENT_RETRAIT], { page: 2, total: 42, total_pages: 3 })
+        : undefined,
+    );
+    await user.click(
+      within(pagination).getByRole("button", { name: "Suivant" }),
+    );
+    expect(
+      await screen.findByText("Page 2 sur 3"),
+    ).toBeInTheDocument();
+    expect(urlsAppelees(fetchMockSuivant)[0]).toBe(
+      "/api/audit?page=2&page_size=20",
+    );
+    expect(
+      within(
+        screen.getByRole("navigation", {
+          name: "Pagination du journal d'audit",
+        }),
+      ).getByRole("button", { name: "Précédent" }),
+    ).not.toBeDisabled();
+  });
+
+  it("filtre par action et par dates et refuse une plage de dates inversée", async () => {
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
+    );
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("combobox", { name: "Action" }));
+    await user.click(
+      await screen.findByRole("option", { name: "Attribution de rôle" }),
+    );
+
+    const champDu = screen.getByLabelText("Du");
+    const champAu = screen.getByLabelText("Au");
+    fireEvent.change(champDu, { target: { value: "2026-12-21" } });
+    fireEvent.change(champAu, { target: { value: "2026-12-01" } });
+
+    await user.click(
+      screen.getByRole("button", { name: "Appliquer les filtres" }),
+    );
+    expect(
+      screen.getByText(
+        "La date de fin doit être postérieure ou égale à la date de début.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(champDu, { target: { value: "2026-12-21" } });
+    fireEvent.change(champAu, { target: { value: "2026-12-21" } });
+    await user.click(
+      screen.getByRole("button", { name: "Appliquer les filtres" }),
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    const urlFiltree = urlsAppelees(fetchMock)[1] ?? "";
+    expect(urlFiltree).toContain("/api/audit?");
+    const parametres = new URL(urlFiltree, "http://localhost").searchParams;
+    expect(parametres.get("action")).toBe("iam.role_assigned");
+    expect(parametres.get("from")).toBe("2026-12-21");
+    expect(parametres.get("to")).toBe("2026-12-21");
+    expect(parametres.get("page")).toBe("1");
+    expect(parametres.get("page_size")).toBe("20");
+    expect(parametres.get("target_user_id")).toBeNull();
+    expect(
+      screen.queryByText(
+        "La date de fin doit être postérieure ou égale à la date de début.",
+      ),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Réinitialiser" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    expect(urlsAppelees(fetchMock)[2]).toBe("/api/audit?page=1&page_size=20");
+    expect(screen.getByLabelText("Du")).toHaveValue("");
+    expect(screen.getByLabelText("Au")).toHaveValue("");
+  });
+
+  it("présélectionne la cible depuis ?cible= et permet de la retirer", async () => {
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
+    );
+    const user = userEvent.setup();
+    render(<JournalAudit cibleInitiale={TARGET_ID} />);
+
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+    const premier = new URL(
+      urlsAppelees(fetchMock)[0] ?? "",
+      "http://localhost",
+    );
+    expect(premier.searchParams.get("target_user_id")).toBe(TARGET_ID);
+    expect(screen.getByText("Membre ciblé :")).toBeInTheDocument();
+    expect(screen.getAllByText(TARGET_ID).length).toBeGreaterThan(0);
+
+    await user.click(
+      screen.getByRole("button", { name: "Retirer ce filtre" }),
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    expect(urlsAppelees(fetchMock)[1]).toBe("/api/audit?page=1&page_size=20");
+    expect(screen.queryByText("Membre ciblé :")).not.toBeInTheDocument();
+  });
+
+  it("ignore une cible initiale qui n'est pas un identifiant valide", async () => {
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([]) : undefined,
+    );
+    render(<JournalAudit cibleInitiale="pas-un-uuid" />);
+
+    expect(
+      (
+        await screen.findAllByText(
+          "Aucun événement ne correspond aux filtres.",
+        )
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(urlsAppelees(fetchMock)[0]).toBe("/api/audit?page=1&page_size=20");
+    expect(screen.queryByText("Membre ciblé :")).not.toBeInTheDocument();
+  });
+
+  it("ouvre le panneau de détail en lecture seule avec les métadonnées", async () => {
+    installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
+    );
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+
+    const boutonsDetail = screen.getAllByRole("button", { name: "Détail" });
+    await user.click(boutonsDetail[0] as HTMLElement);
+
+    const dialogue = await screen.findByRole("dialog");
+    expect(
+      within(dialogue).getByText("Détail de l'événement"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialogue).getByText(/Entrée du journal d'audit en lecture seule/),
+    ).toBeInTheDocument();
+    const contenu = dialogue.textContent ?? "";
+    expect(contenu).toContain("Attribution de rôle");
+    expect(contenu).toContain("iam.role_assigned");
+    expect(contenu).toContain("tenant_membership");
+    expect(contenu).toContain(MEMBERSHIP_ID);
+    expect(contenu).toContain(TARGET_ID);
+    expect(contenu).toContain("Enseignant");
+    expect(contenu).toContain("Établissement");
+    expect(contenu).toContain("req_audit_1");
+    expect(contenu).toContain('"role_code": "ENSEIGNANT"');
+    expect(contenu).toContain('"email_masked": "m***@example.rdc"');
+
+    const boutonsFermer = within(dialogue).getAllByRole("button", {
+      name: "Fermer",
+    });
+    await user.click(boutonsFermer[boutonsFermer.length - 1] as HTMLElement);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("exporte le CSV avec les filtres actifs, signale le succès et recharge la liste", async () => {
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:audit-export");
+    const revokeObjectURL = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+    const clickLien = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    const fetchMock = installerFetch((url) => {
+      if (url === "/api/audit/export") return reponseCsv(CSV_EXPORT);
+      if (url.startsWith("/api/audit")) return page([EVENEMENT_RETRAIT]);
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      (await screen.findAllByText("Retrait de rôle")).length,
+    ).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: "Exporter en CSV" }));
+
+    expect(
+      await screen.findByText("Export CSV généré (2 entrées)."),
+    ).toBeInTheDocument();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:audit-export");
+    expect(clickLien).toHaveBeenCalledTimes(1);
+    // La liste est rechargée après l'export (entrée `audit.exported`).
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    const appels = urlsAppelees(fetchMock);
+    expect(appels[0]).toBe("/api/audit?page=1&page_size=20");
+    expect(appels[1]).toBe("/api/audit/export");
+    expect(appels[2]).toBe("/api/audit?page=1&page_size=20");
+    expect(
+      (await screen.findAllByText("Retrait de rôle")).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("affiche le refus EXPORT_TOO_LARGE sans recharger la liste", async () => {
+    const createObjectURL = vi.spyOn(URL, "createObjectURL");
+    const fetchMock = installerFetch((url) => {
+      if (url === "/api/audit/export") {
+        return erreurApi(422, "EXPORT_TOO_LARGE", "req_export_422");
+      }
+      if (url.startsWith("/api/audit")) return page([EVENEMENT_ASSIGNATION]);
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: "Exporter en CSV" }));
+
+    expect(
+      await screen.findByText(
+        "L'export est limité à 5 000 entrées ; affinez les filtres avant de réessayer.",
+      ),
+    ).toBeInTheDocument();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Message serveur brut/)).not.toBeInTheDocument();
+  });
+
+  it("ramène à la connexion quand la session n'est plus valide", async () => {
+    installerFetch(() => erreurApi(401, "SESSION_INVALID"));
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      await screen.findByText("Votre session n'est pas valide."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Se connecter" }));
+    expect(naviguerMock).toHaveBeenCalledWith("/connexion");
+  });
+
+  it("explique un refus de permission et propose de réessayer après une panne", async () => {
+    installerFetch(() => erreurApi(403, "FORBIDDEN"));
+    const premier = render(<JournalAudit />);
+
+    expect(await screen.findByText("Accès non autorisé")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Vous n'avez pas la permission requise pour consulter le journal d'audit de cet établissement.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Message serveur brut/)).not.toBeInTheDocument();
+    premier.unmount();
+
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit")
+        ? page([EVENEMENT_ASSIGNATION])
+        : undefined,
+    );
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(erreurApi(503, "SERVICE_UNAVAILABLE", "req_audit_1")),
+    );
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(await screen.findByText("req_audit_1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Réessayer" }));
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

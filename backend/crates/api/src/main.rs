@@ -18,6 +18,7 @@ use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
 mod attributions_roles;
+mod audit;
 mod auth;
 mod email_verification;
 mod etablissement;
@@ -37,6 +38,8 @@ mod version;
 
 #[cfg(test)]
 mod attributions_roles_tests;
+#[cfg(test)]
+mod audit_tests;
 #[cfg(test)]
 mod auth_refresh_tests;
 #[cfg(test)]
@@ -254,6 +257,11 @@ fn build_app(state: AppState) -> Router {
         .route(
             "/api/v1/roles/custom/{role_id}/deactivate",
             post(roles_personnalises::desactiver_role_personnalise),
+        )
+        .route("/api/v1/audit/events", get(audit::lister_evenements))
+        .route(
+            "/api/v1/audit/events/export",
+            get(audit::exporter_evenements),
         )
         .route("/metrics", get(metrics_endpoint))
         .layer(middleware::from_fn_with_state(

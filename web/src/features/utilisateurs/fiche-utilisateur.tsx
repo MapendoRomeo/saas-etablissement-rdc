@@ -53,8 +53,9 @@ import {
  * rôle système ou personnalisé dans une portée (dialogue, `?role=…`
  * présélectionne le rôle) et retrait avec confirmation — effet immédiat sans
  * attendre l'expiration du jeton, opérations auditées. Onglet Sessions :
- * sessions actives avec révocation immédiate. Onglet Audit : consultation
- * détaillée à venir. Actions de cycle de vie : désactivation avec
+ * sessions actives avec révocation immédiate. Onglet Audit : lien vers le
+ * journal d'audit filtré sur ce membre (`/administration/audit?cible=<id>`,
+ * US-03-07). Actions de cycle de vie : désactivation avec
  * confirmation simple, archivage logique avec saisie exacte de l'adresse
  * e-mail (l'historique et l'audit sont conservés, aucune suppression
  * physique). Les refus métier sont traduits en français sans afficher le
@@ -947,9 +948,24 @@ export function FicheUtilisateur({
             jeton.
           </p>
           <p>
-            L&apos;écran de consultation détaillée du journal d&apos;audit sera
-            livré ultérieurement.
+            Consultez l&apos;historique complet des changements d&apos;accès
+            concernant ce membre (attributions et retraits de rôle, rôle et
+            portée, acteur, date) dans le journal d&apos;audit de
+            l&apos;établissement.
           </p>
+          <div>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() =>
+                naviguerVers(
+                  `/administration/audit?cible=${encodeURIComponent(utilisateur.id)}`,
+                )
+              }
+            >
+              Consulter le journal d&apos;audit
+            </Button>
+          </div>
         </section>
       ) : null}
 

@@ -650,10 +650,16 @@ describe("FicheUtilisateur", () => {
     expect(panneauRoles.textContent).toContain("Grade");
     expect(panneauRoles.textContent).toContain(OWNER_ID);
 
-    // Onglet Audit.
+    // Onglet Audit : lien vers le journal d'audit filtré sur ce membre (US-03-07).
     await user.click(screen.getByRole("tab", { name: "Audit" }));
     expect(screen.getByRole("tabpanel").textContent).toContain(
       "journal d'audit",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Consulter le journal d'audit" }),
+    );
+    expect(naviguerMock).toHaveBeenCalledWith(
+      `/administration/audit?cible=${USER_ID}`,
     );
 
     await user.click(
