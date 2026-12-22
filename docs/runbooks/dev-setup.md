@@ -575,8 +575,14 @@ clés étrangères intra-tenant — détails et vérifications dans
   `/administration/utilisateurs`, `…/inviter` et `…/{id}` avec les 7 relais
   BFF `/api/users/**` et `POST /api/invitations` : liste des membres et
   invitations en attente, formulaire d'invitation, fiche avec désactivation,
-  archivage contrôlé par e-mail, sessions et révocation ; tests Vitest —
-  392 tests / 43 fichiers) ;
+  archivage contrôlé par e-mail, sessions et révocation ; US-03-06 : onglet
+  « Rôles » de la fiche (attribution avec portée et retrait à effet immédiat,
+  préremplissage `?role=`), relais BFF `/api/users/{id}/roles…` ; US-03-07 :
+  page `/administration/audit` (journal d'audit en lecture seule, filtres
+  action/période/cible, pagination serveur, panneau de détail, export CSV
+  audité) avec les relais BFF `/api/audit` et `/api/audit/export`, lien depuis
+  l'onglet Audit de la fiche (`?cible=<user_id>`) ; tests Vitest —
+  438 tests / 45 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -587,7 +593,7 @@ clés étrangères intra-tenant — détails et vérifications dans
   PostgreSQL, migrations, Redis, stockage), `GET /version`, `GET /metrics`
   (Prometheus), identifiants `request_id`/`trace_id` et logs JSON (EN-01-04,
   voir [`docs/runbooks/observability.md`](observability.md)) ; endpoints IAM
-  d'US-02-01 à US-03-06 (`POST /api/v1/invitations` — session `Bearer` +
+  d'US-02-01 à US-03-07 (`POST /api/v1/invitations` — session `Bearer` +
   `user.create` depuis US-03-05, `POST /api/v1/invitations/accept`,
   `POST /api/v1/auth/login`,
   `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`,
@@ -607,7 +613,10 @@ clés étrangères intra-tenant — détails et vérifications dans
   (US-03-05 : liste, fiche, désactivation, archivage, sessions et révocation)
   et, depuis US-03-06, `GET/POST /api/v1/users/{user_id}/roles`,
   `DELETE /api/v1/users/{user_id}/roles/{assignment_id}` et
-  `GET/PUT /api/v1/tenant/education-levels` — voir
+  `GET/PUT /api/v1/tenant/education-levels`, ainsi que, depuis US-03-07,
+  `GET /api/v1/audit/events` et `GET /api/v1/audit/events/export` (journal
+  d'audit filtré/paginé et export CSV plafonné à 5 000 entrées, audité
+  `audit.exported`) — voir
   [`iam-auth.md`](iam-auth.md)) ; plus aucun en-tête `x-tenant-id`/`x-user-id`
   (tous les endpoints d'administration exigent la session `Bearer`) ;
   connexion exclusivement avec le rôle
@@ -616,8 +625,10 @@ clés étrangères intra-tenant — détails et vérifications dans
   `/api/v1/invitations` (`user.create`), `/api/v1/users…` (`user.read`,
   `user.disable`, `user.session.revoke`, `role.assign`), le catalogue RBAC et
   les rôles personnalisés (`role.read`, `role.create`, `role.update`,
-  `role.delete`) et les niveaux d'enseignement (`tenant.settings.read`,
-  `tenant.settings.update`) — droits effectifs chargés à chaque requête par
+  `role.delete`), les niveaux d'enseignement (`tenant.settings.read`,
+  `tenant.settings.update`) et le journal d'audit (`audit.read` pour la liste
+  comme pour l'export — pas de permission `audit.export` distincte) — droits
+  effectifs chargés à chaque requête par
   `charger_droits_acteur` (US-03-06 : propriétaire = 91 permissions de tenant
   en portée Établissement ; membre non propriétaire = union de ses rôles
   système applicables et de ses rôles personnalisés actifs, restreinte à la
@@ -672,9 +683,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   `user.create` avec e-mail via `TransportEmail` après commit), attributions
   de rôles (`attributions_roles.rs` : liste des rôles d'un membre, attribution
   avec portée et anti-escalade, retrait à effet immédiat, droits effectifs
-  `charger_droits_acteur`) et niveaux d'enseignement (`etablissement.rs` :
+  `charger_droits_acteur`), niveaux d'enseignement (`etablissement.rs` :
   `GET/PUT /api/v1/tenant/education-levels`, retrait du secondaire bloqué par
-  `409 EDUCATION_LEVEL_IN_USE`), pages
+  `409 EDUCATION_LEVEL_IN_USE`) et journal d'audit (`audit.rs` : consultation
+  filtrée et paginée, export CSV en pièce jointe, lecture seule, isolation par
+  tenant, plafond 5 000 entrées, audit `audit.exported`), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
   `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa`,
@@ -682,9 +695,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   `/roles/personnalises/nouveau`, `/roles/personnalises/{id}`,
   `/administration/utilisateurs`, `/administration/utilisateurs/inviter` et
   `/administration/utilisateurs/{id}` (onglet Rôles fonctionnel — US-03-06 —
-  avec filtre `?role=` préremplissant le dialogue d'attribution ; relais BFF
-  `/api/roles`, `/api/permissions`, `/api/roles/custom…`, `/api/users/**`
-  (dont `/api/users/{id}/roles…`), `/api/invitations`), port d'e-mail
+  avec filtre `?role=` préremplissant le dialogue d'attribution et onglet
+  Audit renvoyant à `/administration/audit?cible=<user_id>` — US-03-07) et
+  `/administration/audit` (journal d'audit en lecture seule) avec les relais
+  BFF `/api/roles`, `/api/permissions`, `/api/roles/custom…`, `/api/users/**`
+  (dont `/api/users/{id}/roles…`), `/api/invitations`, `/api/audit` et
+  `/api/audit/export`, port d'e-mail
   `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
   `MAIL_OUTBOX_DIR` en développement ; vérification d'e-mail et invitation
   émises après commit) — voir
@@ -698,8 +714,13 @@ clés étrangères intra-tenant — détails et vérifications dans
   enregistrée et restreint les droits effectifs mais n'est pas encore vérifiée
   contre une entité (`scope_id` libre) ni consommée par les routes métier ;
   archivage logique uniquement (aucune suppression physique, historique et
-  audit conservés), pas de permission `user.archive` distincte, onglet Audit de
-  la fiche informatif (US-03-07) ; catalogue RBAC en lecture seule : matrice
+  audit conservés), pas de permission `user.archive` distincte ; journal
+  d'audit (US-03-07) en lecture seule avec filtres action/période/cible et
+  export CSV synchrone plafonné à 5 000 entrées, sans colonnes IP/appareil ni
+  valeurs avant/après (US-18-01/US-18-03), export soumis à `audit.read` (pas
+  de permission `audit.export` dédiée), filtres BFF limités à une liste
+  blanche, `actor_email` nul pour un acteur qui n'est plus membre ; catalogue
+  RBAC en lecture seule : matrice
   dérivée du PRD § 9.2/§ 9.3 en attente de la Phase 4,
   `academic.class_subject.manage` (cas d'usage hors PRD § 9.1) et
   `consent.manage`/`privacy.request.manage` (en attente QA-11) non seedés ;

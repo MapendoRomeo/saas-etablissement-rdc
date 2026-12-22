@@ -1,10 +1,11 @@
-# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06)
+# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07)
 
 > Stories : **US-03-01** — Fournir le catalogue de permissions et les rôles
 > système ; **US-03-02** — Créer et modifier un rôle personnalisé ;
 > **US-03-03** — Limiter un rôle à une portée ; **US-03-04** — Empêcher
 > l'escalade de privilèges ; **US-03-06** — Attribuer et retirer un rôle avec
-> effet immédiat (epic E-03, sprint S3, profil BE/Web).
+> effet immédiat ; **US-03-07** — Auditer et consulter les changements
+> d'accès (epic E-03, sprint S3, profil BE/Web).
 > Références : PRD FR-IAM-003, FR-IAM-004, FR-IAM-005,
 > FR-IAM-006, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-012, FR-IAM-014,
 > PRD § 9.1 (permissions),
@@ -16,7 +17,7 @@
 > `backend/migrations/0016_iam_attributions_roles.sql` ; runbook
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; story
 > `docs/planning/stories/01-foundation.md`.
-> Dernière mise à jour : 2026-12-21.
+> Dernière mise à jour : 2026-12-22.
 
 ## 1. Règles et invariants
 
@@ -746,7 +747,11 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   audits `iam.role_assigned` / `iam.role_removed`, anti-escalade) ;
   niveaux d'enseignement : `GET/PUT /api/v1/tenant/education-levels`
   (`tenant.settings.read` / `tenant.settings.update`, audit
-  `tenant.education_levels_updated`, `409 EDUCATION_LEVEL_IN_USE`). La création
+  `tenant.education_levels_updated`, `409 EDUCATION_LEVEL_IN_USE`) ; journal
+  d'audit (US-03-07) : `GET /api/v1/audit/events` et
+  `GET /api/v1/audit/events/export` (`audit.read`, lecture seule, isolation
+  par tenant, export CSV plafonné à 5 000 entrées audité `audit.exported` —
+  pas de permission `audit.export` distincte dans le catalogue 0012). La création
   d'invitation (`iam.rs`) refuse les codes SaaS réservés, valide le rôle
   (existence, activité, applicabilité secondaire, anti-escalade) et l'attribue
   en portée Établissement à l'acceptation (`role_assigned`,
@@ -785,10 +790,13 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   audits), `attributions_roles_tests.rs` (US-03-06 : attribution/retrait,
   effet immédiat sur le jeton en cours, audits, gating `role.*`, règles
   d'attribution, anti-escalade d'un acteur restreint, niveaux d'enseignement
-  et acceptation d'invitation), tests web `portee-roles.test.ts`,
+  et acceptation d'invitation), `audit_tests.rs` (US-03-07 : gating
+  `audit.read` — `403 FORBIDDEN` pour un membre sans droit, `200` pour le
+  propriétaire et pour un membre portant `DIRECTEUR`, export refusé sans
+  permission), tests web `portee-roles.test.ts`,
   `roles-personnalises-proxy.test.ts`, `roles-personnalises.test.tsx`,
   `editeur-role-personnalise.test.tsx`, `utilisateurs-proxy.test.ts`,
-  `utilisateurs.test.tsx`.
+  `utilisateurs.test.tsx`, `audit-proxy.test.ts`, `journal-audit.test.tsx`.
 
 ## 8. Limites connues
 
@@ -806,11 +814,16 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   `role.update`, `role.delete`), `/api/v1/users…` (`user.read`,
   `user.disable`, `user.session.revoke`), `/api/v1/users/{user_id}/roles…`
   (`user.read`, `role.assign`), `/api/v1/tenant/education-levels`
-  (`tenant.settings.read`, `tenant.settings.update`) et
-  `POST /api/v1/invitations` (`user.create`) — mais **pas encore** sur les
+  (`tenant.settings.read`, `tenant.settings.update`),
+  `POST /api/v1/invitations` (`user.create`) et, depuis US-03-07,
+  `GET /api/v1/audit/events` et `GET /api/v1/audit/events/export`
+  (`audit.read`) — mais **pas encore** sur les
   routes de ressources métier ni sur les autres endpoints existants, qui le
   brancheront en US-06+ ; les droits effectifs sont rechargés à chaque requête
-  (`charger_droits_acteur`).
+  (`charger_droits_acteur`). L'export du journal d'audit est soumis à la même
+  permission `audit.read` que la consultation (aucune permission `audit.export`
+  distincte dans le catalogue 0012) et il est lui-même audité
+  (`audit.exported`).
 - Les rôles système sont en **lecture seule** ; les rôles personnalisés
   (§ 5) sont livrés avec US-03-02 (API d'écriture, audit et écrans de
   composition), US-03-03 (portées contextuelles : stockage
