@@ -2277,6 +2277,10 @@
     complète `--include-ignored` sur une base PostgreSQL 17 neuve (103 tests
     réussis, dont les 31 actions auditées de la matrice) + `worker`
     `migrations_integration` (1 test) : tout passe.
+  - **CI verte** : run `51398987863` (commit `3e0c77f`, PR #37) sur les 10
+    contrôles requis (`backend`, `web`, `android`, `ios`, `secrets`,
+    `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+    `backup-restore`).
 - **Limites** : les fonctionnalités notes, paiements, remboursements,
   salaires et publications ne sont pas encore livrées : leurs catégories sont
   déclarées `Prevue` sans action et la garde-fou CI impose leur déclaration
