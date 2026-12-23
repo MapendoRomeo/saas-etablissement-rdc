@@ -172,7 +172,7 @@ jobs:
           "${SDKMANAGER}" "platform-tools" "platforms;android-37.1" "build-tools;36.0.0"
 
       - name: Cache Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Build, tests unitaires et lint Android
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
