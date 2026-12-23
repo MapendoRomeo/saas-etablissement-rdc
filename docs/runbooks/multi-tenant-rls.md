@@ -36,8 +36,13 @@
 > un rôle à une portée (table métier `custom_role_scopes` sous RLS forcée,
 > clé étrangère composite intra-tenant, unicité `NULLS NOT DISTINCT`,
 > migration 0014, voir
-> [`iam-auth.md`](iam-auth.md) § 2.10).
-> Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.6 (tests
+> [`iam-auth.md`](iam-auth.md) § 2.10) et **US-04-04** — Isoler les caches,
+> stockages et jobs par tenant (clients `tenant_db::cache`, `tenant_db::storage`
+> et `tenant_db::jobs` : clés Redis `t:{tenant_id}:…` expirantes, objets S3
+> `tenants/{tenant_id}/…` servis par URL présignée SigV4 ≤ 900 s, jobs portant
+> et vérifiant le tenant, file Redis `t:{tenant_id}:jobs:{file}`).
+> Références : architecture § 6.3 (RLS et rôles PostgreSQL), § 6.4 (caches,
+> fichiers et jobs), § 6.6 (tests
 > d'isolation obligatoires), `docs/planning/stories/01-foundation.md`.
 > Aucun secret réel dans ce dépôt : les valeurs locales de `.env.example` et
 > `scripts/db/init-app-role.sql` sont réservées au développement.
@@ -160,6 +165,27 @@ Exemple d'usage opérationnel : `backend/crates/worker/src/seed.rs` crée
 l'appartenance de démonstration via `TenantDb` (la table `tenant_memberships`
 étant protégée par RLS).
 
+### 3.1 Caches Redis, stockage objet et jobs (US-04-04)
+
+Toutes les ressources non relationnelles sont préfixées par le tenant et
+retrouvées via `tenant_db::scope` ; les clients exigent le `TenantId` en
+paramètre et ne permettent pas de désigner un autre espace de noms.
+
+| Ressource | Client (`backend/crates/tenant-db/src/`) | Préfixe / clé | Règles |
+|---|---|---|---|
+| Cache Redis | `cache::TenantCache` (RESP2 privé `redis.rs`) | `t:{tenant_id}:{clé}` (`scope::cache_key`) | Toute écriture exige `EX` avec TTL 1 s à 7 jours (`TTL_MAX_SECONDES`) ; clé invalide refusée avant toute commande ; `get`/`set`/`delete`/`ttl`/`invalider` cloisonnés par tenant ; invalidation explicite lors des changements de rôle, réglages ou année scolaire |
+| Stockage objet | `storage::TenantStorage` (`storage::StorageConfig`) | `tenants/{tenant_id}/{chemin}` (`scope::storage_key`) | Bucket privé ; chemin relatif validé (ni absolu, ni `..`, ni `.`, ni segment vide, ni `\`, ni caractère de contrôle) ; accès uniquement par URL présignée SigV4 `GET`/`PUT` de 1 à 900 s (`MAX_PRESIGN_TTL_SECONDS`), jamais publique ; secret jamais dans l'URL ni dans `Debug` |
+| Jobs | `jobs::{TenantJob, TenantQueue, verifier_tenant_actif, ouvrir_contexte_job}` | file `t:{tenant_id}:jobs:{file}` (`scope::cache_key`) | Payload JSON `{id, tenant_id, kind, payload}` ; `depuis_json` rejette tenant absent/invalide (`TenantInvalide`) ; `verifier_tenant_actif` n'accepte que `iam_etat_tenant = 'active'` ; `ouvrir_contexte_job` ouvre la transaction RLS du job **après** cette vérification ; la file refuse qu'un job soit publié ou tiré sous un autre tenant (`TenantIncoherent`) et porte un TTL 1 s à 7 jours ; un job ne scanne aucune donnée sans rôle plateforme explicite (aucune API de balayage global n'est exposée) |
+
+Variables d'environnement : `REDIS_URL` (cache et file), `S3_ENDPOINT`,
+`S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
+(stockage, bucket privé). Aucune valeur réelle n'est versionnée : `.env.example`
+ne contient que des valeurs de développement locales alignées sur
+`docker-compose.yml` ; le worker vérifie la configuration au démarrage
+(`REDIS_URL`, `S3_*`) sans journaliser de secret. Voir
+[`isolation-tests.md`](isolation-tests.md) pour l'exécution contre Redis et
+MinIO réels et le rapport [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
+
 ## 4. Couverture des tables (matrice)
 
 | Table | Nature | `tenant_id` | RLS | Politique | Accès `app_rw` |
@@ -241,6 +267,7 @@ pas `(tenant_id, id)`.
 | Comportement RLS et contexte transactionnel | `backend/crates/tenant-db/tests/tenant_isolation_integration.rs` | `verify_application_role` accepte `app_rw` et refuse le rôle admin ; tables de plateforme inaccessibles ; échec sans contexte ; filtrage par tenant ; insertion autorisée dans son tenant ; contexte vide après COMMIT sur la même connexion ; lecture/écriture inter-tenant rejetées (SQLSTATE `42501`) |
 | Clés et références intra-tenant | `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` | Relation parent/enfant réelle dans le schéma de test `test_intra_tenant` (clé primaire `(tenant_id, id)`, clé étrangère `(tenant_id, membership_id) → tenant_memberships (tenant_id, id)`) : référence intra-tenant acceptée ; référence croisée rejetée `23503` (rôle admin et rôle applicatif sous contexte B) ; `UPDATE` déplaçant vers un autre tenant rejeté `23503` ; doublon `(tenant_id, id)` rejeté `23505` |
 | Isolation croisée (US-04-03) | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` et `backend/crates/api/src/isolation_tests.rs` | Accès par identifiant, `path`, `payload`, `cache`, `stockage`, `job`, `contexte_db`, `role_db` : 0 ligne/0 ligne affectée ou `404`/`403`/`401` sans données ; garde-fou `verifier_modules_isoles` sur `MODULES_EXPOSES` ; rapport `docs/security/isolation-coverage.md` vérifié par test unitaire — voir [`isolation-tests.md`](isolation-tests.md) |
+| Isolation des infrastructures (US-04-04) | `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (Redis, MinIO, PostgreSQL réels, `#[ignore]` → CI) et tests unitaires `cache.rs`, `storage.rs`, `jobs.rs` | Cache Redis préfixé et expirant (TTL constaté, valeur A invisible de B, invalidation) ; stockage MinIO privé par préfixe tenant (présigné A/B isolés, non signé `403`, URL altérée `403`, dépôt B sans effet sur A) ; jobs : payload sans tenant/invalide rejeté, tenant archivé/inconnu rejeté avant lecture, contexte RLS du job C ne lit pas l'appartenance A, file Redis cloisonnée et payload forgé rejeté |
 | Garde de démarrage | `tenant_db::verify_application_role` appelé par `api` et `worker` | Refus de démarrer avec un rôle SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB |
 
 Commandes locales (services Docker démarrés, volume initialisé) :
@@ -275,7 +302,7 @@ SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin
 FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 ```
 
-## 6. Limites connues (US-04-01 / US-04-02 / US-04-03)
+## 6. Limites connues (US-04-01 / US-04-02 / US-04-03 / US-04-04)
 
 - Tables métier existantes à ce stade : `tenant_memberships`, `tenant_invitations`,
   `audit_events` (migration 0004), `custom_roles` et `custom_role_permissions`
@@ -326,3 +353,14 @@ FROM pg_roles WHERE rolname IN ('app_rw', current_user);
 - La portée transactionnelle repose sur la discipline de code : seul
   `TenantDb::begin` doit être utilisé pour les tables métier (revue de code et
   tests d'intégration en garde-fou).
+- US-04-04 fournit des clients d'infrastructure minimaux sans dépendance
+  externe (RESP2 sur `tokio::net::TcpStream`, présignature SigV4 avec `ring`)
+  couvrant les opérations du socle (`GET`/`SET EX`/`DEL`/`TTL`/`EXPIRE`/
+  `LPUSH`/`RPOP`, `GET`/`PUT` path-style) ; ils sont prouvés contre Redis 7 et
+  MinIO en CI. Limites : pas de TLS `rediss://` ni de `verify` de certificat
+  côté clients (à ajouter pour un Redis/S3 managé hors VPC), pas de file de
+  rebut (un payload de job invalide est consommé puis rejeté), aucun endpoint
+  HTTP métier ne consomme encore ces clients (seul le worker vérifie leur
+  configuration au démarrage). Le chiffrement au repos du bucket et les URL
+  `Content-Disposition: attachment` relèvent du provisioning AWS (architecture
+  § 9.6) et des endpoints fichiers à venir.

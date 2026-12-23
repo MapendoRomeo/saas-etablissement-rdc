@@ -35,7 +35,13 @@
 > absent de la liste), et par **US-03-03** aux portées des rôles
 > (table métier sous RLS forcée `custom_role_scopes`, clé étrangère composite
 > inter-tenant, unicité `NULLS NOT DISTINCT`, filtre serveur
-> `?scope_type=&scope_id=` appliqué dans le contexte RLS du tenant).
+> `?scope_type=&scope_id=` appliqué dans le contexte RLS du tenant), et par
+> **US-04-04** aux vecteurs d'infrastructure réels : cache Redis
+> (`tenant_db::cache::TenantCache`, clés `t:{tenant_id}:…` avec TTL
+> obligatoire), stockage objet (`tenant_db::storage::TenantStorage`, préfixe
+> `tenants/{tenant_id}/…`, bucket privé, URLs présignées SigV4 ≤ 900 s) et
+> jobs (`tenant_db::jobs`, payload porteur et vérificateur du tenant, file
+> Redis `t:{tenant_id}:jobs:{file}`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md`.
 > Rapport de couverture consultable :
@@ -51,9 +57,9 @@ vecteurs de l'architecture § 6.6 :
 | `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes`) sous le contexte A : 0 ligne lue, 0 ligne affectée (ou `42501` pour l'append-only), donnée du tenant B intacte (vérifiée côté admin) ; endpoints `/api/v1/roles/custom…` : rôle d'un autre tenant → `404 ROLE_NOT_FOUND` |
 | `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` (y compris `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions` et `custom_role_scopes`) ; clé étrangère composite inter-tenant de `custom_role_scopes` (rôle d'un autre tenant) → `23503` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` sans données ; rôle personnalisé d'un autre tenant → `404 ROLE_NOT_FOUND` ; filtre de portée invalide → `422` sans données |
 | `path` | `backend/crates/api/src/isolation_tests.rs` + `backend/crates/api/src/iam_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` ; jeton d'invitation altéré (préfixe tenant A + secret du tenant B) → `404` générique sans mention du tenant ni de l'e-mail d'origine |
-| `cache` | `cross_tenant_isolation.rs` | Clés Redis préfixées `t:{tenant_id}:` (`tenant_db::scope::cache_key`) : une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A |
-| `stockage` | `cross_tenant_isolation.rs` | Chemins objet préfixés `tenants/{tenant_id}/` (`tenant_db::scope::storage_key`) : chemins disjoints par tenant, traversée `..`, chemin absolu et séparateur `\` refusés |
-| `job` | `cross_tenant_isolation.rs` | Payload sans tenant ou invalide rejeté (`tenant_db::scope::job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée d'une appartenance du tenant A |
+| `cache` | `backend/crates/tenant-db/src/cache.rs` (unitaire) + `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (Redis réel, CI) | Clés Redis préfixées `t:{tenant_id}:` avec TTL obligatoire (`EX`, 1 s à 7 jours, valeur hors borne refusée sans commande) : sur Redis réel, le TTL constaté est entre 1 et 120 s, une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A et l'invalidation explicite est effective |
+| `stockage` | `backend/crates/tenant-db/src/storage.rs` (unitaire) + `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (MinIO réel, CI) | Chemins objet préfixés `tenants/{tenant_id}/`, traversée `..`, chemin absolu et séparateur `\` refusés ; URLs présignées SigV4 `GET`/`PUT` de 1 à 900 s sur bucket privé : sur MinIO réel, dépôt + lecture présignés du tenant A, accès non signé → `403`, URL altérée (préfixe d'un autre tenant, signature inchangée) → `403`, objet A du tenant A lisible par A seul (`404`/`403` pour B), dépôt B sous le même chemin relatif sans effet sur l'objet de A, secret jamais dans l'URL |
+| `job` | `backend/crates/tenant-db/src/jobs.rs` (unitaire) + `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (Redis + PostgreSQL réels, CI) | Payload sans tenant ou invalide rejeté (`TenantJob::depuis_json`), tenant inconnu ou archivé rejeté avant toute lecture (`verifier_tenant_actif`, `ouvrir_contexte_job`), contexte RLS du job C ne lit pas l'appartenance A ; file Redis `t:{tenant_id}:jobs:{file}` expirante et cloisonnée (job A invisible de B, payload au tenant forgé rejeté `TenantIncoherent`) |
 | `contexte_db` | `cross_tenant_isolation.rs` | Requête sans `SET LOCAL` sur `tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes` → erreur PostgreSQL (aucune ligne) ; append-only : `UPDATE`/`DELETE` sur `audit_events` sous le propre contexte du tenant → SQLSTATE `42501`, lignes intactes |
 | `role_db` | `cross_tenant_isolation.rs` | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` ne peut ni modifier ni supprimer une entrée d'audit (privilèges `SELECT, INSERT` uniquement) |
 
@@ -86,13 +92,20 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
   rouge. Le statut `backend` est un statut requis déclaré dans
   [`docs/runbooks/ci.md`](ci.md) § 3 (protection de branche activée le
   2026-12-19 sur `main` avec les dix statuts requis).
-- **Rapport d'exécution** : les deux tests d'isolation écrivent un compte rendu
+- **Rapport d'exécution** : les tests d'isolation écrivent un compte rendu
   Markdown par vecteur (`cross-tenant-isolation-db.md`,
-  `cross-tenant-isolation-http.md`) lorsque `ISOLATION_REPORT_DIR` est défini.
+  `cross-tenant-isolation-http.md`, `cross-tenant-isolation-infra.md` pour
+  Redis/MinIO/jobs) lorsque `ISOLATION_REPORT_DIR` est défini.
   En CI, le répertoire `${{ github.workspace }}/isolation-report` est publié
   dans l'artefact **`isolation-report`** du job `backend` (conservation 14
   jours) ; le rapport de couverture versionné reste consultable sans artefact
   dans `docs/security/isolation-coverage.md`.
+- **Infrastructure CI** : le job `backend` démarre trois services éphémères —
+  PostgreSQL 17, Redis 7 (`REDIS_URL`) et MinIO (`S3_ENDPOINT`,
+  `S3_REGION`, `S3_BUCKET=saas-etablissement-dev`, `S3_ACCESS_KEY_ID`,
+  `S3_SECRET_ACCESS_KEY`, bucket privé créé par `MINIO_DEFAULT_BUCKETS`).
+  `infrastructure_isolation.rs` exerce les clients réels contre ces services ;
+  les identifiants sont éphémères et propres au runner.
 
 ## 3. Exécution locale
 
@@ -100,13 +113,22 @@ Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 cd backend
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-# tests unitaires (dont scope, inventaire et rapport de couverture)
+# tests unitaires (dont scope, cache, stockage, jobs, inventaire et couverture)
 cargo test --workspace --all-targets
-# tests d'intégration PostgreSQL (dont la suite d'isolation croisée)
+# tests d'intégration PostgreSQL, Redis et MinIO (dont la suite d'isolation)
+docker compose up -d   # depuis la racine du dépôt
 DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissement" \
+REDIS_URL="redis://localhost:6379" \
+S3_ENDPOINT="http://localhost:9000" S3_REGION="us-east-1" \
+S3_BUCKET="saas-etablissement-dev" \
+S3_ACCESS_KEY_ID="saas_minio" S3_SECRET_ACCESS_KEY="saas_minio_dev_password" \
 ISOLATION_REPORT_DIR="$PWD/../isolation-report" \
   cargo test --workspace --all-targets -- --include-ignored
 ```
+
+Les tests unitaires de `cache.rs`, `storage.rs` et `jobs.rs` utilisent un faux
+serveur Redis en mémoire et des signatures SigV4 recalculées : ils tournent
+sans Docker ni réseau.
 
 Sans `ISOLATION_REPORT_DIR`, les tests s'exécutent à l'identique mais n'écrivent
 aucun fichier de rapport.
@@ -192,10 +214,19 @@ aucun fichier de rapport.
   `isolation_tests.rs` (représentatif, jamais monté en production) ; chaque
   module métier exposé devra ajouter ses propres tests par identifiant d'un
   autre tenant (le garde-fou sur les tables et le rapport l'imposent).
-- Redis, S3 et la file de jobs ne sont pas encore branchés : les vecteurs
-  `cache`, `stockage` et `job` valident les primitives de cloisonnement
-  `tenant_db::scope` (préfixes et validation) via des doubles en mémoire ; leur
-  branchement effectif relève d'US-04-04.
+- Les clients d'infrastructure sont branchés depuis US-04-04
+  (`tenant_db::cache::TenantCache`, `tenant_db::storage::TenantStorage`,
+  `tenant_db::jobs`) et couverts par des tests unitaires (faux Redis en
+  mémoire, signatures recalculées) et par `infrastructure_isolation.rs` contre
+  Redis, MinIO et PostgreSQL réels en CI. Limites connues à ce stade : la file
+  de jobs n'a pas de file de rebut — un payload invalide ou au tenant forgé est
+  consommé (`RPOP`) puis rejeté sans être rejoué ; les clients Redis/S3 sont
+  des implémentations minimales maison (RESP2 sur `tokio::net::TcpStream`,
+  présignature SigV4 `ring`) couvrant `GET`/`SET EX`/`DEL`/`TTL`/`EXPIRE`/
+  `LPUSH`/`RPOP` et `GET`/`PUT` path-style, à remplacer par des SDK éprouvés
+  lors du branchement des fonctionnalités métier (fichiers, notifications) ;
+  aucun endpoint HTTP métier n'utilise encore ces clients, seul le worker les
+  vérifie au démarrage (`REDIS_URL`, `S3_*`).
 - La protection de branche GitHub, indisponible sur le dépôt privé en plan
   gratuit (API `403`), a été activée le 2026-12-19 sur `main` après le passage
   du dépôt en public (les dix statuts de la CI sont requis, poussées directes

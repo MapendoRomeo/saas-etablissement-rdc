@@ -38,8 +38,40 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      minio:
+        image: bitnamilegacy/minio:latest
+        env:
+          # Identifiants éphémères du service CI (jamais utilisés hors runner).
+          MINIO_ROOT_USER: ci_minio
+          MINIO_ROOT_PASSWORD: ci_minio_password
+          MINIO_DEFAULT_BUCKETS: saas-etablissement-dev
+          MINIO_API_PORT_NUMBER: "9000"
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "curl -f http://127.0.0.1:9000/minio/health/live"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       DATABASE_URL: postgres://saas:ci_postgres_password@localhost:5432/saas_etablissement
+      # Infrastructure éphémère des tests d'isolation croisée (US-04-04) :
+      # cache Redis, stockage objet MinIO (bucket privé) et file de jobs.
+      REDIS_URL: redis://localhost:6379
+      S3_ENDPOINT: http://127.0.0.1:9000
+      S3_REGION: us-east-1
+      S3_BUCKET: saas-etablissement-dev
+      S3_ACCESS_KEY_ID: ci_minio
+      S3_SECRET_ACCESS_KEY: ci_minio_password
     defaults:
       run:
         working-directory: backend
@@ -63,10 +95,11 @@ jobs:
       - name: Analyse statique (cargo clippy)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Compilation et tests (unitaires + intégration PostgreSQL + isolation croisée)
+      - name: Compilation et tests (unitaires + intégration PostgreSQL, Redis, MinIO + isolation croisée)
         env:
-          # Les tests d'isolation croisée (US-04-03) écrivent leur rapport
-          # d'exécution dans ce répertoire, publié en artefact ci-dessous.
+          # Les tests d'isolation croisée (US-04-03, US-04-04) écrivent leur
+          # rapport d'exécution dans ce répertoire, publié en artefact
+          # ci-dessous.
           ISOLATION_REPORT_DIR: ${{ github.workspace }}/isolation-report
         run: cargo test --workspace --all-targets -- --include-ignored
 

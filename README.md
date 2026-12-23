@@ -32,14 +32,19 @@ system web `US-19-01`
 et la story `US-19-04` (tranches `.a` à `.d` : boutons, champs, sélecteurs,
 dates, montants, bascules, badges, tableaux de données, dialogues, toasts,
 états de chargement/vide/erreur, documentation des états et validation
-clavier/lecteur d'écran) sont en place, ainsi que **US-04-01**, **US-04-02** et
-**US-04-03** (sprint S2 : rôle applicatif `app_rw` sans `BYPASSRLS`, RLS
-activée et forcée sur les tables métier, wrapper `TenantDb` à contexte
-transactionnel, clés primaires et étrangères composites `(tenant_id, id)`
-rejetant les références inter-tenant, suite bloquante d'isolation croisée —
-identifiant, path, payload, cache, stockage, job, `contexte_db`, `role_db` —
-garde-fous de couverture en CI et rapport
-[`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md)).
+clavier/lecteur d'écran) sont en place, ainsi que **US-04-01**, **US-04-02**,
+**US-04-03** et **US-04-04** (sprint S2 : rôle applicatif `app_rw` sans
+`BYPASSRLS`, RLS activée et forcée sur les tables métier, wrapper `TenantDb` à
+contexte transactionnel, clés primaires et étrangères composites
+`(tenant_id, id)` rejetant les références inter-tenant, suite bloquante
+d'isolation croisée — identifiant, path, payload, cache, stockage, job,
+`contexte_db`, `role_db` — garde-fous de couverture en CI et rapport
+[`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) ;
+clients d'infrastructure cloisonnés par tenant : cache Redis `t:{tenant_id}:…`
+à TTL obligatoire, stockage objet `tenants/{tenant_id}/…` en bucket privé avec
+URLs présignées SigV4 ≤ 900 s, jobs portant et vérifiant le tenant actif avant
+ouverture du contexte RLS, file Redis `t:{tenant_id}:jobs:{file}` expirante,
+prouvés contre Redis, MinIO et PostgreSQL en CI).
 Ils sont documentés dans le
 [runbook de développement](docs/runbooks/dev-setup.md), les runbooks
 [CI](docs/runbooks/ci.md), [déploiement staging](docs/runbooks/deploy-staging.md),
@@ -200,7 +205,16 @@ lui-même audité `audit.exported`, permission `audit.read`, isolation par
 tenant, lecture seule append-only — page web `/administration/audit` avec
 `DataTable`, filtres, panneau de détail et export, lien depuis l'onglet Audit
 de la fiche `?cible=<user_id>`, relais BFF `/api/audit` et `/api/audit/export`
-à liste blanche stricte — voir [runbook IAM](docs/runbooks/iam-auth.md)),
+à liste blanche stricte — voir [runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-04-04** (isolation des caches, stockages et jobs par tenant : clés Redis
+`t:{tenant_id}:…` à durée de vie obligatoire et invalidation explicite, objets
+S3 `tenants/{tenant_id}/…` servis par URL présignée SigV4 de 900 s maximum sur
+bucket privé, jobs portant et vérifiant le tenant actif avant l'ouverture du
+contexte RLS, file Redis `t:{tenant_id}:jobs:{file}` cloisonnée et expirante —
+clients `tenant_db::cache`, `tenant_db::storage` et `tenant_db::jobs` vérifiés
+contre Redis, MinIO et PostgreSQL en CI ; voir
+[runbook isolation multi-tenant](docs/runbooks/multi-tenant-rls.md) § 3.1 et
+[runbook des tests d'isolation](docs/runbooks/isolation-tests.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -244,11 +258,11 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
 | 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
-| 12 — Développement | Runbook isolation multi-tenant (RLS et contexte tenant) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
-| 12 — Développement | Runbook suite de tests d'isolation croisée | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
+| 12 — Développement | Runbook isolation multi-tenant (RLS, contexte tenant, caches, stockage et jobs — US-04-01 à US-04-04) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
+| 12 — Développement | Runbook suite de tests d'isolation croisée (base, HTTP, Redis, MinIO, jobs) | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
 | 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles, niveaux d'enseignement et journal d'audit des changements d'accès (US-02-01 à US-02-08, US-03-01 à US-03-07) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade, attributions et permission `audit.read` (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
-| 12 — Développement | Rapport de couverture — isolation croisée (US-04-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
+| 12 — Développement | Rapport de couverture — isolation croisée (US-04-03, US-04-04) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 
 ## Jalons
 
@@ -281,7 +295,7 @@ docs/
   planning/        # Phases 6 à 11 — epics, stories, story map,
                    # plan de release, backlog et validation PO
   runbooks/        # Phase 12 — procédures opérationnelles (démarrage local)
-  security/        # Isolation croisée (US-04-03), rôle/permissions, portées, anti-escalade, attributions et journal d'audit (US-03-01 à US-03-04, US-03-06, US-03-07)
+  security/        # Isolation croisée (US-04-03, US-04-04), rôle/permissions, portées, anti-escalade, attributions et journal d'audit (US-03-01 à US-03-04, US-03-06, US-03-07)
 backend/           # Workspace Rust : crates kernel, tenant-db, iam, api, worker + migrations SQL
 web/               # Application web Next.js (App Router, TypeScript, Tailwind)
 mobile/

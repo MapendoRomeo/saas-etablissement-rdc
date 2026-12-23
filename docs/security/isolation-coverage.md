@@ -47,12 +47,21 @@
 > `GET /api/v1/audit/events/export`, permission `audit.read`, transaction
 > `TenantDb` sous RLS + filtre explicite `tenant_id`, aucun événement d'un
 > autre établissement même via les filtres, lecture seule et export CSV
-> plafonné à 5 000 entrées audité `audit.exported`).
+> plafonné à 5 000 entrées audité `audit.exported`) et **US-04-04** (clients
+> réels d'infrastructure : cache Redis `tenant_db::cache::TenantCache` (clés
+> `t:{tenant_id}:…` avec TTL obligatoire et invalidation explicite), stockage
+> objet `tenant_db::storage::TenantStorage` (préfixe `tenants/{tenant_id}/…`,
+> bucket privé, URLs présignées SigV4 ≤ 900 s), jobs
+> `tenant_db::jobs::{TenantJob, verifier_tenant_actif, ouvrir_contexte_job,
+> TenantQueue}` (payload porteur et vérificateur du tenant, file Redis
+> `t:{tenant_id}:jobs:{file}` expirante, tenant inactif/invalide rejeté avant
+> toute lecture ; test d'intégration `infrastructure_isolation.rs` contre
+> Redis, MinIO et PostgreSQL réels en CI).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md).
-> Dernière mise à jour : 2026-12-22.
+> Dernière mise à jour : 2026-12-23.
 
 Ce rapport est **vérifié en CI** : le test unitaire
 `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -130,9 +139,9 @@ n'est pas déclarée et couverte.
 | `identifiant` | Accès par identifiant d'un autre tenant | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant sous le contexte A : 0 ligne, `UPDATE`/`DELETE` 0 ligne affectée, donnée intacte (vérifiée côté admin) ; rôles personnalisés : lignes de `custom_roles`, `custom_role_permissions` et `custom_role_scopes` du tenant A invisibles depuis le contexte B ; niveaux d'enseignement, attributions de rôles et portées d'attribution du tenant B introuvables depuis le contexte A |
 | `path` | Accès par changement de paramètre ou de chemin | Couvert | Couvert | Sans objet (aucune route par identifiant) | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | HTTP : `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemin forgé (`%2e%2e`, préfixe d'un autre tenant) → `404` sans données ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` générique ; rôle personnalisé d'un autre tenant (`GET`/`PUT`/`DELETE`/`activate`/`deactivate`) → `404 ROLE_NOT_FOUND` sans données ; membre ou attribution d'un autre tenant dans le chemin (`/users/{user_id}/roles`, `/users/{user_id}/roles/{assignment_id}`) → `404 USER_NOT_FOUND` / `404 ASSIGNMENT_NOT_FOUND` génériques ; filtre de portée invalide → `422` détaillé sans donnée |
 | `payload` | Ajout d'un `tenant_id` forgé dans un payload | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Base : `INSERT`/`UPDATE` avec `tenant_id` d'un autre tenant sous contexte A → SQLSTATE `42501` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; les endpoints de rôles personnalisés et d'attributions dérivent le tenant de la session, jamais du corps de requête ; portée dont le `role_id` appartient au tenant B refusée par la clé étrangère composite (`23503`) |
-| `cache` | Lecture via le mauvais cache Redis | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `cache_key` préfixe `t:{tenant_id}:` : une lecture du tenant B sur la même clé logique ne retourne pas la valeur du tenant A |
-| `stockage` | Accès à une URL S3 signée d'un autre tenant | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `storage_key` préfixe `tenants/{tenant_id}/` : chemins distincts par tenant, traversée (`..`, absolu, `\`) refusée |
-| `job` | Exécution d'un job avec un tenant forgé | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Payload sans tenant ou invalide rejeté (`job_tenant`) ; job dont le payload désigne le tenant B ne lit aucune donnée du tenant A |
+| `cache` | Lecture via le mauvais cache Redis | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `cache_key` préfixe `t:{tenant_id}:` ; `TenantCache` (US-04-04) : toute écriture porte `EX` (TTL 1 s à 7 j, 0 ou hors borne refusé sans commande), une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A, invalidation et suppression cloisonnées (`cache.rs` unitaire sur faux Redis ; `infrastructure_isolation.rs` sur Redis réel en CI : TTL constaté, valeur A invisible de B) |
+| `stockage` | Accès à une URL S3 signée d'un autre tenant | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | `storage_key` préfixe `tenants/{tenant_id}/` : chemins distincts par tenant, traversée (`..`, absolu, `\`) refusée ; `TenantStorage` (US-04-04) : URL présignée SigV4 `GET`/`PUT` de 1 à 900 s, bucket privé ; en CI sur MinIO réel : dépôt/lecture A, accès non signé → `403`, URL altérée → `403`, objet A inaccessible au tenant B (`404`/`403`), dépôt B sous le même chemin relatif sans effet sur A |
+| `job` | Exécution d'un job avec un tenant forgé | Couvert | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Sans objet | Payload sans tenant ou invalide rejeté (`job_tenant`, `TenantJob::depuis_json`) ; `verifier_tenant_actif` refuse tenant inconnu/archivé, `ouvrir_contexte_job` n'ouvre la transaction qu'après vérification ; `TenantQueue` (US-04-04) : file Redis `t:{tenant_id}:jobs:{file}` expirante, job d'un tenant invisible d'un autre, payload au tenant forgé rejeté (`TenantIncoherent`) ; en CI sur Redis + PostgreSQL réels : job du tenant C ne lit pas l'appartenance A sous RLS, tenant archivé rejeté avant toute lecture |
 | `contexte_db` | Oubli du contexte `SET LOCAL` | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Requête `SELECT`/`INSERT` sans contexte sur les tables métier → erreur PostgreSQL (aucune ligne) |
 | `role_db` | Rôle DB applicatif sans politique RLS | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | Couvert | `verify_application_role` accepte `app_rw` (sans `BYPASSRLS`) et refuse le rôle admin/superutilisateur ; `app_rw` n'a que `SELECT, INSERT` sur `audit_events` (append-only : `UPDATE`/`DELETE` refusés en SQLSTATE `42501`) |
 
@@ -238,17 +247,33 @@ n'est pas déclarée et couverte.
   `resource_type`, `resource_id`, `target_user_id`, `from`, `to`) sont des
   paramètres liés et aucun événement d'un autre établissement n'est renvoyé,
   y compris via les filtres ou l'export (`audit_tests.rs`).
+  Les caches, stockages et jobs (US-04-04) suivent le même régime : toute clé
+  Redis passe par `scope::cache_key` (`t:{tenant_id}:…`) et toute écriture de
+  cache porte un TTL borné (1 s à 7 jours) ; toute clé objet passe par
+  `scope::storage_key` (`tenants/{tenant_id}/…`), le bucket reste privé et
+  l'accès se fait par URL présignée SigV4 de 900 s maximum, jamais par une URL
+  publique ni par un chemin fourni brut au client (validation stricte du chemin
+  relatif) ; tout job transporte un `tenant_id` vérifié à la sérialisation et
+  à la lecture (`TenantJob::depuis_json`), son tenant est contrôlé actif en
+  base (`verifier_tenant_actif` : `iam_etat_tenant` = `active` uniquement)
+  avant l'ouverture du contexte RLS (`ouvrir_contexte_job`), et la file Redis
+  (`t:{tenant_id}:jobs:{file}`, expirante) refuse un payload dont le tenant
+  diffère du tenant de la file. Les erreurs (`CacheError`, `StorageError`,
+  `JobError`) n'incluent ni valeur de cache, ni secret, ni contenu de payload.
 
 ## 4. Exécution et blocage CI
 
-- Les tests PostgreSQL sont marqués `#[ignore]` pour permettre
-  `cargo test --workspace` sans base ; le job CI `backend` les exécute via
-  `cargo test --workspace --all-targets -- --include-ignored` contre PostgreSQL
-  17 éphémère. Un échec fait échouer le job `backend`.
+- Les tests PostgreSQL, Redis et MinIO sont marqués `#[ignore]` pour permettre
+  `cargo test --workspace` sans infrastructure ; le job CI `backend` les
+  exécute via `cargo test --workspace --all-targets -- --include-ignored`
+  contre des services éphémères PostgreSQL 17, Redis 7 et MinIO (bucket privé
+  `saas-etablissement-dev`, variables `REDIS_URL` et `S3_*`). Un échec fait
+  échouer le job `backend`.
 - Le rapport d'exécution détaillé est écrit par les tests dans le répertoire
   désigné par la variable `ISOLATION_REPORT_DIR` (artefact CI
-  `isolation-report` du job `backend`) ; en local, les mêmes fichiers sont
-  produits dans le répertoire choisi.
+  `isolation-report` du job `backend` : `cross-tenant-isolation-db.md`,
+  `cross-tenant-isolation-http.md` et `cross-tenant-isolation-infra.md`) ; en
+  local, les mêmes fichiers sont produits dans le répertoire choisi.
 - **Blocage de fusion** : le statut `backend` est un statut requis déclaré dans
   le runbook [`docs/runbooks/ci.md`](../runbooks/ci.md) § 3. La protection de
   branche GitHub, indisponible sur le dépôt privé en plan gratuit (API `403`),
