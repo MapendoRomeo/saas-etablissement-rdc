@@ -1996,6 +1996,15 @@
     (`docs/security/isolation-coverage.md`, `docs/runbooks/isolation-tests.md`,
     `docs/runbooks/multi-tenant-rls.md` § 3.1, `docs/runbooks/dev-setup.md`,
     `README.md`).
+  **CI verte** (PR #34, run GitHub Actions `51317463844`, commit `f34e0e5`) :
+  les 10 contrôles requis passent (`backend` — 79 tests API, 53 tests `iam`,
+  `kernel`, 24 tests unitaires `tenant-db` et les 4 tests d'intégration
+  `cross_tenant_isolation.rs`, `infrastructure_isolation.rs` (Redis 7, MinIO
+  et PostgreSQL 17 réels), `intra_tenant_keys_integration.rs`,
+  `tenant_isolation_integration.rs`, `migrations_integration.rs` —, `web`,
+  `android`, `ios` (relancé après annulation d'une première mise en file sans
+  runner macOS disponible), `secrets`, `dependencies`, `images (api)`,
+  `images (worker)`, `images (web)`, `backup-restore`).
 - **Limites** : clients Redis/S3 minimaux sans dépendance externe (RESP2 TCP
   simple, présignature SigV4 `GET`/`PUT` path-style) sans TLS (`rediss://`,
   certificats) ni retrait/renouvellement automatique de connexion ; pas de SDK
