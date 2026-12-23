@@ -358,31 +358,29 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
 /// Écrit une entrée du journal d'audit (FR-AUD-002) dans la transaction
 /// courante ; `metadata` ne contient aucune donnée sensible. `role_id` est
 /// absent lorsque le rôle n'existe pas encore (tentative de création refusée).
+#[allow(clippy::too_many_arguments)]
 async fn ecrire_audit(
     conn: &mut PgConnection,
-    tenant_id: Uuid,
-    acteur: Uuid,
+    contexte: &crate::journal_audit::ContexteAudit<'_>,
     action: &str,
     role_id: Option<Uuid>,
+    avant: Option<&Value>,
+    apres: Option<&Value>,
     metadata: &Value,
-    request_id: &str,
 ) -> Result<(), sqlx::Error> {
-    let metadata_json = metadata.to_string();
-    sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, $4, 'custom_role', $5, $6::jsonb, $7)",
+    crate::journal_audit::ecrire_evenement(
+        conn,
+        contexte,
+        crate::journal_audit::EntreeAudit {
+            action,
+            ressource_type: "custom_role",
+            ressource_id: role_id,
+            avant,
+            apres,
+            metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(acteur)
-    .bind(action)
-    .bind(role_id)
-    .bind(&metadata_json)
-    .bind(request_id)
-    .execute(&mut *conn)
     .await
-    .map(|_| ())
 }
 
 /// Refuse une tentative d'attribution supérieure aux droits de l'acteur
@@ -411,14 +409,19 @@ async fn refuser_escalade(
         "scopes": portees_en_json(scopes),
         "scope_exceeded": ecart.portee_depassee,
     });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_ESCALADE_REFUSEE,
         role_id,
+        None,
+        None,
         &metadata,
-        &context.request_id,
     )
     .await
     {
@@ -1070,14 +1073,26 @@ pub async fn creer_role_personnalise(
         "scopes": portees_en_json(&saisie.scopes),
         "scope_count": saisie.scopes.len(),
     });
+    let apres_creation = json!({
+        "code": code,
+        "name": saisie.name,
+        "permissions": saisie.permissions,
+        "scopes": portees_en_json(&saisie.scopes),
+        "active": true,
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_CREATION,
         Some(role_id),
+        None,
+        Some(&apres_creation),
         &metadata,
-        &context.request_id,
     )
     .await
     {
@@ -1153,7 +1168,7 @@ pub async fn modifier_role_personnalise(
             .bind(role_id)
             .fetch_optional(&mut *tx)
             .await;
-    let (code_actuel, _nom_actuel) = match verrou {
+    let (code_actuel, nom_actuel) = match verrou {
         Ok(Some(ligne)) => ligne,
         Ok(None) => {
             let _ = tx.rollback().await;
@@ -1328,14 +1343,31 @@ pub async fn modifier_role_personnalise(
         "scopes_removed": portees_en_json(&portees_retirees),
         "scope_count": saisie.scopes.len(),
     });
+    let avant_modification = json!({
+        "code": code_actuel,
+        "name": nom_actuel,
+        "permissions": anciennes,
+        "scopes": portees_en_json(&anciennes_portees),
+    });
+    let apres_modification = json!({
+        "code": code_actuel,
+        "name": saisie.name,
+        "permissions": saisie.permissions,
+        "scopes": portees_en_json(&saisie.scopes),
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_MODIFICATION,
         Some(role_id),
+        Some(&avant_modification),
+        Some(&apres_modification),
         &metadata,
-        &context.request_id,
     )
     .await
     {
@@ -1352,14 +1384,16 @@ pub async fn modifier_role_personnalise(
             "scopes_removed": portees_en_json(&portees_retirees),
             "scope_count": saisie.scopes.len(),
         });
+        let avant_portee = json!({ "scopes": portees_en_json(&anciennes_portees) });
+        let apres_portee = json!({ "scopes": portees_en_json(&saisie.scopes) });
         if let Err(err) = ecrire_audit(
             &mut tx,
-            session.tenant_id,
-            session.user_id,
+            &contexte_audit,
             ACTION_MODIFICATION_PORTEE,
             Some(role_id),
+            Some(&avant_portee),
+            Some(&apres_portee),
             &metadata_portee,
-            &context.request_id,
         )
         .await
         {
@@ -1465,14 +1499,21 @@ async fn basculer_activation(
         } else {
             ACTION_DESACTIVATION
         };
+        let avant_activation = json!({ "active": etat_actuel });
+        let apres_activation = json!({ "active": actif });
+        let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+            session.tenant_id,
+            Some(session.user_id),
+            context,
+        );
         if let Err(err) = ecrire_audit(
             &mut tx,
-            session.tenant_id,
-            session.user_id,
+            &contexte_audit,
             action,
             Some(role_id),
+            Some(&avant_activation),
+            Some(&apres_activation),
             &metadata,
-            &context.request_id,
         )
         .await
         {
@@ -1645,14 +1686,25 @@ pub async fn supprimer_role_personnalise(
         "was_used": used_count > 0,
         "used_count": used_count,
     });
+    let avant_suppression = json!({
+        "code": code,
+        "name": name,
+        "permissions": permissions,
+        "scopes": portees_en_json(&portees),
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_SUPPRESSION,
         Some(role_id),
+        Some(&avant_suppression),
+        None,
         &metadata,
-        &context.request_id,
     )
     .await
     {

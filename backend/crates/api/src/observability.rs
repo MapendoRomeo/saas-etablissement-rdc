@@ -7,12 +7,14 @@
 //! - journalisés dans un événement JSON sans en-tête, corps, query string ni
 //!   donnée personnelle.
 
+use std::net::SocketAddr;
 use std::time::Instant;
 
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
+use iam::libelle_appareil;
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -25,6 +27,13 @@ pub const HEADER_TRACEPARENT: &str = "traceparent";
 pub struct RequestContext {
     pub request_id: String,
     pub trace_id: String,
+    /// Adresse IP cliente validée (en-têtes de proxy ou `ConnectInfo`). Utilisée
+    /// uniquement pour le journal d'audit (US-18-01), jamais journalisée dans
+    /// les logs techniques.
+    pub ip: Option<String>,
+    /// Libellé d'appareil dérivé de l'agent utilisateur (ex. « Chrome ·
+    /// Windows »). Utilisé uniquement pour le journal d'audit (US-18-01).
+    pub appareil: Option<String>,
 }
 
 /// Génère un identifiant de requête opaque (`req_<uuidv7>`).
@@ -129,9 +138,25 @@ pub async fn observe(State(state): State<AppState>, request: Request, next: Next
     let (trace_id, traceparent) = resolve_trace(inbound_traceparent);
 
     let route = route_label(request.extensions().get::<MatchedPath>(), &path);
+
+    // Contexte d'appareil destiné au seul journal d'audit (US-18-01) : adresse
+    // IP validée depuis les en-têtes de proxy de confiance, à défaut le pair
+    // TCP (`ConnectInfo`), et libellé d'appareil dérivé de l'agent utilisateur.
+    // Ces valeurs ne sont jamais journalisées dans les logs techniques.
+    let (ip_entetes, agent) = crate::session::appareil_depuis_entetes(request.headers());
+    let ip = ip_entetes.or_else(|| {
+        request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|connect| connect.0.ip().to_string())
+    });
+    let appareil = Some(libelle_appareil(agent.as_deref()));
+
     let context = RequestContext {
         request_id: request_id.clone(),
         trace_id: trace_id.clone(),
+        ip,
+        appareil,
     };
 
     let mut request = request;

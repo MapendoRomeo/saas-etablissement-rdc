@@ -616,6 +616,8 @@ fn contexte_de_la_requete(request: &Request) -> RequestContext {
         .unwrap_or_else(|| RequestContext {
             request_id: "req_indisponible".to_string(),
             trace_id: "indisponible".to_string(),
+            ip: None,
+            appareil: None,
         })
 }
 

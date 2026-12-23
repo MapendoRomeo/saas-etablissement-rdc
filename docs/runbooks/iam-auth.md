@@ -264,17 +264,24 @@ Privilèges `app_rw` : `SELECT, INSERT, UPDATE, DELETE`.
 | `action` | nom qualifié `domaine.evenement` (`iam.invitation_created`, `iam.invitation_accepted`…) |
 | `resource_type`, `resource_id` | cible (`tenant_invitation`, identifiant de l'invitation) |
 | `metadata` | `jsonb` non sensible (jamais de mot de passe, jeton ni e-mail complet) |
+| `before_data`, `after_data` (0017, US-18-01) | valeurs avant/après (objets JSON, données sensibles masquées à l'écriture) |
+| `ip_address` (`inet`), `device` (`text`, 128 max) (0017, US-18-01) | IP cliente validée et libellé d'appareil, repris du `RequestContext` de la requête |
 | `request_id` | corrélation avec les logs techniques (`request_id` de l'API) |
 | `created_at` | horodatage serveur |
 
 Index : `(tenant_id, created_at)`, `(tenant_id, resource_type, resource_id)`,
-`(tenant_id, actor_user_id)`.
+`(tenant_id, actor_user_id)` ; depuis US-18-01 :
+`(tenant_id, action, created_at DESC)` et `(tenant_id, request_id) WHERE
+request_id IS NOT NULL`.
 
 **Append-only au niveau base** : `app_rw` ne détient que `SELECT, INSERT` sur
 `audit_events` ; tout `UPDATE`/`DELETE` échoue en `42501` (vérifié par la suite
-d'isolation croisée sous le propre contexte du tenant). Les colonnes détaillées
-(avant/après, IP, appareil…) et la séparation complète du journal relèvent
-d'**US-18-01**.
+d'isolation croisée sous le propre contexte du tenant). Depuis US-18-01
+(migration 0017), des déclencheurs refusent aussi `UPDATE`, `DELETE` et
+`TRUNCATE` (`42501`) pour tout rôle, y compris le propriétaire de la table.
+L'écriture est centralisée dans `journal_audit::ecrire_evenement` (masquage
+récursif des secrets, e-mails, téléphones et jetons). Détails :
+[`docs/security/journal-audit.md`](../security/journal-audit.md).
 
 ### 2.3 `login_throttles` (table de plateforme, migration 0005)
 
@@ -2028,7 +2035,16 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-05, US-03-06, US-03-07)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-05, US-03-06, US-03-07, US-18-01)
+
+Depuis **US-18-01**, toutes les entrées passent par le writer central
+`journal_audit::ecrire_evenement` : elles portent en plus `before_data` et
+`after_data` pour les changements d'état (attribution/retrait de rôle, rôle
+personnalisé, transition de membre, invitation, niveaux d'enseignement),
+`ip_address` et `device` issus du `RequestContext`, et un masquage récursif
+des données sensibles avant insertion. Voir
+[`docs/security/journal-audit.md`](../security/journal-audit.md) pour le
+tableau complet avant/après et les limites.
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|

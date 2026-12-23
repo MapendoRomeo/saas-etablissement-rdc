@@ -25,6 +25,7 @@ mod etablissement;
 mod garde_fous;
 mod health;
 mod iam;
+mod journal_audit;
 mod mail;
 mod metrics;
 mod mfa;
@@ -568,6 +569,8 @@ mod tests {
         let context = observability::RequestContext {
             request_id: "req_test".to_string(),
             trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+            ip: None,
+            appareil: None,
         };
         let body = observability::internal_error_body(&context);
         assert_eq!(body["code"], "INTERNAL_ERROR");
