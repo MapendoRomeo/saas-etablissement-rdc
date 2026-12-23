@@ -1532,7 +1532,10 @@ name = "tenant-db"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hex",
  "kernel",
+ "ring",
+ "serde_json",
  "sqlx",
  "tokio",
  "uuid",

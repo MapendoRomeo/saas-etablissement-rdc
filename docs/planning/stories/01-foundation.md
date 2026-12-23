@@ -1928,11 +1928,98 @@
 - **En tant que** plateforme, **je veux** préfixer toutes les ressources par tenant,
   **afin d'** éviter toute collision.
 - **Critères d'acceptation**
-  - [ ] Les clés Redis sont préfixées et ont une durée de vie.
-  - [ ] Les fichiers sont stockés sous un préfixe tenant et servis par URL signée.
-  - [ ] Les jobs transportent et vérifient le tenant.
-  - [ ] Un job avec tenant invalide échoue sans exposer de données.
+  - [x] Les clés Redis sont préfixées et ont une durée de vie.
+  - [x] Les fichiers sont stockés sous un préfixe tenant et servis par URL signée.
+  - [x] Les jobs transportent et vérifient le tenant.
+  - [x] Un job avec tenant invalide échoue sans exposer de données.
 - **Références** : architecture § 6.4.
+- **Progression** : crate `backend/crates/tenant-db` (dépendances `hex`,
+  `ring`, `serde_json`, `tokio`, `uuid` déjà verrouillées, aucun SDK externe
+  hors ligne) :
+  - `src/redis.rs` (privé) : client RESP2 minimal sur `tokio::net::TcpStream`
+    (délai 5 s par opération, `AUTH` simple ou utilisateur+mot de passe,
+    `SELECT` de base, URL `redis://[user[:pass]@]hote[:port][/db]`, mot de
+    passe jamais journalisé ni dans `Debug`, réponses `+`/`-`/`:`/`$`
+    plafonnées) ; faux serveur Redis en mémoire `test_support::FakeRedis` pour
+    les tests unitaires (`PING`, `AUTH`, `SELECT`, `SET … EX`, `GET`, `TTL`,
+    `DEL`, `EXPIRE`, `LPUSH`, `RPOP`).
+  - `src/cache.rs` : `TenantCache` (`get`, `set` avec TTL obligatoire
+    `EX` 1 s à 7 jours `TTL_MAX_SECONDES`, `delete`, `ttl`, `invalider`) ;
+    toute clé passe par `scope::cache_key` (`t:{tenant_id}:{clé}`), clé
+    invalide ou TTL hors borne refusés avant toute commande Redis,
+    `CacheError` sans donnée ni secret ; 5 tests unitaires sur faux Redis
+    (préfixe + `EX` envoyé, isolation A/B, TTL borné, clé invalide, suppression
+    et invalidation cloisonnées, auth/base masquées).
+  - `src/storage.rs` : `StorageConfig` (`S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
+    `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, validation stricte, secret
+    masqué en `Debug`) et `TenantStorage` (`presign_get`/`presign_put`,
+    présignature SigV4 HMAC-SHA256 avec `ring` en mode path-style, clé via
+    `scope::storage_key` `tenants/{tenant_id}/{chemin}`, TTL 1 s à 900 s
+    `MAX_PRESIGN_TTL_SECONDS`, `UNSIGNED-PAYLOAD`, échappement RFC 3986,
+    date UTC `AAAAMMJJTHHMMSSZ`) ; 5 tests unitaires (dates connues, préfixe
+    tenant/bucket privé, chemins et TTL refusés, signature déterministe et
+    altérée détectée, `GET` ≠ `PUT`, configuration validée).
+  - `src/jobs.rs` : `TenantJob` (`nouveau`, `vers_json`, `depuis_json` — JSON
+    `{id, tenant_id, kind, payload}`, tenant extrait par `scope::job_tenant`,
+    absence/type/valeur invalide → `JobError::TenantInvalide`, type validé),
+    `verifier_tenant_actif` (`SELECT iam_etat_tenant($1)` : seul `active`
+    accepté), `ouvrir_contexte_job` (vérification **avant** `TenantDb::begin`),
+    `TenantQueue` (`publier` : `LPUSH` + `EXPIRE` 1 s à 7 jours sur
+    `t:{tenant_id}:jobs:{file}`, refuse un job d'un autre tenant
+    `TenantIncoherent` ; `tirer` : `RPOP` puis relecture vérifiée, payload au
+    tenant forgé rejeté) ; 5 tests unitaires sur faux Redis et erreurs sans
+    contenu de payload.
+  - `src/lib.rs` expose `cache`, `jobs`, `scope`, `storage` (`redis` privé) ;
+    commentaire de `scope.rs` mis à jour.
+  - `tests/infrastructure_isolation.rs` (`#[ignore]` → CI, rapport
+    `cross-tenant-isolation-infra.md` dans `ISOLATION_REPORT_DIR`) : contre
+    Redis, MinIO et PostgreSQL réels — cache (TTL 1..=120 s constaté, valeur A
+    invisible de B, invalidation), stockage (PUT/GET présignés A, accès non
+    signé `403`, URL altérée `403`, B `404`/`403` sur l'objet de A, dépôt B au
+    même chemin relatif sans effet sur A), jobs (tenant absent/invalide rejeté,
+    tenant inconnu/archivé rejeté avant lecture, contexte RLS du job C sans
+    accès à l'appartenance A, file Redis isolée, publication croisée refusée).
+  - CI `.github/workflows/ci.yml` (job `backend`) : services éphémères
+    `redis:7-alpine` (healthcheck `redis-cli ping`) et
+    `bitnamilegacy/minio` (bucket privé `saas-etablissement-dev`), variables
+    `REDIS_URL`, `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`,
+    `S3_SECRET_ACCESS_KEY` ; `.env.example` : identifiants S3 de développement
+    locaux factices alignés sur MinIO de `docker-compose.yml`
+    (`saas_minio` / `saas_minio_dev_password`) ; worker
+    (`backend/crates/worker/src/bin/worker.rs`) : validation au démarrage de
+    `REDIS_URL` (`TenantQueue`) et de `S3_*` (`TenantStorage`) quand ils sont
+    définis, journalisation sans secret. Vérifications locales :
+    `cargo fmt --all --check`,
+    `cargo clippy --workspace --all-targets --offline -- -D warnings`,
+    `cargo test --workspace --all-targets --offline` (dont 24 tests `tenant-db`)
+    et gitleaks ciblé sans fuite. Documentation mise à jour
+    (`docs/security/isolation-coverage.md`, `docs/runbooks/isolation-tests.md`,
+    `docs/runbooks/multi-tenant-rls.md` § 3.1, `docs/runbooks/dev-setup.md`,
+    `README.md`).
+  **CI verte** (PR #34, run GitHub Actions `51317463844`, commit `f34e0e5`) :
+  les 10 contrôles requis passent (`backend` — 79 tests API, 53 tests `iam`,
+  `kernel`, 24 tests unitaires `tenant-db` et les 4 tests d'intégration
+  `cross_tenant_isolation.rs`, `infrastructure_isolation.rs` (Redis 7, MinIO
+  et PostgreSQL 17 réels), `intra_tenant_keys_integration.rs`,
+  `tenant_isolation_integration.rs`, `migrations_integration.rs` —, `web`,
+  `android`, `ios` (relancé après annulation d'une première mise en file sans
+  runner macOS disponible), `secrets`, `dependencies`, `images (api)`,
+  `images (worker)`, `images (web)`, `backup-restore`).
+- **Limites** : clients Redis/S3 minimaux sans dépendance externe (RESP2 TCP
+  simple, présignature SigV4 `GET`/`PUT` path-style) sans TLS (`rediss://`,
+  certificats) ni retrait/renouvellement automatique de connexion ; pas de SDK
+  AWS/Redis éprouvé tant que le mode hors ligne l'interdit ; la file de jobs
+  n'a pas de file de rebut (un payload invalide ou forgé est consommé par
+  `RPOP` puis rejeté, sans rejeu) ; aucun endpoint HTTP métier n'utilise encore
+  `TenantCache`/`TenantStorage`/`TenantQueue` (seul le worker valide leur
+  configuration ; l'invalidation explicite sur changement de rôle/réglages/année
+  scolaire sera branchée avec les fonctionnalités concernées) ; le bucket privé
+  et ses identifiants sont provisionnés par `MINIO_DEFAULT_BUCKETS` en CI et
+  par `docker compose` en local (chiffrement au repos et `Content-Disposition:
+  attachment` à provisionner côté AWS/endpoints fichiers, architecture § 9.6) ;
+  les tests d'intégration Redis/MinIO/PostgreSQL restent `#[ignore]` en local
+  sans infrastructure démarrée (démon Docker non disponible sur le poste de
+  développement actuel) et sont exécutés en CI.
 
 ### US-04-05 — Appliquer les garde-fous réseau et sécurité
 

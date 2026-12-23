@@ -228,7 +228,7 @@ MFA_UNAVAILABLE` (US-02-08).
 | `cargo fmt --check` | Vérifie le formatage (CI) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Analyse statique stricte (CI) |
 | `cargo test --workspace` | Tests unitaires |
-| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée, des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe, du MFA TOTP, du catalogue de permissions et rôles système, des rôles personnalisés et du cycle de vie des membres (`DATABASE_URL` requis ; service Docker démarré) |
+| `cargo test --workspace --all-targets -- --include-ignored` | Tests unitaires + tests d'intégration PostgreSQL, Redis et MinIO des migrations, de la RLS/`TenantDb`, des clés intra-tenant, de l'isolation croisée (base, cache, stockage, jobs), des invitations/activation, de la connexion IAM, de la vérification d'e-mail, des sessions/choix/bascule d'établissement, du rafraîchissement rotatif, des sessions/appareils, de la réinitialisation de mot de passe, du MFA TOTP, du catalogue de permissions et rôles système, des rôles personnalisés et du cycle de vie des membres (`DATABASE_URL`, `REDIS_URL` et `S3_*` requis ; services Docker démarrés) |
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
@@ -236,8 +236,11 @@ MFA_UNAVAILABLE` (US-02-08).
 
 Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL` (rôle
 propriétaire : `migrate`, `seed-demo`), `APP_DATABASE_URL` (rôle applicatif
-`app_rw` sans `BYPASSRLS` : `api`, `worker`), `REDIS_URL`, `S3_*`,
-`API_BIND_ADDR`, `AUTH_JWT_SECRET` (secret HS256 des jetons d'accès et tickets
+`app_rw` sans `BYPASSRLS` : `api`, `worker`), `REDIS_URL` (cache et file de
+jobs cloisonnés par tenant), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
+`S3_ACCESS_KEY_ID` et `S3_SECRET_ACCESS_KEY` (stockage objet privé, valeurs de
+développement factices alignées sur MinIO de `docker-compose.yml` —
+US-04-04), `API_BIND_ADDR`, `AUTH_JWT_SECRET` (secret HS256 des jetons d'accès et tickets
 de sélection, **fourni uniquement par l'environnement**, ≥ 32 caractères ;
 valeur factice de développement dans `.env.example`, secret réel en
 staging/production via Secrets Manager/OIDC — US-02-04), `AUTH_MFA_ENCRYPTION_KEY`
@@ -844,26 +847,32 @@ clés étrangères intra-tenant — détails et vérifications dans
   aux sessions existantes), fenêtre TOTP ±1 pas (30 s), limitation MFA
   partagée par utilisateur dans `login_throttles` (limiteur distribué/IP :
   US-04-05) ; colonnes d'audit étendues par US-18-01.
-- **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`) : rôle `app_rw`
-  sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`, wrapper
-  `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés
+- **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`, `US-04-04`) :
+  rôle `app_rw` sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`,
+  wrapper `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés
   primaires et étrangères composites `(tenant_id, id)` (garde-fous de couverture
   RLS, de clés intra-tenant et d'inventaire des modules exposés en CI, tests
   d'intégration RLS et rejet inter-tenant `23503`), suite d'isolation croisée
   bloquante (vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
   `job`, `contexte_db`, `role_db` ; rapport
   [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md) et
-  artefact CI `isolation-report`) — voir
+  artefact CI `isolation-report`) et clients d'infrastructure réels
+  (`tenant_db::cache::TenantCache` — clés Redis `t:{tenant_id}:…` à TTL
+  obligatoire ; `tenant_db::storage::TenantStorage` — préfixe
+  `tenants/{tenant_id}/…` en bucket privé et URLs présignées SigV4 ≤ 900 s ;
+  `tenant_db::jobs` — payload porteur du tenant vérifié actif, file Redis
+  `t:{tenant_id}:jobs:{file}` isolée) exercés contre Redis, MinIO et
+  PostgreSQL en CI (`infrastructure_isolation.rs`) — voir
   [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md) et
   [`docs/runbooks/isolation-tests.md`](isolation-tests.md). Limites : seules les
   tables existantes sont couvertes (les suivantes devront respecter les règles
   du runbook et être déclarées dans `MODULES_EXPOSES`, sous peine d'échec des
-  garde-fous CI) ; aucune relation entre deux tables métier n'existe encore
-  (comportement des clés étrangères composites prouvé dans un schéma de test
-  isolé) ; aucun endpoint métier réel n'existe encore (les vecteurs HTTP sont
-  exercés sur un module de test représentatif) et Redis, S3 et la file de jobs
-  ne sont pas encore branchés (primitives `tenant_db::scope` testées via des
-  doubles en mémoire).
+  garde-fous CI) ; les vecteurs HTTP génériques restent exercés sur un module de
+  test représentatif (les endpoints métier réels sont couverts par leurs tests
+  dédiés) ; clients Redis/S3 minimaux sans TLS (pas de `rediss://`), sans file
+  de rebut pour les jobs et sans endpoint métier consommateur à ce stade (seul
+  le worker vérifie leur configuration au démarrage) ; chiffrement au repos du
+  bucket et `Content-Disposition: attachment` à provisionner avec AWS.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3). Images API, worker et
   web non root (UID/GID 10001), construites et scannées (Trivy) en CI ; non
   construites localement (démon Docker arrêté).

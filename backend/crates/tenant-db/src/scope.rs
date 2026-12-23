@@ -3,8 +3,8 @@
 //! stockage objet S3 et extraction du tenant porté par un payload de job.
 //!
 //! Ces primitives sont utilisées par la matrice de tests d'isolation croisée et
-//! seront branchées sur Redis, S3 et la file de jobs par les stories qui
-//! introduisent ces infrastructures (US-04-04 et suivantes).
+//! branchées sur Redis, S3 et la file de jobs par [`crate::cache`],
+//! [`crate::storage`] et [`crate::jobs`] (US-04-04).
 
 use kernel::TenantId;
 

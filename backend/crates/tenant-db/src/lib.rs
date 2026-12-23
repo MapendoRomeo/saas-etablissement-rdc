@@ -20,8 +20,12 @@ use kernel::{TenantId, UserId};
 use sqlx::postgres::PgPool;
 use sqlx::{PgConnection, Postgres, Transaction};
 
+pub mod cache;
 pub mod isolation;
+pub mod jobs;
+mod redis;
 pub mod scope;
+pub mod storage;
 
 /// Point d'accès aux tables métier soumises à la RLS.
 #[derive(Debug, Clone)]
