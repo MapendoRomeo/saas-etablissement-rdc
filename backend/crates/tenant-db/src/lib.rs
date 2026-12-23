@@ -23,6 +23,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 pub mod cache;
 pub mod isolation;
 pub mod jobs;
+pub mod rate_limit;
 mod redis;
 pub mod scope;
 pub mod storage;

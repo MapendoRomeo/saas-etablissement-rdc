@@ -873,6 +873,20 @@ clés étrangères intra-tenant — détails et vérifications dans
   de rebut pour les jobs et sans endpoint métier consommateur à ce stade (seul
   le worker vérifie leur configuration au démarrage) ; chiffrement au repos du
   bucket et `Content-Disposition: attachment` à provisionner avec AWS.
+- **Garde-fous réseau et sécurité** (`US-04-05`) : limitation de débit par IP
+  (hachée SHA-256), utilisateur et tenant sur les routes sensibles (classes
+  `auth`, `export`, `api`, fenêtre fixe 60 s dans Redis via `REDIS_URL`, repli
+  en mémoire du processus en développement, `429 TOO_MANY_REQUESTS` avec
+  `Retry-After`, échec ouvert observé si Redis est indisponible), en-têtes de
+  sécurité sur toutes les réponses (CSP stricte, `nosniff`, `DENY`,
+  `no-referrer`, `Permissions-Policy`, `no-store`, HSTS en HTTPS), taille
+  maximale de requête (`413`) et délai maximal de traitement
+  (`504 REQUEST_TIMEOUT`), dépassements exposés par les métriques
+  `rate_limit_exceeded_total`, `rate_limit_unavailable_total` et
+  `request_timeouts_total` — voir
+  [`docs/runbooks/garde-fous-reseau.md`](garde-fous-reseau.md). Limites :
+  fenêtre fixe non glissante, quotas globaux par classe, pas de TLS Redis,
+  `x-forwarded-*` à fournir par un proxy de confiance.
 - **Docker** : MinIO via `bitnamilegacy/minio` (voir § 3). Images API, worker et
   web non root (UID/GID 10001), construites et scannées (Trivy) en CI ; non
   construites localement (démon Docker arrêté).

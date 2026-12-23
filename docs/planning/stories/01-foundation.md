@@ -2027,13 +2027,88 @@
 - **En tant que** plateforme, **je veux** limiter les abus, **afin de** protéger la
   disponibilité et les comptes.
 - **Critères d'acceptation**
-  - [ ] Le rate limiting s'applique par IP, utilisateur et tenant sur les endpoints
+  - [x] Le rate limiting s'applique par IP, utilisateur et tenant sur les endpoints
     sensibles.
-  - [ ] Les en-têtes de sécurité et la taille maximale de requête sont configurés.
-  - [ ] Les timeouts évitent les requêtes bloquantes.
-  - [ ] Les réponses `429` incluent `Retry-After`.
-  - [ ] Les dépassements sont observables.
+  - [x] Les en-têtes de sécurité et la taille maximale de requête sont configurés.
+  - [x] Les timeouts évitent les requêtes bloquantes.
+  - [x] Les réponses `429` incluent `Retry-After`.
+  - [x] Les dépassements sont observables.
 - **Références** : FR-API-006 ; architecture § 9.5, § 13.1.
+- **Progression** : `backend/crates/tenant-db` :
+  - `src/rate_limit.rs` : `LimiteurRedis` à fenêtre fixe (`INCR` puis `EXPIRE`
+    au premier incrément, `TTL` pour le `Retry-After` et réparation d'une
+    expiration absente), validation des clés `rl:` (caractères sûrs, longueur
+    ≤ 192) et des paramètres (limite ≥ 1, fenêtre 1 s à 24 h) avant toute
+    commande Redis, `DecisionDebit::{Autorise, Refuse}`, `RateLimitError` sans
+    mot de passe ; 5 tests unitaires sur `FakeRedis` (commande `INCR` ajoutée
+    au faux serveur RESP2), `tests/rate_limit_integration.rs` (`#[ignore]` →
+    CI avec Redis 7 réel : incréments, refus avec `Retry-After` dans la
+    fenêtre, isolation par clé).
+  - `backend/crates/api/src/garde_fous.rs` : `ConfigGardeFous` et
+    `LimitesDebit` lus depuis l'environnement
+    (`API_RATE_LIMIT_AUTH_PER_MINUTE`, `API_RATE_LIMIT_EXPORT_PER_MINUTE`,
+    `API_RATE_LIMIT_API_PER_MINUTE`, `API_REQUEST_TIMEOUT_SECONDS`,
+    `API_MAX_BODY_BYTES`, bornes validées au démarrage) ; `LimiteurDebit`
+    (Redis si `REDIS_URL` est défini, sinon mémoire du processus plafonné avec
+    journal d'avertissement) ; middleware `garde_fous::middleware` appliqué
+    sous `observability::observe` et sur `DefaultBodyLimit::max(...)` —
+    classes `auth` (`/api/v1/auth/*` hors `session`/`sessions`/`mfa`, et
+    `/api/v1/invitations/accept`), `export`
+    (`/api/v1/audit/events/export`) et `api` (le reste, URL inconnues
+    comprises), routes de santé/version/métriques exemptées ; dimensions IP
+    (adresse hachée SHA-256 dans la clé `rl:ip:{sha256}:{classe}`, sources
+    `x-forwarded-for`/`x-real-ip` puis `ConnectInfo<SocketAddr>`), utilisateur
+    (`rl:user:{uuid}:{classe}`) et tenant (`rl:tenant:{uuid}:{classe}`)
+    déduites du jeton `Bearer` vérifié en signature ; refus
+    `429 TOO_MANY_REQUESTS` avec `Retry-After`, métrique
+    `rate_limit_exceeded_total{dimension,route}` et log `rate_limit_exceeded` ;
+    échec ouvert si Redis est indisponible avec métrique
+    `rate_limit_unavailable_total{classe}` et log `rate_limit_unavailable` ;
+    en-têtes de sécurité sur toutes les réponses (`x-content-type-options`,
+    `x-frame-options`, `referrer-policy`, `content-security-policy` stricte,
+    `permissions-policy`, `cache-control: no-store`, `strict-transport-security`
+    en HTTPS uniquement) ; délai maximal de traitement
+    (`tokio::time::timeout`) → `504 REQUEST_TIMEOUT` corrélé, métrique
+    `request_timeouts_total{route}` et log `request_timeout` ;
+    `DefaultBodyLimit` → `413`. `AppState.garde_fous` injecté dans tous les
+    tests (`GardeFous::pour_tests()`, limites très élevées, limiteur mémoire) ;
+    `main.rs` : `routes()` + `build_app` (couches corps → garde-fous →
+    observabilité) et service avec `into_make_service_with_connect_info`.
+  - `backend/crates/api/src/metrics.rs` : compteurs Prometheus
+    `rate_limit_exceeded_total`, `rate_limit_unavailable_total` et
+    `request_timeouts_total` (test unitaire d'exposition).
+  - `backend/crates/api/src/garde_fous_tests.rs` : 8 tests HTTP hors ligne
+    (en-têtes de sécurité et HSTS conditionnel, `429` + `Retry-After` +
+    métrique + isolation par IP, dimensions utilisateur et tenant avec jeton
+    signé, exemption des sondes sur `build_app`, taille maximale `413`,
+    `504 REQUEST_TIMEOUT` + métrique, échec ouvert Redis `rate_limit_unavailable_total`,
+    classe `auth` plus stricte qu'`api`) et 1 test d'intégration Redis réel
+    (`#[ignore]` → CI : quota partagé, `429` + `Retry-After` + métrique).
+  - Documentation : nouveau runbook
+    [`docs/runbooks/garde-fous-reseau.md`](../../../runbooks/garde-fous-reseau.md),
+    métriques et logs ajoutés à
+    [`docs/runbooks/observability.md`](../../../runbooks/observability.md),
+    variables `API_RATE_LIMIT_*`, `API_REQUEST_TIMEOUT_SECONDS` et
+    `API_MAX_BODY_BYTES` dans `.env.example`, `README.md`.
+  **CI verte** (PR #35, run GitHub Actions `51328831882`, commit `9a3da3f`) :
+  les 10 contrôles requis passent (`backend` — 92 tests API dont les 8 tests
+  HTTP garde-fous hors ligne et `le_limiteur_redis_applique_le_quota_et_emet_429_avec_retry_after`
+  contre Redis 7 réel, 53 tests `iam`, 3 tests `kernel`, 29 tests `tenant-db`
+  dont les 5 tests `rate_limit` et `rate_limit_integration.rs` contre Redis 7
+  réel, et les tests d'intégration PostgreSQL existants —, `web`, `android`,
+  `ios` (relancé après annulation d'une première mise en file sans runner
+  macOS disponible), `secrets`, `dependencies`, `images (api)`,
+  `images (worker)`, `images (web)`, `backup-restore`).
+- **Limites** : fenêtre fixe (pas glissante) ; les quotas sont globaux par
+  classe de route et non ajustés par endpoint ou par offre ; si Redis est
+  indisponible la limitation est suspendue (échec ouvert) et seule l'alerte
+  sur `rate_limit_unavailable_total` la signale ; le client RESP2 minimal ne
+  gère pas TLS (`rediss://`) ; `x-forwarded-for`/`x-forwarded-proto` ne sont
+  fiables que derrière un terminateur TLS/proxy de confiance qui écrase ces
+  en-têtes ; la taille maximale de lot de synchronisation mobile sera bornée
+  à la livraison de l'endpoint de synchronisation ; pas de CAPTCHA ni de
+  réputation d'IP ; les tests Redis réels restent `#[ignore]` en local sans
+  Redis démarré et sont exécutés en CI.
 
 ---
 

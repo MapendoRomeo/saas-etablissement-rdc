@@ -152,6 +152,13 @@ Notes :
   [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md),
   [`docs/runbooks/isolation-tests.md`](isolation-tests.md) et
   [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
+  Les garde-fous réseau (US-04-05) sont vérifiés hors ligne dans
+  `backend/crates/api/src/garde_fous_tests.rs` (en-têtes de sécurité, `429` +
+  `Retry-After`, dimensions IP/utilisateur/tenant, `413`, `504`, échec ouvert,
+  métriques) et contre le Redis 7 éphémère du job `backend` via
+  `tenant-db/tests/rate_limit_integration.rs` et le test `#[ignore]`
+  `le_limiteur_redis_applique_le_quota_et_emet_429_avec_retry_after` — voir
+  [`docs/runbooks/garde-fous-reseau.md`](garde-fous-reseau.md).
 - Android exécute un test unitaire de base des tokens du thème
   (`mobile/android/app/src/test/java/rdc/saasetablissement/app/ui/theme/ThemeTokensTest.kt`).
 - iOS exécute `DesignTokensTests` sur simulateur, sans signature de code.

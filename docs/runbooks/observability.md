@@ -58,6 +58,14 @@ Les échecs de readiness émettent `readiness_check_failed` avec `request_id`,
 `trace_id` et le nom du contrôle (`database`, `migrations`, `redis`,
 `storage`), sans détail de configuration.
 
+Les garde-fous réseau (US-04-05) émettent, sans IP ni jeton :
+
+- `rate_limit_exceeded` (`WARN`) : `request_id`, `trace_id`, `route`, `classe`,
+  `dimension` (`ip`, `user`, `tenant`), `retry_after_secondes` ;
+- `rate_limit_unavailable` (`WARN`) : `request_id`, `trace_id`, `route`,
+  `classe`, `error` (backend Redis indisponible, échec ouvert) ;
+- `request_timeout` (`WARN`) : `request_id`, `trace_id`, `route`, `timeout_ms`.
+
 ## 4. Métriques HTTP (`GET /metrics`)
 
 Format texte Prometheus 0.0.4 (`text/plain; version=0.0.4; charset=utf-8`).
@@ -70,6 +78,13 @@ Aucune requête `/metrics` n'est comptée (évite l'auto-inflation) et aucun lab
 | `http_errors_total` | compteur | `method`, `route`, `status` | erreurs (statut ≥ 400) |
 | `http_request_duration_seconds_bucket{le=...}` | histogramme | `method`, `route`, `le` | latence (bornes 5 ms → 5 s + `+Inf`) |
 | `http_request_duration_seconds_sum` / `_count` | histogramme | `method`, `route` | moyenne et comptage |
+| `rate_limit_exceeded_total` | compteur | `dimension` (`ip`, `user`, `tenant`), `route` | refus `429` par la limitation de débit (US-04-05) |
+| `rate_limit_unavailable_total` | compteur | `classe` (`auth`, `export`, `api`) | impossibilité de joindre le backend de limitation (échec ouvert) |
+| `request_timeouts_total` | compteur | `route` | requêtes interrompues par le délai maximal (`504`) |
+
+Les refus `429` et `504` sont aussi comptés dans `http_requests_total` et
+`http_errors_total` (statut ≥ 400) ; les métriques des garde-fous détaillent la
+cause et la dimension. Voir [`garde-fous-reseau.md`](garde-fous-reseau.md).
 
 Latence p95/p99 : `histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))`.
 

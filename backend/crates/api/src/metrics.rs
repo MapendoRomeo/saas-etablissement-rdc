@@ -40,6 +40,12 @@ pub struct Metrics {
     requests: Mutex<HashMap<RequestKey, u64>>,
     errors: Mutex<HashMap<RequestKey, u64>>,
     latency: Mutex<HashMap<RouteKey, RouteHistogram>>,
+    /// Refus de limitation de débit par route et dimension (`ip`, `user`, `tenant`).
+    rate_limits_exceeded: Mutex<HashMap<(String, String), u64>>,
+    /// Indisponibilités du backend de limitation de débit par classe de route.
+    rate_limits_unavailable: Mutex<HashMap<String, u64>>,
+    /// Délais de traitement dépassés par route (`504`).
+    request_timeouts: Mutex<HashMap<String, u64>>,
 }
 
 impl Metrics {
@@ -71,6 +77,36 @@ impl Metrics {
                 histogram.buckets[index] += 1;
             }
         }
+    }
+
+    /// Enregistre un refus `429` de la limitation de débit (US-04-05).
+    pub fn record_rate_limit_exceeded(&self, route: &str, dimension: &str) {
+        let mut guard = self
+            .rate_limits_exceeded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard
+            .entry((route.to_string(), dimension.to_string()))
+            .or_insert(0) += 1;
+    }
+
+    /// Enregistre l'indisponibilité du backend de limitation de débit (échec
+    /// ouvert).
+    pub fn record_rate_limit_unavailable(&self, classe: &str) {
+        let mut guard = self
+            .rate_limits_unavailable
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard.entry(classe.to_string()).or_insert(0) += 1;
+    }
+
+    /// Enregistre un délai maximal de traitement dépassé (`504`).
+    pub fn record_request_timeout(&self, route: &str) {
+        let mut guard = self
+            .request_timeouts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard.entry(route.to_string()).or_insert(0) += 1;
     }
 
     /// Produit l'exposition texte Prometheus (`text/plain; version=0.0.4`).
@@ -151,6 +187,70 @@ impl Metrics {
             }
         }
 
+        output.push_str(
+            "# HELP rate_limit_exceeded_total Requêtes refusées par la limitation de débit (429).\n",
+        );
+        output.push_str("# TYPE rate_limit_exceeded_total counter\n");
+        {
+            let guard = self
+                .rate_limits_exceeded
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut entries: Vec<_> = guard.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for ((route, dimension), value) in entries {
+                let _ = writeln!(
+                    output,
+                    "rate_limit_exceeded_total{{dimension=\"{}\",route=\"{}\"}} {}",
+                    escape_label(dimension),
+                    escape_label(route),
+                    value
+                );
+            }
+        }
+
+        output.push_str(
+            "# HELP rate_limit_unavailable_total Indisponibilités du backend de limitation de débit (échec ouvert).\n",
+        );
+        output.push_str("# TYPE rate_limit_unavailable_total counter\n");
+        {
+            let guard = self
+                .rate_limits_unavailable
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut entries: Vec<_> = guard.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (classe, value) in entries {
+                let _ = writeln!(
+                    output,
+                    "rate_limit_unavailable_total{{classe=\"{}\"}} {}",
+                    escape_label(classe),
+                    value
+                );
+            }
+        }
+
+        output.push_str(
+            "# HELP request_timeouts_total Requêtes interrompues par le délai maximal de traitement (504).\n",
+        );
+        output.push_str("# TYPE request_timeouts_total counter\n");
+        {
+            let guard = self
+                .request_timeouts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut entries: Vec<_> = guard.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (route, value) in entries {
+                let _ = writeln!(
+                    output,
+                    "request_timeouts_total{{route=\"{}\"}} {}",
+                    escape_label(route),
+                    value
+                );
+            }
+        }
+
         output
     }
 }
@@ -204,5 +304,24 @@ mod tests {
     #[test]
     fn les_libelles_sont_echappes() {
         assert_eq!(escape_label("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+
+    #[test]
+    fn les_garde_fous_sont_exposes_dans_les_metriques() {
+        let metrics = Metrics::default();
+        metrics.record_rate_limit_exceeded("/api/v1/auth/login", "ip");
+        metrics.record_rate_limit_exceeded("/api/v1/auth/login", "ip");
+        metrics.record_rate_limit_unavailable("auth");
+        metrics.record_request_timeout("/api/v1/audit/events/export");
+
+        let rendered = metrics.render_prometheus();
+        assert!(rendered.contains(
+            "rate_limit_exceeded_total{dimension=\"ip\",route=\"/api/v1/auth/login\"} 2"
+        ));
+        assert!(rendered.contains("rate_limit_unavailable_total{classe=\"auth\"} 1"));
+        assert!(
+            rendered.contains("request_timeouts_total{route=\"/api/v1/audit/events/export\"} 1")
+        );
+        assert!(!rendered.contains("rate_limit_exceeded_total{dimension=\"user\""));
     }
 }

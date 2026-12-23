@@ -34,6 +34,7 @@ fn etat_de_test() -> AppState {
         metrics: std::sync::Arc::new(crate::metrics::Metrics::default()),
         mailer: std::sync::Arc::new(crate::mail::TransportJournal),
         auth: AuthConfig::pour_tests(),
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     }
 }
 

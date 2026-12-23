@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
@@ -22,6 +22,7 @@ mod audit;
 mod auth;
 mod email_verification;
 mod etablissement;
+mod garde_fous;
 mod health;
 mod iam;
 mod mail;
@@ -50,6 +51,8 @@ mod auth_sessions_tests;
 mod auth_tests;
 #[cfg(test)]
 mod email_verification_tests;
+#[cfg(test)]
+mod garde_fous_tests;
 #[cfg(test)]
 mod iam_tests;
 #[cfg(test)]
@@ -118,15 +121,19 @@ async fn main() -> anyhow::Result<()> {
     )?;
     tracing::info!(role = %role.role, "rôle PostgreSQL applicatif vérifié (sans BYPASSRLS)");
 
+    let redis_url = non_empty_env("REDIS_URL");
+    let garde_fous = Arc::new(garde_fous::GardeFous::depuis_env(redis_url.as_deref())?);
+
     let state = AppState {
         tenant_db: TenantDb::new(pool),
         readiness: ReadinessConfig {
-            redis_url: non_empty_env("REDIS_URL"),
+            redis_url,
             s3_endpoint: non_empty_env("S3_ENDPOINT"),
         },
         metrics: Arc::new(Metrics::default()),
         mailer: mail::transport_depuis_env(),
         auth: AuthConfig::depuis_env()?,
+        garde_fous,
     };
 
     let app = build_app(state);
@@ -137,10 +144,13 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(%bind_addr, "API démarrée");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("erreur du serveur HTTP")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("erreur du serveur HTTP")?;
 
     Ok(())
 }
@@ -153,6 +163,26 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 fn build_app(state: AppState) -> Router {
+    let taille_max_corps = state.garde_fous.config.taille_max_corps;
+    // Couches appliquées de l'intérieur vers l'extérieur :
+    // 1. taille maximale de corps (`413`),
+    // 2. garde-fous (débit `429`, délai `504`, en-têtes de sécurité),
+    // 3. observabilité (`request_id`/`trace_id`, métriques, journal JSON),
+    //    toujours la plus externe pour corréler y compris les refus.
+    routes()
+        .layer(DefaultBodyLimit::max(taille_max_corps))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            garde_fous::middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            observability::observe,
+        ))
+        .with_state(state)
+}
+
+fn routes() -> Router<AppState> {
     Router::new()
         .route("/health/live", get(health::live))
         .route("/health/live/db", get(health::live_with_db))
@@ -264,11 +294,6 @@ fn build_app(state: AppState) -> Router {
             get(audit::exporter_evenements),
         )
         .route("/metrics", get(metrics_endpoint))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            observability::observe,
-        ))
-        .with_state(state)
 }
 
 async fn metrics_endpoint(State(state): State<AppState>) -> impl IntoResponse {
@@ -308,6 +333,7 @@ mod tests {
             metrics: Arc::new(Metrics::default()),
             mailer: Arc::new(mail::TransportJournal),
             auth: AuthConfig::pour_tests(),
+            garde_fous: Arc::new(garde_fous::GardeFous::pour_tests()),
         }
     }
 
