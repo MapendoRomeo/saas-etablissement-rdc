@@ -62,7 +62,10 @@
 > `(tenant_id, request_id)`, et des déclencheurs refusant `UPDATE`, `DELETE`
 > et `TRUNCATE` même pour le propriétaire ; écriture centralisée
 > `journal_audit::ecrire_evenement` dans la transaction `TenantDb` sous RLS,
-> masquage des données sensibles).
+> masquage des données sensibles) et **US-18-02** (matrice des actions
+> sensibles `audit_matrice::ACTIONS_AUDIT` : 31 actions V0, 6 catégories
+> instrumentées et 5 catégories prévues, refus à l'exécution des actions non
+> répertoriées, garde-fou CI action → test → rapport de couverture).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
@@ -82,7 +85,7 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 |---|---|---|---|
 | `iam.appartenances` | `tenant_memberships` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (base, cache, stockage, job) ; `backend/crates/api/src/isolation_tests.rs` (HTTP : path, payload, 404/403) | Couvert |
 | `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) | Couvert |
-| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/api/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported` ; US-18-01 : entrée complète IP/appareil/`request_id`/avant-après, masquage persistant, cinq index, `UPDATE`/`DELETE`/`TRUNCATE` refusés `42501` même pour admin) | Couvert |
+| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/api/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported` ; US-18-01 : entrée complète IP/appareil/`request_id`/avant-après, masquage persistant, cinq index, `UPDATE`/`DELETE`/`TRUNCATE` refusés `42501` même pour admin ; US-18-02 : matrice des actions sensibles, garde-fou `audit_matrice::tests` action → test → rapport et refus d'une action non répertoriée) | Couvert |
 | `iam.roles_personnalises` | `custom_roles` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/roles_personnalises_tests.rs` (HTTP : liste, identifiant d'un autre tenant → `404 ROLE_NOT_FOUND`, code réservé, audit) | Couvert |
 | `iam.permissions_roles_personnalises` | `custom_role_permissions` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/roles_personnalises_tests.rs` (permissions de tenant uniquement, `saas.*` refusé et interdit en base) | Couvert |
 | `iam.portees_roles_personnalises` | `custom_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade, clé étrangère composite inter-tenant) ; `backend/crates/api/src/roles_personnalises_tests.rs` (portées des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité en base) | Couvert |

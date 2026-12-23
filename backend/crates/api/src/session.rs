@@ -477,7 +477,7 @@ pub async fn selectionner_etablissement(
         &context,
         sub,
         tenant_id,
-        "iam.session_created",
+        crate::audit_matrice::ACTION_SESSION_CREATED,
         &metadata,
     )
     .await
@@ -571,7 +571,7 @@ pub async fn basculer_etablissement(
             &context,
             session.user_id,
             session.tenant_id,
-            "iam.tenant_switch_refused",
+            crate::audit_matrice::ACTION_TENANT_SWITCH_REFUSED,
             &metadata,
         )
         .await
@@ -617,7 +617,7 @@ pub async fn basculer_etablissement(
         &context,
         session.user_id,
         session.tenant_id,
-        "iam.session_revoked",
+        crate::audit_matrice::ACTION_SESSION_REVOKED,
         &metadata_revocation,
     )
     .await
@@ -662,7 +662,7 @@ pub async fn basculer_etablissement(
         &context,
         session.user_id,
         tenant_id,
-        "iam.session_created",
+        crate::audit_matrice::ACTION_SESSION_CREATED,
         &metadata_creation,
     )
     .await
@@ -866,7 +866,7 @@ pub async fn rafraichir_session(
                     &context,
                     user_id,
                     tenant_id,
-                    "iam.session_revoked",
+                    crate::audit_matrice::ACTION_SESSION_REVOKED,
                     &metadata_json,
                 )
                 .await
@@ -941,7 +941,7 @@ pub async fn deconnexion(
             &context,
             claims.sub,
             tenant_id,
-            "iam.session_revoked",
+            crate::audit_matrice::ACTION_SESSION_REVOKED,
             &metadata_json,
         )
         .await
@@ -1083,7 +1083,7 @@ pub async fn revoquer_session_utilisateur(
             &context,
             session.user_id,
             tenant_id,
-            "iam.session_revoked",
+            crate::audit_matrice::ACTION_SESSION_REVOKED,
             &metadata_json,
         )
         .await
@@ -1153,7 +1153,7 @@ pub async fn revoquer_autres_sessions(
             &context,
             session.user_id,
             tenant_id,
-            "iam.session_revoked",
+            crate::audit_matrice::ACTION_SESSION_REVOKED,
             &metadata_json,
         )
         .await

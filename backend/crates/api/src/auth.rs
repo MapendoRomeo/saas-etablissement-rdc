@@ -185,7 +185,7 @@ async fn auditer_echec_connexion(
             context,
             user_id,
             *tenant_id,
-            "iam.login_failed",
+            crate::audit_matrice::ACTION_LOGIN_FAILED,
             &metadata_json,
         )
         .await?;
@@ -219,7 +219,7 @@ async fn auditer_succes_connexion(
             context,
             user_id,
             *tenant_id,
-            "iam.login_succeeded",
+            crate::audit_matrice::ACTION_LOGIN_SUCCEEDED,
             &metadata_json,
         )
         .await?;
@@ -733,7 +733,7 @@ pub(crate) async fn finaliser_connexion(
         context,
         user_id,
         *tenant_id,
-        "iam.session_created",
+        crate::audit_matrice::ACTION_SESSION_CREATED,
         &metadata_json,
     )
     .await

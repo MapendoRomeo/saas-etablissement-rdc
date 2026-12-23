@@ -232,7 +232,16 @@ avant insertion, index par tenant/date, acteur, ressource, action et
 `request_id`, déclencheurs refusant `UPDATE`, `DELETE` et `TRUNCATE` même pour
 le propriétaire de la table, exposition additive des nouveaux champs dans
 `GET /api/v1/audit/events` — voir
-[documentation du journal d'audit](docs/security/journal-audit.md)),
+[documentation du journal d'audit](docs/security/journal-audit.md)) et
+**US-18-02** (matrice des actions sensibles et garde-fou CI : registre
+`audit_matrice::ACTIONS_AUDIT` de 31 actions, 6 catégories sensibles
+instrumentées en V0 et 5 catégories prévues pour les vagues futures
+(notes, paiements, remboursements, salaires, publications), constantes
+`ACTION_*` utilisées par tous les sites d'écriture, refus à l'exécution par
+`journal_audit::ecrire_evenement` de toute action non répertoriée, tests CI
+vérifiant que toute action du code est déclarée, documentée et couverte par un
+test — voir
+[matrice et rapport de couverture](docs/security/matrice-audit-actions-sensibles.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -283,6 +292,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade, attributions et permission `audit.read` (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03, US-04-04) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 | 12 — Développement | Journal d'audit métier : modèle complet, masquage des données sensibles, append-only, indexation et séparation avec les logs techniques (US-18-01) | [`docs/security/journal-audit.md`](docs/security/journal-audit.md) |
+| 12 — Développement | Matrice et rapport de couverture — actions sensibles auditées, catégories prévues et garde-fou CI (US-18-02) | [`docs/security/matrice-audit-actions-sensibles.md`](docs/security/matrice-audit-actions-sensibles.md) |
 
 ## Jalons
 

@@ -541,14 +541,22 @@ async fn transition_membre(
                     "Un compte archivé ne peut pas être désactivé.",
                 );
             }
-            ("suspended", "member_deactivated", "iam.user_deactivated")
+            (
+                "suspended",
+                "member_deactivated",
+                crate::audit_matrice::ACTION_USER_DEACTIVATED,
+            )
         }
         TransitionMembre::Archivage => {
             if statut == "revoked" {
                 let _ = tx.rollback().await;
                 return reponse_etat_invalide(context, "Ce compte est déjà archivé.");
             }
-            ("revoked", "member_archived", "iam.user_archived")
+            (
+                "revoked",
+                "member_archived",
+                crate::audit_matrice::ACTION_USER_ARCHIVED,
+            )
         }
     };
 
@@ -890,7 +898,7 @@ pub async fn revoquer_sessions_membre(
     if let Err(err) = ecrire_audit_membre(
         &mut tx,
         &contexte_audit,
-        "iam.user_sessions_revoked",
+        crate::audit_matrice::ACTION_USER_SESSIONS_REVOKED,
         membership_id,
         None,
         None,

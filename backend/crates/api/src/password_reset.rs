@@ -120,7 +120,7 @@ async fn emettre_reinitialisation(
         context,
         user_id,
         &memberships,
-        "iam.password_reset_requested",
+        crate::audit_matrice::ACTION_PASSWORD_RESET_REQUESTED,
         &metadata,
     )
     .await
@@ -323,7 +323,7 @@ pub async fn reinitialiser(
                 &context,
                 user_id,
                 &memberships,
-                "iam.password_reset_completed",
+                crate::audit_matrice::ACTION_PASSWORD_RESET_COMPLETED,
                 &metadata,
             )
             .await
@@ -355,7 +355,7 @@ pub async fn reinitialiser(
                     &context,
                     user_id,
                     session.tenant_id,
-                    "iam.session_revoked",
+                    crate::audit_matrice::ACTION_SESSION_REVOKED,
                     &metadata_session_json,
                 )
                 .await

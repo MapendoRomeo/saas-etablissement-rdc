@@ -89,6 +89,9 @@ pub(crate) async fn ecrire_evenement(
     contexte: &ContexteAudit<'_>,
     entree: EntreeAudit<'_>,
 ) -> Result<(), sqlx::Error> {
+    // US-18-02 : une action sensible non déclarée dans la matrice d'audit ne
+    // doit jamais être écrite silencieusement.
+    crate::audit_matrice::verifier_action(entree.action).map_err(sqlx::Error::Protocol)?;
     let metadata = assainir_json(entree.metadata);
     let avant = entree.avant.map(assainir_json);
     let apres = entree.apres.map(assainir_json);

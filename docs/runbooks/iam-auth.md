@@ -2035,16 +2035,23 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-05, US-03-06, US-03-07, US-18-01)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-05, US-03-06, US-03-07, US-18-01, US-18-02)
 
 Depuis **US-18-01**, toutes les entrées passent par le writer central
 `journal_audit::ecrire_evenement` : elles portent en plus `before_data` et
 `after_data` pour les changements d'état (attribution/retrait de rôle, rôle
 personnalisé, transition de membre, invitation, niveaux d'enseignement),
 `ip_address` et `device` issus du `RequestContext`, et un masquage récursif
-des données sensibles avant insertion. Voir
+des données sensibles avant insertion. Depuis **US-18-02**, chaque code
+d'action est déclaré dans la matrice `audit_matrice::ACTIONS_AUDIT`
+(`backend/crates/api/src/audit_matrice.rs`) et référencé par une constante
+`ACTION_*` dans le code d'écriture ; `ecrire_evenement` refuse toute action
+non répertoriée, et les tests `audit_matrice::tests` échouent en CI si une
+action du code n'est pas déclarée, documentée ou couverte par un test. Voir
 [`docs/security/journal-audit.md`](../security/journal-audit.md) pour le
-tableau complet avant/après et les limites.
+tableau complet avant/après et
+[`docs/security/matrice-audit-actions-sensibles.md`](../security/matrice-audit-actions-sensibles.md)
+pour la matrice des actions sensibles, les catégories futures et les limites.
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
@@ -2076,7 +2083,9 @@ utilisateur sans établissement actif n'écrit qu'un journal structuré
 (`iam_audit_sans_tenant`, `tracing::warn!`). Les événements
 `pending → revoked` (remplacement) et `pending → expired` sont des transitions
 d'état de l'invitation non auditées séparément à ce stade (l'acceptation et la
-création le sont) — à compléter avec la matrice d'audit d'**US-18-02**.
+création le sont) ; la matrice **US-18-02** recense les actions instrumentées
+et les catégories futures (notes, paiements, remboursements, salaires,
+publications).
 
 Précisions US-02-02 :
 
@@ -2087,7 +2096,7 @@ Précisions US-02-02 :
   un compte sans appartenance active n'a aucun tenant cible : elle n'écrit pas
   dans `audit_events` et n'émet qu'un événement de journal structuré
   `iam_login_failed_sans_tenant` (`tracing::warn!`, sans PII). Un journal
-  d'audit plateforme est à prévoir avec US-18-01/US-18-02.
+  d'audit plateforme reste à prévoir.
 - L'échec est journalisé avant la réponse ; pour le verrou (`rate_limited`),
   l'audit est écrit sans modifier le compteur.
 - Un succès est audité dans chaque établissement **actif** de l'utilisateur
@@ -3051,8 +3060,9 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   permission que la consultation) ; les filtres exposés à l'écran couvrent
   l'action, la période et le membre ciblé (`?cible=`) — le relais BFF accepte
   aussi `actor_user_id`, `resource_type`, `resource_id` et `page_size` pour
-  les appels directs ; le journal n'affiche ni IP, ni appareil, ni valeurs
-  avant/après structurées (US-18-01/US-18-03) ; l'export est synchrone et
+  les appels directs ; l'écran web n'affiche ni IP, ni appareil, ni valeurs
+  avant/après structurées (l'API les expose depuis US-18-01 ; UI et export
+  enrichis : US-18-03) ; l'export est synchrone et
   plafonné à 5 000 entrées ; un acteur qui n'est plus membre apparaît par son
   identifiant (`actor_email` nul, acteur « Système » si aucun acteur).
 
@@ -3269,9 +3279,12 @@ Total web : **45 fichiers / 438 tests**.
   partiel ni asynchrone) ; les filtres exposés sont un sous-ensemble
   (`action`, `actor_user_id`, `resource_type`, `resource_id`,
   `target_user_id`, `from`, `to`, `page`, `page_size`) — l'écran n'en propose
-  que action, période et membre ciblé ; `audit_events` ne porte ni adresse
-  IP, ni appareil, ni valeurs avant/après structurées (US-18-01/US-18-03),
-  et la matrice de couverture des actions relève d'US-18-02 ; l'e-mail de
+  que action, période et membre ciblé ; `audit_events` porte l'adresse IP,
+  l'appareil et les valeurs avant/après structurées depuis US-18-01
+  (affichage et export enrichis : US-18-03) ; la matrice de couverture des
+  actions est livrée par US-18-02
+  ([`docs/security/matrice-audit-actions-sensibles.md`](../security/matrice-audit-actions-sensibles.md)) ;
+  l'e-mail de
   l'acteur est résolu via `iam_lire_membre` et reste nul si l'acteur n'est
   plus membre de l'établissement (affiché par son identifiant ou
   « Système ») ; un `403 FORBIDDEN` dû à `audit.read` n'est pas audité ; le
@@ -3410,7 +3423,7 @@ Total web : **45 fichiers / 438 tests**.
   compte puis émission) ; l'audit `iam.password_reset_requested` et
   `iam.password_reset_completed` dépend d'un établissement actif de
   l'utilisateur (sinon journal structuré `iam_audit_sans_tenant`, en attendant
-  l'audit plateforme US-18-01/US-18-02) ; un échec d'audit de
+  l'audit plateforme (non encore livré)) ; un échec d'audit de
   `iam.password_reset_completed` renvoie `500` alors que le mot de passe a déjà
   été changé et les sessions révoquées (le jeton est consommé ; l'utilisateur
   peut se reconnecter avec son nouveau mot de passe ou redemander un lien) ;
@@ -3425,12 +3438,14 @@ Total web : **45 fichiers / 438 tests**.
 - **Audit des échecs sans tenant** : une tentative sur une adresse inconnue ou
   sur un compte sans appartenance active n'écrit pas dans `audit_events`
   (table tenantée, `tenant_id` non nul) et n'émet qu'un journal structuré
-  `iam_login_failed_sans_tenant` ; un journal d'audit plateforme est à prévoir
-  (US-18-01/US-18-02).
-- **Audit minimal** : `audit_events` ne porte que les colonnes de base
-  (acteur, action, ressource, métadonnées, `request_id`, date) ; avant/après,
-  IP et appareil relèvent d'US-18-01, et les transitions `revoked`/`expired`
-  seront couvertes par la matrice US-18-02.
+  `iam_login_failed_sans_tenant` ; un journal d'audit plateforme reste à
+  prévoir.
+- **Audit complet et matrice** : depuis US-18-01, `audit_events` porte aussi
+  l'avant/après structuré, l'IP et l'appareil ; la matrice US-18-02
+  (`docs/security/matrice-audit-actions-sensibles.md`) recense les actions
+  couvertes et les catégories futures (notes, paiements, remboursements,
+  salaires, publications) ; les transitions d'invitation `pending → revoked`
+  et `pending → expired` ne sont toujours pas auditées séparément.
 - **Prérequis d'hébergement (rôles `SECURITY DEFINER`)** : les fonctions
   `iam_*` lisent des tables de plateforme et `tenant_memberships` (RLS forcée)
   sous l'identité de leur propriétaire. En CI et en local le rôle de migration
@@ -3445,8 +3460,8 @@ Total web : **45 fichiers / 438 tests**.
   pas non plus (aucune permission ni garde-fou d'écran ne l'impose) ;
   l'audit des événements de vérification dépend d'un établissement actif de
   l'utilisateur (sinon journal structuré
-  `iam_audit_sans_tenant`), en attendant l'audit plateforme
-  US-18-01/US-18-02. Le jeton de vérification n'a pas de préfixe de tenant
+  `iam_audit_sans_tenant`), en attendant l'audit plateforme (non encore
+  livré). Le jeton de vérification n'a pas de préfixe de tenant
   (compte global) et le renvoi (comme la demande de réinitialisation) n'est
   pas encore soumis à une limitation de débit dédiée (US-04-05).
 - **MFA TOTP et step-up (US-02-08)** : le **dialogue de step-up**

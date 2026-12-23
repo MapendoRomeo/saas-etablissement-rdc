@@ -99,13 +99,13 @@ pub(crate) const PORTEE_RESTREINTE: &str = "restricted";
 /// Nombre maximal de cibles de portée portées par un rôle.
 const MAX_PORTEES: usize = 50;
 
-const ACTION_CREATION: &str = "iam.role_created";
-const ACTION_MODIFICATION: &str = "iam.role_updated";
-const ACTION_MODIFICATION_PORTEE: &str = "iam.role_scope_updated";
-const ACTION_ACTIVATION: &str = "iam.role_activated";
-const ACTION_DESACTIVATION: &str = "iam.role_deactivated";
-const ACTION_SUPPRESSION: &str = "iam.role_deleted";
-const ACTION_ESCALADE_REFUSEE: &str = "iam.privilege_escalation_refused";
+const ACTION_CREATION: &str = crate::audit_matrice::ACTION_ROLE_CREATED;
+const ACTION_MODIFICATION: &str = crate::audit_matrice::ACTION_ROLE_UPDATED;
+const ACTION_MODIFICATION_PORTEE: &str = crate::audit_matrice::ACTION_ROLE_SCOPE_UPDATED;
+const ACTION_ACTIVATION: &str = crate::audit_matrice::ACTION_ROLE_ACTIVATED;
+const ACTION_DESACTIVATION: &str = crate::audit_matrice::ACTION_ROLE_DEACTIVATED;
+const ACTION_SUPPRESSION: &str = crate::audit_matrice::ACTION_ROLE_DELETED;
+const ACTION_ESCALADE_REFUSEE: &str = crate::audit_matrice::ACTION_PRIVILEGE_ESCALATION_REFUSED;
 
 /// Ligne de `custom_roles` : `(id, code, name, description, active,
 /// created_at, updated_at)` (dates au format ISO 8601 UTC).

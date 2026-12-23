@@ -111,9 +111,9 @@ const MESSAGE_VALIDATION: &str = "Les données de l'attribution de rôle sont in
 const MESSAGE_ESCALADE: &str =
     "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
 
-const ACTION_ATTRIBUTION: &str = "iam.role_assigned";
-const ACTION_RETRAIT: &str = "iam.role_removed";
-const ACTION_ESCALADE_REFUSEE: &str = "iam.privilege_escalation_refused";
+const ACTION_ATTRIBUTION: &str = crate::audit_matrice::ACTION_ROLE_ASSIGNED;
+const ACTION_RETRAIT: &str = crate::audit_matrice::ACTION_ROLE_REMOVED;
+const ACTION_ESCALADE_REFUSEE: &str = crate::audit_matrice::ACTION_PRIVILEGE_ESCALATION_REFUSED;
 
 /// Ligne d'attribution listée pour un membre : `(id, role_kind, role_code,
 /// custom_role_id, assigned_at, assigned_by)`.
