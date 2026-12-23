@@ -382,6 +382,14 @@ pub(crate) mod test_support {
                 .insert(0, charge.to_vec());
         }
 
+        pub fn ecrire_valeur_brute(&self, cle: &str, valeur: &str) {
+            self.etat
+                .lock()
+                .expect("état du faux Redis")
+                .valeurs
+                .insert(cle.to_string(), valeur.as_bytes().to_vec());
+        }
+
         pub fn expiration(&self, cle: &str) -> Option<u64> {
             self.etat
                 .lock()
@@ -459,6 +467,17 @@ pub(crate) mod test_support {
                 Some(valeur) => bulk(valeur),
                 None => b"$-1\r\n".to_vec(),
             },
+            "INCR" => {
+                let cle = texte(1);
+                let courant: i64 = etat
+                    .valeurs
+                    .get(&cle)
+                    .and_then(|valeur| String::from_utf8_lossy(valeur).parse::<i64>().ok())
+                    .unwrap_or(0);
+                let suivant = courant.saturating_add(1);
+                etat.valeurs.insert(cle, suivant.to_string().into_bytes());
+                format!(":{suivant}\r\n").into_bytes()
+            }
             "TTL" => {
                 let cle = texte(1);
                 if !etat.valeurs.contains_key(&cle) && !etat.listes.contains_key(&cle) {

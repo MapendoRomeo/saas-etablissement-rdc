@@ -96,7 +96,7 @@ pub fn resolve_trace(inbound: Option<&str>) -> (String, String) {
 
 /// Libellé de route à faible cardinalité : motif Axum si disponible, sinon
 /// route statique connue, sinon `other`.
-fn route_label(matched: Option<&MatchedPath>, path: &str) -> String {
+pub(crate) fn route_label(matched: Option<&MatchedPath>, path: &str) -> String {
     if let Some(matched) = matched {
         return matched.as_str().to_string();
     }

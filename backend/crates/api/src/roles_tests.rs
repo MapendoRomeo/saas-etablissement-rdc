@@ -92,6 +92,7 @@ async fn preparer_contexte() -> anyhow::Result<Contexte> {
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(crate::mail::TransportJournal),
         auth: AuthConfig::pour_tests(),
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     };
     Ok(Contexte {
         admin,

@@ -91,6 +91,7 @@ async fn preparer_contexte(auth: AuthConfig) -> anyhow::Result<Contexte> {
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(crate::mail::TransportJournal),
         auth,
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     };
     Ok(Contexte {
         admin,
@@ -112,6 +113,7 @@ fn etat_de_test(auth: AuthConfig) -> AppState {
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(crate::mail::TransportJournal),
         auth,
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     }
 }
 

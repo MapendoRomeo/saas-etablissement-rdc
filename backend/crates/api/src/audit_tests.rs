@@ -97,6 +97,7 @@ async fn preparer_contexte() -> anyhow::Result<Contexte> {
         metrics: Arc::new(Metrics::default()),
         mailer,
         auth: AuthConfig::pour_tests(),
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     };
     let app = crate::build_app(state.clone());
     Ok(Contexte {
@@ -119,6 +120,7 @@ fn etat_sans_base() -> AppState {
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(TransportJournal),
         auth: AuthConfig::pour_tests(),
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     }
 }
 

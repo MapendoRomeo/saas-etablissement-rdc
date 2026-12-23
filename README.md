@@ -214,7 +214,15 @@ contexte RLS, file Redis `t:{tenant_id}:jobs:{file}` cloisonnée et expirante �
 clients `tenant_db::cache`, `tenant_db::storage` et `tenant_db::jobs` vérifiés
 contre Redis, MinIO et PostgreSQL en CI ; voir
 [runbook isolation multi-tenant](docs/runbooks/multi-tenant-rls.md) § 3.1 et
-[runbook des tests d'isolation](docs/runbooks/isolation-tests.md)),
+[runbook des tests d'isolation](docs/runbooks/isolation-tests.md)) et
+**US-04-05** (garde-fous réseau et sécurité : limitation de débit par IP,
+utilisateur et tenant sur les routes sensibles — compteur Redis à fenêtre fixe
+de 60 s, repli en mémoire du processus en développement, réponse `429` avec
+`Retry-After`, échec ouvert et observé si Redis est indisponible —, en-têtes de
+sécurité dont CSP stricte et HSTS en HTTPS, taille maximale de requête `413`
+et délai maximal de traitement `504`, dépassements observables par métriques
+Prometheus et logs JSON ; voir
+[runbook des garde-fous réseau](docs/runbooks/garde-fous-reseau.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -260,6 +268,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS, contexte tenant, caches, stockage et jobs — US-04-01 à US-04-04) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée (base, HTTP, Redis, MinIO, jobs) | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
+| 12 — Développement | Runbook garde-fous réseau et sécurité (limitation de débit, en-têtes de sécurité, délais et taille maximale de requête — US-04-05) | [`docs/runbooks/garde-fous-reseau.md`](docs/runbooks/garde-fous-reseau.md) |
 | 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles, niveaux d'enseignement et journal d'audit des changements d'accès (US-02-01 à US-02-08, US-03-01 à US-03-07) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade, attributions et permission `audit.read` (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03, US-04-04) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |

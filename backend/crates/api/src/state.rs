@@ -11,6 +11,7 @@ use iam::{
 use sqlx::PgPool;
 use tenant_db::TenantDb;
 
+use crate::garde_fous::GardeFous;
 use crate::mail::TransportEmail;
 use crate::metrics::Metrics;
 
@@ -133,6 +134,9 @@ pub struct AppState {
     pub mailer: Arc<dyn TransportEmail>,
     /// Signature et durées de vie des jetons de session (US-02-04).
     pub auth: AuthConfig,
+    /// Garde-fous réseau : limitation de débit, en-têtes de sécurité, délai
+    /// maximal et taille maximale de requête (US-04-05).
+    pub garde_fous: Arc<GardeFous>,
 }
 
 impl AppState {

@@ -132,6 +132,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         metrics: Arc::new(Metrics::default()),
         mailer,
         auth: crate::state::AuthConfig::pour_tests(),
+        garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     };
     let app = crate::build_app(state.clone());
 
