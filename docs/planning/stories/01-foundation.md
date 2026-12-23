@@ -2158,8 +2158,8 @@
   (`auditer_dans_tenants_actifs`), `iam.rs` (invitation créée : après
   `{status:"pending",role_code,expires_at}` ; acceptée : avant
   `{status:"pending"}`, après `{status:"accepted",…}` ; escalade refusée sans
-  avant/après), `attributions_roles.rs` (attribution après `{assigned:true,…
-  }`, retrait avant/après, refus d'escalade), `roles_personnalises.rs`
+  avant/après), `attributions_roles.rs` (attribution après `{assigned:true,…}`,
+  retrait avant/après, refus d'escalade), `roles_personnalises.rs`
   (création, modification avant/après nom/permissions/portées, modification
   de portée, activation/désactivation avant/après, suppression avant, refus
   d'escalade), `utilisateurs.rs` (désactivation/archivage avant/après
@@ -2194,7 +2194,11 @@
   rejoué seul) et suite API complète `--include-ignored` sur une base
   PostgreSQL 17 neuve (97 tests dont les 3 scénarios `audit_tests` et le
   nouveau scénario US-18-01) + `worker` `migrations_integration` (1 test) :
-  tout passe.
+  tout passe. CI verte (run `51386360589`, commit `61787da`, PR #36) sur les
+  10 contrôles requis (`backend`, `web`, `android`, `ios`, `secrets`,
+  `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+  `backup-restore`) ; le jeton JWT du test de masquage est assemblé à
+  l'exécution pour ne pas déclencher la règle `generic-api-key` de gitleaks.
 - **Limites** : le partitionnement mensuel de `audit_events` (architecture
   § 8.5) n'est pas encore en place ; `before_data`/`after_data` restent nuls
   pour les événements sans changement d'état (détails dans `metadata`) ; l'IP
