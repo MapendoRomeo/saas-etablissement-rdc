@@ -28,7 +28,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
 use iam::hash_password;
-use kernel::TenantId;
+use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tenant_db::TenantDb;
@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use crate::mail::{TransportCapture, TransportEmail, TransportJournal};
 use crate::metrics::Metrics;
+use crate::observability::RequestContext;
 use crate::session::JetonsSession;
 use crate::state::{AppState, AuthConfig, ReadinessConfig};
 
@@ -940,6 +941,261 @@ async fn export_plafonne_et_journal_d_audit_append_only_en_base() -> anyhow::Res
             .fetch_one(&admin)
             .await?;
     assert_eq!(action_restante, "iam.role_assigned");
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn journal_d_audit_complet_masque_indexe_et_append_only_renforce() -> anyhow::Result<()> {
+    let Contexte {
+        admin,
+        app_rw: _,
+        state,
+        app,
+    } = preparer_contexte().await?;
+    let mot_de_passe = "MotDePasseJournalAuditComplet2026";
+
+    let tenant = creer_tenant(&admin, "audit-complet").await?;
+    let (owner, email_owner) = creer_utilisateur(&admin, "owner-complet", mot_de_passe).await?;
+    let membership_owner = creer_appartenance(&admin, tenant, owner, true).await?;
+    let bearer = porteur(&ouvrir_session(&state, owner, tenant, membership_owner).await?);
+    let (cible, _email_cible) = creer_utilisateur(&admin, "cible-complet", mot_de_passe).await?;
+    creer_appartenance(&admin, tenant, cible, false).await?;
+
+    // 1. Requête HTTP réelle portant IP cliente, agent utilisateur et
+    // request_id : l'entrée d'audit doit porter la traçabilité complète et les
+    // valeurs avant/après de la transition.
+    let requete_id = "req-us-18-01-audit-complet";
+    let uri = format!("{CHEMIN_UTILISATEURS}/{cible}/deactivate");
+    let builder = Request::builder()
+        .method("POST")
+        .uri(&uri)
+        .header(header::AUTHORIZATION, &bearer)
+        .header("x-forwarded-for", "203.0.113.25")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like \
+             Gecko) Chrome/120.0.0.0 Safari/537.36",
+        )
+        .header("x-request-id", requete_id)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("requête de test valide");
+    let reponse = app
+        .clone()
+        .oneshot(builder)
+        .await
+        .expect("réponse à la désactivation");
+    let (status, _headers, texte) = lire_texte(reponse).await;
+    assert_eq!(status, StatusCode::OK, "{texte}");
+
+    // 2. L'API de lecture expose acteur, tenant implicite (borné), action,
+    // ressource, avant/après, horodatage, IP, appareil et request_id.
+    let (status, reponse) = envoyer(
+        &app,
+        "GET",
+        &format!("{CHEMIN_AUDIT}?action=iam.user_deactivated"),
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps");
+    let evenements = reponse["events"].as_array().expect("tableau events");
+    assert_eq!(evenements.len(), 1, "{reponse}");
+    let evenement = &evenements[0];
+    assert_eq!(evenement["actor_user_id"], owner.to_string());
+    assert_eq!(evenement["actor_email"], email_owner);
+    assert_eq!(evenement["action"], "iam.user_deactivated");
+    assert_eq!(evenement["resource_type"], "tenant_membership");
+    assert_eq!(evenement["request_id"], requete_id);
+    assert_eq!(evenement["ip_address"], "203.0.113.25");
+    assert_eq!(evenement["device"], "Chrome · Windows");
+    assert_eq!(evenement["before_data"]["status"], "active");
+    assert_eq!(evenement["after_data"]["status"], "suspended");
+    assert!(
+        evenement["created_at"]
+            .as_str()
+            .is_some_and(|date| date.ends_with('Z') && date.len() == 20),
+        "{evenement}"
+    );
+    assert!(
+        evenement["metadata"]["email_masked"]
+            .as_str()
+            .is_some_and(|email| email.contains("***@")),
+        "{evenement}"
+    );
+
+    // 3. Masquage à l'écriture : secrets, jeton, e-mail et téléphone sont
+    // masqués dans metadata, avant et après ; les champs utiles restent lisibles.
+    let mut tx = state
+        .tenant_db
+        .begin(tenant, Some(UserId::from_uuid(owner)))
+        .await?;
+    // Jeton assemblé à l'exécution pour que la détection de secrets du dépôt
+    // ne prenne pas cette valeur de test pour un vrai jeton.
+    let jeton_jwt = [
+        "eyJhbGciOiJIUzI1NiJ9",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+        "signature",
+    ]
+    .join(".");
+    let metadata_brute = json!({
+        "password": "Secret!2026",
+        "refresh_token": jeton_jwt,
+        "email": "cible@ecole.rdc",
+        "telephone": "+243 810 123 456",
+        "note": "lisible",
+    });
+    let avant_brut = json!({
+        "password": "Ancien!2026",
+        "status": "active",
+    });
+    let apres_brut = json!({
+        "mot_de_passe": "Nouveau!2026",
+        "token": "abc",
+        "status": "suspended",
+    });
+    let contexte_masquage = RequestContext {
+        request_id: "req-masquage-us-18-01".to_string(),
+        trace_id: "b".repeat(32),
+        ip: Some("198.51.100.9".to_string()),
+        appareil: Some("Chrome · Windows".to_string()),
+    };
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        tenant.as_uuid(),
+        Some(owner),
+        &contexte_masquage,
+    );
+    crate::journal_audit::ecrire_evenement(
+        &mut tx,
+        &contexte_audit,
+        crate::journal_audit::EntreeAudit {
+            action: "iam.test_masquage",
+            ressource_type: "user",
+            ressource_id: Some(cible),
+            avant: Some(&avant_brut),
+            apres: Some(&apres_brut),
+            metadata: &metadata_brute,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+
+    let (metadata_texte, avant_texte, apres_texte, ip, device): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT metadata::text, before_data::text, after_data::text,
+                host(ip_address), device
+         FROM audit_events
+         WHERE tenant_id = $1 AND request_id = 'req-masquage-us-18-01'",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_one(&admin)
+    .await?;
+    assert!(!metadata_texte.contains("Secret!2026"), "{metadata_texte}");
+    assert!(
+        !metadata_texte.contains("cible@ecole.rdc"),
+        "{metadata_texte}"
+    );
+    assert!(!metadata_texte.contains("810 123 456"), "{metadata_texte}");
+    assert!(!metadata_texte.contains("eyJhbGci"), "{metadata_texte}");
+    assert!(metadata_texte.contains("[masqué]"), "{metadata_texte}");
+    assert!(
+        metadata_texte.contains("c***@ecole.rdc"),
+        "{metadata_texte}"
+    );
+    assert!(metadata_texte.contains("lisible"), "{metadata_texte}");
+    let avant_texte = avant_texte.expect("before_data");
+    assert!(!avant_texte.contains("Ancien!2026"), "{avant_texte}");
+    assert!(avant_texte.contains("active"), "{avant_texte}");
+    let apres_texte = apres_texte.expect("after_data");
+    assert!(!apres_texte.contains("Nouveau!2026"), "{apres_texte}");
+    assert!(apres_texte.contains("[masqué]"), "{apres_texte}");
+    assert_eq!(ip.as_deref(), Some("198.51.100.9"));
+    assert_eq!(device.as_deref(), Some("Chrome · Windows"));
+
+    // 4. Indexation par tenant/date, acteur, ressource, action et request_id.
+    for index in [
+        "audit_events_tenant_created_idx",
+        "audit_events_tenant_action_created_idx",
+        "audit_events_actor_idx",
+        "audit_events_resource_idx",
+        "audit_events_tenant_request_idx",
+    ] {
+        let existe: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_indexes
+                 WHERE schemaname = 'public'
+                   AND tablename = 'audit_events'
+                   AND indexname = $1
+             )",
+        )
+        .bind(index)
+        .fetch_one(&admin)
+        .await?;
+        assert!(existe, "index manquant : {index}");
+    }
+
+    // 5. Append-only renforcé : même le propriétaire de la table (rôle admin)
+    // ne peut ni modifier, ni supprimer, ni tronquer le journal (déclencheurs
+    // de la migration 0017, SQLSTATE 42501).
+    let cible_entree: Uuid = sqlx::query_scalar(
+        "SELECT id FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.user_deactivated'
+         ORDER BY created_at, id
+         LIMIT 1",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_one(&admin)
+    .await?;
+    for (libelle, requete) in [
+        (
+            "UPDATE admin refusé",
+            "UPDATE audit_events SET action = 'iam.role_removed' WHERE id = $1",
+        ),
+        (
+            "DELETE admin refusé",
+            "DELETE FROM audit_events WHERE id = $1",
+        ),
+    ] {
+        let erreur = sqlx::query(requete)
+            .bind(cible_entree)
+            .execute(&admin)
+            .await
+            .expect_err("le journal d'audit ne doit jamais pouvoir être altéré");
+        assert_eq!(
+            code_sqlstate(&erreur).as_deref(),
+            Some("42501"),
+            "{libelle} : {erreur}"
+        );
+    }
+    let erreur_truncate = sqlx::query("TRUNCATE audit_events")
+        .execute(&admin)
+        .await
+        .expect_err("TRUNCATE sur audit_events doit être refusé");
+    assert_eq!(
+        code_sqlstate(&erreur_truncate).as_deref(),
+        Some("42501"),
+        "TRUNCATE admin refusé : {erreur_truncate}"
+    );
+
+    let (action_restante, avant_restant, apres_restant): (String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT action, before_data::text, after_data::text
+             FROM audit_events WHERE id = $1",
+        )
+        .bind(cible_entree)
+        .fetch_one(&admin)
+        .await?;
+    assert_eq!(action_restante, "iam.user_deactivated");
+    assert!(avant_restant.is_some_and(|texte| texte.contains("active")));
+    assert!(apres_restant.is_some_and(|texte| texte.contains("suspended")));
 
     Ok(())
 }

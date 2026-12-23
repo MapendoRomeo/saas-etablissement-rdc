@@ -343,6 +343,8 @@ fn contexte_requete() -> RequestContext {
     RequestContext {
         request_id: "req_mfa_test".to_string(),
         trace_id: "a".repeat(32),
+        ip: None,
+        appareil: None,
     }
 }
 

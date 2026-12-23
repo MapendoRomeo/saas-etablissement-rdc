@@ -1725,9 +1725,10 @@
   `audit.export` distincte dans le catalogue 0012 : l'export exige la même
   permission que la consultation, mais il est lui-même audité `audit.exported`) ;
   l'export CSV est synchrone et plafonné à 5 000 entrées filtrées (`422
-  EXPORT_TOO_LARGE`, pas d'export asynchrone ni partiel) ; `audit_events` ne
-  porte ni adresse IP, ni appareil, ni valeurs avant/après structurées
-  (US-18-01/US-18-03) et la matrice de couverture des actions reste à établir
+  EXPORT_TOO_LARGE`, pas d'export asynchrone ni partiel) ; les colonnes IP,
+  appareil et avant/après structurées sont ajoutées par US-18-01 (exposées
+  dans l'API de lecture) mais le CSV et l'écran ne les restituent pas encore
+  (US-18-03), et la matrice de couverture des actions reste à établir
   (US-18-02) ; les filtres exposés sont un sous-ensemble (`action`,
   `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`, `from`,
   `to`, pagination) — l'écran n'en propose que action, période et membre
@@ -2120,13 +2121,90 @@
 - **En tant qu'** auditeur autorisé, **je veux** un journal immuable, **afin de**
   reconstituer les actions sensibles.
 - **Critères d'acceptation**
-  - [ ] Chaque entrée contient acteur, tenant, action, ressource, avant/après,
+  - [x] Chaque entrée contient acteur, tenant, action, ressource, avant/après,
     horodatage, IP, appareil et `request_id`.
-  - [ ] Les données sensibles sont masquées.
-  - [ ] L'application ne peut ni modifier ni supprimer une entrée.
-  - [ ] Le journal est séparé des logs techniques.
-  - [ ] Les entrées sont indexées par tenant, date, acteur et ressource.
+  - [x] Les données sensibles sont masquées.
+  - [x] L'application ne peut ni modifier ni supprimer une entrée.
+  - [x] Le journal est séparé des logs techniques.
+  - [x] Les entrées sont indexées par tenant, date, acteur et ressource.
 - **Références** : FR-AUD-001, FR-AUD-002, FR-AUD-007 ; architecture § 13.4.
+- **Progression** : migration `backend/migrations/0017_audit_journal_complet.sql`
+  (colonnes `before_data jsonb`, `after_data jsonb`, `ip_address inet`,
+  `device text` avec contraintes d'objet JSON et de longueur 1–128, index
+  `audit_events_tenant_action_created_idx (tenant_id, action, created_at DESC)`
+  et `audit_events_tenant_request_idx (tenant_id, request_id) WHERE request_id
+  IS NOT NULL`, commentaires de colonnes ; fonction
+  `audit_events_refuser_alteration()` `SECURITY INVOKER` à `search_path` figé,
+  `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO app_rw`, déclencheurs
+  `audit_events_append_only_update_delete` (`BEFORE UPDATE OR DELETE` par
+  ligne) et `audit_events_append_only_truncate` (`BEFORE TRUNCATE` par
+  instruction) élevant `insufficient_privilege` `42501`) ; contexte de requête
+  `RequestContext { request_id, trace_id, ip, appareil }`
+  (`backend/crates/api/src/observability.rs`, middleware `observe` :
+  `appareil_depuis_entetes` — `x-forwarded-for`, `x-real-ip`, repli
+  `ConnectInfo` du pair TCP — et `iam::libelle_appareil`, jamais journalisés
+  dans les logs techniques JSON ; littéraux de test mis à jour dans
+  `garde_fous.rs`, `health.rs`, `main.rs`, `mfa_tests.rs`) ; writer central
+  `backend/crates/api/src/journal_audit.rs` (`ContexteAudit::depuis_requete`,
+  `EntreeAudit`, `ecrire_evenement` : validation/normalisation IP, nettoyage et
+  bornage de l'appareil, `assainir_json` récursif borné à 32 niveaux masquant
+  clés secrètes — `password`, `token`, `secret`, `authorization`, `cookie`,
+  `api_key`, `credential`, `signature`, `pin`, `cvv`, `iban`, `totp`,
+  `recovery_codes`, `backup_codes`… —, e-mails via `masquer_email` sauf
+  `*_masked`, téléphones réduits à deux chiffres, chaînes `Bearer`/JWT/clés
+  AWS ; 4 tests unitaires) ; refactor de tous les sites d'écriture d'audit
+  vers ce writer avec valeurs avant/après pour les changements d'état :
+  `auth.rs` (`auditer_evenement`, `user`), `email_verification.rs`
+  (`auditer_dans_tenants_actifs`), `iam.rs` (invitation créée : après
+  `{status:"pending",role_code,expires_at}` ; acceptée : avant
+  `{status:"pending"}`, après `{status:"accepted",…}` ; escalade refusée sans
+  avant/après), `attributions_roles.rs` (attribution après `{assigned:true,…
+  }`, retrait avant/après, refus d'escalade), `roles_personnalises.rs`
+  (création, modification avant/après nom/permissions/portées, modification
+  de portée, activation/désactivation avant/après, suppression avant, refus
+  d'escalade), `utilisateurs.rs` (désactivation/archivage avant/après
+  `{status}`, révocation de sessions sans avant/après), `etablissement.rs`
+  (niveaux avant/après `{levels}`), `audit.rs` (`audit.exported`) ; lecture
+  élargie dans `backend/crates/api/src/audit.rs` (`LigneEvenement` à 12
+  colonnes, `REQUETE_LISTE`/`REQUETE_EXPORT` lisent `before_data::text`,
+  `after_data::text`, `host(ip_address)`, `device` ; `evenement_en_json`
+  expose `ip_address`, `device`, `before_data`, `after_data` de façon
+  additive — en-tête CSV et relais BFF inchangés). Tests :
+  `backend/crates/api/src/journal_audit.rs` (4 tests unitaires de masquage et
+  de contexte) et
+  `backend/crates/api/src/audit_tests.rs::journal_d_audit_complet_masque_indexe_et_append_only_renforce`
+  (`#[ignore]` exécuté en CI : requête HTTP réelle avec `x-forwarded-for`,
+  `User-Agent` Chrome/Windows et `x-request-id` → événement exposé complet
+  avec acteur, ressource, avant/après `active`→`suspended`, horodatage, IP
+  `203.0.113.25`, appareil « Chrome · Windows », `request_id` et
+  `email_masked` ; insertion avec secrets/e-mail/téléphone/JWT → valeurs
+  masquées en base dans `metadata`, `before_data`, `after_data`, champs utiles
+  conservés ; présence des cinq index dans `pg_indexes` ; `UPDATE`, `DELETE`
+  et `TRUNCATE` refusés en `42501` pour le rôle admin ; entrée intacte).
+  Documentation : `docs/security/journal-audit.md` (modèle, tableau des
+  événements avant/après, règles de masquage, append-only, index, séparation
+  avec les logs, tests, limites), mise à jour de
+  `docs/runbooks/observability.md`, `docs/runbooks/iam-auth.md` (§ 2.2 et § 7),
+  `docs/runbooks/dev-setup.md`, `docs/runbooks/ci.md`,
+  `docs/security/isolation-coverage.md` et `README.md`. Vérifications locales :
+  `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --offline -- -D warnings`,
+  `cargo test --workspace --all-targets --offline` (tests unitaires ; le test
+  de session unitaire à pool injoignable est sensible à la charge —
+  rejoué seul) et suite API complète `--include-ignored` sur une base
+  PostgreSQL 17 neuve (97 tests dont les 3 scénarios `audit_tests` et le
+  nouveau scénario US-18-01) + `worker` `migrations_integration` (1 test) :
+  tout passe.
+- **Limites** : le partitionnement mensuel de `audit_events` (architecture
+  § 8.5) n'est pas encore en place ; `before_data`/`after_data` restent nuls
+  pour les événements sans changement d'état (détails dans `metadata`) ; l'IP
+  dépend de la confiance accordée au proxy de bord qui réécrit
+  `x-forwarded-for`/`x-real-ip` (repli sur le pair TCP sinon) ; un
+  superutilisateur PostgreSQL peut désactiver un déclencheur ou restaurer un
+  dump ; le CSV et l'interface n'exposent pas encore les nouveaux champs
+  (US-18-03) et la matrice complète des actions sensibles reste à établir
+  (US-18-02) ; un échec d'écriture d'audit reste lié à la transaction métier
+  (pas de file de secours).
 
 ### US-18-02 — Couvrir toutes les actions sensibles
 

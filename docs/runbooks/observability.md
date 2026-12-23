@@ -9,7 +9,7 @@
 
 | Sujet | Implémentation | Emplacement |
 |---|---|---|
-| Contexte de requête | `RequestContext { request_id, trace_id }` | `backend/crates/api/src/observability.rs` |
+| Contexte de requête | `RequestContext { request_id, trace_id, ip, appareil }` (l'IP et l'appareil servent au seul journal d'audit, US-18-01, et ne sont jamais journalisés ici) | `backend/crates/api/src/observability.rs` |
 | Identifiants | `request_id` (`req_<uuidv7>`) et `trace_id` W3C (32 hex) | en-têtes `x-request-id`, `x-trace-id`, `traceparent` |
 | Logs | JSON structuré (`tracing-subscriber` feature `json`, événement aplati) | `main.rs` + middleware `observe` |
 | Métriques | Exposition Prometheus texte (`/metrics`) | `backend/crates/api/src/metrics.rs` |
@@ -65,6 +65,20 @@ Les garde-fous réseau (US-04-05) émettent, sans IP ni jeton :
 - `rate_limit_unavailable` (`WARN`) : `request_id`, `trace_id`, `route`,
   `classe`, `error` (backend Redis indisponible, échec ouvert) ;
 - `request_timeout` (`WARN`) : `request_id`, `trace_id`, `route`, `timeout_ms`.
+
+### Journal d'audit distinct des logs techniques (US-18-01)
+
+Le **journal d'audit métier** est une table séparée (`audit_events`), sous RLS,
+soumise à la permission `audit.read` et append-only (voir
+[`docs/security/journal-audit.md`](../security/journal-audit.md)). Le middleware
+`observe` calcule l'adresse IP cliente validée (`x-forwarded-for` de confiance,
+puis `x-real-ip`, puis `ConnectInfo` du pair TCP) et le libellé d'appareil
+(`iam::libelle_appareil` de l'agent utilisateur) et les place dans
+`RequestContext` **uniquement** pour les entrées d'audit
+(`audit_events.ip_address`, `audit_events.device`). Ces deux valeurs ne sont
+**jamais** journalisées dans les logs techniques JSON décrits ci-dessus ; la
+corrélation entre un événement d'audit et la ligne de log passe par
+`request_id` / `trace_id`.
 
 ## 4. Métriques HTTP (`GET /metrics`)
 

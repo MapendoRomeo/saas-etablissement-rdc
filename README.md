@@ -222,7 +222,17 @@ de 60 s, repli en mémoire du processus en développement, réponse `429` avec
 sécurité dont CSP stricte et HSTS en HTTPS, taille maximale de requête `413`
 et délai maximal de traitement `504`, dépassements observables par métriques
 Prometheus et logs JSON ; voir
-[runbook des garde-fous réseau](docs/runbooks/garde-fous-reseau.md)),
+[runbook des garde-fous réseau](docs/runbooks/garde-fous-reseau.md)) et
+**US-18-01** (journal d'audit append-only complet : colonnes `before_data`,
+`after_data`, `ip_address` et `device` (migration 0017), écriture centralisée
+`journal_audit::ecrire_evenement` depuis le contexte de requête (IP cliente
+validée et appareil dérivé de l'agent utilisateur, jamais journalisés dans les
+logs techniques), masquage récursif des secrets, e-mails, téléphones et jetons
+avant insertion, index par tenant/date, acteur, ressource, action et
+`request_id`, déclencheurs refusant `UPDATE`, `DELETE` et `TRUNCATE` même pour
+le propriétaire de la table, exposition additive des nouveaux champs dans
+`GET /api/v1/audit/events` — voir
+[documentation du journal d'audit](docs/security/journal-audit.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -272,6 +282,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles, niveaux d'enseignement et journal d'audit des changements d'accès (US-02-01 à US-02-08, US-03-01 à US-03-07) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade, attributions et permission `audit.read` (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
 | 12 — Développement | Rapport de couverture — isolation croisée (US-04-03, US-04-04) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
+| 12 — Développement | Journal d'audit métier : modèle complet, masquage des données sensibles, append-only, indexation et séparation avec les logs techniques (US-18-01) | [`docs/security/journal-audit.md`](docs/security/journal-audit.md) |
 
 ## Jalons
 

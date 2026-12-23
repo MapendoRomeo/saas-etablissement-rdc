@@ -240,6 +240,8 @@ mod tests {
         RequestContext {
             request_id: "req_test".to_string(),
             trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+            ip: None,
+            appareil: None,
         }
     }
 

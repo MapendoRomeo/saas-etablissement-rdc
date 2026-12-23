@@ -219,31 +219,29 @@ fn parser_identifiant(brut: &str) -> Option<Uuid> {
     Uuid::parse_str(brut.trim()).ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ecrire_audit_membre(
     conn: &mut PgConnection,
-    tenant_id: Uuid,
-    acteur: Uuid,
+    contexte: &crate::journal_audit::ContexteAudit<'_>,
     action: &str,
     membership_id: Uuid,
+    avant: Option<&Value>,
+    apres: Option<&Value>,
     metadata: &Value,
-    request_id: &str,
 ) -> Result<(), sqlx::Error> {
-    let metadata_json = metadata.to_string();
-    sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, $4, 'tenant_membership', $5, $6::jsonb, $7)",
+    crate::journal_audit::ecrire_evenement(
+        conn,
+        contexte,
+        crate::journal_audit::EntreeAudit {
+            action,
+            ressource_type: "tenant_membership",
+            ressource_id: Some(membership_id),
+            avant,
+            apres,
+            metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(acteur)
-    .bind(action)
-    .bind(membership_id)
-    .bind(&metadata_json)
-    .bind(request_id)
-    .execute(&mut *conn)
     .await
-    .map(|_| ())
 }
 
 /// Résultat du verrouillage de l'appartenance ciblée :
@@ -612,14 +610,21 @@ async fn transition_membre(
         "self": session.user_id == user_id,
         "previous_status": statut_api(&statut),
     });
+    let avant_transition = json!({ "status": statut_api(&statut) });
+    let apres_transition = json!({ "status": statut_api(nouveau_statut) });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        context,
+    );
     if let Err(err) = ecrire_audit_membre(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         action_audit,
         membership_id,
+        Some(&avant_transition),
+        Some(&apres_transition),
         &metadata,
-        &context.request_id,
     )
     .await
     {
@@ -877,14 +882,19 @@ pub async fn revoquer_sessions_membre(
         "sessions_revoked": sessions_revoquees.len(),
         "self": session.user_id == user_id,
     });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit_membre(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         "iam.user_sessions_revoked",
         membership_id,
+        None,
+        None,
         &metadata,
-        &context.request_id,
     )
     .await
     {

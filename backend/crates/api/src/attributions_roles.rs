@@ -674,31 +674,29 @@ fn parser_identifiant(brut: &str) -> Option<Uuid> {
     Uuid::parse_str(brut.trim()).ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ecrire_audit(
     conn: &mut PgConnection,
-    tenant_id: Uuid,
-    acteur: Uuid,
+    contexte: &crate::journal_audit::ContexteAudit<'_>,
     action: &str,
     membership_id: Uuid,
+    avant: Option<&Value>,
+    apres: Option<&Value>,
     metadata: &Value,
-    request_id: &str,
 ) -> Result<(), sqlx::Error> {
-    let metadata_json = metadata.to_string();
-    sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, $4, 'tenant_membership', $5, $6::jsonb, $7)",
+    crate::journal_audit::ecrire_evenement(
+        conn,
+        contexte,
+        crate::journal_audit::EntreeAudit {
+            action,
+            ressource_type: "tenant_membership",
+            ressource_id: Some(membership_id),
+            avant,
+            apres,
+            metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(acteur)
-    .bind(action)
-    .bind(membership_id)
-    .bind(&metadata_json)
-    .bind(request_id)
-    .execute(&mut *conn)
     .await
-    .map(|_| ())
 }
 
 async fn charger_membre(
@@ -843,14 +841,19 @@ async fn refuser_escalade(
         "scopes": portees_en_json(portees),
         "scope_exceeded": ecart.portee_depassee,
     });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_ESCALADE_REFUSEE,
         membre.membership_id,
+        None,
+        None,
         &metadata,
-        &context.request_id,
     )
     .await
     {
@@ -1303,14 +1306,30 @@ pub async fn attribuer_role_membre(
         "assigned_by": session.user_id,
         "self": cible_user_id == session.user_id,
     });
+    let apres_attribution = json!({
+        "assigned": true,
+        "assignment_id": assignment_id,
+        "role_kind": role_kind,
+        "role_code": role.code(),
+        "role_name": role.name(),
+        "custom_role_id": role.custom_role_id(),
+        "scope": scope_label,
+        "scopes": portees_en_json(&saisie.scopes),
+        "assigned_by": session.user_id,
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_ATTRIBUTION,
         membre.membership_id,
+        None,
+        Some(&apres_attribution),
         &metadata,
-        &context.request_id,
     )
     .await
     {
@@ -1525,14 +1544,32 @@ pub async fn retirer_role_membre(
         "removed_by": session.user_id,
         "self": cible_user_id == session.user_id,
     });
+    let avant_retrait = json!({
+        "assigned": true,
+        "assignment_id": assignment_id,
+        "role_kind": role_kind,
+        "role_code": role_code_affiche,
+        "role_name": role_nom,
+        "custom_role_id": custom_role_id,
+        "scope": scope_label,
+        "scopes": portees_en_json(&portees),
+        "assigned_by": assigned_by,
+        "assigned_at": assigned_at,
+    });
+    let apres_retrait = json!({ "assigned": false });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
         ACTION_RETRAIT,
         membre.membership_id,
+        Some(&avant_retrait),
+        Some(&apres_retrait),
         &metadata,
-        &context.request_id,
     )
     .await
     {

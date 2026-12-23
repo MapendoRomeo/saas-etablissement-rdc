@@ -333,24 +333,23 @@ pub async fn creer_invitation(
             "permissions_not_held": ecart.permissions_manquantes,
             "scope_exceeded": ecart.portee_depassee,
         });
-        let metadata_json = match serde_json::to_string(&metadata) {
-            Ok(texte) => texte,
-            Err(err) => {
-                let _ = tx.rollback().await;
-                return erreur_interne(&context, &err);
-            }
-        };
-        let audit = sqlx::query(
-            "INSERT INTO audit_events
-                 (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-             VALUES ($1, $2, $3, 'iam.privilege_escalation_refused', 'tenant_invitation', NULL, $4::jsonb, $5)",
+        let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+            tenant.as_uuid(),
+            Some(acteur),
+            &context,
+        );
+        let audit = crate::journal_audit::ecrire_evenement(
+            &mut tx,
+            &contexte_audit,
+            crate::journal_audit::EntreeAudit {
+                action: "iam.privilege_escalation_refused",
+                ressource_type: "tenant_invitation",
+                ressource_id: None,
+                avant: None,
+                apres: None,
+                metadata: &metadata,
+            },
         )
-        .bind(Uuid::now_v7())
-        .bind(tenant.as_uuid())
-        .bind(acteur)
-        .bind(&metadata_json)
-        .bind(&context.request_id)
-        .execute(&mut *tx)
         .await;
         if let Err(err) = audit {
             let _ = tx.rollback().await;
@@ -415,25 +414,28 @@ pub async fn creer_invitation(
         "role_code": role_code,
         "expires_at": expires_at,
     });
-    let metadata_json = match serde_json::to_string(&metadata) {
-        Ok(texte) => texte,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    };
-    let audit = sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, 'iam.invitation_created', 'tenant_invitation', $4, $5::jsonb, $6)",
+    let apres_invitation = json!({
+        "status": "pending",
+        "role_code": role_code,
+        "expires_at": expires_at,
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        tenant.as_uuid(),
+        Some(acteur),
+        &context,
+    );
+    let audit = crate::journal_audit::ecrire_evenement(
+        &mut tx,
+        &contexte_audit,
+        crate::journal_audit::EntreeAudit {
+            action: "iam.invitation_created",
+            ressource_type: "tenant_invitation",
+            ressource_id: Some(invitation_id),
+            avant: None,
+            apres: Some(&apres_invitation),
+            metadata: &metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant.as_uuid())
-    .bind(acteur)
-    .bind(invitation_id)
-    .bind(&metadata_json)
-    .bind(&context.request_id)
-    .execute(&mut *tx)
     .await;
     if let Err(err) = audit {
         let _ = tx.rollback().await;
@@ -889,25 +891,32 @@ pub async fn accepter_invitation(
         "role_assigned": role_assignment_id.is_some(),
         "role_assignment_id": role_assignment_id,
     });
-    let metadata_json = match serde_json::to_string(&metadata) {
-        Ok(texte) => texte,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    };
-    let audit = sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, 'iam.invitation_accepted', 'tenant_invitation', $4, $5::jsonb, $6)",
+    let avant_invitation = json!({ "status": "pending" });
+    let apres_invitation = json!({
+        "status": "accepted",
+        "role_code": role_code,
+        "user_id": user_id,
+        "membership_id": membership_id,
+        "account_created": account_created,
+        "role_assigned": role_assignment_id.is_some(),
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        tenant.as_uuid(),
+        Some(user_id),
+        &context,
+    );
+    let audit = crate::journal_audit::ecrire_evenement(
+        &mut tx,
+        &contexte_audit,
+        crate::journal_audit::EntreeAudit {
+            action: "iam.invitation_accepted",
+            ressource_type: "tenant_invitation",
+            ressource_id: Some(invitation_id),
+            avant: Some(&avant_invitation),
+            apres: Some(&apres_invitation),
+            metadata: &metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant.as_uuid())
-    .bind(user_id)
-    .bind(invitation_id)
-    .bind(&metadata_json)
-    .bind(&context.request_id)
-    .execute(&mut *tx)
     .await;
     if let Err(err) = audit {
         let _ = tx.rollback().await;

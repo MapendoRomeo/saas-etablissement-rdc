@@ -22,9 +22,14 @@
 //! suppression n'est exposé ; en base `app_rw` ne dispose que de `SELECT` et
 //! `INSERT` sur `audit_events` (migration 0004), donc toute altération échoue.
 //!
-//! Limites : `audit_events` ne porte pas encore d'adresse IP, d'appareil ni
-//! de valeurs avant/après structurées (US-18-01 / US-18-03) ; les filtres
-//! exposés couvrent action, acteur, ressource, cible et période. Le catalogue
+//! Chaque événement expose aussi, depuis US-18-01, l'adresse IP cliente
+//! (`ip_address`), le libellé d'appareil (`device`) et les valeurs
+//! avant/après (`before_data`, `after_data`, données sensibles masquées à
+//! l'écriture).
+//!
+//! Limites : les filtres exposés couvrent action, acteur, ressource, cible
+//! et période (l'enrichissement des filtres et du CSV est prévu en
+//! US-18-03). Le catalogue
 //! ne contient pas de permission `audit.export` dédiée : l'export exige
 //! `audit.read`. L'export est synchrone et plafonné à 5 000 entrées. L'e-mail
 //! de l'acteur est résolu via `iam_lire_membre` ; un acteur qui n'est plus
@@ -71,7 +76,8 @@ const ENTETE_CSV: &str =
 // facultatifs par paramètres liés, jamais interpolés.
 const REQUETE_LISTE: &str = "SELECT id,
         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-        actor_user_id, action, resource_type, resource_id, request_id, metadata::text
+        actor_user_id, action, resource_type, resource_id, request_id, metadata::text,
+        before_data::text, after_data::text, host(ip_address) AS ip_address, device
  FROM audit_events
  WHERE tenant_id = $1
    AND ($2::text IS NULL OR action = $2)
@@ -86,7 +92,8 @@ const REQUETE_LISTE: &str = "SELECT id,
 
 const REQUETE_EXPORT: &str = "SELECT id,
         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-        actor_user_id, action, resource_type, resource_id, request_id, metadata::text
+        actor_user_id, action, resource_type, resource_id, request_id, metadata::text,
+        before_data::text, after_data::text, host(ip_address) AS ip_address, device
  FROM audit_events
  WHERE tenant_id = $1
    AND ($2::text IS NULL OR action = $2)
@@ -111,7 +118,8 @@ const REQUETE_COMPTE: &str = "SELECT count(*)
    AND ($8::text IS NULL OR created_at < ((($8::text)::date + interval '1 day')::timestamp AT TIME ZONE 'UTC'))";
 
 /// Ligne d'événement : `(id, created_at, actor_user_id, action,
-/// resource_type, resource_id, request_id, metadata_texte)`.
+/// resource_type, resource_id, request_id, metadata_texte, before_texte,
+/// after_texte, ip_address, device)`.
 type LigneEvenement = (
     Uuid,
     String,
@@ -121,6 +129,10 @@ type LigneEvenement = (
     Option<Uuid>,
     Option<String>,
     String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
 /// Filtres facultatifs du journal d'audit (paramètres de requête validés).
@@ -402,8 +414,16 @@ fn evenement_en_json(ligne: LigneEvenement, emails: &HashMap<Uuid, Option<String
         resource_id,
         request_id,
         metadata_texte,
+        before_texte,
+        after_texte,
+        ip_address,
+        device,
     ) = ligne;
     let metadata: Value = serde_json::from_str(&metadata_texte).unwrap_or_else(|_| json!({}));
+    let before_data = before_texte
+        .map(|texte| serde_json::from_str::<Value>(&texte).unwrap_or_else(|_| json!({})));
+    let after_data = after_texte
+        .map(|texte| serde_json::from_str::<Value>(&texte).unwrap_or_else(|_| json!({})));
     let actor_email = actor_user_id.and_then(|acteur| emails.get(&acteur).cloned().flatten());
     json!({
         "id": id,
@@ -414,6 +434,10 @@ fn evenement_en_json(ligne: LigneEvenement, emails: &HashMap<Uuid, Option<String
         "resource_type": resource_type,
         "resource_id": resource_id,
         "request_id": request_id,
+        "ip_address": ip_address,
+        "device": device,
+        "before_data": before_data,
+        "after_data": after_data,
         "metadata": metadata,
     })
 }
@@ -604,16 +628,12 @@ pub async fn exporter_evenements(
     };
     let nombre_lignes = lignes.len() as i64;
     let csv = construire_csv(&lignes, &emails);
-    if let Err(err) = ecrire_audit_export(
-        &mut tx,
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
         session.tenant_id,
-        session.user_id,
-        &filtres,
-        nombre_lignes,
-        &context.request_id,
-    )
-    .await
-    {
+        Some(session.user_id),
+        &context,
+    );
+    if let Err(err) = ecrire_audit_export(&mut tx, &contexte_audit, &filtres, nombre_lignes).await {
         let _ = tx.rollback().await;
         return erreur_interne(&context, &err);
     }
@@ -638,11 +658,9 @@ pub async fn exporter_evenements(
 
 async fn ecrire_audit_export(
     conn: &mut PgConnection,
-    tenant_id: Uuid,
-    acteur: Uuid,
+    contexte: &crate::journal_audit::ContexteAudit<'_>,
     filtres: &FiltresAudit,
     lignes: i64,
-    request_id: &str,
 ) -> Result<(), sqlx::Error> {
     let metadata = json!({
         "format": "csv",
@@ -657,22 +675,19 @@ async fn ecrire_audit_export(
             "to": filtres.to,
         },
     });
-    let metadata_json = metadata.to_string();
-    sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, $4, $5, NULL, $6::jsonb, $7)",
+    crate::journal_audit::ecrire_evenement(
+        conn,
+        contexte,
+        crate::journal_audit::EntreeAudit {
+            action: ACTION_EXPORT_AUDIT,
+            ressource_type: TYPE_RESSOURCE_JOURNAL_AUDIT,
+            ressource_id: None,
+            avant: None,
+            apres: None,
+            metadata: &metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(acteur)
-    .bind(ACTION_EXPORT_AUDIT)
-    .bind(TYPE_RESSOURCE_JOURNAL_AUDIT)
-    .bind(&metadata_json)
-    .bind(request_id)
-    .execute(&mut *conn)
     .await
-    .map(|_| ())
 }
 
 fn chaine_metadata(metadata: &Value, cle: &str) -> Option<String> {
@@ -695,6 +710,10 @@ fn construire_csv(lignes: &[LigneEvenement], emails: &HashMap<Uuid, Option<Strin
         resource_id,
         request_id,
         metadata_texte,
+        _before_texte,
+        _after_texte,
+        _ip_address,
+        _device,
     ) in lignes
     {
         let metadata: Value = serde_json::from_str(metadata_texte).unwrap_or_else(|_| json!({}));

@@ -149,27 +149,24 @@ async fn exiger_permission(
 
 async fn ecrire_audit(
     conn: &mut PgConnection,
-    tenant_id: Uuid,
-    acteur: Uuid,
+    contexte: &crate::journal_audit::ContexteAudit<'_>,
+    avant: Option<&Value>,
+    apres: Option<&Value>,
     metadata: &Value,
-    request_id: &str,
 ) -> Result<(), sqlx::Error> {
-    let metadata_json = metadata.to_string();
-    sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, $4, 'tenant', $5, $6::jsonb, $7)",
+    crate::journal_audit::ecrire_evenement(
+        conn,
+        contexte,
+        crate::journal_audit::EntreeAudit {
+            action: ACTION_NIVEAUX_MODIFIES,
+            ressource_type: "tenant",
+            ressource_id: Some(contexte.tenant_id),
+            avant,
+            apres,
+            metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(acteur)
-    .bind(ACTION_NIVEAUX_MODIFIES)
-    .bind(tenant_id)
-    .bind(&metadata_json)
-    .bind(request_id)
-    .execute(&mut *conn)
     .await
-    .map(|_| ())
 }
 
 fn reponse_niveaux(niveaux: &[String]) -> Response {
@@ -339,12 +336,19 @@ pub async fn mettre_a_jour_niveaux_enseignement(
         "previous_levels": precedent,
         "levels": niveaux,
     });
+    let avant_niveaux = json!({ "levels": precedent });
+    let apres_niveaux = json!({ "levels": niveaux });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
+        &context,
+    );
     if let Err(err) = ecrire_audit(
         &mut tx,
-        session.tenant_id,
-        session.user_id,
+        &contexte_audit,
+        Some(&avant_niveaux),
+        Some(&apres_niveaux),
         &metadata,
-        &context.request_id,
     )
     .await
     {

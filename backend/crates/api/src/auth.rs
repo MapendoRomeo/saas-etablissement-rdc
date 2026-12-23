@@ -125,6 +125,7 @@ pub(crate) async fn auditer_evenement(
     action: &'static str,
     metadata_json: &str,
 ) -> Result<(), String> {
+    let metadata: Value = serde_json::from_str(metadata_json).map_err(|err| err.to_string())?;
     let mut tx = state
         .tenant_db
         .begin(
@@ -133,19 +134,20 @@ pub(crate) async fn auditer_evenement(
         )
         .await
         .map_err(|err| err.to_string())?;
-    sqlx::query(
-        "INSERT INTO audit_events
-             (id, tenant_id, actor_user_id, action, resource_type, resource_id, metadata, request_id)
-         VALUES ($1, $2, $3, $4, 'user', $5, $6::jsonb, $7)",
+    let contexte =
+        crate::journal_audit::ContexteAudit::depuis_requete(tenant_id, Some(user_id), context);
+    crate::journal_audit::ecrire_evenement(
+        &mut tx,
+        &contexte,
+        crate::journal_audit::EntreeAudit {
+            action,
+            ressource_type: "user",
+            ressource_id: Some(user_id),
+            avant: None,
+            apres: None,
+            metadata: &metadata,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(tenant_id)
-    .bind(user_id)
-    .bind(action)
-    .bind(user_id)
-    .bind(metadata_json)
-    .bind(&context.request_id)
-    .execute(&mut *tx)
     .await
     .map_err(|err| err.to_string())?;
     tx.commit().await.map_err(|err| err.to_string())
