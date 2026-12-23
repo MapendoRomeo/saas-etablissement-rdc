@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Accès AWS par OIDC (rôle éphémère)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
@@ -107,7 +107,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Accès AWS par OIDC (rôle éphémère)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
