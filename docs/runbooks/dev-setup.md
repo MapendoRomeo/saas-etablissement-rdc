@@ -846,7 +846,9 @@ clés étrangères intra-tenant — détails et vérifications dans
   sans API d'attribution à ce stade, `mfa_required` imposé à la connexion (pas
   aux sessions existantes), fenêtre TOTP ±1 pas (30 s), limitation MFA
   partagée par utilisateur dans `login_throttles` (limiteur distribué/IP :
-  US-04-05) ; colonnes d'audit étendues par US-18-01.
+  US-04-05) ; colonnes d'audit étendues par US-18-01 ; matrice des actions
+  sensibles et garde-fou CI livrés par US-18-02
+  ([`docs/security/matrice-audit-actions-sensibles.md`](../security/matrice-audit-actions-sensibles.md)).
 - **Isolation multi-tenant** (`US-04-01`, `US-04-02`, `US-04-03`, `US-04-04`) :
   rôle `app_rw` sans `BYPASSRLS`, RLS activée/forcée sur `tenant_memberships`,
   wrapper `TenantDb` (contexte `app.tenant_id` strictement transactionnel), clés

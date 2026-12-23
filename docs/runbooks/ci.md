@@ -147,7 +147,13 @@ Notes :
   complet (US-18-01) trace acteur, ressource, avant/après, horodatage, IP,
   appareil et `request_id`, masque secrets/e-mails/téléphones/jetons en base,
   expose les cinq index et refuse `UPDATE`/`DELETE`/`TRUNCATE` (`42501`) même
-  pour le rôle propriétaire. La suite d'isolation croisée (US-04-03)
+  pour le rôle propriétaire. Le garde-fou d'audit (US-18-02) vérifie dans
+  `audit_matrice::tests` que toute action `iam.*`/`tenant.*`/`audit.*` écrite
+  dans le code est déclarée dans `ACTIONS_AUDIT`, couverte par un test
+  existant et référencée dans
+  [`docs/security/matrice-audit-actions-sensibles.md`](../security/matrice-audit-actions-sensibles.md)
+  (et que `journal_audit::ecrire_evenement` refuse une action non répertoriée
+  à l'exécution). La suite d'isolation croisée (US-04-03)
   vérifie les vecteurs `identifiant`, `path`, `payload`, `cache`, `stockage`,
   `job`, `contexte_db` et `role_db` (0 ligne ou `404`/`403`/`401` sans données),
   le garde-fou `verifier_modules_isoles` impose que toute table métier soit

@@ -2035,16 +2035,23 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   (`web/src/lib/password-policy.ts`, mêmes messages français) pour un retour
   immédiat ; la validation serveur reste l'autorité.
 
-## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-05, US-03-06, US-03-07, US-18-01)
+## 7. Journal d'audit (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-05, US-03-06, US-03-07, US-18-01, US-18-02)
 
 Depuis **US-18-01**, toutes les entrées passent par le writer central
 `journal_audit::ecrire_evenement` : elles portent en plus `before_data` et
 `after_data` pour les changements d'état (attribution/retrait de rôle, rôle
 personnalisé, transition de membre, invitation, niveaux d'enseignement),
 `ip_address` et `device` issus du `RequestContext`, et un masquage récursif
-des données sensibles avant insertion. Voir
+des données sensibles avant insertion. Depuis **US-18-02**, chaque code
+d'action est déclaré dans la matrice `audit_matrice::ACTIONS_AUDIT`
+(`backend/crates/api/src/audit_matrice.rs`) et référencé par une constante
+`ACTION_*` dans le code d'écriture ; `ecrire_evenement` refuse toute action
+non répertoriée, et les tests `audit_matrice::tests` échouent en CI si une
+action du code n'est pas déclarée, documentée ou couverte par un test. Voir
 [`docs/security/journal-audit.md`](../security/journal-audit.md) pour le
-tableau complet avant/après et les limites.
+tableau complet avant/après et
+[`docs/security/matrice-audit-actions-sensibles.md`](../security/matrice-audit-actions-sensibles.md)
+pour la matrice des actions sensibles, les catégories futures et les limites.
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
@@ -2076,7 +2083,9 @@ utilisateur sans établissement actif n'écrit qu'un journal structuré
 (`iam_audit_sans_tenant`, `tracing::warn!`). Les événements
 `pending → revoked` (remplacement) et `pending → expired` sont des transitions
 d'état de l'invitation non auditées séparément à ce stade (l'acceptation et la
-création le sont) — à compléter avec la matrice d'audit d'**US-18-02**.
+création le sont) ; la matrice **US-18-02** recense les actions instrumentées
+et les catégories futures (notes, paiements, remboursements, salaires,
+publications).
 
 Précisions US-02-02 :
 

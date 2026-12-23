@@ -1072,7 +1072,7 @@ async fn journal_d_audit_complet_masque_indexe_et_append_only_renforce() -> anyh
         &mut tx,
         &contexte_audit,
         crate::journal_audit::EntreeAudit {
-            action: "iam.test_masquage",
+            action: crate::audit_matrice::ACTION_USER_DEACTIVATED,
             ressource_type: "user",
             ressource_id: Some(cible),
             avant: Some(&avant_brut),

@@ -2216,12 +2216,77 @@
 - **En tant que** direction, **je veux** que les actions critiques soient tracées,
   **afin de** répondre aux contrôles internes.
 - **Critères d'acceptation**
-  - [ ] Notes, paiements, remboursements, salaires, rôles, suppressions, publications
+  - [x] Notes, paiements, remboursements, salaires, rôles, suppressions, publications
     et configuration sensible sont audités.
-  - [ ] Une matrice de couverture relie chaque action à son événement d'audit.
-  - [ ] Un test vérifie chaque action de la matrice.
-  - [ ] Une action non couverte fait échouer la CI.
+  - [x] Une matrice de couverture relie chaque action à son événement d'audit.
+  - [x] Un test vérifie chaque action de la matrice.
+  - [x] Une action non couverte fait échouer la CI.
 - **Références** : FR-AUD-003 ; PRD § 17.
+- **Progression (sprint S4, tranches `.a` à `.d`)** : story transverse par
+  conception (`docs/planning/developer-backlog.md` § 3.3) : la matrice, le
+  garde-fou CI et l'instrumentation des actions disponibles en V0 sont livrés
+  maintenant ; la couverture des catégories dont la fonctionnalité n'existe pas
+  encore est imposée par la CI et complétée au fil des vagues, preuve
+  transverse finale à la porte G5.
+  - **US-18-02.a — Matrice actions sensibles → événements d'audit** :
+    `backend/crates/api/src/audit_matrice.rs` pose la source de vérité :
+    `CATEGORIES_SENSIBLES` (11 catégories `CategorieAudit` : 6 `Instrumentee`
+    en V0 — `authentification`, `invitations`, `roles_permissions`,
+    `suppression_archivage`, `configuration_sensible`, `journal_audit` — et 5
+    `Prevue` pour les vagues futures : `notes` V3A, `paiements` V3B,
+    `remboursements` V3B, `salaires` V3B, `publications` V2/V3A, avec
+    référence, vague et stories porteuses) et `ACTIONS_AUDIT` (31 actions V0
+    avec code, catégorie, libellé, fichier et nom du test de référence) ;
+    constantes `ACTION_*` pour chaque code ; `verifier_action` /
+    `est_action_repertoriee` ; `journal_audit::ecrire_evenement` appelle
+    `verifier_action` et refuse (`sqlx::Error::Protocol`) toute action non
+    répertoriée avant insertion.
+  - **US-18-02.b — Instrumentation des actions sensibles disponibles en V0** :
+    tous les sites d'écriture utilisent désormais les constantes `ACTION_*` du
+    registre (`attributions_roles.rs`, `audit.rs`, `auth.rs`,
+    `email_verification.rs`, `etablissement.rs`, `iam.rs`, `mfa.rs`,
+    `password_reset.rs`, `roles_personnalises.rs`, `session.rs`,
+    `utilisateurs.rs`), aucune action littérale `iam.*`/`tenant.*`/`audit.*`
+    ne subsiste hors matrice en dehors des permissions RBAC exemptées
+    (`audit.read`, `tenant.settings.read`, `tenant.settings.update`) ;
+    `audit_tests.rs` utilise l'action répertoriée `ACTION_USER_DEACTIVATED`
+    pour le scénario de masquage.
+  - **US-18-02.c — Tests de matrice et garde-fou CI pour les actions
+    futures** : 6 tests unitaires `audit_matrice::tests` — scan récursif des
+    sources `.rs` de `backend/crates/api/src` (hors commentaires et matrice)
+    refusant toute action `iam.*`/`tenant.*`/`audit.*` non déclarée ;
+    auto-test du scanner (commentaires/blocs ignorés, `audit.read` exempté,
+    chaîne brute détectée) ; rapport `include_str!` de
+    `docs/security/matrice-audit-actions-sensibles.md` exigeant chaque
+    action, fichier de test, catégorie, libellé et vague ; vérification que
+    chaque action déclarée figure dans le corps de la fonction de test citée
+    (`fichier_test` + `test`) ; cohérence du registre (codes uniques et
+    valides, catégorie déclarée, `Instrumentee` ⇒ ≥1 action, `Prevue` ⇒ 0
+    action, 11 variantes présentes) ; `verifier_action` accepte les 31 actions
+    et refuse une action inconnue.
+  - **US-18-02.d — Recette transverse et rapport de couverture** :
+    `docs/security/matrice-audit-actions-sensibles.md` (catégories et état,
+    matrice des 31 actions avec ressource, avant/après et test de référence,
+    synthèse, garde-fou CI et procédure d'ajout, limites) ; mises à jour de
+    `docs/security/journal-audit.md`, `docs/security/isolation-coverage.md`,
+    `README.md`, `docs/runbooks/ci.md`, `docs/runbooks/dev-setup.md` et
+    `docs/runbooks/iam-auth.md` (§ 7).
+  - **Vérifications locales** : `cargo fmt --all --check`,
+    `cargo clippy --workspace --all-targets --offline -- -D warnings`,
+    `cargo test --offline -p api --bin api audit_matrice` (6/6) et suite API
+    complète `--include-ignored` sur une base PostgreSQL 17 neuve (103 tests
+    réussis, dont les 31 actions auditées de la matrice) + `worker`
+    `migrations_integration` (1 test) : tout passe.
+- **Limites** : les fonctionnalités notes, paiements, remboursements,
+  salaires et publications ne sont pas encore livrées : leurs catégories sont
+  déclarées `Prevue` sans action et la garde-fou CI impose leur déclaration
+  dès leur ajout (preuve transverse finale en G5) ; la catégorie
+  `configuration_sensible` ne couvre pour l'instant que les niveaux
+  d'enseignement (`tenant.education_levels_updated`), les autres paramètres
+  relevant d'US-06-01, US-11-01, US-12-01, US-13-01, US-13-10 et US-14-01 ;
+  le scanner analyse les littéraux chaîne du code source (un code construit
+  dynamiquement échapperait au scan mais reste refusé à l'exécution par
+  `ecrire_evenement`) ; la consultation/UI/export enrichis restent US-18-03.
 
 ### US-18-03 — Consulter, filtrer et exporter l'audit
 

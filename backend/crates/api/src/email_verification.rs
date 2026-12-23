@@ -147,7 +147,7 @@ pub(crate) async fn emettre_verification_email(
         context,
         user_id,
         &memberships,
-        "iam.email_verification_sent",
+        crate::audit_matrice::ACTION_EMAIL_VERIFICATION_SENT,
         &metadata,
     )
     .await
@@ -216,7 +216,7 @@ pub async fn verifier(
                 &context,
                 user_id,
                 &memberships,
-                "iam.email_verified",
+                crate::audit_matrice::ACTION_EMAIL_VERIFIED,
                 &metadata,
             )
             .await

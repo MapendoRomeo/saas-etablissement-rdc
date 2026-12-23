@@ -66,7 +66,7 @@ const TAILLE_PAGE_DEFAUT: i64 = 20;
 const TAILLE_PAGE_MAX: i64 = 100;
 const EXPORT_MAX_LIGNES: i64 = 5_000;
 
-const ACTION_EXPORT_AUDIT: &str = "audit.exported";
+const ACTION_EXPORT_AUDIT: &str = crate::audit_matrice::ACTION_AUDIT_EXPORTED;
 const TYPE_RESSOURCE_JOURNAL_AUDIT: &str = "audit_journal";
 
 const ENTETE_CSV: &str =

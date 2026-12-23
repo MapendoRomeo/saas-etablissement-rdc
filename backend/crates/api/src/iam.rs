@@ -342,7 +342,7 @@ pub async fn creer_invitation(
             &mut tx,
             &contexte_audit,
             crate::journal_audit::EntreeAudit {
-                action: "iam.privilege_escalation_refused",
+                action: crate::audit_matrice::ACTION_PRIVILEGE_ESCALATION_REFUSED,
                 ressource_type: "tenant_invitation",
                 ressource_id: None,
                 avant: None,
@@ -428,7 +428,7 @@ pub async fn creer_invitation(
         &mut tx,
         &contexte_audit,
         crate::journal_audit::EntreeAudit {
-            action: "iam.invitation_created",
+            action: crate::audit_matrice::ACTION_INVITATION_CREATED,
             ressource_type: "tenant_invitation",
             ressource_id: Some(invitation_id),
             avant: None,
@@ -909,7 +909,7 @@ pub async fn accepter_invitation(
         &mut tx,
         &contexte_audit,
         crate::journal_audit::EntreeAudit {
-            action: "iam.invitation_accepted",
+            action: crate::audit_matrice::ACTION_INVITATION_ACCEPTED,
             ressource_type: "tenant_invitation",
             ressource_id: Some(invitation_id),
             avant: Some(&avant_invitation),

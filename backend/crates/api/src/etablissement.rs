@@ -50,7 +50,7 @@ const MESSAGE_PERMISSION_REFUSEE: &str =
     "Vous n'avez pas la permission requise pour gérer les paramètres de cet établissement.";
 const MESSAGE_VALIDATION: &str = "Les niveaux d'enseignement sont invalides.";
 const MESSAGE_NIVEAU_UTILISE: &str = "Impossible de désactiver le secondaire : un rôle réservé au secondaire est attribué à un membre.";
-const ACTION_NIVEAUX_MODIFIES: &str = "tenant.education_levels_updated";
+const ACTION_NIVEAUX_MODIFIES: &str = crate::audit_matrice::ACTION_EDUCATION_LEVELS_UPDATED;
 
 /// Niveaux reconnus, dans l'ordre canonique d'affichage.
 const NIVEAUX_VALIDES: [&str; 3] = ["maternelle", "primaire", "secondaire"];

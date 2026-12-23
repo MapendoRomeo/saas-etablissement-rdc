@@ -40,7 +40,10 @@ type (`jsonb_typeof(...) = 'object'` ou `NULL`) et une bornage de `device`
   (`backend/crates/api/src/journal_audit.rs`) : `ContexteAudit::depuis_requete`
   construit le bornage `tenant_id`, `actor_user_id`, `request_id`, `ip` et
   `appareil` depuis le `RequestContext` ; `EntreeAudit` décrit l'action, la
-  ressource, les valeurs avant/après et les métadonnées.
+  ressource, les valeurs avant/après et les métadonnées. Depuis US-18-02,
+  `ecrire_evenement` refuse (`sqlx::Error::Protocol`) toute action absente de
+  la matrice `audit_matrice::ACTIONS_AUDIT` (voir
+  [`docs/security/matrice-audit-actions-sensibles.md`](matrice-audit-actions-sensibles.md)).
 - Les écritures sont faites dans la même transaction `TenantDb` que la
   mutation métier (RLS active, rien n'est journalisé si la transaction échoue).
   Les anciens helpers locaux d'écriture d'audit (authentification, invitations,
@@ -157,6 +160,11 @@ US-18-03).
   en base des secrets/e-mails/téléphones dans `metadata`/`before_data`/
   `after_data` ; présence des cinq index ; refus `42501` d'`UPDATE`, `DELETE`
   et `TRUNCATE` même pour le rôle admin ; entrée intacte après tentatives.
+- Matrice et garde-fou CI (`audit_matrice::tests`, 6 tests unitaires) :
+  toutes les actions du code sont répertoriées, chaque action déclarée est
+  couverte par un test existant et citée dans
+  `docs/security/matrice-audit-actions-sensibles.md`, une action non
+  répertoriée est refusée par `verifier_action`.
 
 ## 9. Limites connues
 
@@ -168,8 +176,12 @@ US-18-03).
 - L'IP provient des en-têtes de proxy (`x-forwarded-for`/`x-real-ip`) ou du
   pair TCP : elle suppose que le proxy de bord est le seul point d'entrée et
   qu'il réécrit ces en-têtes.
-- La couverture de toutes les actions sensibles (notes, paiements, salaires,
-  publications…) reste le périmètre d'US-18-02 ; l'enrichissement des
+- La matrice des actions sensibles est livrée par US-18-02
+  ([`docs/security/matrice-audit-actions-sensibles.md`](matrice-audit-actions-sensibles.md)) :
+  les actions V0 disponibles sont instrumentées et couvertes par un test, les
+  catégories notes, paiements, remboursements, salaires et publications sont
+  déclarées « Prévue » et le garde-fou CI imposera leur audit à mesure de leur
+  livraison (preuve transverse finale à G5) ; l'enrichissement des
   filtres/UI/export est celui d'US-18-03.
 - Le CSV et le relais BFF n'exposent pas encore `before_data`/`after_data`,
   `ip_address` ni `device` (US-18-03).

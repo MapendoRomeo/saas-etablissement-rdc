@@ -19,6 +19,7 @@ use tracing_subscriber::EnvFilter;
 
 mod attributions_roles;
 mod audit;
+mod audit_matrice;
 mod auth;
 mod email_verification;
 mod etablissement;

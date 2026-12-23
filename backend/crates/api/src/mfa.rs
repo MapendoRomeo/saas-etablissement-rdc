@@ -248,7 +248,7 @@ async fn auditer_echec_mfa(
         context,
         user_id,
         &memberships,
-        "iam.mfa_failed",
+        crate::audit_matrice::ACTION_MFA_FAILED,
         &metadata,
     )
     .await
@@ -464,7 +464,7 @@ pub async fn demarrer_enrolement(
         &context,
         identite.user_id,
         &memberships,
-        "iam.mfa_enrollment_started",
+        crate::audit_matrice::ACTION_MFA_ENROLLMENT_STARTED,
         &metadata,
     )
     .await
@@ -659,7 +659,7 @@ pub async fn confirmer_enrolement(
             &context,
             identite.user_id,
             &memberships,
-            "iam.mfa_enabled",
+            crate::audit_matrice::ACTION_MFA_ENABLED,
             &metadata,
         )
         .await
@@ -915,7 +915,7 @@ pub async fn verifier_mfa(
         &context,
         user_id,
         &memberships,
-        "iam.mfa_verified",
+        crate::audit_matrice::ACTION_MFA_VERIFIED,
         &metadata,
     )
     .await
@@ -1030,7 +1030,7 @@ pub async fn step_up(
             &context,
             session.user_id,
             session.tenant_id,
-            "iam.step_up_failed",
+            crate::audit_matrice::ACTION_STEP_UP_FAILED,
             &metadata_json,
         )
         .await
@@ -1152,7 +1152,7 @@ pub async fn step_up(
             &context,
             session.user_id,
             session.tenant_id,
-            "iam.step_up_failed",
+            crate::audit_matrice::ACTION_STEP_UP_FAILED,
             &metadata_json,
         )
         .await
@@ -1199,7 +1199,7 @@ pub async fn step_up(
         &context,
         session.user_id,
         session.tenant_id,
-        "iam.step_up_granted",
+        crate::audit_matrice::ACTION_STEP_UP_GRANTED,
         &metadata_json,
     )
     .await
