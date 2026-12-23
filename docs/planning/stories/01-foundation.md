@@ -2090,6 +2090,15 @@
     [`docs/runbooks/observability.md`](../../../runbooks/observability.md),
     variables `API_RATE_LIMIT_*`, `API_REQUEST_TIMEOUT_SECONDS` et
     `API_MAX_BODY_BYTES` dans `.env.example`, `README.md`.
+  **CI verte** (PR #35, run GitHub Actions `51328831882`, commit `9a3da3f`) :
+  les 10 contrôles requis passent (`backend` — 92 tests API dont les 8 tests
+  HTTP garde-fous hors ligne et `le_limiteur_redis_applique_le_quota_et_emet_429_avec_retry_after`
+  contre Redis 7 réel, 53 tests `iam`, 3 tests `kernel`, 29 tests `tenant-db`
+  dont les 5 tests `rate_limit` et `rate_limit_integration.rs` contre Redis 7
+  réel, et les tests d'intégration PostgreSQL existants —, `web`, `android`,
+  `ios` (relancé après annulation d'une première mise en file sans runner
+  macOS disponible), `secrets`, `dependencies`, `images (api)`,
+  `images (worker)`, `images (web)`, `backup-restore`).
 - **Limites** : fenêtre fixe (pas glissante) ; les quotas sont globaux par
   classe de route et non ajustés par endpoint ou par offre ; si Redis est
   indisponible la limitation est suspendue (échec ouvert) et seule l'alerte
