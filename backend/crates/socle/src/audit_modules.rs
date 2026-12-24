@@ -38,7 +38,10 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
         module: "module-academic",
         categorie: CategorieAudit::Scolarite,
         actions: &[
-            ("academic.structure_initialized", "Structure pédagogique initialisée"),
+            (
+                "academic.structure_initialized",
+                "Structure pédagogique initialisée",
+            ),
             ("academic.cycle_saved", "Cycle enregistré"),
             ("academic.grade_saved", "Grade enregistré"),
             ("academic.section_saved", "Section enregistrée"),
@@ -49,7 +52,10 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("academic.offering_saved", "Offre de matière enregistrée"),
             ("academic.offering_removed", "Offre de matière retirée"),
             ("academic.class_subject_saved", "Cours de classe enregistré"),
-            ("academic.class_subject_deactivated", "Cours de classe désactivé"),
+            (
+                "academic.class_subject_deactivated",
+                "Cours de classe désactivé",
+            ),
         ],
     },
     ActionsModule {
@@ -104,9 +110,7 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
     ActionsModule {
         module: "module-staff",
         categorie: CategorieAudit::Salaires,
-        actions: &[
-            ("salary.revised", "Salaire révisé"),
-        ],
+        actions: &[("salary.revised", "Salaire révisé")],
     },
     ActionsModule {
         module: "module-timetable",
@@ -116,7 +120,10 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("time_slot.saved", "Créneau enregistré"),
             ("time_slot.deleted", "Créneau supprimé"),
             ("timetable.entry_saved", "Cours planifié"),
-            ("timetable.entry_deleted", "Cours retiré de l'emploi du temps"),
+            (
+                "timetable.entry_deleted",
+                "Cours retiré de l'emploi du temps",
+            ),
             ("timetable.published", "Emploi du temps publié"),
         ],
     },
@@ -131,17 +138,26 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("attendance.locked", "Feuille d'appel verrouillée"),
             ("attendance.justification_submitted", "Justificatif déposé"),
             ("attendance.justification_reviewed", "Justificatif traité"),
-            ("sync.conflict_resolved", "Conflit de synchronisation résolu"),
+            (
+                "sync.conflict_resolved",
+                "Conflit de synchronisation résolu",
+            ),
         ],
     },
     ActionsModule {
         module: "module-assessment",
         categorie: CategorieAudit::Notes,
         actions: &[
-            ("grading.category_saved", "Catégorie d'évaluation enregistrée"),
+            (
+                "grading.category_saved",
+                "Catégorie d'évaluation enregistrée",
+            ),
             ("grading.scheme_saved", "Barème enregistré"),
             ("grading.appreciation_saved", "Appréciations enregistrées"),
-            ("grading.decision_rule_saved", "Règle de décision enregistrée"),
+            (
+                "grading.decision_rule_saved",
+                "Règle de décision enregistrée",
+            ),
             ("evaluation.created", "Évaluation créée"),
             ("evaluation.updated", "Évaluation modifiée"),
             ("evaluation.deleted", "Évaluation supprimée"),
@@ -178,6 +194,7 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("invoice.created", "Facture créée"),
             ("invoice.issued", "Facture émise"),
             ("invoice.voided", "Facture annulée"),
+            ("invoice.downloaded", "Facture téléchargée"),
         ],
     },
     ActionsModule {
@@ -196,6 +213,10 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("expense.approved", "Dépense approuvée"),
             ("expense.rejected", "Dépense refusée"),
             ("expense.paid", "Dépense payée"),
+            ("receipt.downloaded", "Reçu téléchargé"),
+            ("expense.updated", "Dépense modifiée"),
+            ("expense.reversed", "Dépense contre-passée"),
+            ("credit.allocated", "Crédit affecté à des factures"),
         ],
     },
     ActionsModule {
@@ -213,7 +234,10 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
         categorie: CategorieAudit::Salaires,
         actions: &[
             ("payroll.component_saved", "Rubrique de paie enregistrée"),
-            ("payroll.contract_component_saved", "Rubrique de contrat enregistrée"),
+            (
+                "payroll.contract_component_saved",
+                "Rubrique de contrat enregistrée",
+            ),
             ("payroll.advance_requested", "Avance demandée"),
             ("payroll.advance_approved", "Avance approuvée"),
             ("payroll.advance_cancelled", "Avance annulée"),
@@ -241,15 +265,16 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
         categorie: CategorieAudit::Publications,
         actions: &[
             ("notification.sent", "Annonce envoyée"),
-            ("notification.preferences_updated", "Préférences de notification modifiées"),
+            (
+                "notification.preferences_updated",
+                "Préférences de notification modifiées",
+            ),
         ],
     },
     ActionsModule {
         module: "module-reporting",
         categorie: CategorieAudit::JournalAudit,
-        actions: &[
-            ("report.exported", "Rapport exporté"),
-        ],
+        actions: &[("report.exported", "Rapport exporté")],
     },
     ActionsModule {
         module: "module-platform",
@@ -269,6 +294,20 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("support.access_requested", "Accès support demandé"),
             ("support.access_refused", "Accès support refusé"),
             ("support.access_used", "Données consultées par le support"),
+        ],
+    },
+    ActionsModule {
+        module: "module-family",
+        categorie: CategorieAudit::DonneesSensibles,
+        actions: &[
+            (
+                "family.report_cards_read",
+                "Bulletins consultés par la famille",
+            ),
+            (
+                "family.finance_read",
+                "Situation financière consultée par la famille",
+            ),
         ],
     },
 ];

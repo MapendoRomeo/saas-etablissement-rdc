@@ -39,7 +39,9 @@ impl<S: Send + Sync> FromRequestParts<S> for CleIdempotence {
             .get("idempotency-key")
             .and_then(|valeur| valeur.to_str().ok())
             .map(str::trim)
-            .filter(|cle| (8..=128).contains(&cle.len()) && cle.bytes().all(|b| b.is_ascii_graphic()))
+            .filter(|cle| {
+                (8..=128).contains(&cle.len()) && cle.bytes().all(|b| b.is_ascii_graphic())
+            })
             .map(|cle| Self(cle.to_string()))
             .ok_or_else(|| {
                 ErreurApi::nouvelle(

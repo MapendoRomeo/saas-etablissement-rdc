@@ -462,6 +462,21 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         table: "invoice_line_discounts",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api.rs",
     },
+    ModuleExpose {
+        code: "payroll.payroll_run_exclusions",
+        table: "payroll_run_exclusions",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "notification.announcements",
+        table: "announcements",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-notification/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "notification.notification_deliveries",
+        table: "notification_deliveries",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-notification/tests/api.rs",
+    },
 ];
 
 /// Vecteurs d'attaque couverts par la suite d'isolation (architecture § 6.6) :

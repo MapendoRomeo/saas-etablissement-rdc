@@ -58,13 +58,19 @@ async fn aucune_table_metier_ne_fuit_vers_un_autre_etablissement() {
             format!("DELETE FROM {table} WHERE tenant_id = $1"),
             format!("UPDATE {table} SET tenant_id = tenant_id WHERE tenant_id = $1"),
         ] {
-            let mut essai = sqlx::Acquire::begin(&mut *tx).await.expect("point de reprise");
+            let mut essai = sqlx::Acquire::begin(&mut *tx)
+                .await
+                .expect("point de reprise");
             if let Ok(resultat) = sqlx::query(AssertSqlSafe(verbe))
                 .bind(banc.tenant)
                 .execute(&mut *essai)
                 .await
             {
-                assert_eq!(resultat.rows_affected(), 0, "{table} modifiable hors tenant");
+                assert_eq!(
+                    resultat.rows_affected(),
+                    0,
+                    "{table} modifiable hors tenant"
+                );
             }
             essai.rollback().await.expect("retour au point de reprise");
         }
@@ -78,7 +84,10 @@ async fn aucune_table_metier_ne_fuit_vers_un_autre_etablissement() {
             "{table} lisible sans contexte d'établissement"
         );
     }
-    assert!(remplies >= 20, "jeu d'essai trop pauvre : {remplies} tables remplies");
+    assert!(
+        remplies >= 20,
+        "jeu d'essai trop pauvre : {remplies} tables remplies"
+    );
 }
 
 #[tokio::test]

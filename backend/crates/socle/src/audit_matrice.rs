@@ -989,6 +989,9 @@ mod tests {
                 }
             }
         }
-        assert!(manquantes.is_empty(), "actions non couvertes : {manquantes:#?}");
+        assert!(
+            manquantes.is_empty(),
+            "actions non couvertes : {manquantes:#?}"
+        );
     }
 }

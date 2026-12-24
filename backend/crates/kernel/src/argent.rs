@@ -134,6 +134,9 @@ mod tests {
     fn les_codes_iso_sont_stables() {
         assert_eq!("CDF".parse(), Ok(Devise::Cdf));
         assert!("EUR".parse::<Devise>().is_err());
-        assert_eq!(serde_json::to_string(&Devise::Usd).expect("JSON"), "\"USD\"");
+        assert_eq!(
+            serde_json::to_string(&Devise::Usd).expect("JSON"),
+            "\"USD\""
+        );
     }
 }

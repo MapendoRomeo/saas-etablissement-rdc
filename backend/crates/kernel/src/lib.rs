@@ -7,5 +7,5 @@ pub mod argent;
 pub mod ids;
 pub mod texte;
 
-pub use ids::{TenantId, UserId};
 pub use argent::{Devise, Taux};
+pub use ids::{TenantId, UserId};

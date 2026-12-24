@@ -304,6 +304,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-finance` | `invoice.created` | Facture créée |
 | `module-finance` | `invoice.issued` | Facture émise |
 | `module-finance` | `invoice.voided` | Facture annulée |
+| `module-finance` | `invoice.downloaded` | Facture téléchargée |
 | `module-cash` | `payment_method.saved` | Mode de paiement enregistré |
 | `module-cash` | `cash_register.saved` | Caisse enregistrée |
 | `module-cash` | `cash_session.opened` | Caisse ouverte |
@@ -316,6 +317,10 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-cash` | `expense.approved` | Dépense approuvée |
 | `module-cash` | `expense.rejected` | Dépense refusée |
 | `module-cash` | `expense.paid` | Dépense payée |
+| `module-cash` | `receipt.downloaded` | Reçu téléchargé |
+| `module-cash` | `expense.updated` | Dépense modifiée |
+| `module-cash` | `expense.reversed` | Dépense contre-passée |
+| `module-cash` | `credit.allocated` | Crédit affecté à des factures |
 | `module-cash` | `refund.requested` | Remboursement demandé |
 | `module-cash` | `refund.approved` | Remboursement approuvé |
 | `module-cash` | `refund.rejected` | Remboursement refusé |
@@ -353,3 +358,5 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-platform` | `support.access_requested` | Accès support demandé |
 | `module-platform` | `support.access_refused` | Accès support refusé |
 | `module-platform` | `support.access_used` | Données consultées par le support |
+| `module-family` | `family.report_cards_read` | Bulletins consultés par la famille |
+| `module-family` | `family.finance_read` | Situation financière consultée par la famille |

@@ -6,3 +6,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono.workspace = true
+# pdf-writer (Typst) : écrit les objets PDF et rien d'autre. Compression et
+# lecture des PNG passent par les mêmes bibliothèques, toutes en Rust pur.
+miniz_oxide = "0.8.9"
+pdf-writer = "0.16.0"
+png = "0.18.1"

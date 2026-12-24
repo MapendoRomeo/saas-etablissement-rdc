@@ -373,8 +373,16 @@ impl Banc {
         let semestres = [ids(), ids()];
         let periodes = [ids(), ids(), ids(), ids()];
         for (id, numero, sql) in [
-            (semestres[0], "1", "INSERT INTO academic_periods (id, tenant_id, academic_year_id, name, sequence, period_type, start_date, end_date, status) VALUES ($1, $2, $3, 'Semestre ' || $4, $4::int, 'semester', DATE '2026-09-07', DATE '2027-01-30', 'open')"),
-            (semestres[1], "2", "INSERT INTO academic_periods (id, tenant_id, academic_year_id, name, sequence, period_type, start_date, end_date, status) VALUES ($1, $2, $3, 'Semestre ' || $4, $4::int, 'semester', DATE '2027-02-01', DATE '2027-07-02', 'planned')"),
+            (
+                semestres[0],
+                "1",
+                "INSERT INTO academic_periods (id, tenant_id, academic_year_id, name, sequence, period_type, start_date, end_date, status) VALUES ($1, $2, $3, 'Semestre ' || $4, $4::int, 'semester', DATE '2026-09-07', DATE '2027-01-30', 'open')",
+            ),
+            (
+                semestres[1],
+                "2",
+                "INSERT INTO academic_periods (id, tenant_id, academic_year_id, name, sequence, period_type, start_date, end_date, status) VALUES ($1, $2, $3, 'Semestre ' || $4, $4::int, 'semester', DATE '2027-02-01', DATE '2027-07-02', 'planned')",
+            ),
         ] {
             self.inserer(sql, id, &[annee], &[numero]).await;
         }
@@ -506,7 +514,11 @@ impl Banc {
             )
             .await;
         let eleves_b = self
-            .eleves(annee, classe_b, &[("Lukusa", "Esther"), ("Mutombo", "Fabrice")])
+            .eleves(
+                annee,
+                classe_b,
+                &[("Lukusa", "Esther"), ("Mutombo", "Fabrice")],
+            )
             .await;
         let (enseignant, enseignant_id) = self.enseignant("Kalala", "Grâce", "ENS-A").await;
         let (enseignant_b, enseignant_b_id) = self.enseignant("Ngoy", "Henri", "ENS-B").await;
@@ -600,12 +612,14 @@ impl Banc {
 
 async fn creer_tenant(admin: &PgPool) -> Uuid {
     let tenant = TenantId::new().as_uuid();
-    sqlx::query("INSERT INTO tenants (id, code, name, status) VALUES ($1, $2, 'École du banc', 'active')")
-        .bind(tenant)
-        .bind(format!("banc-{}", tenant.simple()))
-        .execute(admin)
-        .await
-        .expect("établissement");
+    sqlx::query(
+        "INSERT INTO tenants (id, code, name, status) VALUES ($1, $2, 'École du banc', 'active')",
+    )
+    .bind(tenant)
+    .bind(format!("banc-{}", tenant.simple()))
+    .execute(admin)
+    .await
+    .expect("établissement");
     sqlx::query(
         "INSERT INTO tenant_education_levels (id, tenant_id, level_code)
          SELECT gen_random_uuid(), $1, unnest(ARRAY['maternelle', 'primaire', 'secondaire'])",
@@ -627,12 +641,14 @@ async fn creer_compte(
     let (user_id, membership_id) = (Uuid::now_v7(), Uuid::now_v7());
     let email = format!("banc-{}@example.rdc", user_id.simple());
     // La session est ouverte directement : ce mot de passe n'est pas utilisable.
-    sqlx::query("INSERT INTO users (id, email, password_hash, status) VALUES ($1, $2, '!', 'active')")
-        .bind(user_id)
-        .bind(&email)
-        .execute(admin)
-        .await
-        .expect("compte");
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, status) VALUES ($1, $2, '!', 'active')",
+    )
+    .bind(user_id)
+    .bind(&email)
+    .execute(admin)
+    .await
+    .expect("compte");
     sqlx::query(
         "INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, joined_at)
          VALUES ($1, $2, $3, 'active', $4, now())",

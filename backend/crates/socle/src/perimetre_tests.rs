@@ -29,11 +29,19 @@ async fn chaque_role_ne_voit_que_son_perimetre() {
     let banc = Banc::nouveau(Router::new()).await;
     let ecole = banc.ecole().await;
 
-    assert!(perimetre(&banc, &banc.directeur, "student.read").await.complet);
+    assert!(
+        perimetre(&banc, &banc.directeur, "student.read")
+            .await
+            .complet
+    );
     let comptable = banc.compte("COMPTABLE").await;
     assert!(perimetre(&banc, &comptable, "student.read").await.complet);
     // Permission non détenue : périmètre vide, même pour un rôle étendu.
-    assert!(perimetre(&banc, &comptable, "grade.update").await.est_vide());
+    assert!(
+        perimetre(&banc, &comptable, "grade.update")
+            .await
+            .est_vide()
+    );
 
     // Parent : seul l'enfant dont le lien est vérifié.
     let parent = perimetre(&banc, &ecole.parent, "student.read").await;
@@ -46,7 +54,10 @@ async fn chaque_role_ne_voit_que_son_perimetre() {
 
     // Enseignant : ses deux cours de la classe A, rien de la classe B.
     let prof = perimetre(&banc, &ecole.enseignant, "grade.read").await;
-    assert_eq!(trie(prof.cours.clone()), trie(vec![ecole.cours_a[0], ecole.cours_a[1]]));
+    assert_eq!(
+        trie(prof.cours.clone()),
+        trie(vec![ecole.cours_a[0], ecole.cours_a[1]])
+    );
     assert_eq!(prof.classes_enseignees, vec![ecole.classe_a]);
     assert!(prof.couvre_classe(ecole.classe_a) && !prof.couvre_classe(ecole.classe_b));
     assert!(!prof.couvre_cours(ecole.cours_a[2]));
@@ -68,20 +79,30 @@ async fn chaque_role_ne_voit_que_son_perimetre() {
 async fn un_lien_termine_ou_un_eleve_archive_ferme_l_acces_immediatement() {
     let banc = Banc::nouveau(Router::new()).await;
     let ecole = banc.ecole().await;
-    sqlx::query("UPDATE guardian_students SET status = 'ended' WHERE tenant_id = $1 AND student_id = $2")
-        .bind(banc.tenant)
-        .bind(ecole.eleves_a[0].id)
-        .execute(&banc.admin)
-        .await
-        .expect("fin du lien");
-    assert!(perimetre(&banc, &ecole.parent, "student.read").await.est_vide());
+    sqlx::query(
+        "UPDATE guardian_students SET status = 'ended' WHERE tenant_id = $1 AND student_id = $2",
+    )
+    .bind(banc.tenant)
+    .bind(ecole.eleves_a[0].id)
+    .execute(&banc.admin)
+    .await
+    .expect("fin du lien");
+    assert!(
+        perimetre(&banc, &ecole.parent, "student.read")
+            .await
+            .est_vide()
+    );
     sqlx::query("UPDATE students SET status = 'archived' WHERE tenant_id = $1 AND id = $2")
         .bind(banc.tenant)
         .bind(ecole.eleves_a[0].id)
         .execute(&banc.admin)
         .await
         .expect("archivage");
-    assert!(perimetre(&banc, &ecole.eleve, "student.read").await.est_vide());
+    assert!(
+        perimetre(&banc, &ecole.eleve, "student.read")
+            .await
+            .est_vide()
+    );
 }
 
 #[tokio::test]
@@ -89,17 +110,26 @@ async fn un_lien_termine_ou_un_eleve_archive_ferme_l_acces_immediatement() {
 async fn me_decrit_l_acteur_sans_exposer_les_autres() {
     let banc = Banc::nouveau(Router::new()).await;
     let ecole = banc.ecole().await;
-    let (statut, moi) = banc.appeler("GET", "/api/v1/me", &ecole.enseignant, None).await;
+    let (statut, moi) = banc
+        .appeler("GET", "/api/v1/me", &ecole.enseignant, None)
+        .await;
     assert_eq!(statut, 200, "{moi}");
-    assert_eq!(moi["profiles"]["teacher_id"], ecole.enseignant_id.to_string());
+    assert_eq!(
+        moi["profiles"]["teacher_id"],
+        ecole.enseignant_id.to_string()
+    );
     assert_eq!(moi["roles"][0]["code"], "ENSEIGNANT");
     assert_eq!(moi["current_year"]["id"], ecole.annee.to_string());
     assert_eq!(moi["periods"].as_array().map(Vec::len), Some(6));
     assert_eq!(moi["is_owner"], false);
     assert_eq!(moi["platform_permissions"], Value::Array(vec![]));
-    let (statut, moi) = banc.appeler("GET", "/api/v1/me", &banc.directeur, None).await;
+    let (statut, moi) = banc
+        .appeler("GET", "/api/v1/me", &banc.directeur, None)
+        .await;
     assert_eq!((statut.as_u16(), &moi["person"]), (200, &Value::Null));
-    let (statut, _, _) = banc.appeler_brut("GET", "/api/v1/me", None, None, &[]).await;
+    let (statut, _, _) = banc
+        .appeler_brut("GET", "/api/v1/me", None, None, &[])
+        .await;
     assert_eq!(statut, 401);
 }
 
@@ -133,5 +163,8 @@ async fn la_numerotation_est_continue_meme_sous_concurrence() {
     let (a, b, c) = tokio::join!(numero(true), numero(true), numero(true));
     let mut obtenus = vec![a, b, c];
     obtenus.sort();
-    assert_eq!(obtenus, ["FAC-2026-00002", "FAC-2026-00003", "FAC-2026-00004"]);
+    assert_eq!(
+        obtenus,
+        ["FAC-2026-00002", "FAC-2026-00003", "FAC-2026-00004"]
+    );
 }

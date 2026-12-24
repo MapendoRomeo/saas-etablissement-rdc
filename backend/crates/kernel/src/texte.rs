@@ -53,7 +53,10 @@ mod tests {
 
     #[test]
     fn la_cle_suit_l_ordre_nom_post_nom_prenom() {
-        assert_eq!(cle_recherche("Mbuyi", Some("wa"), "Benoît"), "mbuyi wa benoit");
+        assert_eq!(
+            cle_recherche("Mbuyi", Some("wa"), "Benoît"),
+            "mbuyi wa benoit"
+        );
         assert_eq!(cle_recherche("Mbuyi", None, "Benoît"), "mbuyi benoit");
         assert_eq!(nom_affiche("Mbuyi", Some(" "), "Benoît"), "Mbuyi Benoît");
     }

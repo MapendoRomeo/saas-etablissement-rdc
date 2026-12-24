@@ -120,7 +120,11 @@ pub async fn charger(
     let (mut parent, mut eleve, mut enseignant) = (false, false, false);
     let mut cibles: Vec<(TypePortee, Uuid)> = Vec::new();
     for attribution in charger_attributions_effectives(conn, tenant_id, membership_id).await? {
-        if !attribution.permissions.iter().any(|code| code == permission) {
+        if !attribution
+            .permissions
+            .iter()
+            .any(|code| code == permission)
+        {
             continue;
         }
         match attribution.role_systeme.as_deref() {

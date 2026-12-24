@@ -178,10 +178,7 @@ impl ErreurApi {
 
     /// Traduit la violation d'une contrainte nommée en erreur métier ; toute
     /// autre erreur suit la conversion générique.
-    pub fn contrainte(
-        erreur: sqlx::Error,
-        regles: &[(&str, &'static str, &'static str)],
-    ) -> Self {
+    pub fn contrainte(erreur: sqlx::Error, regles: &[(&str, &'static str, &'static str)]) -> Self {
         let nom = erreur
             .as_database_error()
             .and_then(|bd| bd.constraint())
@@ -425,11 +422,7 @@ impl Operation<'_> {
 
     /// Numéro suivant de la séquence, sans trou en cas d'annulation. `annee`
     /// est l'année calendaire portée par le numéro.
-    pub async fn numero(
-        &mut self,
-        type_document: &str,
-        annee: i32,
-    ) -> Result<String, ErreurApi> {
+    pub async fn numero(&mut self, type_document: &str, annee: i32) -> Result<String, ErreurApi> {
         let tenant_id = self.acteur.tenant_id();
         Ok(sqlx::query_scalar("SELECT prochain_numero($1, $2, $3)")
             .bind(tenant_id)
@@ -447,10 +440,7 @@ impl Operation<'_> {
         notification: &Notification<'_>,
     ) -> Result<u64, ErreurApi> {
         let tenant_id = self.acteur.tenant_id();
-        Ok(
-            crate::notifier::notifier(&mut self.tx, tenant_id, destinataires, notification)
-                .await?,
-        )
+        Ok(crate::notifier::notifier(&mut self.tx, tenant_id, destinataires, notification).await?)
     }
 
     pub async fn valider(self) -> Result<(), ErreurApi> {
