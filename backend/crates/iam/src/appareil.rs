@@ -71,7 +71,10 @@ pub fn libelle_appareil(agent: Option<&str>) -> String {
     };
     let minuscule = agent.to_ascii_lowercase();
 
-    let navigateur = if minuscule.contains("edg/") || minuscule.contains("edgios") {
+    let navigateur = if minuscule.starts_with("saasetablissement/") {
+        // Agent des applications natives Android et iOS du produit.
+        "Application"
+    } else if minuscule.contains("edg/") || minuscule.contains("edgios") {
         "Edge"
     } else if minuscule.contains("opr/") || minuscule.contains("opera") {
         "Opera"
@@ -195,5 +198,19 @@ mod tests {
         assert_eq!(libelle_appareil(Some("agent-exotique/1.0")), "Navigateur");
         assert_eq!(libelle_appareil(None), "Appareil inconnu");
         assert_eq!(libelle_appareil(Some("   ")), "Appareil inconnu");
+    }
+
+    #[test]
+    fn les_applications_natives_sont_reconnues() {
+        assert_eq!(
+            libelle_appareil(Some(
+                "SaasEtablissement/0.2.0 (Android 14; samsung SM-A135F)"
+            )),
+            "Application · Android"
+        );
+        assert_eq!(
+            libelle_appareil(Some("SaasEtablissement/0.2.0 (iOS 18.1; iPhone15,2)")),
+            "Application · iOS"
+        );
     }
 }

@@ -138,10 +138,6 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("attendance.locked", "Feuille d'appel verrouillée"),
             ("attendance.justification_submitted", "Justificatif déposé"),
             ("attendance.justification_reviewed", "Justificatif traité"),
-            (
-                "sync.conflict_resolved",
-                "Conflit de synchronisation résolu",
-            ),
         ],
     },
     ActionsModule {
@@ -177,6 +173,7 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("reportcard.published", "Bulletins publiés"),
             ("reportcard.amended", "Bulletin corrigé par avenant"),
             ("reportcard.downloaded", "Bulletin téléchargé"),
+            ("reportcard.appraised", "Conduite et application saisies"),
         ],
     },
     ActionsModule {
@@ -309,6 +306,14 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
                 "Situation financière consultée par la famille",
             ),
         ],
+    },
+    ActionsModule {
+        module: "module-sync",
+        categorie: CategorieAudit::Presences,
+        actions: &[(
+            "sync.conflict_resolved",
+            "Conflit de synchronisation résolu",
+        )],
     },
 ];
 

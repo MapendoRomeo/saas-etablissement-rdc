@@ -275,7 +275,6 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-attendance` | `attendance.locked` | Feuille d'appel verrouillée |
 | `module-attendance` | `attendance.justification_submitted` | Justificatif déposé |
 | `module-attendance` | `attendance.justification_reviewed` | Justificatif traité |
-| `module-attendance` | `sync.conflict_resolved` | Conflit de synchronisation résolu |
 | `module-assessment` | `grading.category_saved` | Catégorie d'évaluation enregistrée |
 | `module-assessment` | `grading.scheme_saved` | Barème enregistré |
 | `module-assessment` | `grading.appreciation_saved` | Appréciations enregistrées |
@@ -293,6 +292,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-reportcard` | `reportcard.published` | Bulletins publiés |
 | `module-reportcard` | `reportcard.amended` | Bulletin corrigé par avenant |
 | `module-reportcard` | `reportcard.downloaded` | Bulletin téléchargé |
+| `module-reportcard` | `reportcard.appraised` | Conduite et application saisies |
 | `module-finance` | `exchange_rate.entered` | Taux de change saisi |
 | `module-finance` | `exchange_rate.validated` | Taux de change validé |
 | `module-finance` | `fee.created` | Frais créé |
@@ -360,3 +360,4 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-platform` | `support.access_used` | Données consultées par le support |
 | `module-family` | `family.report_cards_read` | Bulletins consultés par la famille |
 | `module-family` | `family.finance_read` | Situation financière consultée par la famille |
+| `module-sync` | `sync.conflict_resolved` | Conflit de synchronisation résolu |

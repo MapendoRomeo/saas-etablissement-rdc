@@ -15,24 +15,43 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 
+# Logique pure de l'application, testable sans Xcode (`swift test`).
+packages:
+  SaasKit:
+    path: SaasKit
+
 targets:
   SaasEtablissement:
     type: application
     platform: iOS
     sources:
       - path: SaasEtablissement
+    dependencies:
+      - package: SaasKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: rdc.saasetablissement.app
         PRODUCT_NAME: SaasEtablissement
+        # Info.plist ne contient que les clés sans réglage équivalent ; Xcode y ajoute le reste.
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: SaasEtablissement/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: SaaS Établissement
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Face ID protège l’accès à l’application sur cet appareil.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_EMIT_LOC_STRINGS: YES
+      configs:
+        # API locale, jointe par le simulateur. Aucune adresse de production n'est connue :
+        # la fournir à la construction, `xcodebuild … API_BASE_URL=https://…`. Sans elle, une
+        # version Release affiche un message de configuration au lieu de se connecter.
+        Debug:
+          API_BASE_URL: http://localhost:8081
+        Release:
+          API_BASE_URL: ""
 
   SaasEtablissementTests:
     type: bundle.unit-test
@@ -46,12 +65,28 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: rdc.saasetablissement.app.tests
 
+  # Mêmes sources que la cible de test du paquet : elles s'exécutent aussi sur le
+  # simulateur, avec la Foundation d'Apple, dans le schéma lancé par la CI.
+  SaasKitUnitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SaasKit/Tests/SaasKitTests
+    dependencies:
+      - package: SaasKit
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: rdc.saasetablissement.kit.tests
+
 schemes:
   SaasEtablissement:
     build:
       targets:
         SaasEtablissement: all
         SaasEtablissementTests: [test]
+        SaasKitUnitTests: [test]
     test:
       targets:
         - SaasEtablissementTests
+        - SaasKitUnitTests

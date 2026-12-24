@@ -1,0 +1,174 @@
+import Foundation
+
+/// `GET /family/children` : un enfant dont le lien est actif et vérifié.
+public struct Enfant: Decodable, Equatable, Identifiable, Sendable {
+    public struct Alertes: Decodable, Equatable, Sendable {
+        public let absences30Jours: Int
+        public let bulletinsNonLus: Int
+        public let facturesEnRetard: Int
+
+        public init(from decoder: Decoder) throws {
+            // Lu comme dictionnaire : la conversion automatique de « absences_30d » en nom de
+            // propriété diffère selon la version du système.
+            let valeurs = try decoder.singleValueContainer().decode([String: Int?].self)
+            absences30Jours = (valeurs["absences_30d"] ?? nil) ?? 0
+            bulletinsNonLus = (valeurs["unread_report_cards"] ?? nil) ?? 0
+            facturesEnRetard = (valeurs["overdue_invoices"] ?? nil) ?? 0
+        }
+    }
+
+    public let student: ReferenceEleve
+    public let classe: ReferenceClasse?
+    public let relationshipType: String?
+    public let year: ReferenceNommee?
+    public let alerts: Alertes?
+
+    enum CodingKeys: String, CodingKey {
+        case student, relationshipType, year, alerts
+        case classe = "class"
+    }
+
+    public var id: UUID { student.id }
+}
+
+/// `GET /family/children/{id}/marks` : notes publiées uniquement.
+public struct NotesEnfant: Decodable, Equatable, Sendable {
+    public let periods: [Periode]
+    public let subjects: [Matiere]
+
+    public struct Matiere: Decodable, Equatable, Identifiable, Sendable {
+        public let subject: ReferenceNommee
+        public let coefficient: Decimale?
+        public let teacher: Libelle?
+        public let evaluations: [Note]
+
+        public var id: UUID { subject.id }
+    }
+
+    public struct Note: Decodable, Equatable, Identifiable, Sendable {
+        public let id: UUID
+        public let title: String
+        public let category: Libelle?
+        public let date: JourCalendaire?
+        public let score: Decimale?
+        public let maxScore: Decimale
+        public let isAbsent: Bool?
+        public let comment: String?
+
+        public var texte: String {
+            if isAbsent == true { return "Absent" }
+            guard let score else { return "Non noté" }
+            return FormatNote.texte(score.valeur, sur: maxScore.valeur)
+        }
+    }
+}
+
+public struct Bulletin: Decodable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let number: String?
+    public let period: Libelle?
+    public let type: String?
+    public let percentage: Decimale?
+    public let rank: Int?
+    public let classSize: Int?
+    public let decision: Libelle?
+    public let publishedAt: Date?
+
+    public var titre: String {
+        if let period { return period.texte }
+        return type == "annual" ? "Bulletin annuel" : "Bulletin"
+    }
+
+    /// « 70,5 % · 3e sur 28 »
+    public var resultat: String? {
+        var morceaux: [String] = []
+        if let percentage { morceaux.append(FormatPourcentage.texte(percentage.valeur)) }
+        if let rank {
+            let place = rank == 1 ? "1er" : "\(rank)e"
+            morceaux.append(classSize.map { "\(place) sur \($0)" } ?? place)
+        }
+        return morceaux.isEmpty ? nil : morceaux.joined(separator: " · ")
+    }
+}
+
+/// `GET /family/children/{id}/finance` : montants calculés par le serveur, en lecture seule.
+public struct FinancesEnfant: Decodable, Equatable, Sendable {
+    public let currencyTotals: [Total]
+    public let invoices: [Facture]
+    public let payments: [Paiement]
+
+    public struct Total: Decodable, Equatable, Identifiable, Sendable {
+        public let currency: String
+        public let invoicedMinor: Int64
+        public let paidMinor: Int64
+        public let balanceMinor: Int64
+        public let overdueMinor: Int64
+
+        public var id: String { currency }
+        public var facture: Montant { Montant(unitesMineures: invoicedMinor, devise: currency) }
+        public var regle: Montant { Montant(unitesMineures: paidMinor, devise: currency) }
+        public var solde: Montant { Montant(unitesMineures: balanceMinor, devise: currency) }
+        public var enRetard: Montant { Montant(unitesMineures: overdueMinor, devise: currency) }
+    }
+
+    public struct Facture: Decodable, Equatable, Hashable, Identifiable, Sendable {
+        public enum Etat: String, ValeurOuverte, Hashable, Sendable {
+            case brouillon = "draft"
+            case emise = "issued"
+            case partielle = "partially_paid"
+            case payee = "paid"
+            case annulee = "void"
+            case inconnu
+        }
+
+        public let id: UUID
+        public let number: String?
+        public let issueDate: JourCalendaire?
+        public let dueDate: JourCalendaire?
+        public let currency: String
+        public let totalMinor: Int64
+        public let paidMinor: Int64
+        public let balanceMinor: Int64
+        public let status: Etat
+        public let overdue: Bool?
+
+        public var total: Montant { Montant(unitesMineures: totalMinor, devise: currency) }
+        public var regle: Montant { Montant(unitesMineures: paidMinor, devise: currency) }
+        public var solde: Montant { Montant(unitesMineures: balanceMinor, devise: currency) }
+
+        public var libelleEtat: String {
+            if overdue == true { return "En retard" }
+            switch status {
+            case .brouillon: return "Brouillon"
+            case .emise: return "À payer"
+            case .partielle: return "Partiellement payée"
+            case .payee: return "Payée"
+            case .annulee: return "Annulée"
+            case .inconnu: return "État inconnu"
+            }
+        }
+    }
+
+    public struct Paiement: Decodable, Equatable, Hashable, Identifiable, Sendable {
+        public let id: UUID
+        public let number: String?
+        public let paidAt: Date?
+        public let amountMinor: Int64
+        public let currency: String
+        public let method: Libelle?
+        public let receiptId: UUID?
+        public let receiptNumber: String?
+
+        public var montant: Montant { Montant(unitesMineures: amountMinor, devise: currency) }
+    }
+}
+
+public struct DocumentPartage: Decodable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let title: String?
+    public let fileName: String?
+    public let mimeType: String?
+    public let createdAt: Date?
+
+    public var nom: String { title ?? fileName ?? "Document" }
+}

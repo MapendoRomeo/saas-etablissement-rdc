@@ -3,14 +3,51 @@ import UIKit
 import XCTest
 @testable import SaasEtablissement
 
+/// Contrastes de docs/ux/direction-artistique.md § 2.2 (formule WCAG 2).
 final class DesignTokensTests: XCTestCase {
-    func testCouleurHexEstOpaque() {
-        let color = Color(hex: 0x0F5C6E)
-        let components = UIColor(color).cgColor.components ?? []
-        XCTAssertEqual(components.count, 4)
-        XCTAssertEqual(components[0], 0x0F / 255.0, accuracy: 0.001)
-        XCTAssertEqual(components[1], 0x5C / 255.0, accuracy: 0.001)
-        XCTAssertEqual(components[2], 0x6E / 255.0, accuracy: 0.001)
-        XCTAssertEqual(components[3], 1.0, accuracy: 0.001)
+    private func composantes(_ couleur: UIColor, _ style: UIUserInterfaceStyle) -> (CGFloat, CGFloat, CGFloat) {
+        let resolue = couleur.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+        var rouge: CGFloat = 0, vert: CGFloat = 0, bleu: CGFloat = 0, alpha: CGFloat = 0
+        XCTAssertTrue(resolue.getRed(&rouge, green: &vert, blue: &bleu, alpha: &alpha))
+        XCTAssertEqual(alpha, 1, accuracy: 0.001)
+        return (rouge, vert, bleu)
+    }
+
+    private func luminance(_ couleur: UIColor, _ style: UIUserInterfaceStyle) -> CGFloat {
+        let (rouge, vert, bleu) = composantes(couleur, style)
+        func lineaire(_ valeur: CGFloat) -> CGFloat {
+            valeur <= 0.04045 ? valeur / 12.92 : pow((valeur + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lineaire(rouge) + 0.7152 * lineaire(vert) + 0.0722 * lineaire(bleu)
+    }
+
+    private func contraste(_ a: UIColor, _ b: UIColor, _ style: UIUserInterfaceStyle) -> CGFloat {
+        let (claire, sombre) = (max(luminance(a, style), luminance(b, style)), min(luminance(a, style), luminance(b, style)))
+        return (claire + 0.05) / (sombre + 0.05)
+    }
+
+    func testUneCouleurSuitLApparenceDuSysteme() {
+        let bouton = UIColor(Couleurs.bouton)
+        let (rouge, vert, bleu) = composantes(bouton, .light)
+        XCTAssertEqual(rouge, 0x0F / 255, accuracy: 0.002)
+        XCTAssertEqual(vert, 0x5C / 255, accuracy: 0.002)
+        XCTAssertEqual(bleu, 0x6E / 255, accuracy: 0.002)
+        XCTAssertEqual(composantes(bouton, .dark).0, 0x1C / 255, accuracy: 0.002)
+    }
+
+    func testLeTexteDesBoutonsResteLisible() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            XCTAssertGreaterThanOrEqual(contraste(UIColor(Couleurs.bouton), .white, style), 4.5)
+            XCTAssertGreaterThanOrEqual(contraste(UIColor(Couleurs.boutonDanger), .white, style), 4.5)
+        }
+    }
+
+    func testLesStatutsSontLisiblesSurLeurFondEtSurLEcran() {
+        for ton in TonStatut.allCases where ton != .neutre {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                XCTAssertGreaterThanOrEqual(contraste(UIColor(ton.texte), UIColor(ton.fond), style), 4.5, "\(ton)")
+                XCTAssertGreaterThanOrEqual(contraste(UIColor(ton.texte), .systemBackground, style), 4.5, "\(ton)")
+            }
+        }
     }
 }
