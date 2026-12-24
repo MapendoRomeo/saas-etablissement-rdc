@@ -1,6 +1,7 @@
 //! Socle commun du worker : chargement de configuration, accès PostgreSQL
 //! et opérations d'exploitation (migrations, données de démonstration).
 
+pub mod boucle;
 pub mod seed;
 
 use anyhow::Context;

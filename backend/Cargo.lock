@@ -1180,7 +1180,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1199,7 +1198,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1218,7 +1216,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1277,7 +1274,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "hex",
  "kernel",
  "rust_decimal",
@@ -1357,7 +1353,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1376,7 +1371,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1435,7 +1429,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1475,7 +1468,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1494,7 +1486,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "edition",
  "kernel",
  "rust_decimal",
  "serde",
@@ -3077,8 +3068,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "axum",
  "dotenvy",
  "kernel",
+ "module-document",
+ "module-notification",
+ "module-platform",
+ "serde_json",
+ "socle",
  "sqlx",
  "tenant-db",
  "tokio",

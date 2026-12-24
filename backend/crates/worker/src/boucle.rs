@@ -1,0 +1,203 @@
+//! Traitement des événements de `outbox_events` et tâches périodiques
+//! (architecture § 5.5).
+//!
+//! Un événement réclamé est réservé cinq minutes ; son traitement est borné à
+//! quatre pour qu'aucun autre worker ne le reprenne en même temps. Chaque
+//! gestionnaire est idempotent : une reprise ne répète pas un effet abouti.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use module_document::Services;
+use module_document::analyse::{self, Demande, EVENEMENT_DEMANDE, EVENEMENT_RECU};
+use module_notification::envoi::{self, EVENEMENT_NOTIFICATION, Envois};
+use module_notification::evenements::{self, Evenement, Issue, TENTATIVES_MAX};
+use tenant_db::TenantDb;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+
+/// Événements traités en même temps. Un document occupe jusqu'à 40 Mo.
+const SIMULTANES: usize = 8;
+const DELAI_TRAITEMENT: Duration = Duration::from_secs(240);
+const DELAI_ARRET: Duration = Duration::from_secs(30);
+const PERIODE_ENTRETIEN: Duration = Duration::from_secs(3600);
+const CONSERVATION_JOURS: i32 = 30;
+
+/// Dépendances partagées par les gestionnaires.
+pub struct Taches {
+    pub db: TenantDb,
+    pub envois: Envois,
+    pub documents: Services,
+}
+
+/// Traite les événements jusqu'à la demande d'arrêt, puis laisse finir ceux qui
+/// sont en cours. `attente` sépare deux lectures d'une file vide.
+pub async fn traiter_evenements(
+    taches: Arc<Taches>,
+    attente: Duration,
+    mut arret: watch::Receiver<bool>,
+) {
+    let mut en_cours = JoinSet::new();
+    while !*arret.borrow() {
+        while en_cours.try_join_next().is_some() {}
+        let libres = SIMULTANES - en_cours.len().min(SIMULTANES);
+        let mut reclames = Vec::new();
+        if libres > 0 {
+            // Au plus huit : la conversion ne peut pas déborder.
+            match evenements::reclamer(taches.db.pool(), libres as i32).await {
+                Ok(lot) => reclames = lot,
+                Err(erreur) => tracing::error!(%erreur, "outbox_reclamation_impossible"),
+            }
+        }
+        let lot_plein = libres > 0 && reclames.len() == libres;
+        for evenement in reclames {
+            en_cours.spawn(traiter_un(taches.clone(), evenement));
+        }
+        tokio::select! {
+            _ = arret.changed() => {}
+            Some(_) = en_cours.join_next() => {}
+            // File vide : on patiente. Lot plein : une place va se libérer.
+            () = sleep(attente), if !lot_plein => {}
+        }
+    }
+    if timeout(DELAI_ARRET, async {
+        while en_cours.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tracing::warn!(
+            interrompus = en_cours.len(),
+            "arrêt : les événements interrompus seront repris dans cinq minutes"
+        );
+    }
+}
+
+async fn traiter_un(taches: Arc<Taches>, evenement: Evenement) {
+    let debut = Instant::now();
+    let issue = if evenement.attempts > TENTATIVES_MAX {
+        // Réclamé une fois de trop sans jamais être clos : le worker s'arrête
+        // en le traitant.
+        Err("traitement interrompu à chaque tentative".to_string())
+    } else {
+        let (contexte, copie) = (taches.clone(), evenement.clone());
+        let mut tache = tokio::spawn(async move { aiguiller(&contexte, &copie).await });
+        match timeout(DELAI_TRAITEMENT, &mut tache).await {
+            Ok(Ok(issue)) => issue,
+            Ok(Err(_)) => Err("arrêt inattendu du traitement".to_string()),
+            Err(_) => {
+                tache.abort();
+                Err("délai de traitement dépassé".to_string())
+            }
+        }
+    };
+    let abandon = issue.is_err() && evenement.derniere_tentative();
+    if let Err(motif) = &issue
+        && abandon
+        && let Err(erreur) = abandonner(&taches, &evenement, motif).await
+    {
+        tracing::error!(event_id = %evenement.id, %erreur, "evenement_abandon_non_signale");
+    }
+    journaliser(&evenement, &issue, abandon, debut.elapsed());
+
+    let pool = taches.db.pool();
+    let cloture = match &issue {
+        Ok(Issue::Termine) => evenements::terminer(pool, evenement.id, None).await,
+        Ok(Issue::Reporte {
+            delai_secondes,
+            motif,
+        }) => evenements::reporter(pool, evenement.id, *delai_secondes, motif).await,
+        Err(motif) => evenements::terminer(pool, evenement.id, Some(motif)).await,
+    };
+    if let Err(erreur) = cloture {
+        tracing::error!(event_id = %evenement.id, %erreur, "evenement_non_clos");
+    }
+}
+
+/// Un type inconnu échoue : il est repris, le temps qu'un worker plus récent
+/// soit déployé, puis abandonné de façon visible.
+async fn aiguiller(taches: &Taches, evenement: &Evenement) -> Result<Issue, String> {
+    match evenement.event_type.as_str() {
+        EVENEMENT_NOTIFICATION => envoi::traiter(&taches.envois, evenement).await,
+        EVENEMENT_DEMANDE | EVENEMENT_RECU => {
+            let issue =
+                analyse::traiter(&taches.db, &taches.documents, &demande(evenement)).await?;
+            Ok(match issue {
+                analyse::Issue::Termine => Issue::Termine,
+                analyse::Issue::Reporte {
+                    delai_secondes,
+                    motif,
+                } => Issue::Reporte {
+                    delai_secondes,
+                    motif,
+                },
+            })
+        }
+        autre => Err(format!("aucun traitement pour « {autre} »")),
+    }
+}
+
+fn demande(evenement: &Evenement) -> Demande<'_> {
+    Demande {
+        event_id: evenement.id,
+        event_type: &evenement.event_type,
+        tenant_id: evenement.tenant_id,
+        payload: &evenement.payload,
+    }
+}
+
+async fn abandonner(taches: &Taches, evenement: &Evenement, motif: &str) -> Result<(), String> {
+    match evenement.event_type.as_str() {
+        EVENEMENT_NOTIFICATION => envoi::abandonner(&taches.envois, evenement, motif).await,
+        _ => analyse::abandonner(&taches.db, &demande(evenement), motif).await,
+    }
+}
+
+/// Le contenu de l'événement n'est jamais journalisé.
+fn journaliser(
+    evenement: &Evenement,
+    issue: &Result<Issue, String>,
+    abandon: bool,
+    duree: Duration,
+) {
+    let (event_id, tenant_id) = (evenement.id, evenement.tenant_id);
+    let (event_type, attempts) = (evenement.event_type.as_str(), evenement.attempts);
+    let duration_ms = duree.as_millis();
+    match issue {
+        Ok(Issue::Termine) => tracing::info!(
+            %event_id, %tenant_id, event_type, attempts, duration_ms, "evenement_traite"
+        ),
+        Ok(Issue::Reporte { motif, .. }) => tracing::info!(
+            %event_id, %tenant_id, event_type, motif, "evenement_reporte"
+        ),
+        Err(motif) if abandon => tracing::error!(
+            %event_id, %tenant_id, event_type, attempts, motif, "evenement_abandonne"
+        ),
+        Err(motif) => tracing::warn!(
+            %event_id, %tenant_id, event_type, attempts, motif, "evenement_a_reprendre"
+        ),
+    }
+}
+
+/// Chaque heure : purge des événements traités et échéances d'abonnement.
+/// Rejouable, donc sans risque avec plusieurs workers.
+pub async fn entretenir(db: TenantDb, mut arret: watch::Receiver<bool>) {
+    let mut horloge = interval(PERIODE_ENTRETIEN);
+    horloge.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = arret.changed() => return,
+            _ = horloge.tick() => {}
+        }
+        match evenements::purger(db.pool(), CONSERVATION_JOURS).await {
+            Ok(0) => {}
+            Ok(supprimes) => tracing::info!(supprimes, "outbox_purge"),
+            Err(erreur) => tracing::error!(%erreur, "outbox_purge_impossible"),
+        }
+        match module_platform::traiter_echeances(&db).await {
+            Ok(bilan) => tracing::info!(?bilan, "abonnements_echeances"),
+            Err(erreur) => tracing::error!(%erreur, "abonnements_echeances_impossibles"),
+        }
+    }
+}

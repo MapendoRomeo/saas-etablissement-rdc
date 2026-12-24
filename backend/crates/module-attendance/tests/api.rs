@@ -628,6 +628,7 @@ async fn une_correction_apres_validation_est_motivee_versionnee_et_tracee() {
     assert_eq!(statut, StatusCode::OK, "{corps}");
     assert_eq!(enregistrement(&corps, eleve)["version"], 2);
 
+    assert_eq!(banc.audits("attendance.corrected").await, 1);
     let (avant, apres, auteur): (Value, Value, Uuid) = sqlx::query_as(
         "SELECT before_data, after_data, actor_user_id FROM audit_events
          WHERE tenant_id = $1 AND action = 'attendance.corrected'",
@@ -755,6 +756,7 @@ async fn un_justificatif_accepte_justifie_les_absences_couvertes() {
         );
     }
     assert_eq!(banc.audits("attendance.justification_submitted").await, 1);
+    assert_eq!(banc.audits("attendance.justification_reviewed").await, 1);
     let trace: Value = sqlx::query_scalar(
         "SELECT after_data FROM audit_events
          WHERE tenant_id = $1 AND action = 'attendance.justification_reviewed'",

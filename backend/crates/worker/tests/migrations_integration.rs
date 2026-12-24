@@ -15,6 +15,41 @@ use anyhow::Context;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
+/// Tables sans `tenant_id` isolé par RLS : le rôle applicatif n'y a aucun
+/// privilège direct, il passe par des fonctions qui revérifient les droits.
+const TABLES_PLATEFORME: &[&str] = &[
+    "_sqlx_migrations",
+    "tenants",
+    "users",
+    "login_throttles",
+    "email_verifications",
+    "sessions",
+    "session_refresh_history",
+    "password_reset_tokens",
+    "global_role_assignments",
+    "mfa_credentials",
+    "mfa_recovery_codes",
+    "mfa_challenges",
+    "permissions",
+    "system_roles",
+    "system_role_permissions",
+    "saas_roles",
+    "saas_role_permissions",
+    "outbox_events",
+    "saas_modules",
+    "saas_plans",
+    "saas_plan_modules",
+    "saas_subscriptions",
+    "saas_subscription_modules",
+    "saas_subscription_events",
+    "saas_document_sequences",
+    "saas_invoices",
+    "saas_exchange_rates",
+    "saas_payments",
+    "saas_credit_notes",
+    "support_access_grants",
+];
+
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result<()> {
@@ -332,27 +367,6 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
 /// nouvelle table métier non déclarée fait échouer ce test en CI, donc la
 /// fusion.
 async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
-    const TABLES_PLATEFORME: &[&str] = &[
-        "_sqlx_migrations",
-        "tenants",
-        "users",
-        "login_throttles",
-        "email_verifications",
-        "sessions",
-        "session_refresh_history",
-        "password_reset_tokens",
-        "global_role_assignments",
-        "mfa_credentials",
-        "mfa_recovery_codes",
-        "mfa_challenges",
-        "permissions",
-        "system_roles",
-        "system_role_permissions",
-        "saas_roles",
-        "saas_role_permissions",
-        "outbox_events",
-    ];
-
     let tables_metier: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname
          FROM pg_class c
@@ -410,27 +424,6 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
 /// leur cible n'appartient pas à un tenant. Une nouvelle relation métier qui
 /// omettrait le tenant fait échouer ce test en CI.
 async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
-    const TABLES_PLATEFORME: &[&str] = &[
-        "_sqlx_migrations",
-        "tenants",
-        "users",
-        "login_throttles",
-        "email_verifications",
-        "sessions",
-        "session_refresh_history",
-        "password_reset_tokens",
-        "global_role_assignments",
-        "mfa_credentials",
-        "mfa_recovery_codes",
-        "mfa_challenges",
-        "permissions",
-        "system_roles",
-        "system_role_permissions",
-        "saas_roles",
-        "saas_role_permissions",
-        "outbox_events",
-    ];
-
     let tables_metier: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname
          FROM pg_class c
@@ -560,27 +553,6 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
     // (sessions scopées tenant, hachage du refresh seul) et la table technique
     // de SQLx. Elles ne sont jamais accordées à `app_rw` sans chemin
     // applicatif explicite (test d'intégration tenant-db).
-    const TABLES_PLATEFORME: &[&str] = &[
-        "_sqlx_migrations",
-        "tenants",
-        "users",
-        "login_throttles",
-        "email_verifications",
-        "sessions",
-        "session_refresh_history",
-        "password_reset_tokens",
-        "global_role_assignments",
-        "mfa_credentials",
-        "mfa_recovery_codes",
-        "mfa_challenges",
-        "permissions",
-        "system_roles",
-        "system_role_permissions",
-        "saas_roles",
-        "saas_role_permissions",
-        "outbox_events",
-    ];
-
     let tables_metier: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname
          FROM pg_class c
