@@ -9,9 +9,9 @@
 > Références : [`docs/security/journal-audit.md`](journal-audit.md) (modèle
 > des entrées, masquage, append-only), stories
 > `docs/planning/stories/01-foundation.md` (US-18-02) et
-> `docs/planning/stories/02-academic.md` (US-05-01), backlog
+> `docs/planning/stories/02-academic.md` (US-05-01, US-05-02), backlog
 > `docs/planning/developer-backlog.md` § 3.2 et § 3.3.
-> Dernière mise à jour : 2026-12-24.
+> Dernière mise à jour : 2026-12-24 (US-05-02).
 
 Ce rapport est **vérifié en CI** par les tests unitaires
 `audit_matrice::tests` (`backend/crates/api/src/audit_matrice.rs`) :
@@ -49,8 +49,8 @@ les constantes `ACTION_*` de `audit_matrice.rs` comme source unique des codes.
 | `authentification` | Authentification, sessions et MFA | FR-AUTH, architecture § 13.4 | Instrumentée | V0 | US-02-01 à US-02-08 |
 | `invitations` | Invitations et activation de compte | FR-IAM, architecture § 13.4 | Instrumentée | V0 | US-02-01, US-03-05 |
 | `roles_permissions` | Rôles, permissions et attributions | FR-AUD-003 (rôles, permissions) | Instrumentée | V0 | US-03-02, US-03-03, US-03-04, US-03-06 |
-| `suppression_archivage` | Suppression et archivage | FR-AUD-003 (suppression/archivage) | Instrumentée | V0 | US-03-02, US-03-05 |
-| `configuration_sensible` | Configuration sensible | FR-AUD-003 (configuration sensible) | Instrumentée | V0 | US-03-06, US-05-01 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01 |
+| `suppression_archivage` | Suppression et archivage | FR-AUD-003 (suppression/archivage) | Instrumentée | V0 | US-03-02, US-03-05, US-05-02 |
+| `configuration_sensible` | Configuration sensible | FR-AUD-003 (configuration sensible) | Instrumentée | V0 | US-03-06, US-05-01, US-05-02 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01 |
 | `journal_audit` | Journal d'audit et export | FR-AUD-004, architecture § 13.4 (export massif) | Instrumentée | V0 | US-03-07 |
 | `notes` | Notes et résultats | FR-AUD-003 (note) | Prévue | V3A | US-11-03.c, US-11-04, US-12-07 |
 | `paiements` | Paiements et encaissements | FR-AUD-003 (paiement) | Prévue | V3B | US-13-04, US-13-05, US-05-05 |
@@ -119,6 +119,7 @@ valeurs JSON sont masquées avant insertion.
 | `iam.role_deleted` | `custom_role` | `{ code, name, permissions, scopes }` / `null` | `backend/crates/api/src/roles_personnalises_tests.rs` — `les_modifications_de_portee_sont_auditees_et_contraintes_en_base` |
 | `iam.user_deactivated` | `tenant_membership` | `{ status }` / `{ status }` | `backend/crates/api/src/utilisateurs_tests.rs` — `cycle_de_vie_utilisateur_desactive_archive_et_audite` |
 | `iam.user_archived` | `tenant_membership` | `{ status }` / `{ status }` | `backend/crates/api/src/utilisateurs_tests.rs` — `cycle_de_vie_utilisateur_desactive_archive_et_audite` |
+| `tenant.archived` | `tenant` | `{ status }` / `{ status: "archived", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/api/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
 
 ### 2.5 `configuration_sensible` — Configuration sensible
 
@@ -126,6 +127,9 @@ valeurs JSON sont masquées avant insertion.
 |---|---|---|---|
 | `tenant.education_levels_updated` | `tenant` | `{ levels }` / `{ levels }` | `backend/crates/api/src/attributions_roles_tests.rs` — `niveaux_d_enseignement_et_acceptation_d_invitation` |
 | `tenant.provisioned` | `tenant` | `null` / `{ code, name, status: "configuration", establishment_type, country, domain }` | `backend/crates/api/src/plateforme_tests.rs` — `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` |
+| `tenant.activated` | `tenant` | `{ status }` / `{ status: "active", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/api/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
+| `tenant.suspended` | `tenant` | `{ status }` / `{ status: "suspended", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/api/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
+| `tenant.reactivated` | `tenant` | `{ status }` / `{ status: "active", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/api/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
 
 ### 2.6 `journal_audit` — Journal d'audit et export
 
@@ -135,7 +139,7 @@ valeurs JSON sont masquées avant insertion.
 
 ## 3. Synthèse de couverture
 
-- 32 actions d'audit répertoriées dans `ACTIONS_AUDIT`
+- 36 actions d'audit répertoriées dans `ACTIONS_AUDIT`
   (`backend/crates/api/src/audit_matrice.rs`), toutes instrumentées et
   couvertes par un test de la matrice.
 - 6 catégories instrumentées en V0 : `authentification`, `invitations`,
@@ -147,12 +151,15 @@ valeurs JSON sont masquées avant insertion.
   `tenant.settings.read` / `tenant.settings.update` (permissions du catalogue
   RBAC, pas des événements d'audit).
 - Réserve connue : la catégorie `configuration_sensible` couvre à ce stade
-  les niveaux d'enseignement (`tenant.education_levels_updated`) et le
-  provisionnement d'un établissement (`tenant.provisioned`, US-05-01) ; les
-  autres paramètres sensibles (année scolaire, périodes, barèmes, paramètres
-  de paie, etc.) seront instrumentés par les stories citées (US-06-01,
-  US-11-01, US-12-01, US-13-01, US-13-10, US-14-01) et le garde-fou CI
-  imposera leur déclaration ici.
+  les niveaux d'enseignement (`tenant.education_levels_updated`), le
+  provisionnement d'un établissement (`tenant.provisioned`, US-05-01) et les
+  transitions de cycle de vie (`tenant.activated`, `tenant.suspended`,
+  `tenant.reactivated`, US-05-02) ; les autres paramètres sensibles (année
+  scolaire, périodes, barèmes, paramètres de paie, etc.) seront instrumentés
+  par les stories citées (US-06-01, US-11-01, US-12-01, US-13-01, US-13-10,
+  US-14-01) et le garde-fou CI imposera leur déclaration ici. La catégorie
+  `suppression_archivage` couvre aussi l'archivage d'un établissement
+  (`tenant.archived`, US-05-02), qui conserve toutes les données.
 
 ## 4. Garde-fou CI et procédure d'ajout
 

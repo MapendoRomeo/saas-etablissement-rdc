@@ -1,4 +1,4 @@
-# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07, US-05-01)
+# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07, US-05-01, US-05-02)
 
 > Stories : **US-03-01** — Fournir le catalogue de permissions et les rôles
 > système ; **US-03-02** — Créer et modifier un rôle personnalisé ;
@@ -7,7 +7,9 @@
 > effet immédiat ; **US-03-07** — Auditer et consulter les changements
 > d'accès ; **US-05-01** — Provisionner un tenant et son administrateur initial
 > (contrôle global `saas.tenant.approve` ; epic E-03/E-05, sprint S3, profil
-> BE/Web).
+> BE/Web) ; **US-05-02** — Suspendre, réactiver et archiver un tenant
+> (contrôles globaux `saas.tenant.read`, `saas.tenant.approve`,
+> `saas.tenant.suspend` et `saas.tenant.archive`).
 > Références : PRD FR-SAAS-001..003, FR-SAAS-011, FR-IAM-003, FR-IAM-004, FR-IAM-005,
 > FR-IAM-006, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-012, FR-IAM-014,
 > PRD § 9.1 (permissions),
@@ -16,8 +18,9 @@
 > `backend/migrations/0012_iam_permissions_roles.sql`,
 > `backend/migrations/0013_iam_roles_personnalises.sql`,
 > `backend/migrations/0014_iam_portees_roles.sql`,
-> `backend/migrations/0016_iam_attributions_roles.sql` et
-> `backend/migrations/0018_plateforme_provisionnement_tenant.sql` ; runbook
+> `backend/migrations/0016_iam_attributions_roles.sql`,
+> `backend/migrations/0018_plateforme_provisionnement_tenant.sql` et
+> `backend/migrations/0019_plateforme_cycle_de_vie_tenant.sql` ; runbook
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; stories
 > `docs/planning/stories/01-foundation.md` et
 > `docs/planning/stories/02-academic.md`.
@@ -74,7 +77,12 @@
    permission globale `saas.tenant.approve`). Le provisionnement de tenant
    (US-05-01, migration 0018) utilise en outre `iam_creer_tenant_plateforme`,
    qui re-vérifie `saas.tenant.approve` en base avant de créer le tenant en
-   `configuration`. Aucune API d'écriture du catalogue n'existe.
+   `configuration`. Le cycle de vie d'un tenant (US-05-02, migration 0019)
+   utilise `iam_lister_tenants_plateforme` (`saas.tenant.read`) et
+   `iam_transitionner_tenant_plateforme` (`saas.tenant.approve` pour
+   l'activation, `saas.tenant.suspend` pour la suspension et la réactivation,
+   `saas.tenant.archive` pour l'archivage), qui re-vérifient la permission en
+   base. Aucune API d'écriture du catalogue n'existe.
 6. **Secondaire uniquement** (FR-IAM-007) : quatre rôles portent
    `secondary_only = true` — `PREFET_ETUDES`, `DIRECTEUR_ETUDES`,
    `DIRECTEUR_DISCIPLINES`, `SURVEILLANT`. Depuis **US-03-06**, le contrôle

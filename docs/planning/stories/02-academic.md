@@ -96,13 +96,84 @@
 - **En tant qu'** administrateur de plateforme, **je veux** gérer le cycle de vie d'un
   établissement, **afin de** maîtriser l'accès à la plateforme.
 - **Critères d'acceptation**
-  - [ ] La suspension bloque les connexions et les opérations métier des utilisateurs.
-  - [ ] La réactivation restaure l'accès sans perte de données.
-  - [ ] L'archivage interdit les écritures et conserve les données selon la politique
+  - [x] La suspension bloque les connexions et les opérations métier des utilisateurs.
+  - [x] La réactivation restaure l'accès sans perte de données.
+  - [x] L'archivage interdit les écritures et conserve les données selon la politique
     de rétention.
-  - [ ] Chaque changement d'état est motivé et audité.
-  - [ ] Les sessions actives sont révoquées lors d'une suspension.
-- **Références** : FR-SAAS-004, FR-SAAS-005 ; UX-PLAT-02.
+  - [x] Chaque changement d'état est motivé et audité.
+  - [x] Les sessions actives sont révoquées lors d'une suspension.
+- **Dépend de** : US-05-01 (provisionnement), US-18-01 (audit append-only).
+- **Références** : FR-SAAS-004, FR-SAAS-005 ; UX-PLAT-02 (écran réel UX-PLT-04).
+- **Progression** :
+  - **US-05-02.a — Modèle et transitions transactionnelles** : migration
+    `backend/migrations/0019_plateforme_cycle_de_vie_tenant.sql` — fonctions
+    `SECURITY DEFINER` réservées à `app_rw` et retirées de `PUBLIC` :
+    `iam_lister_tenants_plateforme(uuid)` (liste réservée à `saas.tenant.read`)
+    et `iam_transitionner_tenant_plateforme(tenant_id, transition, motif,
+    acteur)` qui vérifie en base la permission dédiée (`saas.tenant.approve`
+    pour `activate`, `saas.tenant.suspend` pour `suspend`/`reactivate`,
+    `saas.tenant.archive` pour `archive`), valide un motif de 5 à 500
+    caractères, verrouille le tenant (`FOR UPDATE`), applique la matrice
+    `configuration|pending → active`, `active|past_due → suspended`, `suspended
+    → active`, `configuration|pending|active|past_due|suspended → archived`
+    (état terminal), renseigne `activated_at`/`suspended_at`/`archived_at` et
+    révoque dans la même transaction les sessions actives avec
+    `revoked_reason = 'tenant_suspended'` ou `'tenant_archived'` en retournant
+    leur nombre. Les connexions, le rafraîchissement et les opérations métier
+    exigent déjà `tenants.status = 'active'` (`403 TENANT_INACTIVE`, `401
+    SESSION_INVALID`).
+  - **US-05-02.b — Endpoints et audit** :
+    `GET /api/v1/platform/tenants` et
+    `POST /api/v1/platform/tenants/{id}/activate|suspend|reactivate|archive`
+    (`backend/crates/api/src/plateforme.rs`) exigent une session `Bearer` et la
+    permission globale requise, valident le motif (`422 VALIDATION_ERROR`),
+    répondent `404 TENANT_NOT_FOUND`, `403 FORBIDDEN`, `409
+    TENANT_STATE_INVALID` ou `200` avec le tenant, le statut précédent et le
+    nombre de sessions révoquées ; chaque transition écrit un événement d'audit
+    transactionnel (`tenant.activated`, `tenant.suspended`, `tenant.reactivated`,
+    `tenant.archived`) avec statut avant/après, motif et sessions révoquées.
+    Matrice et journal d'audit mis à jour (36 actions).
+  - **US-05-02.c — Écran web et relais BFF** : page
+    `/plateforme/etablissements` (`web/src/app/plateforme/etablissements/page.tsx`)
+    et composant `ListeEtablissements`
+    (`web/src/features/plateforme/liste-etablissements.tsx`) présentant statut,
+    domaine, dates et actions disponibles par statut avec motif obligatoire
+    (validation locale 5 à 500 caractères), retour succès/erreur français et
+    état archivé sans transition ; relais BFF same-origin
+    `GET /api/platform/tenants` et
+    `POST /api/platform/tenants/{tenantId}/{action}`
+    (`web/src/lib/auth/bff-plateforme.ts`) avec identifiant UUID et action en
+    liste blanche, saisie `{reason}` assainie, `Cache-Control: no-store`, purge
+    des cookies sur `401`, erreurs métier relayées et pannes amont génériques.
+  - **Tests** : backend —
+    `plateforme_tests::cycle_de_vie_tenant_suspend_reactivation_archivage_audites`
+    (permissions de plateforme, activation, sessions actives, suspension avec
+    révocation des sessions, blocage connexion/rafraîchissement/opérations
+    métier, réactivation sans perte de données ni rétablissement des anciennes
+    sessions, archivage terminal, audit motivé et isolation inter-tenant),
+    garde-fou catalogue `verifier_fonctions_iam` (40 fonctions) ; web —
+    `tests/unit/plateforme-cycle-vie-proxy.test.ts` (7 tests) et
+    `tests/unit/plateforme-cycle-vie.test.tsx` (5 tests).
+  - **Vérifications locales** : `cargo fmt --all --check` et
+    `cargo clippy --offline --workspace --all-targets -- -D warnings` verts ;
+    `cargo test --offline -p api --bin api -- --include-ignored` (109 tests
+    passés) ; `cargo test --offline -p worker --test migrations_integration --
+    --include-ignored` vert ; `npm run lint`, `npm run typecheck`, `npm test`
+    (49 fichiers / 465 tests) et `npm run build` verts.
+  - **CI verte** : run `51625812365` (commit `9fd8c52`, PR #40) sur les 10
+    contrôles requis (`backend`, `web`, `android`, `ios`, `secrets`,
+    `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+    `backup-restore`).
+- **Limites** : l'archivage est terminal et conserve les données (aucune purge
+  physique ni anonymisation dans cette story, à traiter avec la politique de
+  rétention dédiée) ; les sessions d'un administrateur de plateforme restent
+  des sessions tenant valides portant une permission globale (back-office et
+  sessions de plateforme dédiés FR-SAAS-011) ; la révocation des sessions est
+  immédiate côté base/API mais un jeton d'accès déjà émis reste rejeté à la
+  première requête suivante (pas de liste de révocation en cache) ; aucune
+  restauration d'un établissement archivé ni suppression de ses écritures n'est
+  proposée ; pas de limitation de débit dédiée supplémentaire au-delà du
+  garde-fou global des routes sensibles (US-04-05).
 
 ### US-05-03 — Définir les plans et modules souscrits
 

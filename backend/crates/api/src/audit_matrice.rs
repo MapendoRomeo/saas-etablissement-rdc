@@ -102,7 +102,7 @@ pub(crate) const CATEGORIES_SENSIBLES: &[CategorieSensible] = &[
         reference: "FR-AUD-003 (suppression/archivage)",
         statut: StatutCouverture::Instrumentee,
         vague: "V0",
-        stories: "US-03-02, US-03-05",
+        stories: "US-03-02, US-03-05, US-05-02",
     },
     CategorieSensible {
         categorie: CategorieAudit::ConfigurationSensible,
@@ -111,7 +111,7 @@ pub(crate) const CATEGORIES_SENSIBLES: &[CategorieSensible] = &[
         reference: "FR-AUD-003 (configuration sensible)",
         statut: StatutCouverture::Instrumentee,
         vague: "V0",
-        stories: "US-03-06, US-05-01 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01",
+        stories: "US-03-06, US-05-01, US-05-02 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01",
     },
     CategorieSensible {
         categorie: CategorieAudit::JournalAudit,
@@ -200,6 +200,10 @@ pub(crate) const ACTION_USER_DEACTIVATED: &str = "iam.user_deactivated";
 pub(crate) const ACTION_USER_ARCHIVED: &str = "iam.user_archived";
 pub(crate) const ACTION_EDUCATION_LEVELS_UPDATED: &str = "tenant.education_levels_updated";
 pub(crate) const ACTION_TENANT_PROVISIONED: &str = "tenant.provisioned";
+pub(crate) const ACTION_TENANT_ACTIVATED: &str = "tenant.activated";
+pub(crate) const ACTION_TENANT_SUSPENDED: &str = "tenant.suspended";
+pub(crate) const ACTION_TENANT_REACTIVATED: &str = "tenant.reactivated";
+pub(crate) const ACTION_TENANT_ARCHIVED: &str = "tenant.archived";
 pub(crate) const ACTION_AUDIT_EXPORTED: &str = "audit.exported";
 
 /// Description d'une action d'audit répertoriée : code écrit dans
@@ -432,6 +436,34 @@ pub(crate) const ACTIONS_AUDIT: &[ActionAudit] = &[
         libelle: "Tenant provisionné en état de configuration",
         fichier_test: "backend/crates/api/src/plateforme_tests.rs",
         test: "provisionnement_tenant_et_administrateur_initial_audites_et_isoles",
+    },
+    ActionAudit {
+        code: ACTION_TENANT_ACTIVATED,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Tenant activé",
+        fichier_test: "backend/crates/api/src/plateforme_tests.rs",
+        test: "cycle_de_vie_tenant_suspend_reactivation_archivage_audites",
+    },
+    ActionAudit {
+        code: ACTION_TENANT_SUSPENDED,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Tenant suspendu et sessions actives révoquées",
+        fichier_test: "backend/crates/api/src/plateforme_tests.rs",
+        test: "cycle_de_vie_tenant_suspend_reactivation_archivage_audites",
+    },
+    ActionAudit {
+        code: ACTION_TENANT_REACTIVATED,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Tenant réactivé",
+        fichier_test: "backend/crates/api/src/plateforme_tests.rs",
+        test: "cycle_de_vie_tenant_suspend_reactivation_archivage_audites",
+    },
+    ActionAudit {
+        code: ACTION_TENANT_ARCHIVED,
+        categorie: CategorieAudit::SuppressionArchivage,
+        libelle: "Tenant archivé (écritures interdites, données conservées)",
+        fichier_test: "backend/crates/api/src/plateforme_tests.rs",
+        test: "cycle_de_vie_tenant_suspend_reactivation_archivage_audites",
     },
     ActionAudit {
         code: ACTION_AUDIT_EXPORTED,

@@ -1,21 +1,34 @@
 /**
- * BFF — relais same-origin du provisionnement d'un établissement et de son
- * administrateur initial (US-05-01, FR-SAAS-001..003, UX-PLAT-01).
+ * BFF — relais same-origin du provisionnement et du cycle de vie des
+ * établissements (US-05-01, US-05-02, FR-SAAS-001..005, UX-PLAT-01,
+ * UX-PLT-04).
  *
+ * `GET /api/platform/tenants` relaie `GET /api/v1/platform/tenants`
+ * (`saas.tenant.read`) et renvoie la liste assainie des établissements.
  * `POST /api/platform/tenants` relaie `POST /api/v1/platform/tenants`
- * (permission globale `saas.tenant.approve`) avec le cookie de session
- * `HttpOnly` converti en `Authorization: Bearer` et une saisie limitée à une
- * liste blanche. La réponse `201` est assainie : le jeton brut
- * `invitation_token` n'est jamais renvoyé au navigateur.
+ * (`saas.tenant.approve`) avec une saisie limitée à une liste blanche ; le
+ * jeton brut `invitation_token` n'est jamais renvoyé au navigateur.
  */
 
 import { reponseErreurBff } from "@/lib/auth/bff-session";
 import {
   extraireSaisieProvisionnement,
+  MESSAGE_CYCLE_VIE_INDISPONIBLE,
   MESSAGE_PROVISIONNEMENT_INDISPONIBLE,
+  traiterReponseListeTenants,
   traiterReponseProvisionnement,
 } from "@/lib/auth/bff-plateforme";
 import { relayerVersApiUtilisateurs } from "@/lib/auth/bff-utilisateurs";
+
+export async function GET(request: Request): Promise<Response> {
+  return relayerVersApiUtilisateurs(
+    request,
+    "/api/v1/platform/tenants",
+    { method: "GET" },
+    traiterReponseListeTenants,
+    MESSAGE_CYCLE_VIE_INDISPONIBLE,
+  );
+}
 
 export async function POST(request: Request): Promise<Response> {
   let texte: string;
