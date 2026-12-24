@@ -1,6 +1,6 @@
 /**
- * Appels client du journal d'audit via le BFF Next.js (US-03-07, FR-AUD-001..004,
- * UX-IAM-07).
+ * Appels client du journal d'audit via le BFF Next.js (US-03-07, US-18-03,
+ * FR-AUD-001..004, UX-IAM-07).
  *
  * Aucun composant de présentation n'appelle `fetch` directement : les relais
  * same-origin `/api/audit` et `/api/audit/export` transmettent aux endpoints
@@ -24,7 +24,10 @@ export const EXPORT_AUDIT_MAX_ENTREES = 5_000;
 
 /** En-tête CSV attendu (BOM UTF-8 inclus). */
 export const ENTETE_EXPORT_AUDIT =
-  "﻿date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees";
+  "﻿date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees";
+
+/** Résultat dérivé du code d'action côté API (US-18-03). */
+export type ResultatAudit = "success" | "failure" | "refused";
 
 /** Entrée du journal d'audit (lecture seule, append-only). */
 export type EvenementAudit = {
@@ -33,9 +36,14 @@ export type EvenementAudit = {
   actor_user_id: string | null;
   actor_email: string | null;
   action: string;
+  result: ResultatAudit;
   resource_type: string;
   resource_id: string | null;
   request_id: string | null;
+  ip_address: string | null;
+  device: string | null;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
   metadata: Record<string, unknown>;
 };
 
@@ -50,6 +58,7 @@ export type PaginationAudit = {
 /** Filtres transmis au BFF (seuls les champs définis sont envoyés). */
 export type FiltresAudit = {
   action?: string;
+  result?: ResultatAudit;
   actor_user_id?: string;
   resource_type?: string;
   resource_id?: string;
@@ -106,6 +115,17 @@ function estEntier(valeur: unknown, minimum: number): valeur is number {
   );
 }
 
+function estResultatAudit(valeur: unknown): valeur is ResultatAudit {
+  return valeur === "success" || valeur === "failure" || valeur === "refused";
+}
+
+function estObjetOuNull(valeur: unknown): valeur is Record<string, unknown> | null {
+  return (
+    valeur === null ||
+    (typeof valeur === "object" && valeur !== null && !Array.isArray(valeur))
+  );
+}
+
 /** Construit la chaîne de requête des seuls filtres définis et non vides. */
 export function construireParametresAudit(
   filtres: FiltresAudit,
@@ -113,6 +133,7 @@ export function construireParametresAudit(
   const params = new URLSearchParams();
   const textes: Array<[string, string | undefined]> = [
     ["action", filtres.action],
+    ["result", filtres.result],
     ["actor_user_id", filtres.actor_user_id],
     ["resource_type", filtres.resource_type],
     ["resource_id", filtres.resource_id],
@@ -144,10 +165,15 @@ function normaliserEvenement(valeur: unknown): EvenementAudit | null {
     !estOptionTexte(evenement.actor_email) ||
     typeof evenement.action !== "string" ||
     evenement.action.trim() === "" ||
+    !estResultatAudit(evenement.result) ||
     typeof evenement.resource_type !== "string" ||
     evenement.resource_type.trim() === "" ||
     !estOptionTexte(evenement.resource_id) ||
     !estOptionTexte(evenement.request_id) ||
+    !estOptionTexte(evenement.ip_address) ||
+    !estOptionTexte(evenement.device) ||
+    !estObjetOuNull(evenement.before_data) ||
+    !estObjetOuNull(evenement.after_data) ||
     typeof evenement.metadata !== "object" ||
     evenement.metadata === null ||
     Array.isArray(evenement.metadata)
@@ -160,9 +186,14 @@ function normaliserEvenement(valeur: unknown): EvenementAudit | null {
     actor_user_id: evenement.actor_user_id,
     actor_email: evenement.actor_email,
     action: evenement.action,
+    result: evenement.result,
     resource_type: evenement.resource_type,
     resource_id: evenement.resource_id,
     request_id: evenement.request_id,
+    ip_address: evenement.ip_address,
+    device: evenement.device,
+    before_data: evenement.before_data,
+    after_data: evenement.after_data,
     metadata: evenement.metadata as Record<string, unknown>,
   };
 }

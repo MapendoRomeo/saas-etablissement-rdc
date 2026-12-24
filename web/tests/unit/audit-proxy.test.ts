@@ -9,13 +9,13 @@ import {
 } from "@/lib/auth/bff-audit";
 
 /**
- * Relais BFF du journal d'audit (US-03-07, FR-AUD-001..004, UX-IAM-07) :
- * liste assainie (événements + pagination), liste blanche des filtres
- * transmis, export CSV relayé en pièce jointe seulement s'il porte l'en-tête
- * attendu. En-tête `Authorization: Bearer` issu du cookie `HttpOnly`, refus
- * sans cookie sans appel API, purge sur `401`, pannes amont traduites
- * génériquement et erreurs métier (`403`, `422`) relayées telles quelles.
- * Aucune donnée réelle.
+ * Relais BFF du journal d'audit (US-03-07, US-18-03, FR-AUD-001..004,
+ * UX-IAM-07) : liste assainie (événements + pagination), liste blanche des
+ * filtres transmis (`result` inclus), export CSV enrichi relayé en pièce
+ * jointe seulement s'il porte l'en-tête attendu. En-tête
+ * `Authorization: Bearer` issu du cookie `HttpOnly`, refus sans cookie sans
+ * appel API, purge sur `401`, pannes amont traduites génériquement et erreurs
+ * métier (`403`, `422`) relayées telles quelles. Aucune donnée réelle.
  */
 
 const COOKIE_ACCES = "saas_access=jeton-acces-cookie";
@@ -58,9 +58,14 @@ const EVENEMENT = {
   actor_user_id: ACTOR_ID,
   actor_email: "owner@example.rdc",
   action: "iam.role_assigned",
+  result: "success",
   resource_type: "tenant_membership",
   resource_id: MEMBERSHIP_ID,
   request_id: "req_audit_1",
+  ip_address: "203.0.113.10",
+  device: "Chrome · Windows",
+  before_data: { status: "active" },
+  after_data: { status: "assigned" },
   metadata: {
     user_id: TARGET_ID,
     email_masked: "m***@example.rdc",
@@ -73,7 +78,7 @@ const EVENEMENT = {
 
 const PAGINATION = { page: 1, page_size: 20, total: 1, total_pages: 1 };
 
-const CSV = `${ENTETE_CSV_AUDIT}\n2026-12-21T10:00:00Z,owner@example.rdc,iam.role_assigned,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Enseignant,Établissement,req_audit_1,"{""role_code"":""ENSEIGNANT""}"\n`;
+const CSV = `${ENTETE_CSV_AUDIT}\n2026-12-21T10:00:00Z,owner@example.rdc,iam.role_assigned,success,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Enseignant,Établissement,203.0.113.10,Chrome · Windows,"{""status"":""active""}","{""status"":""assigned""}",req_audit_1,"{""role_code"":""ENSEIGNANT""}"\n`;
 
 function entetesAppel(fetchMock: ReturnType<typeof vi.fn>): {
   url: string;
@@ -99,7 +104,6 @@ describe("BFF — liste du journal d'audit", () => {
             {
               ...EVENEMENT,
               secret_interne: "ne-doit-pas-fuiter",
-              ip_address: "203.0.113.10",
             },
           ],
           pagination: { ...PAGINATION, total_raw: 42 },
@@ -119,8 +123,12 @@ describe("BFF — liste du journal d'audit", () => {
     expect(corps).toEqual({ events: [EVENEMENT], pagination: PAGINATION });
     const texte = JSON.stringify(corps);
     expect(texte).not.toContain("ne-doit-pas-fuiter");
-    expect(texte).not.toContain("203.0.113.10");
     expect(texte).not.toContain("champ-interne");
+    expect(corps.events[0].result).toBe("success");
+    expect(corps.events[0].ip_address).toBe("203.0.113.10");
+    expect(corps.events[0].device).toBe("Chrome · Windows");
+    expect(corps.events[0].before_data).toEqual({ status: "active" });
+    expect(corps.events[0].after_data).toEqual({ status: "assigned" });
 
     const { url, init } = entetesAppel(fetchMock);
     expect(url).toBe("http://backend.test/api/v1/audit/events");
@@ -142,6 +150,7 @@ describe("BFF — liste du journal d'audit", () => {
     const valeursEnTrop = "a".repeat(200);
     const parametres = new URLSearchParams({
       action: "iam.role_assigned",
+      result: "refused",
       actor_user_id: ACTOR_ID,
       resource_type: "tenant_membership",
       resource_id: MEMBERSHIP_ID,
@@ -173,6 +182,7 @@ describe("BFF — liste du journal d'audit", () => {
         "page_size",
         "resource_id",
         "resource_type",
+        "result",
         "target_user_id",
         "to",
       ].sort(),
@@ -182,6 +192,7 @@ describe("BFF — liste du journal d'audit", () => {
       expect(appele.searchParams.get(cle)).not.toContain("eleve@example.rdc");
     }
     expect(appele.searchParams.get("action")).toBe("iam.role_assigned");
+    expect(appele.searchParams.get("result")).toBe("refused");
     expect(appele.searchParams.get("target_user_id")).toBe(TARGET_ID);
     expect(appele.searchParams.get("from")).toBe("2026-12-01");
     expect(appele.searchParams.get("to")).toBe("2026-12-21");
@@ -296,13 +307,22 @@ describe("BFF — liste du journal d'audit", () => {
         .mockResolvedValueOnce(
           reponseApi(
             200,
+            JSON.stringify({
+              events: [{ ...EVENEMENT, result: "ok" }],
+              pagination: PAGINATION,
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(
+          reponseApi(
+            200,
             JSON.stringify({ events: [], pagination: { page: 0 } }),
           ),
         )
         .mockResolvedValueOnce(reponseApi(200, "pas du json")),
     );
 
-    for (let essai = 0; essai < 3; essai += 1) {
+    for (let essai = 0; essai < 4; essai += 1) {
       const reponse = await auditGET(requete("/api/audit", COOKIE_ACCES));
       expect(reponse.status).toBe(502);
       expect((await reponse.json()).code).toBe("INTERNAL_ERROR");
@@ -318,7 +338,7 @@ describe("BFF — export CSV du journal d'audit", () => {
 
     const reponse = await auditExportGET(
       requete(
-        `/api/audit/export?action=iam.role_assigned&target_user_id=${TARGET_ID}&inconnu=secret&page=3`,
+        `/api/audit/export?action=iam.role_assigned&result=success&target_user_id=${TARGET_ID}&inconnu=secret&page=3`,
         COOKIE_ACCES,
       ),
     );
@@ -337,6 +357,7 @@ describe("BFF — export CSV du journal d'audit", () => {
     expect(appele.origin).toBe("http://backend.test");
     expect(appele.pathname).toBe("/api/v1/audit/events/export");
     expect(appele.searchParams.get("action")).toBe("iam.role_assigned");
+    expect(appele.searchParams.get("result")).toBe("success");
     expect(appele.searchParams.get("target_user_id")).toBe(TARGET_ID);
     expect(appele.searchParams.get("page")).toBe("3");
     expect(url).not.toContain("inconnu");

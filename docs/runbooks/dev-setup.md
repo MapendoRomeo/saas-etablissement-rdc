@@ -583,9 +583,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   préremplissage `?role=`), relais BFF `/api/users/{id}/roles…` ; US-03-07 :
   page `/administration/audit` (journal d'audit en lecture seule, filtres
   action/période/cible, pagination serveur, panneau de détail, export CSV
-  audité) avec les relais BFF `/api/audit` et `/api/audit/export`, lien depuis
+  audité — filtres résultat/ressource/acteur, détail avant/après/IP/appareil
+  et export enrichis depuis US-18-03) avec les relais BFF `/api/audit` et
+  `/api/audit/export`, lien depuis
   l'onglet Audit de la fiche (`?cible=<user_id>`) ; tests Vitest —
-  438 tests / 45 fichiers) ;
+  439 tests / 45 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -689,7 +691,8 @@ clés étrangères intra-tenant — détails et vérifications dans
   `charger_droits_acteur`), niveaux d'enseignement (`etablissement.rs` :
   `GET/PUT /api/v1/tenant/education-levels`, retrait du secondaire bloqué par
   `409 EDUCATION_LEVEL_IN_USE`) et journal d'audit (`audit.rs` : consultation
-  filtrée et paginée, export CSV en pièce jointe, lecture seule, isolation par
+  filtrée et paginée par période, acteur, action, ressource et résultat,
+  export CSV enrichi en pièce jointe, lecture seule, isolation par
   tenant, plafond 5 000 entrées, audit `audit.exported`), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
@@ -718,10 +721,11 @@ clés étrangères intra-tenant — détails et vérifications dans
   contre une entité (`scope_id` libre) ni consommée par les routes métier ;
   archivage logique uniquement (aucune suppression physique, historique et
   audit conservés), pas de permission `user.archive` distincte ; journal
-  d'audit (US-03-07) en lecture seule avec filtres action/période/cible et
-  export CSV synchrone plafonné à 5 000 entrées, sans colonnes IP/appareil ni
-  valeurs avant/après (US-18-01/US-18-03), export soumis à `audit.read` (pas
-  de permission `audit.export` dédiée), filtres BFF limités à une liste
+  d'audit (US-03-07, enrichi US-18-03) en lecture seule avec filtres
+  période/acteur/action/ressource/résultat et cible, détail avant/après
+  autorisé, IP et appareil, et export CSV enrichi synchrone plafonné à 5 000
+  entrées, export soumis à `audit.read` (pas de permission `audit.export`
+  dédiée) et audité `audit.exported`, filtres BFF limités à une liste
   blanche, `actor_email` nul pour un acteur qui n'est plus membre ; catalogue
   RBAC en lecture seule : matrice
   dérivée du PRD § 9.2/§ 9.3 en attente de la Phase 4,

@@ -248,14 +248,17 @@ n'est pas déclarée et couverte.
   recalculent les droits effectifs à chaque requête (`charger_droits_acteur`),
   si bien qu'un retrait est effectif immédiatement.
   La consultation et l'export du journal d'audit (`GET /api/v1/audit/events`,
-  `GET /api/v1/audit/events/export`, US-03-07) s'exécutent dans une
+  `GET /api/v1/audit/events/export`, US-03-07, US-18-03) s'exécutent dans une
   transaction `TenantDb` sous RLS `tenant_isolation` forcée **et** filtrent
   explicitement `tenant_id = $1` (tenant dérivé de la session vérifiée,
   jamais d'un paramètre) ; la permission `audit.read` est contrôlée avant
-  toute lecture (`403 FORBIDDEN`), les filtres (`action`, `actor_user_id`,
-  `resource_type`, `resource_id`, `target_user_id`, `from`, `to`) sont des
-  paramètres liés et aucun événement d'un autre établissement n'est renvoyé,
-  y compris via les filtres ou l'export (`audit_tests.rs`). Depuis US-18-01,
+  toute lecture (`403 FORBIDDEN`), les filtres (`action`, `result`,
+  `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`, `from`,
+  `to`) sont des paramètres liés et aucun événement d'un autre établissement
+  n'est renvoyé, y compris via les filtres ou l'export (`audit_tests.rs`) ;
+  `result` est dérivé du suffixe de l'action et filtré en SQL, le détail
+  expose les valeurs avant/après déjà masquées (US-18-01), et l'export CSV
+  enrichi reste protégé par `audit.read` et audité `audit.exported`. Depuis US-18-01,
   toute écriture d'audit passe par `journal_audit::ecrire_evenement` dans la
   même transaction `TenantDb` (RLS active) que la mutation métier ; l'entrée
   porte l'acteur, le tenant, l'action, la ressource, les valeurs avant/après

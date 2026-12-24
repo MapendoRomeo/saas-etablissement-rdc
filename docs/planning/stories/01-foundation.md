@@ -1677,8 +1677,10 @@
   rôle, portée, `email_masked`) — lecture seule, aucune méthode d'écriture) et
   `GET /api/v1/audit/events/export` (mêmes filtres et garde `audit.read`,
   `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées, CSV UTF-8 avec BOM,
-  en-tête `date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees`,
-  échappement RFC 4180 et neutralisation des formules tableur, pièce jointe
+  en-tête `date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees`
+  (enrichi depuis par US-18-03 : `resultat`, `ip_address`, `appareil`,
+  `avant` et `apres`), échappement RFC 4180 et neutralisation des formules
+  tableur, pièce jointe
   `journal-audit.csv` `Cache-Control: no-store` ; chaque export réussi écrit
   `audit.exported` dans la même transaction, ressource `audit_journal`,
   métadonnées `format`, `rows`, `filters`). Tests :
@@ -1699,7 +1701,8 @@
   `web/src/features/audit/actions-audit.ts`, messages
   `web/src/features/audit/messages-audit.ts`, écran
   `web/src/features/audit/journal-audit.tsx` et page
-  `web/src/app/administration/audit/page.tsx` (filtres action/période, puce
+  `web/src/app/administration/audit/page.tsx` (filtres action/période — étendus
+  à résultat, ressource et acteur par US-18-03 —, puce
   `?cible=<user_id>`, `DataTable` en lecture seule avec cartes mobiles,
   pagination serveur, dialogue de détail, export CSV avec bandeau et
   rechargement), onglet Audit de la fiche utilisateur pointant vers
@@ -1726,18 +1729,18 @@
   permission que la consultation, mais il est lui-même audité `audit.exported`) ;
   l'export CSV est synchrone et plafonné à 5 000 entrées filtrées (`422
   EXPORT_TOO_LARGE`, pas d'export asynchrone ni partiel) ; les colonnes IP,
-  appareil et avant/après structurées sont ajoutées par US-18-01 (exposées
-  dans l'API de lecture) mais le CSV et l'écran ne les restituent pas encore
-  (US-18-03), et la matrice de couverture des actions reste à établir
-  (US-18-02) ; les filtres exposés sont un sous-ensemble (`action`,
-  `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`, `from`,
-  `to`, pagination) — l'écran n'en propose que action, période et membre
-  ciblé (`?cible=`), le relais BFF acceptant aussi acteur/ressource/pagination ;
+  appareil, résultat et avant/après structurées sont ajoutées par US-18-01
+  et restituées par l'API, l'écran et le CSV depuis US-18-03 ; la matrice de
+  couverture des actions est livrée par US-18-02 ; les filtres exposés sont
+  `action`, `result`, `actor_user_id`, `resource_type`, `resource_id`,
+  `target_user_id`, `from`, `to` et la pagination — l'écran propose action,
+  résultat, type de ressource, acteur, ressource et période (plus la puce
+  membre ciblé `?cible=`), le relais BFF acceptant aussi `page_size` ;
   `actor_email` est nul lorsque l'acteur n'est plus membre de l'établissement
   (repli sur l'identifiant ou « Système ») ; un refus `403 FORBIDDEN` de
   `audit.read` n'est pas audité ; l'écran recharge la liste après un export
   réussi pour afficher `audit.exported` ; les tests PostgreSQL
-  `audit_tests.rs` (2 scénarios `#[ignore]`) sont exécutés en CI (Docker arrêté
+  `audit_tests.rs` (3 scénarios `#[ignore]`) sont exécutés en CI (Docker arrêté
   localement).
 
 ---
@@ -2205,9 +2208,9 @@
   dépend de la confiance accordée au proxy de bord qui réécrit
   `x-forwarded-for`/`x-real-ip` (repli sur le pair TCP sinon) ; un
   superutilisateur PostgreSQL peut désactiver un déclencheur ou restaurer un
-  dump ; le CSV et l'interface n'exposent pas encore les nouveaux champs
-  (US-18-03) et la matrice complète des actions sensibles reste à établir
-  (US-18-02) ; un échec d'écriture d'audit reste lié à la transaction métier
+  dump ; le CSV, l'interface et les filtres exposent les nouveaux champs
+  depuis US-18-03 et la matrice complète des actions sensibles est livrée par
+  US-18-02 ; un échec d'écriture d'audit reste lié à la transaction métier
   (pas de file de secours).
 
 ### US-18-02 — Couvrir toutes les actions sensibles
@@ -2290,7 +2293,8 @@
   relevant d'US-06-01, US-11-01, US-12-01, US-13-01, US-13-10 et US-14-01 ;
   le scanner analyse les littéraux chaîne du code source (un code construit
   dynamiquement échapperait au scan mais reste refusé à l'exécution par
-  `ecrire_evenement`) ; la consultation/UI/export enrichis restent US-18-03.
+  `ecrire_evenement`) ; la consultation/UI/export enrichis sont livrés par
+  US-18-03.
 
 ### US-18-03 — Consulter, filtrer et exporter l'audit
 
@@ -2298,12 +2302,83 @@
 - **En tant qu'** administrateur avec `audit.read`, **je veux** consulter le journal,
   **afin de** investiguer.
 - **Critères d'acceptation**
-  - [ ] Les filtres couvrent période, acteur, action, ressource et résultat.
-  - [ ] La liste est paginée et limitée au tenant.
-  - [ ] Le détail affiche les valeurs avant/après autorisées.
-  - [ ] L'export est protégé et audité.
-  - [ ] Aucun accès SaaS inter-tenant n'est possible depuis cet écran.
+  - [x] Les filtres couvrent période, acteur, action, ressource et résultat.
+  - [x] La liste est paginée et limitée au tenant.
+  - [x] Le détail affiche les valeurs avant/après autorisées.
+  - [x] L'export est protégé et audité.
+  - [x] Aucun accès SaaS inter-tenant n'est possible depuis cet écran.
 - **Références** : FR-AUD-004 ; UX-IAM-07.
+- **Progression** :
+  - **US-18-03.a — Filtres complets, résultat et pagination tenant** :
+    `backend/crates/api/src/audit.rs` expose `result` (`success`, `failure`
+    ou `refused`) dérivé du code d'action par une règle déterministe unique
+    (suffixe `_refused` → `refused`, suffixe `_failed` → `failure`, sinon
+    `success`) dans chaque événement JSON ; le filtre `result` valide
+    strictement ces trois valeurs (`422 VALIDATION_ERROR`, détail préfixé
+    `result`, aucun export audité en cas de refus) et s'applique en SQL avec
+    la même règle. Les filtres période (`from`, `to`), acteur
+    (`actor_user_id`), action (`action`) et ressource (`resource_type`,
+    `resource_id`), ainsi que la cible (`target_user_id`), restent des
+    paramètres liés ; la liste demeure paginée (`page`, `page_size` 20 par
+    défaut, 100 maximum), sous transaction `TenantDb` avec RLS forcée et
+    `tenant_id = $1` explicite (aucun paramètre de tenant accepté).
+  - **US-18-03.b — Détail avant/après et export CSV enrichi** : chaque
+    événement expose `result`, `ip_address`, `device`, `before_data` et
+    `after_data` (déjà masqués à l'écriture par `journal_audit`) ; le CSV
+    utilise l'en-tête
+    `date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees`,
+    avec JSON compact pour `avant`/`apres`, échappement RFC 4180 et
+    neutralisation des formules tableur. L'export reste soumis à
+    `audit.read`, plafonné à 5 000 entrées (`422 EXPORT_TOO_LARGE`) et
+    audité dans la même transaction par `audit.exported` dont les
+    métadonnées `filters` incluent `result`.
+  - **US-18-03.c — Écran web et relais BFF** : `web/src/lib/auth/bff-audit.ts`
+    et `web/src/lib/api/audit.ts` relaient et assainissent `result`,
+    `ip_address`, `device`, `before_data`, `after_data` et l'en-tête CSV
+    enrichi, en ajoutant `result` à la liste blanche des filtres ;
+    `web/src/features/audit/journal-audit.tsx` propose les filtres action,
+    résultat, type de ressource, acteur (identifiant), ressource
+    (identifiant) et période (validation locale des UUID et de la plage de
+    dates), affiche une colonne « Résultat » et un dialogue de détail avec
+    résultat, IP, appareil, sections « Valeurs avant » / « Valeurs après »
+    (valeurs autorisées uniquement) puis métadonnées ; l'export réutilise
+    les filtres actifs et recharge la liste pour montrer `audit.exported`.
+  - **US-18-03.d — Tests et documentation** :
+    `audit.rs` ajoute le test unitaire de classification par suffixe ;
+    `audit_tests.rs` enrichit les scénarios existants (champ `result`,
+    filtre `result`, en-tête CSV) et ajoute le scénario PostgreSQL
+    `filtres_resultat_detail_avant_apres_et_export_enrichi` (résultats
+    `success`/`failure`/`refused`, combinaison de filtres avec
+    acteur/ressource/période, détail avant/après/IP/appareil, refus `422`
+    sans audit d'export, CSV enrichi, absence de fuite inter-tenant,
+    métadonnées `audit.exported`). Côté web,
+    `web/tests/unit/journal-audit.test.tsx` et
+    `web/tests/unit/audit-proxy.test.ts` couvrent les nouveaux filtres, la
+    validation des identifiants, l'affichage du détail enrichi, la liste
+    blanche `result` et le CSV enrichi. Documentation mise à jour
+    (`docs/security/journal-audit.md`, `docs/security/isolation-coverage.md`,
+    `docs/security/roles-permissions.md`, `docs/runbooks/iam-auth.md`,
+    `docs/runbooks/dev-setup.md`, `README.md`).
+  - **Vérifications locales** : `cargo fmt --all --check`,
+    `cargo clippy --offline --workspace --all-targets -- -D warnings`,
+    `cargo test --offline -p api --bin api -- --include-ignored` sur une base
+    PostgreSQL 17 neuve (105 tests réussis, dont les 3 scénarios PostgreSQL
+    `audit_tests.rs`) + `cargo test --offline -p worker --test
+    migrations_integration -- --include-ignored` (1 test) ; côté web
+    `npm run lint`, `npm run typecheck`, `npm test` (45 fichiers / 439
+    tests) et `npm run build` : tout passe.
+- **Limites** : `result` est dérivé du suffixe du code d'action et n'est pas
+  une colonne persistée (règle : `_refused` → `refused`, `_failed` →
+  `failure`, sinon `success`), ce qui couvre les 31 actions de la matrice sans
+  migration ; la recherche plein texte et les filtres par e-mail ne sont pas
+  proposés (aucune donnée sensible dans les filtres) ; l'acteur et la
+  ressource se filtrent par identifiant UUID ; l'export reste synchrone et
+  plafonné à 5 000 entrées, soumis à `audit.read` (pas de permission
+  `audit.export` distincte) et audité `audit.exported` ; les valeurs
+  avant/après affichées sont celles déjà masquées à l'écriture, sans
+  désanonymisation ; un `403 FORBIDDEN` sur `audit.read` n'est pas audité ;
+  l'écran ne permet aucun accès SaaS ni inter-tenant (tenant dérivé de la
+  session, RLS forcée et filtre explicite, `404`/`403` génériques).
 
 ### US-18-04 — Auditer l'accès aux données médicales et sensibles
 

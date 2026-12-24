@@ -11,13 +11,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { JournalAudit } from "@/features/audit/journal-audit";
 
 /**
- * Écran du journal d'audit (US-03-07, FR-AUD-001..004, UX-IAM-07) :
- * `DataTable` en lecture seule (append-only) avec acteur, cible, rôle/portée et
- * `request_id`, filtres action et dates (plage inversée refusée), filtre de
+ * Écran du journal d'audit (US-03-07, US-18-03, FR-AUD-001..004, UX-IAM-07) :
+ * `DataTable` en lecture seule (append-only) avec acteur, résultat, cible,
+ * rôle/portée et `request_id`, filtres période, acteur, action, ressource,
+ * résultat et dates (plage inversée et UUID invalides refusés), filtre de
  * cible présélectionné par `?cible=` et retirable, panneau de détail avec
- * métadonnées JSON, pagination serveur, export CSV journalisé (succès et refus
- * `EXPORT_TOO_LARGE` / `FORBIDDEN`), session expirée, accès refusé et panne.
- * Aucune donnée réelle ; identifiants synthétiques.
+ * valeurs avant/après autorisées, IP, appareil et métadonnées JSON, pagination
+ * serveur, export CSV journalisé (succès et refus `EXPORT_TOO_LARGE` /
+ * `FORBIDDEN`), session expirée, accès refusé et panne. Aucune donnée réelle ;
+ * identifiants synthétiques.
  */
 
 const { naviguerMock } = vi.hoisted(() => ({ naviguerMock: vi.fn() }));
@@ -34,8 +36,8 @@ const TARGET_ID = "0195f000-0000-7000-8000-000000000020";
 const MEMBERSHIP_ID = "0195f000-0000-7000-8000-000000000030";
 
 const ENTETE_CSV =
-  "﻿date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees";
-const CSV_EXPORT = `${ENTETE_CSV}\n2026-12-21T10:00:00Z,owner@example.rdc,iam.role_assigned,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Enseignant,Établissement,req_audit_1,"{""role_code"":""ENSEIGNANT""}"\n2026-12-20T09:00:00Z,owner@example.rdc,iam.role_removed,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Aide bibliothèque,Grade,req_audit_2,"{""role_code"":""BIBLIO_AIDE""}"\n`;
+  "﻿date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees";
+const CSV_EXPORT = `${ENTETE_CSV}\n2026-12-21T10:00:00Z,owner@example.rdc,iam.role_assigned,success,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Enseignant,Établissement,203.0.113.10,Chrome · Windows,"{""status"":""active""}","{""status"":""assigned""}",req_audit_1,"{""role_code"":""ENSEIGNANT""}"\n2026-12-20T09:00:00Z,owner@example.rdc,iam.role_removed,success,tenant_membership,${MEMBERSHIP_ID},m***@example.rdc,Aide bibliothèque,Grade,203.0.113.10,Chrome · Windows,,,req_audit_2,"{""role_code"":""BIBLIO_AIDE""}"\n`;
 
 const EVENEMENT_ASSIGNATION = {
   id: EVENEMENT_ID_1,
@@ -43,9 +45,14 @@ const EVENEMENT_ASSIGNATION = {
   actor_user_id: ACTOR_ID,
   actor_email: "owner@example.rdc",
   action: "iam.role_assigned",
+  result: "success",
   resource_type: "tenant_membership",
   resource_id: MEMBERSHIP_ID,
   request_id: "req_audit_1",
+  ip_address: "203.0.113.10",
+  device: "Chrome · Windows",
+  before_data: { status: "active" },
+  after_data: { status: "assigned" },
   metadata: {
     assignment_id: "0195f000-0000-7000-8000-000000000040",
     user_id: TARGET_ID,
@@ -66,9 +73,14 @@ const EVENEMENT_RETRAIT = {
   actor_user_id: ACTOR_ID,
   actor_email: "owner@example.rdc",
   action: "iam.role_removed",
+  result: "success",
   resource_type: "tenant_membership",
   resource_id: MEMBERSHIP_ID,
   request_id: "req_audit_2",
+  ip_address: "203.0.113.10",
+  device: "Chrome · Windows",
+  before_data: null,
+  after_data: null,
   metadata: {
     user_id: TARGET_ID,
     email_masked: "m***@example.rdc",
@@ -86,9 +98,14 @@ const EVENEMENT_SYSTEME = {
   actor_user_id: null,
   actor_email: null,
   action: "iam.future_action",
+  result: "success",
   resource_type: "tenant_invitation",
   resource_id: null,
   request_id: null,
+  ip_address: null,
+  device: null,
+  before_data: null,
+  after_data: null,
   metadata: {},
 };
 
@@ -200,6 +217,7 @@ describe("JournalAudit", () => {
     ).toBeGreaterThan(0);
     expect(screen.getAllByText("req_audit_1").length).toBeGreaterThan(0);
     expect(screen.getAllByText("req_audit_2").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Succès").length).toBeGreaterThan(0);
 
     expect(
       screen.getByText(/Journal en lecture seule : aucune entrée ne peut être modifiée ni supprimée/),
@@ -308,6 +326,85 @@ describe("JournalAudit", () => {
     expect(screen.getByLabelText("Au")).toHaveValue("");
   });
 
+  it("filtre par résultat, acteur et ressource et refuse les identifiants invalides", async () => {
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
+    );
+    const user = userEvent.setup();
+    render(<JournalAudit />);
+
+    expect(
+      (await screen.findAllByText("Attribution de rôle")).length,
+    ).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("combobox", { name: "Résultat" }));
+    await user.click(await screen.findByRole("option", { name: "Refus" }));
+    await user.click(
+      screen.getByRole("combobox", { name: "Type de ressource" }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Appartenance à l'établissement",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Acteur (identifiant)"), {
+      target: { value: "pas-un-uuid" },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Appliquer les filtres" }),
+    );
+    expect(
+      screen.getByText(
+        "L'identifiant de l'acteur doit être un identifiant valide.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Acteur (identifiant)"), {
+      target: { value: ACTOR_ID },
+    });
+    fireEvent.change(screen.getByLabelText("Ressource (identifiant)"), {
+      target: { value: "123" },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Appliquer les filtres" }),
+    );
+    expect(
+      screen.getByText(
+        "L'identifiant de la ressource doit être un identifiant valide.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Ressource (identifiant)"), {
+      target: { value: MEMBERSHIP_ID },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Appliquer les filtres" }),
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    const parametres = new URL(
+      urlsAppelees(fetchMock)[1] ?? "",
+      "http://localhost",
+    ).searchParams;
+    expect(parametres.get("result")).toBe("refused");
+    expect(parametres.get("actor_user_id")).toBe(ACTOR_ID);
+    expect(parametres.get("resource_type")).toBe("tenant_membership");
+    expect(parametres.get("resource_id")).toBe(MEMBERSHIP_ID);
+    expect(parametres.get("page")).toBe("1");
+    expect(parametres.get("page_size")).toBe("20");
+
+    await user.click(screen.getByRole("button", { name: "Réinitialiser" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    expect(urlsAppelees(fetchMock)[2]).toBe("/api/audit?page=1&page_size=20");
+    expect(screen.getByLabelText("Acteur (identifiant)")).toHaveValue("");
+    expect(screen.getByLabelText("Ressource (identifiant)")).toHaveValue("");
+  });
+
   it("présélectionne la cible depuis ?cible= et permet de la retirer", async () => {
     const fetchMock = installerFetch((url) =>
       url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
@@ -382,6 +479,15 @@ describe("JournalAudit", () => {
     expect(contenu).toContain(TARGET_ID);
     expect(contenu).toContain("Enseignant");
     expect(contenu).toContain("Établissement");
+    expect(contenu).toContain("203.0.113.10");
+    expect(contenu).toContain("Chrome · Windows");
+    expect(contenu).toContain("Valeurs avant");
+    expect(contenu).toContain("Valeurs après");
+    expect(contenu).toContain('"status": "active"');
+    expect(contenu).toContain('"status": "assigned"');
+    expect(contenu).toContain(
+      "Valeurs avant/après autorisées : les données sensibles",
+    );
     expect(contenu).toContain("req_audit_1");
     expect(contenu).toContain('"role_code": "ENSEIGNANT"');
     expect(contenu).toContain('"email_masked": "m***@example.rdc"');
