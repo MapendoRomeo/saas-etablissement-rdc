@@ -8,22 +8,17 @@ license.workspace = true
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
-# Client SMTP bloquant, TLS par rustls (ring et racines webpki, comme sqlx).
-lettre = { version = "0.11.26", default-features = false, features = ["builder", "hostname", "pool", "smtp-transport", "rustls-tls"] }
+edition.workspace = true
+kernel.workspace = true
+rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 socle.workspace = true
 sqlx.workspace = true
 tenant-db.workspace = true
-kernel.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 socle = { workspace = true, features = ["banc-essai"] }
 tokio.workspace = true
-
-[[test]]
-name = "api"
-path = "tests/api/main.rs"

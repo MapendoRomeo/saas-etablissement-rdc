@@ -20,6 +20,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-iam.workspace = true
 socle = { workspace = true, features = ["banc-essai"] }
 tokio.workspace = true
