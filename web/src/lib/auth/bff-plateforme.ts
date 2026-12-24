@@ -1,6 +1,7 @@
 /**
- * BFF — assainissement du provisionnement d'un établissement par la
- * plateforme (US-05-01, FR-SAAS-001..003, FR-SAAS-011, UX-PLAT-01).
+ * BFF — assainissement du provisionnement et du cycle de vie d'un
+ * établissement par la plateforme (US-05-01, US-05-02, FR-SAAS-001..005,
+ * FR-SAAS-011, UX-PLAT-01, UX-PLT-04).
  *
  * `POST /api/platform/tenants` relaie `POST /api/v1/platform/tenants`
  * (permission globale `saas.tenant.approve`). La saisie est limitée à une
@@ -238,4 +239,254 @@ export function extraireSaisieProvisionnement(
     saisie.expires_in_hours = corps.expires_in_hours;
   }
   return { corps: saisie };
+}
+
+export const MESSAGE_CYCLE_VIE_INDISPONIBLE =
+  "La gestion du cycle de vie des établissements est momentanément indisponible.";
+export const MESSAGE_TENANT_INTROUVABLE = "Cet établissement est introuvable.";
+
+const TAILLE_MOTIF_MAX_BRUT = 4_096;
+const NOMBRE_MOTIF_MIN = 5;
+const NOMBRE_MOTIF_MAX = 500;
+
+const STATUTS_TENANT = new Set([
+  "configuration",
+  "pending",
+  "active",
+  "past_due",
+  "suspended",
+  "archived",
+]);
+
+const TRANSITIONS_TENANT = new Set([
+  "activate",
+  "suspend",
+  "reactivate",
+  "archive",
+]);
+
+const FORMAT_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type StatutTenantBff =
+  | "configuration"
+  | "pending"
+  | "active"
+  | "past_due"
+  | "suspended"
+  | "archived";
+
+export type TransitionTenantBff =
+  | "activate"
+  | "suspend"
+  | "reactivate"
+  | "archive";
+
+export type EtablissementPlateformeBff = {
+  id: string;
+  code: string;
+  name: string;
+  status: StatutTenantBff;
+  establishment_type: string | null;
+  country: string | null;
+  domain: string | null;
+  activated_at: string | null;
+  suspended_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Un identifiant d'établissement est un UUID ; tout autre chemin est refusé. */
+export function estIdentifiantTenantValide(valeur: string): boolean {
+  return FORMAT_UUID.test(valeur);
+}
+
+/** Une transition de cycle de vie appartient à la liste blanche. */
+export function estTransitionTenantValide(valeur: string): boolean {
+  return TRANSITIONS_TENANT.has(valeur);
+}
+
+function estStatutTenant(valeur: unknown): valeur is StatutTenantBff {
+  return typeof valeur === "string" && STATUTS_TENANT.has(valeur);
+}
+
+function estHorodatageOuNul(valeur: unknown): valeur is string | null {
+  return valeur === null || estTexteNonVide(valeur);
+}
+
+function assainirEtablissementPlateforme(
+  valeur: unknown,
+): EtablissementPlateformeBff | null {
+  if (!estObjetJson(valeur)) return null;
+  if (
+    !estTexteNonVide(valeur.id) ||
+    !estTexteNonVide(valeur.code) ||
+    !estTexteNonVide(valeur.name) ||
+    !estStatutTenant(valeur.status) ||
+    !(
+      valeur.establishment_type === null ||
+      (typeof valeur.establishment_type === "string" &&
+        TYPES_ETABLISSEMENT.has(valeur.establishment_type))
+    ) ||
+    !(valeur.country === null || /^[A-Z]{2}$/.test(String(valeur.country))) ||
+    !(valeur.domain === null || estTexteNonVide(valeur.domain)) ||
+    !estHorodatageOuNul(valeur.activated_at) ||
+    !estHorodatageOuNul(valeur.suspended_at) ||
+    !estHorodatageOuNul(valeur.archived_at) ||
+    !estTexteNonVide(valeur.created_at) ||
+    !estTexteNonVide(valeur.updated_at)
+  ) {
+    return null;
+  }
+  return {
+    id: valeur.id,
+    code: valeur.code,
+    name: valeur.name,
+    status: valeur.status,
+    establishment_type:
+      valeur.establishment_type === null
+        ? null
+        : (valeur.establishment_type as string),
+    country: valeur.country === null ? null : String(valeur.country),
+    domain: valeur.domain === null ? null : (valeur.domain as string),
+    activated_at: valeur.activated_at as string | null,
+    suspended_at: valeur.suspended_at as string | null,
+    archived_at: valeur.archived_at as string | null,
+    created_at: valeur.created_at,
+    updated_at: valeur.updated_at,
+  };
+}
+
+function reponseValidationTransition(
+  status: number,
+  message: string,
+): Response {
+  return reponseJson(status, {
+    code: "VALIDATION_ERROR",
+    message,
+    details: [],
+    request_id: null,
+    trace_id: null,
+  });
+}
+
+/**
+ * Extrait et valide la saisie d'une transition : seul `reason` (chaîne
+ * nettoyée de 5 à 500 caractères) est relayé à l'API. Toute autre clé est
+ * ignorée.
+ */
+export function extraireSaisieTransition(
+  texteBrut: string,
+): { corps: Record<string, unknown> } | { reponse: Response } {
+  if (texteBrut.length > TAILLE_MOTIF_MAX_BRUT) {
+    return {
+      reponse: reponseValidationTransition(
+        413,
+        "La requête est trop volumineuse.",
+      ),
+    };
+  }
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteBrut);
+  } catch {
+    corps = null;
+  }
+  if (!estObjetJson(corps) || typeof corps.reason !== "string") {
+    return {
+      reponse: reponseValidationTransition(
+        400,
+        "La requête n'est pas un document JSON valide.",
+      ),
+    };
+  }
+  const motif = corps.reason.trim();
+  const longueur = [...motif].length;
+  if (longueur < NOMBRE_MOTIF_MIN || longueur > NOMBRE_MOTIF_MAX) {
+    return {
+      reponse: reponseJson(400, {
+        code: "VALIDATION_ERROR",
+        message: "Le motif du changement d'état est invalide.",
+        details: [
+          `reason : Le motif du changement d'état doit contenir entre ${NOMBRE_MOTIF_MIN} et ${NOMBRE_MOTIF_MAX} caractères.`,
+        ],
+        request_id: null,
+        trace_id: null,
+      }),
+    };
+  }
+  return { corps: { reason: motif } };
+}
+
+/** Traite `GET /api/v1/platform/tenants` : liste assainie des établissements. */
+export function traiterReponseListeTenants(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_CYCLE_VIE_INDISPONIBLE,
+    );
+  }
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteApi);
+  } catch {
+    return reponseIndisponible();
+  }
+  if (!estObjetJson(corps) || !Array.isArray(corps.tenants)) {
+    return reponseIndisponible();
+  }
+  const tenants: EtablissementPlateformeBff[] = [];
+  for (const element of corps.tenants) {
+    const tenant = assainirEtablissementPlateforme(element);
+    if (!tenant) return reponseIndisponible();
+    tenants.push(tenant);
+  }
+  return reponseJson(200, { tenants });
+}
+
+/**
+ * Traite `POST /api/v1/platform/tenants/{id}/{action}` : ne relaie que
+ * l'établissement mis à jour, le statut précédent et le nombre de sessions
+ * révoquées.
+ */
+export function traiterReponseTransitionTenant(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_CYCLE_VIE_INDISPONIBLE,
+    );
+  }
+  let corps: unknown;
+  try {
+    corps = JSON.parse(texteApi);
+  } catch {
+    return reponseIndisponible();
+  }
+  if (!estObjetJson(corps)) return reponseIndisponible();
+  const tenant = assainirEtablissementPlateforme(corps.tenant);
+  if (
+    !tenant ||
+    !estStatutTenant(corps.previous_status) ||
+    typeof corps.sessions_revoked !== "number" ||
+    !Number.isInteger(corps.sessions_revoked) ||
+    corps.sessions_revoked < 0
+  ) {
+    return reponseIndisponible();
+  }
+  return reponseJson(200, {
+    tenant,
+    previous_status: corps.previous_status,
+    sessions_revoked: corps.sessions_revoked,
+  });
 }

@@ -3,9 +3,10 @@
 > Story : **US-18-01** — Enregistrer un audit append-only (FR-AUD-001,
 > FR-AUD-002, FR-AUD-007, architecture § 13.3 et § 13.4).
 > Étendu par **US-18-02** (matrice des actions sensibles), **US-18-03**
-> (filtres, détail et export enrichis) et **US-05-01** (provisionnement de
+> (filtres, détail et export enrichis), **US-05-01** (provisionnement de
 > tenant : `tenant.provisioned` et `iam.invitation_created` avec
-> `is_initial_admin`).
+> `is_initial_admin`) et **US-05-02** (cycle de vie : `tenant.activated`,
+> `tenant.suspended`, `tenant.reactivated`, `tenant.archived`).
 > Ce document décrit le modèle, l'écriture centralisée, le masquage, les
 > garanties d'immuabilité, l'indexation et la séparation avec les logs
 > techniques. Les entrées sont stockées dans la table métier `audit_events`.
@@ -70,6 +71,10 @@ type (`jsonb_typeof(...) = 'object'` ou `NULL`) et une bornage de `device`
 | `iam.user_deactivated` / `iam.user_archived` | `{ status }` | `{ status }` |
 | `tenant.education_levels_updated` | `{ levels }` | `{ levels }` |
 | `tenant.provisioned` | `null` | `{ code, name, status: "configuration", establishment_type, country, domain }` (US-05-01) |
+| `tenant.activated` | `{ status: "configuration" \| "pending" }` | `{ status: "active" }` + `metadata` `{ transition, previous_status, new_status, reason, sessions_revoked }` (US-05-02) |
+| `tenant.suspended` | `{ status: "active" \| "past_due" }` | `{ status: "suspended" }` + `metadata` `{ transition, previous_status, new_status, reason, sessions_revoked }` (US-05-02) |
+| `tenant.reactivated` | `{ status: "suspended" }` | `{ status: "active" }` + `metadata` `{ transition, previous_status, new_status, reason, sessions_revoked }` (US-05-02) |
+| `tenant.archived` | `{ status }` (tout état non archivé) | `{ status: "archived" }` + `metadata` `{ transition, previous_status, new_status, reason, sessions_revoked }` (US-05-02) |
 
 Les événements sans changement d'état (connexion, échec d'authentification,
 session, MFA, mot de passe, `iam.privilege_escalation_refused`,

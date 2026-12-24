@@ -63,7 +63,7 @@
 > et `TRUNCATE` même pour le propriétaire ; écriture centralisée
 > `journal_audit::ecrire_evenement` dans la transaction `TenantDb` sous RLS,
 > masquage des données sensibles) et **US-18-02** (matrice des actions
-> sensibles `audit_matrice::ACTIONS_AUDIT` : 32 actions V0, 6 catégories
+> sensibles `audit_matrice::ACTIONS_AUDIT` : 36 actions V0, 6 catégories
 > instrumentées et 5 catégories prévues, refus à l'exécution des actions non
 > répertoriées, garde-fou CI action → test → rapport de couverture) et
 > **US-05-01** (provisionnement d'un tenant et de son administrateur initial :
@@ -72,7 +72,17 @@
 > migration 0018, contrôle global `saas.tenant.approve`, tenant créé en
 > `configuration`, invitation initiale `PROMOTEUR` expirante, aucune donnée
 > métier d'un autre tenant lue ou écrite, audit `tenant.provisioned` et
-> `iam.invitation_created`).
+> `iam.invitation_created`), **US-05-02** (cycle de vie d'un tenant :
+> `GET /api/v1/platform/tenants` et transitions motivées
+> `activate`/`suspend`/`reactivate`/`archive` via les fonctions plateforme
+> `iam_lister_tenants_plateforme` et `iam_transitionner_tenant_plateforme` de
+> la migration 0019, permissions globales `saas.tenant.read`,
+> `saas.tenant.approve`, `saas.tenant.suspend`, `saas.tenant.archive`,
+> suspension et archivage révoquant immédiatement les sessions actives du
+> tenant (`tenant_suspended`/`tenant_archived`) et fermant connexions et
+> opérations métier (`403 TENANT_INACTIVE`, `401 SESSION_INVALID`), aucune
+> donnée supprimée, audit `tenant.activated`, `tenant.suspended`,
+> `tenant.reactivated` et `tenant.archived`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et

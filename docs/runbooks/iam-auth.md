@@ -12,8 +12,9 @@
 > Empêcher l'escalade de privilèges, **US-03-05** — Inviter, désactiver et
 > archiver un utilisateur, **US-03-06** — Attribuer et retirer un rôle avec
 > effet immédiat, **US-03-07** — Auditer et consulter les changements
-> d'accès et **US-05-01** — Provisionner un tenant et son administrateur initial
-> (sprint S2/S3, profil BE/Web).
+> d'accès, **US-05-01** — Provisionner un tenant et son administrateur initial
+> et **US-05-02** — Suspendre, réactiver et archiver un tenant (sprint
+> S2/S3, profil BE/Web).
 > Références : architecture § 7.2 (Argon2id, jeton haché, JWT d'accès court,
 > refresh token opaque 256 bits haché au repos, rotation à chaque usage,
 > détection de réutilisation et révocation de toute la famille), § 7.3
@@ -22,10 +23,11 @@
 > FR-AUTH-002, FR-AUTH-003, FR-AUTH-004, FR-AUTH-005, FR-AUTH-006,
 > FR-AUTH-008, FR-AUTH-009, FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-IAM-004,
 > FR-IAM-006, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-012, FR-IAM-013,
-> FR-IAM-014, FR-TNT-002, FR-SAAS-001..003, FR-SAAS-011, FR-AUD-001..004,
+> FR-IAM-014, FR-TNT-002, FR-SAAS-001..005, FR-SAAS-011, FR-AUD-001..004,
 > PRD § 9 (permissions et rôles) ;
 > UX-AUTH-01, UX-AUTH-02, UX-AUTH-03, UX-AUTH-04, UX-AUTH-05, UX-AUTH-06,
-> UX-AUTH-07, UX-AUTH-08, UX-AUTH-09, UX-IAM-06, UX-IAM-07, UX-PLAT-01 ;
+> UX-AUTH-07, UX-AUTH-08, UX-AUTH-09, UX-IAM-06, UX-IAM-07, UX-PLAT-01,
+> UX-PLT-04 ;
 > `docs/planning/stories/01-foundation.md` et
 > `docs/planning/stories/02-academic.md`.
 > Matrice des rôles et permissions :
@@ -71,7 +73,11 @@
   US-05-01 : statut `configuration`, colonnes `establishment_type`, `country`
   et `domain` sur `tenants`, `is_initial_admin` sur `tenant_invitations`,
   fonctions `iam_permissions_globales_utilisateur` et
-  `iam_creer_tenant_plateforme`). Un utilisateur global
+  `iam_creer_tenant_plateforme`) + cycle de vie d'un établissement (migration
+  `0019_plateforme_cycle_de_vie_tenant.sql`, US-05-02 : fonctions
+  `iam_lister_tenants_plateforme` et `iam_transitionner_tenant_plateforme`,
+  suspension/réactivation/archivage motivés et révocation des sessions
+  actives). Un utilisateur global
   peut donc avoir **plusieurs appartenances actives** (une par établissement).
 - **Crate `iam`** (`backend/crates/iam`) : politique de mot de passe,
   hachage/vérification Argon2id (avec hachage factice de temporisation),
@@ -165,7 +171,12 @@
   `POST /api/v1/platform/tenants`, session `Bearer` portant la permission
   globale `saas.tenant.approve`, tenant créé en `configuration`, invitation
   initiale `PROMOTEUR` expirante, audit `tenant.provisioned` et
-  `iam.invitation_created`) ; les endpoints du
+  `iam.invitation_created`) et le cycle de vie d'un établissement
+  (`backend/crates/api/src/plateforme.rs`, US-05-02 : `GET
+  /api/v1/platform/tenants` et `POST
+  /api/v1/platform/tenants/{id}/activate|suspend|reactivate|archive`, motif
+  obligatoire, révocation des sessions actives et audit `tenant.activated`,
+  `tenant.suspended`, `tenant.reactivated`, `tenant.archived`) ; les endpoints du
   catalogue RBAC et des rôles personnalisés sont désormais gardés par les
   permissions `role.read`, `role.create`, `role.update` et `role.delete`
   (US-03-06) ; la création
@@ -242,12 +253,15 @@
   page `/plateforme/etablissements/nouveau` (provisionnement d'un
   établissement et de son administrateur initial, jeton jamais affiché) avec
   le relais BFF same-origin `POST /api/platform/tenants` → `POST
-  /api/v1/platform/tenants` (US-05-01).
+  /api/v1/platform/tenants` (US-05-01) ; page `/plateforme/etablissements`
+  (liste des établissements et transitions motivées de cycle de vie) avec les
+  relais BFF same-origin `GET /api/platform/tenants` et `POST
+  /api/platform/tenants/{tenantId}/{action}` (US-05-02).
   Les jetons sont posés en cookies
   `HttpOnly` `SameSite=Lax` par le BFF et retirés du corps JSON : le JavaScript
   navigateur ne les voit jamais.
 
-## 2. Tables et contraintes (migrations 0004 à 0018)
+## 2. Tables et contraintes (migrations 0004 à 0019)
 
 ### 2.1 `tenant_invitations` (table métier, RLS activée + forcée)
 
@@ -610,9 +624,17 @@ et deux fonctions créées par la migration 0018 pour le provisionnement d'un
 | `iam_permissions_globales_utilisateur(p_user_id uuid)` | renvoie `(permission_code)` des permissions globales (`saas.*`) d'un compte `active` via `global_role_assignments` et `saas_role_permissions` — lecture seule, utilisée pour contrôler `saas.tenant.approve` |
 | `iam_creer_tenant_plateforme(p_tenant_id uuid, p_code text, p_name text, p_establishment_type text, p_country text, p_domain text, p_actor_user_id uuid)` | re-vérifie en base que `p_actor_user_id` est un compte `active` portant `saas.tenant.approve` ; si oui, insère le tenant avec les valeurs normalisées (`lower(btrim(…))`, `upper(btrim(country))`, statut `configuration`) et renvoie `true`, sinon `false` sans écriture |
 
+et deux fonctions créées par la migration 0019 pour le cycle de vie d'un
+établissement (US-05-02) :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_lister_tenants_plateforme(p_actor_user_id uuid)` | renvoie `(tenant_id, code, name, status, establishment_type, country, domain, activated_at, suspended_at, archived_at, created_at, updated_at)` des tenants, triés par création décroissante, uniquement si `p_actor_user_id` est un compte `active` portant `saas.tenant.read` (sinon aucune ligne) |
+| `iam_transitionner_tenant_plateforme(p_tenant_id uuid, p_transition text, p_motif text, p_actor_user_id uuid)` | verrouille le tenant (`FOR UPDATE`), vérifie en base la permission globale requise (`saas.tenant.approve` pour `activate`, `saas.tenant.suspend` pour `suspend`/`reactivate`, `saas.tenant.archive` pour `archive`) et un motif de 5 à 500 caractères, applique la matrice de transitions (`configuration|pending → active`, `active|past_due → suspended`, `suspended → active`, tout état non archivé `→ archived` terminal), renseigne les dates correspondantes, révoque dans la même transaction les sessions actives (`tenant_suspended` ou `tenant_archived`) et renvoie `(resultat, tenant_id, tenant_code, tenant_name, establishment_type, country, domain, statut_avant, statut_apres, sessions_revoquees, motif, activated_at, suspended_at, archived_at, created_at, updated_at)` — `resultat ∈ {ok, permission_refusee, motif_invalide, introuvable, transition_refusee, transition_invalide}` |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces trente-huit fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces quarante fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
 (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`,
 `email_verifications`, `password_reset_tokens`, `sessions`,
@@ -1868,6 +1890,46 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   l'appartenance créée ou réactivée porte `is_owner = true`.
 - **Erreurs** : `401 SESSION_INVALID`, `403 FORBIDDEN`, `409
   DOMAIN_ALREADY_USED`, `422 VALIDATION_ERROR`, `500 INTERNAL_ERROR`.
+
+### 4.41 `GET /api/v1/platform/tenants` et `POST /api/v1/platform/tenants/{id}/activate|suspend|reactivate|archive` — cycle de vie d'un établissement (US-05-02, FR-SAAS-004, FR-SAAS-005, UX-PLT-04)
+
+- **Contexte appelant** : session `Bearer` valide et permission globale
+  contrôlée en base (`saas.tenant.read` pour la liste ; `saas.tenant.approve`
+  pour `activate`, `saas.tenant.suspend` pour `suspend`/`reactivate`,
+  `saas.tenant.archive` pour `archive`). Sans session `401 SESSION_INVALID`,
+  sans permission `403 FORBIDDEN` (la liste renvoie `403` via
+  `iam_permissions_globales_utilisateur` ; la fonction de liste ne renvoie
+  aucune ligne sans permission).
+- **Liste** : `GET /api/v1/platform/tenants` renvoie `200 { "tenants": [ {
+  "id", "code", "name", "status", "establishment_type", "country", "domain",
+  "activated_at", "suspended_at", "archived_at", "created_at",
+  "updated_at" } ] }`, dates ISO 8601 UTC, triés par création décroissante.
+- **Corps d'une transition** : `{ "reason": "…" }` ; le motif est obligatoire,
+  espaces de bord retirés, 5 à 500 caractères (`422 VALIDATION_ERROR` sinon).
+  Un identifiant non UUID ou inconnu renvoie `404 TENANT_NOT_FOUND`.
+- **Traitement** : `iam_transitionner_tenant_plateforme` re-vérifie la
+  permission en base, verrouille le tenant, applique la matrice et révoque dans
+  la même transaction les sessions actives lors d'une suspension
+  (`revoked_reason = 'tenant_suspended'`) ou d'un archivage
+  (`revoked_reason = 'tenant_archived'`). L'activation renseigne `activated_at`
+  (première activation conservée) et efface `suspended_at`/`archived_at` ; la
+  réactivation efface `suspended_at` ; l'archivage renseigne `archived_at` et
+  est terminal. Une transition hors matrice renvoie `409 TENANT_STATE_INVALID`.
+  Une session ou une opération métier d'un tenant suspendu ou archivé est
+  refusée (`401 SESSION_INVALID` pour les jetons existants, `403
+  TENANT_INACTIVE` à la connexion) ; la réactivation restaure l'accès sans
+  perte de données (les anciennes sessions restent révoquées) ; l'archivage
+  interdit les écritures et conserve les données.
+- **Réponse `200`** : `{ "tenant": { … }, "previous_status": "…",
+  "sessions_revoked": n }`.
+- **Audit** : dans la même transaction, `tenant.activated`,
+  `tenant.suspended`, `tenant.reactivated` ou `tenant.archived`
+  (`resource_type = "tenant"`, `resource_id` = tenant, `before_data` `{ status:
+  before }`, `after_data` `{ status: after }`, métadonnées `{ transition,
+  previous_status, new_status, reason, sessions_revoked }`).
+- **Erreurs** : `401 SESSION_INVALID`, `403 FORBIDDEN`, `404
+  TENANT_NOT_FOUND`, `409 TENANT_STATE_INVALID`, `422 VALIDATION_ERROR`, `500
+  INTERNAL_ERROR`.
 
 ## 5. Jetons d'invitation et non-énumération
 
@@ -3195,6 +3257,46 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   l'e-mail (`invitation_email_sent: false` signale l'échec sans réémission
   automatique).
 
+### 8.17 Cycle de vie d'un établissement (UX-PLT-04 — `/plateforme/etablissements`, US-05-02)
+
+- **Route et composants** : `web/src/app/plateforme/etablissements/page.tsx`
+  (composant serveur Next 16, titre « Établissements de la plateforme ») et
+  `web/src/features/plateforme/liste-etablissements.tsx`
+  (`ListeEtablissements` et `CarteEtablissement`, composants clients).
+- **Relais BFF** (`web/src/lib/auth/bff-plateforme.ts`,
+  `web/src/app/api/platform/tenants/route.ts` et
+  `web/src/app/api/platform/tenants/[tenantId]/[action]/route.ts`) :
+  `GET /api/platform/tenants` → `GET /api/v1/platform/tenants` et
+  `POST /api/platform/tenants/{tenantId}/{action}` →
+  `POST /api/v1/platform/tenants/{id}/{action}` ; identifiant UUID et action en
+  liste blanche (`activate`, `suspend`, `reactivate`, `archive`) sinon `404
+  TENANT_NOT_FOUND`; saisie `{reason}` assainie (corps invalide `400`, motif
+  hors 5–500 caractères `400`, trop volumineux `413`) ; cookie `saas_access` →
+  `Authorization: Bearer`, sans cookie `401` sans appel, purge des cookies sur
+  `401` amont, `Cache-Control: no-store`, erreurs métier relayées, panne amont
+  `503` générique sans fuite du corps brut, réponse `200` inexploitable `502`.
+- **Client** : `web/src/lib/api/plateforme.ts` (`listerTenants`,
+  `changerStatutTenant`, sans exception),
+  `web/src/features/plateforme/messages-plateforme.ts` (libellés de statut et
+  traduction des codes stables sans message brut).
+- **Écran** : chargement de la liste, compteur d'établissements et bouton
+  « Créer un établissement » vers `/plateforme/etablissements/nouveau` ; chaque
+  carte affiche nom, code, domaine, badge de statut et dates ; actions
+  disponibles par statut (Activer/Archiver en `configuration`/`pending`,
+  Suspendre/Archiver en `active`/`past_due`, Réactiver/Archiver en `suspended`,
+  aucune en `archived` avec mention « écritures interdites et données
+  conservées ») ; formulaire avec sélection de transition et motif obligatoire
+  (validation locale 5 à 500 caractères avant tout appel) ; succès
+  `role="status"` avec nouveau statut et nombre de sessions révoquées ; erreurs
+  métier `role="alert"` traduites ; `403` → « Accès non autorisé » ; `401` →
+  alerte de session expirée et « Se connecter » vers `/connexion` ; panne →
+  « Liste indisponible » avec « Réessayer ».
+- **Limites** : la page n'est pas reliée à la navigation de l'espace
+  établissement (accès réservé à la plateforme) ; la session appelante reste
+  une session tenant portant une permission globale (FR-SAAS-011) ; pas de
+  restauration d'un établissement archivé ni de purge de données dans cet
+  écran ; le motif est conservé uniquement dans l'audit.
+
 ## 9. Vérifications (tests)
 
 Backend (sans Docker : unitaires ; avec PostgreSQL : `--include-ignored`) :
@@ -3241,10 +3343,11 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | Cycle de vie des membres : liste, fiche, désactivation, archivage, sessions (HTTP + PostgreSQL, `#[ignore]` → CI, US-03-05) | `backend/crates/api/src/utilisateurs_tests.rs` | `app_rw` sans accès direct aux tables IAM ; les endpoints exigent une session `Bearer` (`401 SESSION_INVALID` sans jeton, avant toute base) ; propriétaire : `GET /api/v1/users` liste membres et invitations `pending` non échues sans jeton ni hachage, `GET /api/v1/users/{id}` renvoie la fiche, uuid inconnu/malformé/autre tenant → `404 USER_NOT_FOUND` identique ; membre non propriétaire → `403 FORBIDDEN` sur tous les endpoints (`user.read`, `user.disable`, `user.session.revoke`) ; désactivation : `suspended`, sessions révoquées (`revoked_reason = 'member_deactivated'`), `sessions_revoked` compté, audit `iam.user_deactivated` (`email_masked`, `previous_status`, `self`), jeton d'accès de la session visée refusé immédiatement, seconde désactivation → `409 USER_STATE_INVALID` ; archivage : `revoked` présenté `archived`, sessions révoquées (`member_archived`), audit `iam.user_archived`, ligne conservée (historique/audit non supprimés), archivage d'un compte déjà archivé → `409 USER_STATE_INVALID` ; garde du dernier administrateur : propriétaire unique ne peut ni se désactiver ni s'archiver (`409 LAST_ACTIVE_ADMIN`, aucun changement d'état ni de session) ; avec un second propriétaire actif, tentative sur l'un d'eux → `200` ; sessions d'un membre : liste assainie (`current`, appareil, agent, IP), révocation `200 { sessions_revoked }` + audit `iam.user_sessions_revoked`, révocation répétée → `0` ; `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre` et `iam_revoquer_sessions_membre` couvertes |
 | Cycle de vie des membres (web, BFF) | `web/tests/unit/utilisateurs-proxy.test.ts` | 41 tests — liste et invitations assainies (sans jeton), `Bearer` issu du cookie, sans cookie `401` sans appel, purge sur `401`, panne `503` générique, `403 FORBIDDEN` relayé, réponse inexploitable `502` ; fiche : UUID valide relayé et assaini, UUID invalide `404 USER_NOT_FOUND` sans appel, `404` amont relayé ; désactivation/archivage : relais du corps `{ user, sessions_revoked }`, `409 LAST_ACTIVE_ADMIN` relayé sans purge, UUID invalide `404` sans appel, compteur inexploitable `502` ; sessions : liste assainie, UUID invalide, révocation relayée (compteur seul), `403` relayé, `401` purge ; invitations : liste blanche `{ email, role_code, expires_in_hours }` (trim, `is_owner`/`tenant_id` retirés), `invitation_token` retiré de la réponse, `invitation_email_sent: false` conservé, corps invalides `400`/`400`/`400`/`413` sans appel, sans cookie `401`, `422` relayé, panne `503` avec message dédié, `201` sans `invitation` → `502` ; **rôles attribués (US-03-06)** : `GET`/`POST /api/users/{id}/roles` et `DELETE /api/users/{id}/roles/{assignmentId}` — liste assainie avec `Bearer` et `Cache-Control: no-store`, rejet `502` d'une permission `saas.*`, d'un code de rôle SaaS réservé ou d'une incohérence `scope`/`scopes`/`custom_role_id`, UUID d'utilisateur ou d'attribution invalide `404` sans appel, sans cookie `401` sans appel, purge sur `401` amont, corps `POST` limité à la liste blanche `role_code` ou `custom_role_id` + `scopes` (métadonnées et `assigned_by` ignorés), corps invalides (12 cas, dont `> 16 384` caractères `413`) `400`/`413` sans appel, erreurs métier `403`/`422`/`409` relayées sans purge, `404` relayé, panne amont `500` → `503` générique sans fuite du corps brut, `DELETE` `204` corps vide avec `Cache-Control: no-store`, `502` sur enveloppe inexploitable |
 | Cycle de vie des membres (web, écrans) | `web/tests/unit/utilisateurs.test.tsx` | 27 tests — `ListeUtilisateurs` : affichage membres + invitations en attente sans jeton, navigation vers `/administration/utilisateurs/inviter` et la fiche, filtre de statut « Désactivé », état vide des invitations, session expirée → `/connexion`, `403` « Accès non autorisé » puis panne réessayable ; `FormulaireInvitation` : rôles système + personnalisés actifs (inactif exclu), aperçu, corps `POST` `{ email, role_code, expires_in_hours }`, jeton jamais affiché, réinitialisation et navigation, alerte `invitation_email_sent: false`, validation client, `422` mappé sans message brut, catalogue personnalisé `503` → encore utilisable, `401` → session expirée ; `FicheUtilisateur` : en-tête et onglets (Sessions par défaut), navigation retour, désactivation après confirmation (« Compte désactivé. 2 sessions ont été révoquées immédiatement. ») et bouton ensuite désactivé, `409 LAST_ACTIVE_ADMIN` conservant le dialogue, archivage exigeant la saisie exacte de l'e-mail (« Compte archivé. L'historique et l'audit sont conservés. »), révocation de toutes les sessions (succès, rechargement, appels attendus), `401` pendant une action → session expirée, `404 USER_NOT_FOUND` + retour, `403` puis panne réessayable ; **rôles (US-03-06)** : onglet Rôles chargeant `GET /api/users/{id}/roles` à la première ouverture (badges système/personnalisé/secondaire/désactivé, portée, date, auteur), retrait d'un rôle via `ConfirmDialog` puis `DELETE` et rechargement silencieux, attribution d'un rôle personnalisé restreint dans la portée sélectionnée (cases à cocher, validation locale « Sélectionnez au moins une cible couverte par le rôle. », corps `POST` `{ custom_role_id, scopes }`), attribution d'un rôle système en portée restreinte saisie (validation UUID locale, corps `{ role_code, scopes }`), `403 PRIVILEGE_ESCALATION` traduit sans message brut et dialogue maintenu ouvert, `422 ROLE_NOT_APPLICABLE` avec avertissement secondaire, session expirée pendant l'attribution (`401` → « Votre session n'est pas valide. » + « Se connecter »), `403` sur l'onglet Rôles et panne `503` réessayable, note propriétaire et état vide, membre suspendu (« Rôle désactivé », bouton d'attribution désactivé), `?role=SURVEILLANT` ouvrant la fiche sur l'onglet Rôles avec le dialogue prérempli et l'avertissement secondaire |
-| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions`, `custom_roles` et `custom_role_permissions`, `custom_role_scopes` (migration 0014), `tenant_education_levels`, `membership_role_assignments` et `membership_role_scopes` (migration 0016, US-03-06), migration 0018 (US-05-01 : statut `configuration`, colonnes `establishment_type`, `country`, `domain`, `is_initial_admin`) présentes et couvertes par les garde-fous RLS, clés intra-tenant et `MODULES_EXPOSES` ; `verifier_fonctions_iam` : **38** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA, `iam_lister_permissions_tenant`/`iam_lister_roles_systeme`, les quatre fonctions de cycle de vie des membres de la migration 0015 : `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, et les deux fonctions de provisionnement de la migration 0018 : `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : toutes les tables métier (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes`, `tenant_education_levels`, `membership_role_assignments`, `membership_role_scopes`) déclarées dans `MODULES_EXPOSES` |
+| Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions`, `custom_roles` et `custom_role_permissions`, `custom_role_scopes` (migration 0014), `tenant_education_levels`, `membership_role_assignments` et `membership_role_scopes` (migration 0016, US-03-06), migration 0018 (US-05-01 : statut `configuration`, colonnes `establishment_type`, `country`, `domain`, `is_initial_admin`) présentes et couvertes par les garde-fous RLS, clés intra-tenant et `MODULES_EXPOSES` ; `verifier_fonctions_iam` : **40** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA, `iam_lister_permissions_tenant`/`iam_lister_roles_systeme`, les quatre fonctions de cycle de vie des membres de la migration 0015 : `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, les deux fonctions de provisionnement de la migration 0018 : `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`, et les deux fonctions de cycle de vie de la migration 0019 (US-05-02) : `iam_lister_tenants_plateforme`, `iam_transitionner_tenant_plateforme`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : toutes les tables métier (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes`, `tenant_education_levels`, `membership_role_assignments`, `membership_role_scopes`) déclarées dans `MODULES_EXPOSES` |
 | Journal d'audit : routes protégées et lecture seule (unitaire HTTP) | `backend/crates/api/src/audit_tests.rs` (1 test non ignoré) | sans jeton `401 SESSION_INVALID` sur `GET /api/v1/audit/events` et `GET /api/v1/audit/events/export` ; aucune méthode `POST`/`PUT`/`PATCH`/`DELETE` acceptée sur les routes d'audit (`405`/`404`, AC3 lecture seule) ; codes d'action/de ressource validés selon la contrainte SQL et dates calendaires strictes (`audit.rs` tests unitaires) |
 | Journal d'audit : filtrage tenant et permission, export audité, plafond et append-only (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/audit_tests.rs` (3 tests PostgreSQL) | `403 FORBIDDEN` pour un membre sans `audit.read`, `200` pour le propriétaire et pour un membre portant `DIRECTEUR` (permission `audit.read`) ; attribution et retrait exposés avec acteur (identifiant + e-mail résolu), cible, rôle, portée, date et `result` (AC1) ; isolation multi-tenant : aucun événement d'un autre établissement, y compris via filtres et filtre `result` (AC2) ; filtres action, résultat, acteur, ressource, cible et période, pagination (`page`, `page_size`, `total`, `total_pages`), `422 VALIDATION_ERROR` des filtres invalides (`result` strictement `success`/`failure`/`refused`, sans export audité) ; détail avant/après/IP/appareil et `result` (US-18-03) ; export CSV enrichi (`200` avec `BOM`, en-tête `resultat`/`ip_address`/`appareil`/`avant`/`apres`, échappement RFC 4180, neutralisation des formules), filtres respectés, `403` sans permission, `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées sans ligne `audit.exported`, audit `audit.exported` (une ligne par export réussi, `rows` et `filters` dont `result`, aucun contenu exporté) ; `app_rw` ne peut ni `UPDATE` ni `DELETE` `audit_events` (`42501`) |
 | Attributions de rôles, gating par permission et niveaux d'enseignement (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/attributions_roles_tests.rs` (4 tests) | attribution d'un rôle système avec portée, liste des rôles attribués (type, code, nom, portée effective, permissions, auteur, date), **retrait effectif immédiat** — le jeton d'accès émis avant le retrait est refusé `403 FORBIDDEN` sur un endpoint à permission dès la requête suivante, sans attendre son expiration —, audits `iam.role_assigned` / `iam.role_removed` (sans e-mail en clair, avec `email_masked`, `assigned_by`, `removed_by`, `self`) ; gating `role.read`/`role.create`/`role.update`/`role.delete` des endpoints `/api/v1/roles`, `/api/v1/permissions`, `/api/v1/roles/custom…` (membre sans rôle → `403 FORBIDDEN`, membre avec rôle personnalisé portant `role.read`/`role.create`/`role.update` → autorisé, propriétaire → autorisé partout) ; règles d'attribution (`404 USER_NOT_FOUND` pour un membre inconnu ou d'un autre établissement, `409 USER_STATE_INVALID` membre non actif, `404 ROLE_NOT_FOUND`, `409 ROLE_INACTIVE`, `409 ROLE_ALREADY_ASSIGNED`, `422 VALIDATION_ERROR` saisie invalide/portée hors rôle personnalisé, `422 ROLE_NOT_APPLICABLE` rôle secondaire-only sans niveau secondaire puis acceptation après activation `PUT /api/v1/tenant/education-levels`, anti-escalade `403 PRIVILEGE_ESCALATION` d'un acteur aux droits restreints par un rôle personnalisé, audit `iam.privilege_escalation_refused`) et retrait (`404 ASSIGNMENT_NOT_FOUND` pour une attribution inconnue ou d'un autre établissement) ; niveaux d'enseignement (`GET` vide par défaut, `PUT` validé et trié dans l'ordre canonique, audit `tenant.education_levels_updated` avec `previous_levels`/`levels`, `409 EDUCATION_LEVEL_IN_USE` si un rôle secondaire-only est attribué, `403 FORBIDDEN` sans `tenant.settings.read`/`tenant.settings.update`) ; les tests `roles_tests.rs`/`roles_personnalises_tests.rs`/`utilisateurs_tests.rs` existants adaptés au gating `role.*` (jetons de propriétaire) |
+| Cycle de vie d'un établissement (HTTP + PostgreSQL, `#[ignore]` → CI, US-05-02) | `backend/crates/api/src/plateforme_tests.rs` (1 test PostgreSQL) | `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` : liste réservée à `saas.tenant.read`, activation motivée `configuration → active`, connexion et opérations métier d'un membre actif, suspension motivée avec révocation de toutes les sessions actives (`tenant_suspended`) et blocage connexion/rafraîchissement/opérations (`401 SESSION_INVALID`, `403 TENANT_INACTIVE`), réactivation sans perte de données ni rétablissement des anciennes sessions, archivage terminal avec révocation (`tenant_archived`) et interdiction des écritures, refus `403`/`404`/`409`/`422`, audit `tenant.activated`, `tenant.suspended`, `tenant.reactivated`, `tenant.archived` avec statut avant/après, motif et sessions révoquées, aucune fuite d'audit vers un autre tenant |
 | Provisionnement d'un établissement et de son administrateur initial (unitaire + HTTP + PostgreSQL, `#[ignore]` → CI, US-05-01) | `backend/crates/api/src/plateforme.rs`, `backend/crates/api/src/plateforme_tests.rs` (1 test PostgreSQL) | normalisation et validation du domaine (minuscules, point final retiré, format) et génération de code unique sans accents ; `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` : `401` sans session, `403` sans `saas.tenant.approve` (propriétaire ou rôle global sans cette permission), `422` champs manquants ou invalides, création `201` d'un tenant `configuration` avec `establishment_type`/`country`/`domain`, invitation `PROMOTEUR` `pending` `is_initial_admin: true` expirante, domaine dupliqué `409 DOMAIN_ALREADY_USED` sans tenant partiel, aucune donnée d'un autre tenant accessible, audit `tenant.provisioned` et `iam.invitation_created` (e-mail masqué, sans jeton ni hachage), e-mail d'activation, acceptation de l'invitation initiale avec `is_owner = true`, invitation ordinaire reste non propriétaire |
 
 Web :
@@ -3400,10 +3503,29 @@ réponses `201` inattendues ou incomplètes `502`) et
 jamais affiché ni transmis, réinitialisation, alerte e-mail non envoyé,
 validation locale bloquante, `DOMAIN_ALREADY_USED` traduit sans message brut,
 `403` accès refusé, `401` session expirée vers `/connexion`).
-Total web : **47 fichiers / 453 tests**.
+US-05-02 : `tests/unit/plateforme-cycle-vie-proxy.test.ts` (7 tests —
+liste assainie, retrait des champs internes, refus sans cookie, purge `401`,
+`403` relayé, panne `500` → `503` générique, réponses mal formées `502`,
+transition motivée assainie, UUID/action/motif invalides refusés sans appel
+API, erreurs métier `403`/`404`/`409`/`422` et compteur négatif `502`) et
+`tests/unit/plateforme-cycle-vie.test.tsx` (5 tests — liste et suspension
+motivée avec sessions révoquées, validation locale du motif, refus métier
+traduit sans message brut, accès refusé et session expirée vers `/connexion`,
+établissement archivé sans transition).
+Total web : **49 fichiers / 465 tests**.
 
-## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05, US-03-06, US-03-07, US-05-01)
+## 10. Limites connues (US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-04, US-03-05, US-03-06, US-03-07, US-05-01, US-05-02)
 
+- **Cycle de vie d'un établissement (US-05-02)** : l'archivage est terminal
+  et purement logique (aucune suppression physique ni anonymisation ; la purge
+  selon la politique de rétention reste à traiter) ; les sessions de
+  l'administrateur de plateforme restent des sessions tenant portant une
+  permission globale (back-office et sessions de plateforme dédiés
+  FR-SAAS-011) ; la révocation des sessions est immédiate en base mais un jeton
+  d'accès déjà émis n'est rejeté qu'à la requête suivante (pas de liste de
+  révocation en cache) ; la réactivation ne rétablit pas les sessions
+  révoquées (l'utilisateur se reconnecte) ; aucune transition n'est possible
+  depuis `archived` ; le motif est uniquement journalisé dans l'audit.
 - **Provisionnement d'un établissement (US-05-01)** : le tenant est créé au
   statut `configuration`, alors que FR-SAAS-003 et certains libellés de
   référence mentionnent encore `pending_activation` — alignement à réaliser

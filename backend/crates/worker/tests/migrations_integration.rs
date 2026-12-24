@@ -102,7 +102,7 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
 
 /// Garde-fou des chemins applicatifs IAM (US-02-01, US-02-02, US-02-03,
 /// US-02-04, US-02-05, US-02-06, US-02-07, US-02-08, US-03-01, US-03-05,
-/// US-05-01) : les
+/// US-05-01, US-05-02) : les
 /// fonctions `SECURITY DEFINER` `iam_*` vers les tables de plateforme, le
 /// catalogue de permissions / rôles et le cycle de vie des membres existent,
 /// sont exécutables par `app_rw` et jamais par `PUBLIC`.
@@ -238,6 +238,14 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         (
             "iam_creer_tenant_plateforme",
             "iam_creer_tenant_plateforme(uuid, text, text, text, text, text, uuid)",
+        ),
+        (
+            "iam_lister_tenants_plateforme",
+            "iam_lister_tenants_plateforme(uuid)",
+        ),
+        (
+            "iam_transitionner_tenant_plateforme",
+            "iam_transitionner_tenant_plateforme(uuid, text, text, uuid)",
         ),
     ] {
         let securite_definisseur: Option<bool> = sqlx::query_scalar(

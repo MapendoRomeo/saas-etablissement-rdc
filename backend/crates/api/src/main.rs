@@ -293,7 +293,26 @@ fn routes() -> Router<AppState> {
             "/api/v1/roles/custom/{role_id}/deactivate",
             post(roles_personnalises::desactiver_role_personnalise),
         )
-        .route("/api/v1/platform/tenants", post(plateforme::creer_tenant))
+        .route(
+            "/api/v1/platform/tenants",
+            get(plateforme::lister_tenants).post(plateforme::creer_tenant),
+        )
+        .route(
+            "/api/v1/platform/tenants/{tenant_id}/activate",
+            post(plateforme::activer_tenant),
+        )
+        .route(
+            "/api/v1/platform/tenants/{tenant_id}/suspend",
+            post(plateforme::suspendre_tenant),
+        )
+        .route(
+            "/api/v1/platform/tenants/{tenant_id}/reactivate",
+            post(plateforme::reactiver_tenant),
+        )
+        .route(
+            "/api/v1/platform/tenants/{tenant_id}/archive",
+            post(plateforme::archiver_tenant),
+        )
         .route("/api/v1/audit/events", get(audit::lister_evenements))
         .route(
             "/api/v1/audit/events/export",

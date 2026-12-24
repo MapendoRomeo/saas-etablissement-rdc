@@ -589,8 +589,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   l'onglet Audit de la fiche (`?cible=<user_id>`) ; US-05-01 : page
   `/plateforme/etablissements/nouveau` (formulaire de provisionnement d'un
   établissement et de son administrateur initial, jeton jamais affiché) avec le
-  relais BFF `POST /api/platform/tenants` ; tests Vitest —
-  453 tests / 47 fichiers) ;
+  relais BFF `POST /api/platform/tenants` ; US-05-02 : page
+  `/plateforme/etablissements` (liste des établissements et transitions
+  motivées de cycle de vie, sessions révoquées affichées) avec les relais BFF
+  `GET /api/platform/tenants` et
+  `POST /api/platform/tenants/{tenantId}/{action}` ; tests Vitest —
+  465 tests / 49 fichiers) ;
   pas
   d'autres écrans métier (stories ultérieures). La vérification manuelle
   NVDA/VoiceOver sur les écrans intégrés reste à faire lors de `US-19-05`. La
@@ -660,14 +664,18 @@ clés étrangères intra-tenant — détails et vérifications dans
   RLS forcée, niveaux d'enseignement, attributions et portées des attributions
   — US-03-06), migration 0018 (US-05-01 : statut `configuration`,
   `establishment_type`, `country`, `domain` et
-  `tenant_invitations.is_initial_admin`), aucun privilège
+  `tenant_invitations.is_initial_admin`), migration 0019 (US-05-02 :
+  `iam_lister_tenants_plateforme` et `iam_transitionner_tenant_plateforme`),
+  aucun privilège
   direct pour
-  `app_rw`, trente-huit fonctions plateforme `SECURITY DEFINER` `iam_*` (dont
+  `app_rw`, quarante fonctions plateforme `SECURITY DEFINER` `iam_*` (dont
   les quatre fonctions de cycle de vie des membres de la migration 0015 :
   `iam_lister_membres_tenant`, `iam_lire_membre`,
-  `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, et les deux
+  `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, les deux
   fonctions de provisionnement de la migration 0018 :
-  `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`), crate
+  `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`, et les
+  deux fonctions de cycle de vie de la migration 0019 :
+  `iam_lister_tenants_plateforme`, `iam_transitionner_tenant_plateforme`), crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
   SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
   sélection, jeton de rafraîchissement opaque haché rotatif et validation de
@@ -704,7 +712,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   (`plateforme.rs` : `POST /api/v1/platform/tenants`, permission globale
   `saas.tenant.approve`, tenant créé en `configuration`, invitation initiale
   expirante `PROMOTEUR`, audit `tenant.provisioned` et
-  `iam.invitation_created`), pages
+  `iam.invitation_created`), cycle de vie (`plateforme.rs` : `GET
+  /api/v1/platform/tenants` et `POST
+  /api/v1/platform/tenants/{id}/activate|suspend|reactivate|archive`,
+  permissions globales `saas.tenant.read`/`approve`/`suspend`/`archive`,
+  révocation des sessions actives, audit `tenant.activated`,
+  `tenant.suspended`, `tenant.reactivated`, `tenant.archived`), pages
   web `/activation`, `/connexion`, `/verifier-email`,
   `/connexion/etablissement`, `/espace`, `/compte/sessions`,
   `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa`,
@@ -716,10 +729,12 @@ clés étrangères intra-tenant — détails et vérifications dans
   Audit renvoyant à `/administration/audit?cible=<user_id>` — US-03-07),
   `/administration/audit` (journal d'audit en lecture seule) et
   `/plateforme/etablissements/nouveau` (provisionnement d'un établissement et
-  de son administrateur initial — US-05-01) avec les relais
+  de son administrateur initial — US-05-01), `/plateforme/etablissements`
+  (cycle de vie : suspension, réactivation, archivage — US-05-02) avec les relais
   BFF `/api/roles`, `/api/permissions`, `/api/roles/custom…`, `/api/users/**`
   (dont `/api/users/{id}/roles…`), `/api/invitations`, `/api/audit`,
-  `/api/audit/export` et `/api/platform/tenants`, port d'e-mail
+  `/api/audit/export`, `/api/platform/tenants` et
+  `/api/platform/tenants/{tenantId}/{action}`, port d'e-mail
   `TransportEmail` (journal par défaut sans envoi réel, transport fichier local
   `MAIL_OUTBOX_DIR` en développement ; vérification d'e-mail et invitation
   émises après commit) — voir
@@ -732,10 +747,10 @@ clés étrangères intra-tenant — détails et vérifications dans
   (secondaire activable seulement par API) ; la portée d'une attribution est
   enregistrée et restreint les droits effectifs mais n'est pas encore vérifiée
   contre une entité (`scope_id` libre) ni consommée par les routes métier ;
-  provisionnement (US-05-01) : la session de plateforme reste une session
-  tenant portant la permission globale `saas.tenant.approve` (back-office et
-  sessions de plateforme dédiés : FR-SAAS-011) et le statut `configuration`
-  reste à aligner avec FR-SAAS-003 lors d'US-05-02 ;
+  provisionnement et cycle de vie (US-05-01, US-05-02) : la session de
+  plateforme reste une session tenant portant une permission globale
+  (back-office et sessions de plateforme dédiés : FR-SAAS-011) ; l'archivage
+  est terminal et logique (aucune purge physique) ;
   archivage logique uniquement (aucune suppression physique, historique et
   audit conservés), pas de permission `user.archive` distincte ; journal
   d'audit (US-03-07, enrichi US-18-03) en lecture seule avec filtres
@@ -782,12 +797,14 @@ clés étrangères intra-tenant — détails et vérifications dans
   `establishment_type`, `country`, `domain` et
   `tenant_invitations.is_initial_admin`), aucun privilège
   direct pour
-  `app_rw`, trente-huit fonctions plateforme `SECURITY DEFINER` `iam_*` (dont
+  `app_rw`, quarante fonctions plateforme `SECURITY DEFINER` `iam_*` (dont
   les quatre fonctions de cycle de vie des membres de la migration 0015 :
   `iam_lister_membres_tenant`, `iam_lire_membre`,
-  `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, et les deux
+  `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, les deux
   fonctions de provisionnement de la migration 0018 :
-  `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`), crate
+  `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`, et les
+  deux fonctions de cycle de vie de la migration 0019 :
+  `iam_lister_tenants_plateforme`, `iam_transitionner_tenant_plateforme`), crate
   `iam` (Argon2id, hachage factice, jetons hachés SHA-256, clé de limitation
   SHA-256, jeton de vérification d'e-mail, jetons de session HS256 et ticket de
   sélection, jeton de rafraîchissement opaque haché rotatif et validation de

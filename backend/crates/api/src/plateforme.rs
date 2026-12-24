@@ -1,22 +1,34 @@
-//! Provisionnement d'un tenant et de son administrateur initial par la
-//! plateforme (US-05-01, FR-SAAS-001..003, FR-SAAS-011, architecture § 6.5).
+//! Provisionnement et cycle de vie d'un tenant par la plateforme (US-05-01,
+//! US-05-02, FR-SAAS-001..005, FR-SAAS-011, architecture § 6.5).
 //!
 //! - `POST /api/v1/platform/tenants` : crée un établissement en état
 //!   « en configuration » (`configuration`) avec son nom, son type, son pays et
 //!   un domaine unique, puis émet l'invitation expirante de l'administrateur
 //!   initial (`role_code = PROMOTEUR`, marqueur `is_initial_admin`).
+//! - `GET /api/v1/platform/tenants` : liste les établissements de la
+//!   plateforme (`saas.tenant.read`).
+//! - `POST /api/v1/platform/tenants/{tenant_id}/activate|suspend|reactivate|archive` :
+//!   transitions de cycle de vie motivées (`reason`, 5 à 500 caractères)
+//!   vérifiées en base (`saas.tenant.approve`, `saas.tenant.suspend`,
+//!   `saas.tenant.archive`) ; la suspension et l'archivage révoquent
+//!   immédiatement les sessions actives du tenant (`tenant_suspended`,
+//!   `tenant_archived`), l'accès est refusé dès que le statut n'est plus
+//!   `active` (`iam_session_valide`, connexion `403 TENANT_INACTIVE`).
 //! - Authentification : jeton de session valide (`valider_bearer`) et
-//!   permission globale `saas.tenant.approve` vérifiée dans les rôles SaaS du
-//!   compte actif (`iam_permissions_globales_utilisateur`), jamais dans les
-//!   rôles du tenant de la session. La fonction `iam_creer_tenant_plateforme`
-//!   revérifie ce droit côté base avant insertion.
+//!   permission globale vérifiée dans les rôles SaaS du compte actif
+//!   (`iam_permissions_globales_utilisateur`), jamais dans les rôles du tenant
+//!   de la session. Les fonctions de la migration 0018/0019 revérifient ce
+//!   droit côté base avant toute écriture.
 //! - Isolation : toutes les écritures (tenant via la fonction SECURITY
 //!   DEFINER, invitation et audit sous RLS) sont faites dans une seule
 //!   transaction `TenantDb` portant le contexte du *nouveau* tenant ; aucune
 //!   donnée métier d'un autre établissement n'est lue ni écrite.
 //! - Audit : `tenant.provisioned` (création du tenant) et
 //!   `iam.invitation_created` (invitation de l'administrateur initial), sans
-//!   jeton brut, sans hachage et avec e-mail masqué.
+//!   jeton brut, sans hachage et avec e-mail masqué ; chaque transition est
+//!   auditée (`tenant.activated`, `tenant.suspended`, `tenant.reactivated`,
+//!   `tenant.archived`) avec le motif, l'état avant/après et le nombre de
+//!   sessions révoquées, dans la même transaction que la mise à jour.
 //! - Limite connue : les sessions actuelles sont scopées à un tenant actif
 //!   (`sessions.tenant_id NOT NULL`) ; l'administrateur de plateforme exerce
 //!   donc depuis une session de son établissement de rattachement. Le
@@ -27,7 +39,7 @@
 //! erreur d'audit…), aucun tenant partiel n'est visible.
 
 use axum::Json;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
@@ -47,6 +59,11 @@ use crate::session::valider_bearer;
 use crate::state::AppState;
 
 const PERMISSION_PLATEFORME_CREER_TENANT: &str = "saas.tenant.approve";
+const PERMISSION_PLATEFORME_LIRE_TENANTS: &str = "saas.tenant.read";
+const PERMISSION_PLATEFORME_SUSPENDRE_TENANT: &str = "saas.tenant.suspend";
+const PERMISSION_PLATEFORME_ARCHIVER_TENANT: &str = "saas.tenant.archive";
+const TAILLE_MOTIF_MIN: usize = 5;
+const TAILLE_MOTIF_MAX: usize = 500;
 const ROLE_ADMIN_INITIAL: &str = "PROMOTEUR";
 const TYPES_ETABLISSEMENT: [&str; 4] = ["maternelle", "primaire", "secondaire", "mixte"];
 
@@ -54,6 +71,11 @@ const MESSAGE_PERMISSION_REFUSEE: &str =
     "Vous n'avez pas la permission de plateforme requise pour créer un établissement.";
 const MESSAGE_VALIDATION: &str = "Les données de création de l'établissement sont invalides.";
 const MESSAGE_DOMAINE_UTILISE: &str = "Ce domaine est déjà utilisé par un autre établissement.";
+const MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE: &str = "Vous n'avez pas la permission de plateforme requise pour gérer le cycle de vie de cet établissement.";
+const MESSAGE_TENANT_INTROUVABLE: &str = "Cet établissement est introuvable.";
+const MESSAGE_TRANSITION_INVALIDE: &str =
+    "Cet établissement ne peut pas passer à cet état depuis son état actuel.";
+const MESSAGE_MOTIF_INVALIDE: &str = "Le motif du changement d'état est invalide.";
 
 /// Normalise un domaine saisi (espaces, casse, point final) sans accepter de
 /// schéma, de chemin ni de port. Retourne `None` si le format reste invalide.
@@ -513,6 +535,564 @@ pub async fn creer_tenant(
         })),
     )
         .into_response()
+}
+
+/// Ligne retournée par `iam_lister_tenants_plateforme` :
+/// `(tenant_id, code, name, status, establishment_type, country, domain,
+///   activated_at, suspended_at, archived_at, created_at, updated_at)`.
+type LigneTenant = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+
+/// Ligne retournée par `iam_transitionner_tenant_plateforme` :
+/// `(resultat, tenant_id, tenant_code, tenant_name, establishment_type,
+///   country, domain, statut_avant, statut_apres, sessions_revoquees, motif,
+///   activated_at, suspended_at, archived_at, created_at, updated_at)`.
+type LigneTransition = (
+    String,
+    Option<Uuid>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Établissement exposé par l'API de plateforme (liste et transitions).
+struct EtablissementPlateforme {
+    id: Uuid,
+    code: String,
+    name: String,
+    status: String,
+    establishment_type: Option<String>,
+    country: Option<String>,
+    domain: Option<String>,
+    activated_at: Option<String>,
+    suspended_at: Option<String>,
+    archived_at: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl EtablissementPlateforme {
+    fn depuis_ligne(
+        (
+            id,
+            code,
+            name,
+            status,
+            establishment_type,
+            country,
+            domain,
+            activated_at,
+            suspended_at,
+            archived_at,
+            created_at,
+            updated_at,
+        ): LigneTenant,
+    ) -> Self {
+        Self {
+            id,
+            code,
+            name,
+            status,
+            establishment_type,
+            country,
+            domain,
+            activated_at,
+            suspended_at,
+            archived_at,
+            created_at,
+            updated_at,
+        }
+    }
+
+    fn en_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "code": self.code,
+            "name": self.name,
+            "status": self.status,
+            "establishment_type": self.establishment_type,
+            "country": self.country,
+            "domain": self.domain,
+            "activated_at": self.activated_at,
+            "suspended_at": self.suspended_at,
+            "archived_at": self.archived_at,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        })
+    }
+}
+
+/// Transition de cycle de vie d'un établissement depuis la plateforme.
+#[derive(Clone, Copy)]
+enum TransitionTenant {
+    Activer,
+    Suspendre,
+    Reactiver,
+    Archiver,
+}
+
+impl TransitionTenant {
+    fn nom_api(self) -> &'static str {
+        match self {
+            Self::Activer => "activate",
+            Self::Suspendre => "suspend",
+            Self::Reactiver => "reactivate",
+            Self::Archiver => "archive",
+        }
+    }
+
+    fn permission(self) -> &'static str {
+        match self {
+            Self::Activer => PERMISSION_PLATEFORME_CREER_TENANT,
+            Self::Suspendre | Self::Reactiver => PERMISSION_PLATEFORME_SUSPENDRE_TENANT,
+            Self::Archiver => PERMISSION_PLATEFORME_ARCHIVER_TENANT,
+        }
+    }
+
+    fn action_audit(self) -> &'static str {
+        match self {
+            Self::Activer => crate::audit_matrice::ACTION_TENANT_ACTIVATED,
+            Self::Suspendre => crate::audit_matrice::ACTION_TENANT_SUSPENDED,
+            Self::Reactiver => crate::audit_matrice::ACTION_TENANT_REACTIVATED,
+            Self::Archiver => crate::audit_matrice::ACTION_TENANT_ARCHIVED,
+        }
+    }
+}
+
+async fn exiger_permission_globale(
+    state: &AppState,
+    context: &RequestContext,
+    acteur: Uuid,
+    permission: &str,
+    message: &'static str,
+) -> Result<(), Response> {
+    let permissions = match charge_permissions_globales(state, acteur).await {
+        Ok(permissions) => permissions,
+        Err(err) => return Err(erreur_interne(context, &err)),
+    };
+    if permissions
+        .iter()
+        .any(|permission_acteur| permission_acteur == permission)
+    {
+        Ok(())
+    } else {
+        Err(reponse_erreur(
+            context,
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            message,
+            vec![],
+        ))
+    }
+}
+
+/// `GET /api/v1/platform/tenants` — liste les établissements de la plateforme
+/// (`saas.tenant.read`).
+pub async fn lister_tenants(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match valider_bearer(&state, &context, &headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
+    };
+    let acteur = session.user_id;
+    if let Err(reponse) = exiger_permission_globale(
+        &state,
+        &context,
+        acteur,
+        PERMISSION_PLATEFORME_LIRE_TENANTS,
+        MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE,
+    )
+    .await
+    {
+        return reponse;
+    }
+
+    let lignes: Result<Vec<LigneTenant>, sqlx::Error> = sqlx::query_as(
+        "SELECT tenant_id, code, name, status, establishment_type, country, domain,
+                activated_at, suspended_at, archived_at, created_at, updated_at
+         FROM iam_lister_tenants_plateforme($1)",
+    )
+    .bind(acteur)
+    .fetch_all(state.pool())
+    .await;
+    match lignes {
+        Ok(lignes) => {
+            let tenants: Vec<Value> = lignes
+                .into_iter()
+                .map(|ligne| EtablissementPlateforme::depuis_ligne(ligne).en_json())
+                .collect();
+            (StatusCode::OK, Json(json!({ "tenants": tenants }))).into_response()
+        }
+        Err(err) => erreur_interne(&context, &err),
+    }
+}
+
+/// `POST /api/v1/platform/tenants/{tenant_id}/activate`.
+pub async fn activer_tenant(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    transitionner_tenant(
+        &state,
+        &context,
+        &headers,
+        &tenant_id,
+        TransitionTenant::Activer,
+        payload,
+    )
+    .await
+}
+
+/// `POST /api/v1/platform/tenants/{tenant_id}/suspend`.
+pub async fn suspendre_tenant(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    transitionner_tenant(
+        &state,
+        &context,
+        &headers,
+        &tenant_id,
+        TransitionTenant::Suspendre,
+        payload,
+    )
+    .await
+}
+
+/// `POST /api/v1/platform/tenants/{tenant_id}/reactivate`.
+pub async fn reactiver_tenant(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    transitionner_tenant(
+        &state,
+        &context,
+        &headers,
+        &tenant_id,
+        TransitionTenant::Reactiver,
+        payload,
+    )
+    .await
+}
+
+/// `POST /api/v1/platform/tenants/{tenant_id}/archive`.
+pub async fn archiver_tenant(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    transitionner_tenant(
+        &state,
+        &context,
+        &headers,
+        &tenant_id,
+        TransitionTenant::Archiver,
+        payload,
+    )
+    .await
+}
+
+async fn transitionner_tenant(
+    state: &AppState,
+    context: &RequestContext,
+    headers: &HeaderMap,
+    tenant_id_brut: &str,
+    transition: TransitionTenant,
+    payload: Value,
+) -> Response {
+    let session = match valider_bearer(state, context, headers).await {
+        Ok(session) => session,
+        Err(reponse) => return reponse,
+    };
+    let acteur = session.user_id;
+    if let Err(reponse) = exiger_permission_globale(
+        state,
+        context,
+        acteur,
+        transition.permission(),
+        MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE,
+    )
+    .await
+    {
+        return reponse;
+    }
+
+    let Some(tenant_id) = Uuid::parse_str(tenant_id_brut.trim()).ok() else {
+        return reponse_erreur(
+            context,
+            StatusCode::NOT_FOUND,
+            "TENANT_NOT_FOUND",
+            MESSAGE_TENANT_INTROUVABLE,
+            vec![],
+        );
+    };
+
+    let mut details = Vec::new();
+    let motif = match payload.get("reason").and_then(Value::as_str) {
+        Some(brut) => {
+            let valeur = brut.trim().to_string();
+            if (TAILLE_MOTIF_MIN..=TAILLE_MOTIF_MAX).contains(&valeur.chars().count()) {
+                Some(valeur)
+            } else {
+                details.push(format!(
+                    "reason : Le motif du changement d'état doit contenir entre \
+                     {TAILLE_MOTIF_MIN} et {TAILLE_MOTIF_MAX} caractères."
+                ));
+                None
+            }
+        }
+        None => {
+            details.push("reason : Le motif du changement d'état est obligatoire.".to_string());
+            None
+        }
+    };
+    if !details.is_empty() {
+        return reponse_erreur(
+            context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            MESSAGE_MOTIF_INVALIDE,
+            details,
+        );
+    }
+    let Some(motif) = motif else {
+        return reponse_erreur(
+            context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            MESSAGE_MOTIF_INVALIDE,
+            vec![],
+        );
+    };
+
+    let mut tx = match state
+        .tenant_db
+        .begin(
+            TenantId::from_uuid(tenant_id),
+            Some(UserId::from_uuid(acteur)),
+        )
+        .await
+    {
+        Ok(tx) => tx,
+        Err(err) => return erreur_interne(context, &err),
+    };
+
+    let resultat: Result<LigneTransition, sqlx::Error> = sqlx::query_as(
+        "SELECT resultat, tenant_id, tenant_code, tenant_name, establishment_type,
+                country, domain, statut_avant, statut_apres, sessions_revoquees,
+                motif, activated_at, suspended_at, archived_at, created_at, updated_at
+         FROM iam_transitionner_tenant_plateforme($1, $2, $3, $4)",
+    )
+    .bind(tenant_id)
+    .bind(transition.nom_api())
+    .bind(&motif)
+    .bind(acteur)
+    .fetch_one(&mut *tx)
+    .await;
+    let (
+        resultat,
+        opt_id,
+        opt_code,
+        opt_name,
+        opt_type,
+        opt_pays,
+        opt_domaine,
+        opt_avant,
+        opt_apres,
+        opt_revoquees,
+        _opt_motif,
+        opt_activated,
+        opt_suspended,
+        opt_archived,
+        opt_created,
+        opt_updated,
+    ) = match resultat {
+        Ok(ligne) => ligne,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(context, &err);
+        }
+    };
+
+    match resultat.as_str() {
+        "ok" => {
+            let (
+                Some(id),
+                Some(code),
+                Some(name),
+                Some(statut_avant),
+                Some(statut_apres),
+                Some(created_at),
+                Some(updated_at),
+            ) = (
+                opt_id,
+                opt_code,
+                opt_name,
+                opt_avant,
+                opt_apres,
+                opt_created,
+                opt_updated,
+            )
+            else {
+                let _ = tx.rollback().await;
+                return erreur_interne(context, &"réponse de transition incomplète");
+            };
+            let sessions_revoquees = opt_revoquees.unwrap_or(0);
+            let etablissement = EtablissementPlateforme {
+                id,
+                code,
+                name,
+                status: statut_apres.clone(),
+                establishment_type: opt_type,
+                country: opt_pays,
+                domain: opt_domaine,
+                activated_at: opt_activated,
+                suspended_at: opt_suspended,
+                archived_at: opt_archived,
+                created_at,
+                updated_at,
+            };
+
+            let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+                tenant_id,
+                Some(acteur),
+                context,
+            );
+            let avant_audit = json!({ "status": &statut_avant });
+            let apres_audit = json!({
+                "code": &etablissement.code,
+                "name": &etablissement.name,
+                "status": &etablissement.status,
+                "establishment_type": &etablissement.establishment_type,
+                "country": &etablissement.country,
+                "domain": &etablissement.domain,
+                "activated_at": &etablissement.activated_at,
+                "suspended_at": &etablissement.suspended_at,
+                "archived_at": &etablissement.archived_at,
+            });
+            let metadata_audit = json!({
+                "transition": transition.nom_api(),
+                "previous_status": &statut_avant,
+                "new_status": &statut_apres,
+                "reason": &motif,
+                "sessions_revoked": sessions_revoquees,
+            });
+            let audit = crate::journal_audit::ecrire_evenement(
+                &mut tx,
+                &contexte_audit,
+                crate::journal_audit::EntreeAudit {
+                    action: transition.action_audit(),
+                    ressource_type: "tenant",
+                    ressource_id: Some(tenant_id),
+                    avant: Some(&avant_audit),
+                    apres: Some(&apres_audit),
+                    metadata: &metadata_audit,
+                },
+            )
+            .await;
+            if let Err(err) = audit {
+                let _ = tx.rollback().await;
+                return erreur_interne(context, &err);
+            }
+            if let Err(err) = tx.commit().await {
+                return erreur_interne(context, &err);
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "tenant": etablissement.en_json(),
+                    "previous_status": statut_avant,
+                    "sessions_revoked": sessions_revoquees,
+                })),
+            )
+                .into_response()
+        }
+        "permission_refusee" => {
+            let _ = tx.rollback().await;
+            reponse_erreur(
+                context,
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE,
+                vec![],
+            )
+        }
+        "introuvable" => {
+            let _ = tx.rollback().await;
+            reponse_erreur(
+                context,
+                StatusCode::NOT_FOUND,
+                "TENANT_NOT_FOUND",
+                MESSAGE_TENANT_INTROUVABLE,
+                vec![],
+            )
+        }
+        "motif_invalide" => {
+            let _ = tx.rollback().await;
+            reponse_erreur(
+                context,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "VALIDATION_ERROR",
+                MESSAGE_MOTIF_INVALIDE,
+                vec![format!(
+                    "reason : Le motif du changement d'état doit contenir entre \
+                     {TAILLE_MOTIF_MIN} et {TAILLE_MOTIF_MAX} caractères."
+                )],
+            )
+        }
+        "transition_refusee" | "transition_invalide" => {
+            let _ = tx.rollback().await;
+            reponse_erreur(
+                context,
+                StatusCode::CONFLICT,
+                "TENANT_STATE_INVALID",
+                MESSAGE_TRANSITION_INVALIDE,
+                vec![],
+            )
+        }
+        autre => {
+            let _ = tx.rollback().await;
+            let erreur = format!("résultat de transition inattendu : {autre}");
+            erreur_interne(context, &erreur)
+        }
+    }
 }
 
 #[cfg(test)]

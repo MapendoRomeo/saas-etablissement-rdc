@@ -1,6 +1,6 @@
-//! Tests d'intégration du provisionnement d'un tenant et de son
-//! administrateur initial par la plateforme (US-05-01, FR-SAAS-001..003,
-//! FR-SAAS-011, architecture § 6.5).
+//! Tests d'intégration du provisionnement et du cycle de vie d'un tenant par
+//! la plateforme (US-05-01, US-05-02, FR-SAAS-001..005, FR-SAAS-011,
+//! architecture § 6.5).
 //!
 //! Exécutés par la CI contre PostgreSQL 17 éphémère (`--include-ignored`).
 //! Couvre les critères d'acceptation :
@@ -914,6 +914,651 @@ async fn provisionnement_tenant_et_administrateur_initial_audites_et_isoles() ->
             .fetch_one(&admin)
             .await?;
     assert!(!marqueur_ordinaire, "invitation ordinaire non initiale");
+
+    Ok(())
+}
+
+const CHEMIN_CONNEXION: &str = "/api/v1/auth/login";
+const CHEMIN_RAFRAICHISSEMENT: &str = "/api/v1/auth/refresh";
+const CHEMIN_SESSION: &str = "/api/v1/auth/session";
+const CHEMIN_NIVEAUX: &str = "/api/v1/tenant/education-levels";
+const MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE: &str = "Vous n'avez pas la permission de plateforme requise pour gérer le cycle de vie de cet établissement.";
+const MESSAGE_TRANSITION_INVALIDE: &str =
+    "Cet établissement ne peut pas passer à cet état depuis son état actuel.";
+
+async fn connecter_et_extraits(
+    app: &axum::Router,
+    email: &str,
+    mot_de_passe: &str,
+) -> anyhow::Result<(StatusCode, Option<Value>)> {
+    Ok(envoyer(
+        app,
+        "POST",
+        CHEMIN_CONNEXION,
+        None,
+        Some(json!({ "email": email, "password": mot_de_passe })),
+    )
+    .await)
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn cycle_de_vie_tenant_suspend_reactivation_archivage_audites() -> anyhow::Result<()> {
+    let Contexte {
+        admin,
+        state,
+        app,
+        capture: _,
+    } = preparer_contexte().await?;
+    let mot_de_passe = format!("MotDePasse{}", "CycleVie2026");
+
+    // Tenant de rattachement de l'administrateur de plateforme et acteurs de
+    // contrôle des permissions.
+    let support = creer_tenant(&admin, "support-cycle-vie").await?;
+    let (acteur, _) = creer_utilisateur(&admin, "super-admin-cycle", &mot_de_passe).await?;
+    let membership_acteur = creer_appartenance(&admin, support, acteur, true).await?;
+    let (simple_owner, _) = creer_utilisateur(&admin, "simple-owner-cycle", &mot_de_passe).await?;
+    let membership_simple = creer_appartenance(&admin, support, simple_owner, true).await?;
+    let (comptable, _) = creer_utilisateur(&admin, "comptable-cycle", &mot_de_passe).await?;
+    let membership_comptable = creer_appartenance(&admin, support, comptable, false).await?;
+    attribuer_role_global(&admin, acteur, "SUPER_ADMIN", acteur).await?;
+    attribuer_role_global(&admin, comptable, "SUPER_COMPTABLE", acteur).await?;
+
+    let bearer_acteur = porteur(&ouvrir_session(&state, acteur, support, membership_acteur).await?);
+    let bearer_simple =
+        porteur(&ouvrir_session(&state, simple_owner, support, membership_simple).await?);
+    let bearer_comptable =
+        porteur(&ouvrir_session(&state, comptable, support, membership_comptable).await?);
+
+    // Établissement cible en état « en configuration », avec son propriétaire.
+    let cible = Uuid::now_v7();
+    let suffixe = cible.simple().to_string();
+    let domaine = format!("cycle-vie-{}.cd", &suffixe[..8]);
+    sqlx::query(
+        "INSERT INTO tenants
+             (id, code, name, status, establishment_type, country, domain)
+         VALUES ($1, $2, $3, 'configuration', 'secondaire', 'CD', $4)",
+    )
+    .bind(cible)
+    .bind(format!("cible-cycle-{suffixe}"))
+    .bind("École Cycle de Vie Kinshasa")
+    .bind(&domaine)
+    .execute(&admin)
+    .await?;
+    let (owner_cible, _email_cible) =
+        creer_utilisateur(&admin, "owner-cycle-cible", &mot_de_passe).await?;
+    let membership_cible =
+        creer_appartenance(&admin, TenantId::from_uuid(cible), owner_cible, true).await?;
+    // Membre ordinaire de l'établissement cible : la connexion par mot de
+    // passe est testée avec lui (le propriétaire est soumis à l'enrôlement
+    // MFA obligatoire, hors périmètre de ce scénario).
+    let (membre_cible, email_membre) =
+        creer_utilisateur(&admin, "membre-cycle-cible", &mot_de_passe).await?;
+    creer_appartenance(&admin, TenantId::from_uuid(cible), membre_cible, false).await?;
+
+    // 1. Liste des établissements : session et permission globale requises.
+    let (status, _) = envoyer(&app, "GET", CHEMIN_PLATEFORME, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for bearer in [&bearer_simple, &bearer_comptable] {
+        let (status, corps) = envoyer(&app, "GET", CHEMIN_PLATEFORME, Some(bearer), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{corps:?}");
+        let corps = corps.expect("corps 403");
+        assert_eq!(corps["code"], "FORBIDDEN");
+        assert_eq!(corps["message"], MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE);
+    }
+    let (status, liste) = envoyer(&app, "GET", CHEMIN_PLATEFORME, Some(&bearer_acteur), None).await;
+    assert_eq!(status, StatusCode::OK, "{liste:?}");
+    let liste = liste.expect("corps liste");
+    let tenants = liste["tenants"].as_array().expect("tableau tenants");
+    let entree = tenants
+        .iter()
+        .find(|tenant| tenant["id"] == json!(cible.to_string()))
+        .expect("établissement cible listé");
+    assert_eq!(entree["code"], json!(format!("cible-cycle-{suffixe}")));
+    assert_eq!(entree["name"], "École Cycle de Vie Kinshasa");
+    assert_eq!(entree["status"], "configuration");
+    assert_eq!(entree["establishment_type"], "secondaire");
+    assert_eq!(entree["country"], "CD");
+    assert_eq!(entree["domain"], json!(domaine));
+    assert!(entree["activated_at"].is_null());
+    assert!(entree["suspended_at"].is_null());
+    assert!(entree["archived_at"].is_null());
+    assert!(entree["created_at"].is_string());
+    assert!(entree["updated_at"].is_string());
+
+    // Fonction de liste directe sous app_rw : zéro ligne sans permission.
+    let visibles_sans_droit: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM iam_lister_tenants_plateforme($1)")
+            .bind(simple_owner)
+            .fetch_one(state.pool())
+            .await?;
+    assert_eq!(visibles_sans_droit, 0);
+    let visibles_avec_droit: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM iam_lister_tenants_plateforme($1)")
+            .bind(acteur)
+            .fetch_one(state.pool())
+            .await?;
+    assert!(visibles_avec_droit >= 1);
+
+    // 2. Permissions, validation du motif et matrice des transitions.
+    let chemin_activation = format!("{CHEMIN_PLATEFORME}/{cible}/activate");
+    let (status, _) = envoyer(
+        &app,
+        "POST",
+        &chemin_activation,
+        None,
+        Some(json!({ "reason": "Ouverture officielle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for bearer in [&bearer_simple, &bearer_comptable] {
+        let (status, corps) = envoyer(
+            &app,
+            "POST",
+            &chemin_activation,
+            Some(bearer),
+            Some(json!({ "reason": "Ouverture officielle" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{corps:?}");
+        let corps = corps.expect("corps 403");
+        assert_eq!(corps["code"], "FORBIDDEN");
+        assert_eq!(corps["message"], MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE);
+    }
+    for (corps, attendu_details) in [
+        (json!({}), "Le motif du changement d'état est obligatoire."),
+        (json!({ "reason": "ok" }), "entre 5 et 500 caractères"),
+        (
+            json!({ "reason": "a".repeat(501) }),
+            "entre 5 et 500 caractères",
+        ),
+        (
+            json!({ "reason": 12345 }),
+            "Le motif du changement d'état est obligatoire.",
+        ),
+    ] {
+        let (status, reponse) = envoyer(
+            &app,
+            "POST",
+            &chemin_activation,
+            Some(&bearer_acteur),
+            Some(corps),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reponse:?}");
+        let reponse = reponse.expect("corps 422");
+        assert_eq!(reponse["code"], "VALIDATION_ERROR");
+        assert!(
+            reponse["details"]
+                .as_array()
+                .expect("details")
+                .iter()
+                .any(|detail| detail
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(attendu_details))
+        );
+    }
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/pas-un-uuid/activate"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Ouverture officielle" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(corps.expect("corps 404")["code"], "TENANT_NOT_FOUND");
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/{cible}/suspend"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Suspension impossible à cet état" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let corps = corps.expect("corps 409");
+    assert_eq!(corps["code"], "TENANT_STATE_INVALID");
+    assert_eq!(corps["message"], MESSAGE_TRANSITION_INVALIDE);
+
+    // Fonction de transition directe sous app_rw sans permission : refus et
+    // aucun changement d'état.
+    let resultat_direct: String = sqlx::query_scalar(
+        "SELECT resultat FROM iam_transitionner_tenant_plateforme($1, $2, $3, $4)",
+    )
+    .bind(cible)
+    .bind("activate")
+    .bind("Ouverture officielle")
+    .bind(simple_owner)
+    .fetch_one(state.pool())
+    .await?;
+    assert_eq!(resultat_direct, "permission_refusee");
+
+    // 3. Activation motivée : statut actif, horodatage, audit.
+    let (status, reponse) = envoyer(
+        &app,
+        "POST",
+        &chemin_activation,
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Ouverture officielle de l'établissement" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps activation");
+    assert_eq!(reponse["tenant"]["id"], json!(cible.to_string()));
+    assert_eq!(reponse["tenant"]["status"], "active");
+    assert_eq!(reponse["previous_status"], "configuration");
+    assert_eq!(reponse["sessions_revoked"], 0);
+    let activated_at_initial = reponse["tenant"]["activated_at"]
+        .as_str()
+        .expect("activated_at renseigné")
+        .to_string();
+    let (statut_db, active_db, version_apres_activation): (String, bool, i64) = sqlx::query_as(
+        "SELECT status, activated_at IS NOT NULL, version FROM tenants WHERE id = $1",
+    )
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(statut_db, "active");
+    assert!(active_db);
+    assert_eq!(version_apres_activation, 2);
+    let audit_activation: (String, Value, Option<Value>) = sqlx::query_as(
+        "SELECT after_data->>'status', metadata, before_data
+         FROM audit_events
+         WHERE tenant_id = $1 AND action = 'tenant.activated' AND resource_id = $2",
+    )
+    .bind(cible)
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(audit_activation.0, "active");
+    assert_eq!(
+        audit_activation.1["reason"],
+        "Ouverture officielle de l'établissement"
+    );
+    assert_eq!(audit_activation.1["previous_status"], "configuration");
+    assert_eq!(audit_activation.1["new_status"], "active");
+    assert_eq!(
+        audit_activation.2.expect("avant")["status"],
+        "configuration"
+    );
+
+    // 4. Connexions et donnée métier avant suspension (deux sessions actives).
+    // Le membre ordinaire se connecte par mot de passe (MFA non requis).
+    let (status, connexion) = connecter_et_extraits(&app, &email_membre, &mot_de_passe).await?;
+    assert_eq!(status, StatusCode::OK, "{connexion:?}");
+    let connexion = connexion.expect("corps connexion");
+    assert_eq!(connexion["selection_required"], false);
+    assert!(connexion["access_token"].is_string());
+    assert!(connexion["refresh_token"].is_string());
+
+    // Deux sessions du propriétaire pour vérifier la révocation en masse.
+    let session_1 = ouvrir_session(
+        &state,
+        owner_cible,
+        TenantId::from_uuid(cible),
+        membership_cible,
+    )
+    .await?;
+    let bearer_1 = porteur(&session_1);
+    let refresh_1 = session_1.refresh_token.clone();
+    let session_2 = ouvrir_session(
+        &state,
+        owner_cible,
+        TenantId::from_uuid(cible),
+        membership_cible,
+    )
+    .await?;
+    let bearer_2 = porteur(&session_2);
+    let refresh_2 = session_2.refresh_token.clone();
+
+    let (status, courant) = envoyer(&app, "GET", CHEMIN_SESSION, Some(&bearer_1), None).await;
+    assert_eq!(status, StatusCode::OK, "{courant:?}");
+    let (status, niveaux) = envoyer(
+        &app,
+        "PUT",
+        CHEMIN_NIVEAUX,
+        Some(&bearer_1),
+        Some(json!({ "levels": ["maternelle"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{niveaux:?}");
+    assert_eq!(niveaux.expect("niveaux")["levels"], json!(["maternelle"]));
+    let sessions_actives: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE tenant_id = $1 AND status = 'active'",
+    )
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(sessions_actives, 3);
+
+    // 5. Suspension : motif validé, sessions révoquées, accès bloqués, audit.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/{cible}/suspend"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "abc" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{corps:?}");
+    let (status, reponse) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/{cible}/suspend"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Suspension pour impayés" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps suspension");
+    assert_eq!(reponse["tenant"]["status"], "suspended");
+    assert_eq!(reponse["previous_status"], "active");
+    assert!(reponse["tenant"]["suspended_at"].is_string());
+    assert!(reponse["tenant"]["activated_at"].is_string());
+    assert!(reponse["sessions_revoked"].as_i64().unwrap_or(0) >= 3);
+    let (statut_db, suspended_db): (String, bool) =
+        sqlx::query_as("SELECT status, suspended_at IS NOT NULL FROM tenants WHERE id = $1")
+            .bind(cible)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(statut_db, "suspended");
+    assert!(suspended_db);
+    let sessions_revoquees_db: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT status, revoked_reason, revoked_at IS NOT NULL
+         FROM sessions WHERE tenant_id = $1",
+    )
+    .bind(cible)
+    .fetch_all(&admin)
+    .await?;
+    assert_eq!(sessions_revoquees_db.len(), 3);
+    for (statut, raison, revoquee_le) in &sessions_revoquees_db {
+        assert_eq!(statut, "revoked");
+        assert_eq!(raison.as_deref(), Some("tenant_suspended"));
+        assert!(revoquee_le);
+    }
+
+    // Jetons existants refusés, rafraîchissement refusé, connexion refusée.
+    for bearer in [&bearer_1, &bearer_2] {
+        let (status, corps) = envoyer(&app, "GET", CHEMIN_SESSION, Some(bearer), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(corps.expect("corps 401")["code"], "SESSION_INVALID");
+        let (status, _) = envoyer(
+            &app,
+            "PUT",
+            CHEMIN_NIVEAUX,
+            Some(bearer),
+            Some(json!({ "levels": ["primaire"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    for refresh in [&refresh_1, &refresh_2] {
+        let (status, corps) = envoyer(
+            &app,
+            "POST",
+            CHEMIN_RAFRAICHISSEMENT,
+            None,
+            Some(json!({ "refresh_token": refresh })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{corps:?}");
+        assert_eq!(corps.expect("corps 401")["code"], "SESSION_INVALID");
+    }
+    let (status, refus) = connecter_et_extraits(&app, &email_membre, &mot_de_passe).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refus:?}");
+    let refus = refus.expect("corps 403");
+    assert_eq!(refus["code"], "TENANT_INACTIVE");
+
+    let audit_suspension: (Value, Option<Value>) = sqlx::query_as(
+        "SELECT metadata, after_data
+         FROM audit_events
+         WHERE tenant_id = $1 AND action = 'tenant.suspended' AND resource_id = $2",
+    )
+    .bind(cible)
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(audit_suspension.0["reason"], "Suspension pour impayés");
+    assert_eq!(audit_suspension.0["previous_status"], "active");
+    assert_eq!(audit_suspension.0["new_status"], "suspended");
+    assert!(audit_suspension.0["sessions_revoked"].as_i64().unwrap_or(0) >= 2);
+    assert_eq!(audit_suspension.1.expect("apres")["status"], "suspended");
+    let audits_hors_tenant: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE tenant_id <> $1 AND action = 'tenant.suspended' AND resource_id = $1",
+    )
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(audits_hors_tenant, 0);
+
+    // 6. Réactivation : accès restauré, données conservées, audit.
+    let (status, corps) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/{cible}/activate"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Activation impossible depuis une suspension" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{corps:?}");
+    let (status, reponse) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/{cible}/reactivate"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Régularisation effectuée" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps réactivation");
+    assert_eq!(reponse["tenant"]["status"], "active");
+    assert_eq!(reponse["previous_status"], "suspended");
+    assert!(reponse["tenant"]["suspended_at"].is_null());
+    assert_eq!(
+        reponse["tenant"]["activated_at"],
+        json!(activated_at_initial)
+    );
+    assert_eq!(reponse["sessions_revoked"], 0);
+    let (statut_db, suspended_db): (String, bool) =
+        sqlx::query_as("SELECT status, suspended_at IS NOT NULL FROM tenants WHERE id = $1")
+            .bind(cible)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(statut_db, "active");
+    assert!(!suspended_db);
+
+    // Anciens jetons toujours révoqués ; nouvelle connexion possible et donnée
+    // métier conservée.
+    let (status, _) = envoyer(&app, "GET", CHEMIN_SESSION, Some(&bearer_1), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_RAFRAICHISSEMENT,
+        None,
+        Some(json!({ "refresh_token": refresh_1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Nouvelle connexion par mot de passe rétablie et nouvelle session émise.
+    let (status, connexion_retablie) =
+        connecter_et_extraits(&app, &email_membre, &mot_de_passe).await?;
+    assert_eq!(status, StatusCode::OK, "{connexion_retablie:?}");
+    assert_eq!(
+        connexion_retablie.expect("connexion rétablie")["selection_required"],
+        false
+    );
+    let session_3 = ouvrir_session(
+        &state,
+        owner_cible,
+        TenantId::from_uuid(cible),
+        membership_cible,
+    )
+    .await?;
+    let bearer_3 = porteur(&session_3);
+    let refresh_3 = session_3.refresh_token.clone();
+    let (status, niveaux) = envoyer(&app, "GET", CHEMIN_NIVEAUX, Some(&bearer_3), None).await;
+    assert_eq!(status, StatusCode::OK, "{niveaux:?}");
+    assert_eq!(
+        niveaux.expect("niveaux conservés")["levels"],
+        json!(["maternelle"])
+    );
+    let membership_preservee: (String, bool) =
+        sqlx::query_as("SELECT status, is_owner FROM tenant_memberships WHERE id = $1")
+            .bind(membership_cible)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(membership_preservee, ("active".to_string(), true));
+    let audit_reactivation: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_events
+         WHERE tenant_id = $1 AND action = 'tenant.reactivated' AND resource_id = $2",
+    )
+    .bind(cible)
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(audit_reactivation["reason"], "Régularisation effectuée");
+    assert_eq!(audit_reactivation["previous_status"], "suspended");
+    assert_eq!(audit_reactivation["new_status"], "active");
+    assert_eq!(audit_reactivation["sessions_revoked"], 0);
+
+    // 7. Archivage : écritures interdites, données conservées, état terminal.
+    let (status, reponse) = envoyer(
+        &app,
+        "POST",
+        &format!("{CHEMIN_PLATEFORME}/{cible}/archive"),
+        Some(&bearer_acteur),
+        Some(json!({ "reason": "Fermeture définitive de l'établissement" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps archivage");
+    assert_eq!(reponse["tenant"]["status"], "archived");
+    assert_eq!(reponse["previous_status"], "active");
+    assert!(reponse["tenant"]["archived_at"].is_string());
+    assert!(reponse["sessions_revoked"].as_i64().unwrap_or(0) >= 1);
+    let (statut_db, archived_db): (String, bool) =
+        sqlx::query_as("SELECT status, archived_at IS NOT NULL FROM tenants WHERE id = $1")
+            .bind(cible)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(statut_db, "archived");
+    assert!(archived_db);
+    let sessions_actives_apres_archivage: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE tenant_id = $1 AND status = 'active'",
+    )
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(sessions_actives_apres_archivage, 0);
+
+    let (status, _) = envoyer(&app, "GET", CHEMIN_SESSION, Some(&bearer_3), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = envoyer(
+        &app,
+        "PUT",
+        CHEMIN_NIVEAUX,
+        Some(&bearer_3),
+        Some(json!({ "levels": ["primaire"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = envoyer(
+        &app,
+        "POST",
+        CHEMIN_RAFRAICHISSEMENT,
+        None,
+        Some(json!({ "refresh_token": refresh_3 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, refus) = connecter_et_extraits(&app, &email_membre, &mot_de_passe).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refus:?}");
+    assert_eq!(refus.expect("corps 403")["code"], "TENANT_INACTIVE");
+
+    // Données conservées (aucune suppression) et audit d'archivage.
+    let niveaux_conserves: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tenant_education_levels WHERE tenant_id = $1 AND level_code = 'maternelle'")
+            .bind(cible)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(niveaux_conserves, 1);
+    let utilisateur_conserve: String = sqlx::query_scalar("SELECT status FROM users WHERE id = $1")
+        .bind(owner_cible)
+        .fetch_one(&admin)
+        .await?;
+    assert_eq!(utilisateur_conserve, "active");
+    let audit_archivage: (Value, Option<Value>) = sqlx::query_as(
+        "SELECT metadata, after_data
+         FROM audit_events
+         WHERE tenant_id = $1 AND action = 'tenant.archived' AND resource_id = $2",
+    )
+    .bind(cible)
+    .bind(cible)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(
+        audit_archivage.0["reason"],
+        "Fermeture définitive de l'établissement"
+    );
+    assert_eq!(audit_archivage.0["previous_status"], "active");
+    assert_eq!(audit_archivage.0["new_status"], "archived");
+    assert_eq!(audit_archivage.1.expect("apres")["status"], "archived");
+
+    // État terminal : aucune transition sortante depuis archived.
+    for transition in ["activate", "suspend", "reactivate", "archive"] {
+        let (status, corps) = envoyer(
+            &app,
+            "POST",
+            &format!("{CHEMIN_PLATEFORME}/{cible}/{transition}"),
+            Some(&bearer_acteur),
+            Some(json!({ "reason": "Transition impossible depuis l'archivage" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{transition} : {corps:?}");
+        assert_eq!(corps.expect("corps 409")["code"], "TENANT_STATE_INVALID");
+    }
+
+    // Les quatre transitions sont motivées et auditées dans le seul tenant cible.
+    let audits_transitions: Vec<(String, Option<String>, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT action, metadata->>'reason', resource_type, actor_user_id
+         FROM audit_events
+         WHERE tenant_id = $1 AND resource_id = $2
+           AND action IN ('tenant.activated', 'tenant.suspended', 'tenant.reactivated', 'tenant.archived')
+         ORDER BY created_at, id",
+    )
+    .bind(cible)
+    .bind(cible)
+    .fetch_all(&admin)
+    .await?;
+    assert_eq!(audits_transitions.len(), 4);
+    for (action, raison, type_ressource, acteur_audit) in &audits_transitions {
+        assert!(
+            raison
+                .as_deref()
+                .is_some_and(|valeur| valeur.chars().count() >= 5),
+            "motif absent pour {action}"
+        );
+        assert_eq!(type_ressource, "tenant");
+        assert_eq!(*acteur_audit, Some(acteur));
+    }
+    let actions_auditees: Vec<&str> = audits_transitions
+        .iter()
+        .map(|(action, _, _, _)| action.as_str())
+        .collect();
+    for attendue in [
+        "tenant.activated",
+        "tenant.suspended",
+        "tenant.reactivated",
+        "tenant.archived",
+    ] {
+        assert!(
+            actions_auditees.contains(&attendue),
+            "audit {attendue} manquant : {actions_auditees:?}"
+        );
+    }
 
     Ok(())
 }
