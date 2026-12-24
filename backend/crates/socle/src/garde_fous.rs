@@ -386,7 +386,10 @@ impl ClasseDebit {
         ) {
             return None;
         }
-        if route == "/api/v1/audit/events/export" {
+        if matches!(
+            route,
+            "/api/v1/audit/events/export" | "/api/v1/reports/{report}/export"
+        ) {
             return Some(Self::Export);
         }
         if matches!(

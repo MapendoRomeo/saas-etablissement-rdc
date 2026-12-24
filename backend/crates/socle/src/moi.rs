@@ -27,9 +27,13 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
 
     let (nom, statut, devise, fuseau): (String, String, String, String) =
-        sqlx::query_as("SELECT name, status, base_currency, timezone FROM tenant_courant()")
-            .fetch_one(&mut *op)
-            .await?;
+        // Le nom choisi par l'établissement l'emporte sur celui du compte client.
+        sqlx::query_as(
+            "SELECT coalesce(s.name, t.name), t.status, t.base_currency, t.timezone
+               FROM tenant_courant() t LEFT JOIN schools s ON s.tenant_id = t.id",
+        )
+        .fetch_one(&mut *op)
+        .await?;
     let proprietaire: bool = sqlx::query_scalar(
         "SELECT is_owner FROM tenant_memberships WHERE tenant_id = $1 AND user_id = $2",
     )
