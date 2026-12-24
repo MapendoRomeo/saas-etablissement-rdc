@@ -51,8 +51,8 @@ use crate::state::AppState;
 use crate::utilisateurs::{PERMISSION_USER_CREATE, acteur_detient};
 
 /// Ligne d'invitation verrouillée par `SELECT … FOR UPDATE` :
-/// `(id, email, role_code, invited_by, statut, expirée)`.
-type InvitationVerrouillee = (Uuid, String, String, Option<Uuid>, String, bool);
+/// `(id, email, role_code, invited_by, statut, expirée, administrateur initial)`.
+type InvitationVerrouillee = (Uuid, String, String, Option<Uuid>, String, bool, bool);
 
 const MESSAGE_INVITATION_INVALIDE: &str =
     "Cette invitation est invalide, expirée ou a déjà été utilisée.";
@@ -567,7 +567,8 @@ pub async fn accepter_invitation(
     };
 
     let invitation: Result<Option<InvitationVerrouillee>, sqlx::Error> = sqlx::query_as(
-        "SELECT id, email, role_code, invited_by, status, (expires_at <= now())
+        "SELECT id, email, role_code, invited_by, status, (expires_at <= now()),
+                is_initial_admin
          FROM tenant_invitations
          WHERE token_hash = $1
          FOR UPDATE",
@@ -575,23 +576,24 @@ pub async fn accepter_invitation(
     .bind(&jeton_hache)
     .fetch_optional(&mut *tx)
     .await;
-    let (invitation_id, email, role_code, invited_by, statut, expiree) = match invitation {
-        Ok(Some(ligne)) => ligne,
-        Ok(None) => {
-            let _ = tx.rollback().await;
-            return reponse_erreur(
-                &context,
-                StatusCode::NOT_FOUND,
-                "INVITATION_INVALID",
-                MESSAGE_INVITATION_INVALIDE,
-                vec![],
-            );
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    };
+    let (invitation_id, email, role_code, invited_by, statut, expiree, administrateur_initial) =
+        match invitation {
+            Ok(Some(ligne)) => ligne,
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                return reponse_erreur(
+                    &context,
+                    StatusCode::NOT_FOUND,
+                    "INVITATION_INVALID",
+                    MESSAGE_INVITATION_INVALIDE,
+                    vec![],
+                );
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return erreur_interne(&context, &err);
+            }
+        };
     if statut != "pending" {
         let _ = tx.rollback().await;
         return reponse_erreur(
@@ -640,14 +642,16 @@ pub async fn accepter_invitation(
         }
     };
 
-    // Un tenant suspendu ou archivé n'accepte pas de nouvelle activation.
+    // Un tenant en configuration accepte l'activation de son administrateur
+    // initial (US-05-01) ; un tenant suspendu, archivé ou en attente refuse
+    // toute nouvelle activation.
     let etat_tenant: Result<Option<String>, sqlx::Error> =
         sqlx::query_scalar("SELECT iam_etat_tenant($1)")
             .bind(tenant.as_uuid())
             .fetch_one(&mut *tx)
             .await;
     match etat_tenant {
-        Ok(Some(etat)) if etat == "active" => {}
+        Ok(Some(etat)) if etat == "active" || etat == "configuration" => {}
         Ok(_) => {
             let _ = tx.rollback().await;
             return reponse_erreur(
@@ -764,6 +768,7 @@ pub async fn accepter_invitation(
             let maj: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
                 "UPDATE tenant_memberships
                  SET status = 'active',
+                     is_owner = is_owner OR $2,
                      joined_at = COALESCE(joined_at, now()),
                      updated_at = now(),
                      version = version + 1
@@ -771,6 +776,7 @@ pub async fn accepter_invitation(
                  RETURNING id",
             )
             .bind(id)
+            .bind(administrateur_initial)
             .fetch_one(&mut *tx)
             .await;
             match maj {
@@ -786,12 +792,13 @@ pub async fn accepter_invitation(
             let insertion = sqlx::query(
                 "INSERT INTO tenant_memberships
                      (id, tenant_id, user_id, status, is_owner, invited_by, joined_at)
-                 VALUES ($1, $2, $3, 'active', false, $4, now())",
+                 VALUES ($1, $2, $3, 'active', $5, $4, now())",
             )
             .bind(id)
             .bind(tenant.as_uuid())
             .bind(user_id)
             .bind(invited_by)
+            .bind(administrateur_initial)
             .execute(&mut *tx)
             .await;
             if let Err(err) = insertion {
@@ -890,6 +897,7 @@ pub async fn accepter_invitation(
         "account_created": account_created,
         "role_assigned": role_assignment_id.is_some(),
         "role_assignment_id": role_assignment_id,
+        "is_initial_admin": administrateur_initial,
     });
     let avant_invitation = json!({ "status": "pending" });
     let apres_invitation = json!({
@@ -899,6 +907,7 @@ pub async fn accepter_invitation(
         "membership_id": membership_id,
         "account_created": account_created,
         "role_assigned": role_assignment_id.is_some(),
+        "is_initial_admin": administrateur_initial,
     });
     let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
         tenant.as_uuid(),

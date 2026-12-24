@@ -479,7 +479,8 @@ async fn app_rw_n_a_aucun_privilege_direct_sur_le_catalogue_ni_surface_d_ecritur
     }
 
     // Aucune fonction d'écriture n'est exposée sur le catalogue : seules les
-    // deux fonctions de lecture existent.
+    // fonctions de lecture des rôles, des permissions de tenant et des
+    // permissions globales (US-05-01, contrôle `saas.tenant.approve`) existent.
     let fonctions: Vec<String> = sqlx::query_scalar(
         "SELECT p.proname
          FROM pg_proc p
@@ -495,8 +496,9 @@ async fn app_rw_n_a_aucun_privilege_direct_sur_le_catalogue_ni_surface_d_ecritur
         vec![
             "iam_lister_permissions_tenant".to_string(),
             "iam_lister_roles_systeme".to_string(),
+            "iam_permissions_globales_utilisateur".to_string(),
         ],
-        "le catalogue ne doit exposer que les deux fonctions de lecture"
+        "le catalogue ne doit exposer que les fonctions de lecture attendues"
     );
 
     Ok(())

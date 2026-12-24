@@ -63,14 +63,21 @@
 > et `TRUNCATE` même pour le propriétaire ; écriture centralisée
 > `journal_audit::ecrire_evenement` dans la transaction `TenantDb` sous RLS,
 > masquage des données sensibles) et **US-18-02** (matrice des actions
-> sensibles `audit_matrice::ACTIONS_AUDIT` : 31 actions V0, 6 catégories
+> sensibles `audit_matrice::ACTIONS_AUDIT` : 32 actions V0, 6 catégories
 > instrumentées et 5 catégories prévues, refus à l'exécution des actions non
-> répertoriées, garde-fou CI action → test → rapport de couverture).
+> répertoriées, garde-fou CI action → test → rapport de couverture) et
+> **US-05-01** (provisionnement d'un tenant et de son administrateur initial :
+> `POST /api/v1/platform/tenants` et fonctions plateforme
+> `iam_permissions_globales_utilisateur` et `iam_creer_tenant_plateforme` de la
+> migration 0018, contrôle global `saas.tenant.approve`, tenant créé en
+> `configuration`, invitation initiale `PROMOTEUR` expirante, aucune donnée
+> métier d'un autre tenant lue ou écrite, audit `tenant.provisioned` et
+> `iam.invitation_created`).
 > Références : architecture § 6.3, § 6.4, § 6.6 ; PRD § 10 ; story
 > `docs/planning/stories/01-foundation.md` ; runbooks
 > [`docs/runbooks/isolation-tests.md`](../runbooks/isolation-tests.md) et
 > [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md).
-> Dernière mise à jour : 2026-12-23.
+> Dernière mise à jour : 2026-12-24.
 
 Ce rapport est **vérifié en CI** : le test unitaire
 `tenant_db::isolation::tests::le_rapport_de_couverture_reference_chaque_module_et_vecteur`
@@ -84,8 +91,8 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | Code module | Table métier | Tests d'isolation | État |
 |---|---|---|---|
 | `iam.appartenances` | `tenant_memberships` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (base, cache, stockage, job) ; `backend/crates/api/src/isolation_tests.rs` (HTTP : path, payload, 404/403) | Couvert |
-| `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) | Couvert |
-| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/api/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported` ; US-18-01 : entrée complète IP/appareil/`request_id`/avant-après, masquage persistant, cinq index, `UPDATE`/`DELETE`/`TRUNCATE` refusés `42501` même pour admin ; US-18-02 : matrice des actions sensibles, garde-fou `audit_matrice::tests` action → test → rapport et refus d'une action non répertoriée) | Couvert |
+| `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) ; `backend/crates/api/src/plateforme_tests.rs` (HTTP US-05-01 : invitation initiale auditée, sans jeton ni donnée d'un autre tenant) | Couvert |
+| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/api/src/plateforme_tests.rs` (US-05-01 : audit transactionnel `tenant.provisioned` et invitation initiale, tenant en `configuration` isolé) ; `backend/crates/api/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported` ; US-18-01 : entrée complète IP/appareil/`request_id`/avant-après, masquage persistant, cinq index, `UPDATE`/`DELETE`/`TRUNCATE` refusés `42501` même pour admin ; US-18-02 : matrice des actions sensibles, garde-fou `audit_matrice::tests` action → test → rapport et refus d'une action non répertoriée) | Couvert |
 | `iam.roles_personnalises` | `custom_roles` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/roles_personnalises_tests.rs` (HTTP : liste, identifiant d'un autre tenant → `404 ROLE_NOT_FOUND`, code réservé, audit) | Couvert |
 | `iam.permissions_roles_personnalises` | `custom_role_permissions` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/roles_personnalises_tests.rs` (permissions de tenant uniquement, `saas.*` refusé et interdit en base) | Couvert |
 | `iam.portees_roles_personnalises` | `custom_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade, clé étrangère composite inter-tenant) ; `backend/crates/api/src/roles_personnalises_tests.rs` (portées des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité en base) | Couvert |
@@ -93,9 +100,11 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 | `iam.attributions_roles` | `membership_role_assignments` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/attributions_roles_tests.rs` (HTTP : attribution, retrait effectif immédiat, anti-escalade, identifiant d'un autre tenant → `404`, audit) | Couvert |
 | `iam.portees_attributions_roles` | `membership_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/attributions_roles_tests.rs` (portées d'attribution validées, couverture par le rôle personnalisé, audit `iam.role_assigned`) | Couvert |
 
-Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`) et les
+Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`), les
 endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06,
-US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-06 et US-03-07
+US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-06 et US-03-07 et
+l'endpoint de provisionnement d'US-05-01 (`POST /api/v1/platform/tenants`)
+existent à ce stade
 (`POST /api/v1/invitations`, `POST /api/v1/invitations/accept`,
 `POST /api/v1/auth/login`, `POST /api/v1/auth/verify-email`,
 `POST /api/v1/auth/resend-verification`,
@@ -117,7 +126,8 @@ US-02-07, US-02-08, US-03-01, US-03-02, US-03-03, US-03-06 et US-03-07
 `DELETE /api/v1/users/{user_id}/roles/{assignment_id}`,
 `GET /api/v1/tenant/education-levels`,
 `PUT /api/v1/tenant/education-levels`, `GET /api/v1/audit/events`,
-`GET /api/v1/audit/events/export`) existent à ce stade.
+`GET /api/v1/audit/events/export`, `POST /api/v1/platform/tenants`)
+existent à ce stade.
 Les tables `custom_roles` et `custom_role_permissions` (migration 0013) ainsi
 que `custom_role_scopes` (migration 0014) sont
 des tables métier rattachées au tenant (RLS `tenant_isolation`, `GRANT
@@ -138,8 +148,13 @@ Les tables de plateforme `login_throttles` (migration 0005),
 `saas_role_permissions` (migration 0012) n'ont aucun privilège
 direct pour
 `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
-`MODULES_EXPOSES`. Toute nouvelle table métier fera échouer la CI tant qu'elle
-n'est pas déclarée et couverte.
+`MODULES_EXPOSES`. Le provisionnement d'un tenant (US-05-01, migration 0018)
+passe par `iam_creer_tenant_plateforme`, qui re-vérifie
+`saas.tenant.approve` et écrit `tenants` dans la même transaction que
+l'invitation initiale ; aucune donnée métier d'un autre établissement n'est
+lue ou écrite par la plateforme, et `plateforme_tests` vérifie qu'aucune ligne
+d'un autre tenant n'est accessible pendant l'opération. Toute nouvelle table
+métier fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
 
 ## 2. Matrice vecteurs × modules
 
@@ -172,7 +187,7 @@ n'est pas déclarée et couverte.
   `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`,
   `saas_roles`, `saas_role_permissions`) sont des fonctions
   `SECURITY DEFINER` explicites
-  `iam_*` (migrations 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 et 0012) ;
+  `iam_*` (migrations 0004 à 0012, 0015, 0016 et 0018) ;
   `app_rw` conserve zéro privilège direct sur ces tables (vérifié par
   `cross_tenant_isolation.rs`, `iam_tests.rs`, `auth_tests.rs`,
   `email_verification_tests.rs`, `auth_session_tests.rs`,
@@ -210,9 +225,15 @@ n'est pas déclarée et couverte.
   global et en lecture seule : il ne contient aucune donnée d'établissement,
   n'expose jamais de rôle SaaS ni de permission `saas.*`, et exige une session
   `Bearer` valide (`401 SESSION_INVALID` sans jeton) ; `app_rw` n'a aucun
-  privilège direct sur les cinq tables du catalogue et seules les deux
-  fonctions de lecture `iam_lister_*` sont exposées ; la création d'invitation
-  refuse les codes SaaS réservés (`422`).
+  privilège direct sur les cinq tables du catalogue et seules les fonctions de
+  lecture `iam_lister_*` et de contrôle global
+  `iam_permissions_globales_utilisateur` sont exposées ; la création
+  d'invitation refuse les codes SaaS réservés (`422`). Le provisionnement
+  (US-05-01) exige `saas.tenant.approve` et n'accède qu'au tenant créé :
+  `iam_creer_tenant_plateforme` écrit le tenant en `configuration`, l'API crée
+  l'invitation initiale dans le contexte `TenantDb` de ce seul tenant, et
+  `plateforme_tests` vérifie qu'aucune donnée d'un autre établissement n'est
+  lisible.
   Les rôles personnalisés (`/api/v1/roles/custom/*`, migration 0013) sont des
   tables métier du tenant : toutes les lectures et écritures passent par
   `TenantDb` (contexte `SET LOCAL app.tenant_id`) sous RLS `tenant_isolation`

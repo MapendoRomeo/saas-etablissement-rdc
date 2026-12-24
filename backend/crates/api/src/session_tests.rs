@@ -9,6 +9,8 @@
 //! rafraîchissement rotatif, réutilisation, révocation immédiate) sont dans
 //! `auth_session_tests.rs` et `auth_refresh_tests.rs`.
 
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
@@ -27,6 +29,8 @@ fn etat_de_test() -> AppState {
         tenant_db: TenantDb::new(
             PgPoolOptions::new()
                 .max_connections(1)
+                // Échoue vite même si le port est filtré (sinon 504 du garde-fou).
+                .acquire_timeout(Duration::from_millis(250))
                 .connect_lazy("postgres://saas:saas@127.0.0.1:1/saas")
                 .expect("pool paresseux"),
         ),

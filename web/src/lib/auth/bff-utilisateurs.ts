@@ -344,7 +344,7 @@ function estEntierPositifOuNul(valeur: unknown): valeur is number {
   return typeof valeur === "number" && Number.isInteger(valeur) && valeur >= 0;
 }
 
-function traiterErreurAmont(
+export function traiterErreurAmont(
   texteApi: string,
   statusApi: number,
   messageIndisponible: string,

@@ -234,7 +234,7 @@ le propriétaire de la table, exposition additive des nouveaux champs dans
 `GET /api/v1/audit/events` — voir
 [documentation du journal d'audit](docs/security/journal-audit.md)) et
 **US-18-02** (matrice des actions sensibles et garde-fou CI : registre
-`audit_matrice::ACTIONS_AUDIT` de 31 actions, 6 catégories sensibles
+`audit_matrice::ACTIONS_AUDIT` de 32 actions, 6 catégories sensibles
 instrumentées en V0 et 5 catégories prévues pour les vagues futures
 (notes, paiements, remboursements, salaires, publications), constantes
 `ACTION_*` utilisées par tous les sites d'écriture, refus à l'exécution par
@@ -250,7 +250,20 @@ autorisées, IP et appareil, export CSV enrichi plafonné à 5 000 entrées et
 audité `audit.exported`, relais BFF et écran web `/administration/audit` avec
 filtres complets, badge de résultat et détail enrichi — voir
 [documentation du journal d'audit](docs/security/journal-audit.md) et
-[runbook IAM](docs/runbooks/iam-auth.md)),
+[runbook IAM](docs/runbooks/iam-auth.md)) et
+**US-05-01** (provisionnement d'un établissement et de son administrateur
+initial : migration `0018` ajoutant le statut `configuration`, le type
+d'établissement, le pays ISO alpha-2, le domaine unique et l'indicateur
+`is_initial_admin`, fonctions `SECURITY DEFINER`
+`iam_permissions_globales_utilisateur` et `iam_creer_tenant_plateforme`
+contrôlées par la permission globale `saas.tenant.approve`, endpoint
+`POST /api/v1/platform/tenants` créant le tenant en « configuration » et son
+invitation expirante `PROMOTEUR`, audit transactionnel `tenant.provisioned` et
+`iam.invitation_created`, page web `/plateforme/etablissements/nouveau` avec
+relais BFF `POST /api/platform/tenants` — le jeton d'activation n'est jamais
+renvoyé au navigateur — voir
+[runbook IAM](docs/runbooks/iam-auth.md) et
+[rapport d'isolation](docs/security/isolation-coverage.md)),
 
 et le guide [états des composants](docs/ux/design-system-states.md).
 
@@ -297,11 +310,11 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook isolation multi-tenant (RLS, contexte tenant, caches, stockage et jobs — US-04-01 à US-04-04) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée (base, HTTP, Redis, MinIO, jobs) | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
 | 12 — Développement | Runbook garde-fous réseau et sécurité (limitation de débit, en-têtes de sécurité, délais et taille maximale de requête — US-04-05) | [`docs/runbooks/garde-fous-reseau.md`](docs/runbooks/garde-fous-reseau.md) |
-| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles, niveaux d'enseignement et journal d'audit des changements d'accès (US-02-01 à US-02-08, US-03-01 à US-03-07, US-18-03) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
+| 12 — Développement | Runbook IAM : comptes, invitations, connexion, vérification d'e-mail, sessions, choix/bascule d'établissement, rotation du rafraîchissement, gestion des appareils, réinitialisation de mot de passe, MFA TOTP, step-up, catalogue de rôles/permissions, rôles personnalisés, portées, anti-escalade, cycle de vie des utilisateurs, attributions de rôles, niveaux d'enseignement, journal d'audit des changements d'accès et provisionnement d'un établissement avec son administrateur initial (US-02-01 à US-02-08, US-03-01 à US-03-07, US-18-03, US-05-01) | [`docs/runbooks/iam-auth.md`](docs/runbooks/iam-auth.md) |
 | 12 — Développement | Matrice des rôles et permissions : catalogue système, rôles personnalisés, portées, anti-escalade, attributions et permission `audit.read` (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07, US-18-03) | [`docs/security/roles-permissions.md`](docs/security/roles-permissions.md) |
-| 12 — Développement | Rapport de couverture — isolation croisée (US-04-03, US-04-04, US-18-03) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
+| 12 — Développement | Rapport de couverture — isolation croisée (US-04-03, US-04-04, US-18-03, US-05-01) | [`docs/security/isolation-coverage.md`](docs/security/isolation-coverage.md) |
 | 12 — Développement | Journal d'audit métier : modèle complet, masquage des données sensibles, append-only, indexation, séparation avec les logs techniques et consultation/export enrichis (US-18-01, US-18-03) | [`docs/security/journal-audit.md`](docs/security/journal-audit.md) |
-| 12 — Développement | Matrice et rapport de couverture — actions sensibles auditées, catégories prévues et garde-fou CI (US-18-02) | [`docs/security/matrice-audit-actions-sensibles.md`](docs/security/matrice-audit-actions-sensibles.md) |
+| 12 — Développement | Matrice et rapport de couverture — actions sensibles auditées, catégories prévues et garde-fou CI (US-18-02, US-05-01) | [`docs/security/matrice-audit-actions-sensibles.md`](docs/security/matrice-audit-actions-sensibles.md) |
 
 ## Jalons
 

@@ -2,6 +2,10 @@
 
 > Story : **US-18-01** — Enregistrer un audit append-only (FR-AUD-001,
 > FR-AUD-002, FR-AUD-007, architecture § 13.3 et § 13.4).
+> Étendu par **US-18-02** (matrice des actions sensibles), **US-18-03**
+> (filtres, détail et export enrichis) et **US-05-01** (provisionnement de
+> tenant : `tenant.provisioned` et `iam.invitation_created` avec
+> `is_initial_admin`).
 > Ce document décrit le modèle, l'écriture centralisée, le masquage, les
 > garanties d'immuabilité, l'indexation et la séparation avec les logs
 > techniques. Les entrées sont stockées dans la table métier `audit_events`.
@@ -54,8 +58,8 @@ type (`jsonb_typeof(...) = 'object'` ou `NULL`) et une bornage de `device`
 
 | Action | `before_data` | `after_data` |
 |---|---|---|
-| `iam.invitation_created` | `null` | `{ status: "pending", role_code, expires_at }` |
-| `iam.invitation_accepted` | `{ status: "pending" }` | `{ status: "accepted", role_code, user_id, membership_id, account_created, role_assigned }` |
+| `iam.invitation_created` | `null` | `{ status: "pending", role_code, expires_at }` (+ `is_initial_admin` pour l'administrateur initial, US-05-01) |
+| `iam.invitation_accepted` | `{ status: "pending" }` | `{ status: "accepted", role_code, user_id, membership_id, account_created, role_assigned, is_initial_admin }` |
 | `iam.role_assigned` | `null` | `{ assigned: true, assignment_id, role_kind, role_code, role_name, custom_role_id, scope, scopes, assigned_by }` |
 | `iam.role_removed` | `{ assigned: true, assignment_id, role_kind, role_code, role_name, custom_role_id, scope, scopes, assigned_by, assigned_at }` | `{ assigned: false }` |
 | `iam.role_created` | `null` | `{ code, name, permissions, scopes, active: true }` |
@@ -65,6 +69,7 @@ type (`jsonb_typeof(...) = 'object'` ou `NULL`) et une bornage de `device`
 | `iam.role_deleted` | `{ code, name, permissions, scopes }` | `null` |
 | `iam.user_deactivated` / `iam.user_archived` | `{ status }` | `{ status }` |
 | `tenant.education_levels_updated` | `{ levels }` | `{ levels }` |
+| `tenant.provisioned` | `null` | `{ code, name, status: "configuration", establishment_type, country, domain }` (US-05-01) |
 
 Les événements sans changement d'état (connexion, échec d'authentification,
 session, MFA, mot de passe, `iam.privilege_escalation_refused`,
