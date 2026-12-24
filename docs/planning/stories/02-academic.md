@@ -160,6 +160,10 @@
     passés) ; `cargo test --offline -p worker --test migrations_integration --
     --include-ignored` vert ; `npm run lint`, `npm run typecheck`, `npm test`
     (49 fichiers / 465 tests) et `npm run build` verts.
+  - **CI verte** : run `51625812365` (commit `9fd8c52`, PR #40) sur les 10
+    contrôles requis (`backend`, `web`, `android`, `ios`, `secrets`,
+    `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+    `backup-restore`).
 - **Limites** : l'archivage est terminal et conserve les données (aucune purge
   physique ni anonymisation dans cette story, à traiter avec la politique de
   rétention dédiée) ; les sessions d'un administrateur de plateforme restent
