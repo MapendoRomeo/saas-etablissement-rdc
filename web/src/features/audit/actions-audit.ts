@@ -1,10 +1,41 @@
 /**
- * Libellés français des actions du journal d'audit (US-03-07, UX-IAM-07).
- * Chaque code est la source de vérité côté API ; un code inconnu (actions
- * futures) est affiché tel quel plutôt que masqué.
+ * Libellés français des actions du journal d'audit (US-03-07, US-18-03,
+ * UX-IAM-07). Chaque code est la source de vérité côté API ; un code inconnu
+ * (actions futures) est affiché tel quel plutôt que masqué.
  */
 
+import type { ResultatAudit } from "@/lib/api/audit";
+
 export type ActionAudit = { code: string; libelle: string };
+
+/** Résultats dérivés du code d'action côté API (filtre et détail). */
+export const RESULTATS_AUDIT: Array<{
+  code: ResultatAudit;
+  libelle: string;
+}> = [
+  { code: "success", libelle: "Succès" },
+  { code: "failure", libelle: "Échec" },
+  { code: "refused", libelle: "Refus" },
+];
+
+const LIBELLES_RESULTATS: ReadonlyMap<string, string> = new Map(
+  RESULTATS_AUDIT.map((resultat) => [resultat.code, resultat.libelle]),
+);
+
+/** Libellé français d'un code de résultat ; le code brut si inconnu. */
+export function libelleResultatAudit(code: string): string {
+  return LIBELLES_RESULTATS.get(code) ?? code;
+}
+
+/** Types de ressource filtrables dans le journal (liste de l'API). */
+export const TYPES_RESSOURCE_AUDIT: ActionAudit[] = [
+  { code: "user", libelle: "Utilisateur" },
+  { code: "tenant_membership", libelle: "Appartenance à l'établissement" },
+  { code: "tenant_invitation", libelle: "Invitation" },
+  { code: "custom_role", libelle: "Rôle personnalisé" },
+  { code: "tenant", libelle: "Établissement" },
+  { code: "audit_journal", libelle: "Journal d'audit" },
+];
 
 export const ACTIONS_AUDIT: ActionAudit[] = [
   { code: "iam.role_assigned", libelle: "Attribution de rôle" },

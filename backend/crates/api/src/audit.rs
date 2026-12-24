@@ -6,9 +6,11 @@
 //! - `GET /api/v1/audit/events` : événements d'audit du tenant courant, du plus
 //!   récent au plus ancien, avec filtres facultatifs (`action`,
 //!   `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`,
-//!   `from`, `to`) et pagination (`page`, `page_size`). Chaque événement
-//!   expose acteur (identifiant et e-mail résolu), action, ressource, cible,
-//!   rôle, portée, date et métadonnées (FR-AUD-001) ;
+//!   `from`, `to`, `result`) et pagination (`page`, `page_size`). Chaque
+//!   événement expose acteur (identifiant et e-mail résolu), action, résultat
+//!   (`success`, `failure` ou `refused`), ressource, cible, rôle, portée, date,
+//!   métadonnées, valeurs avant/après, adresse IP et appareil (FR-AUD-001,
+//!   US-18-03) ;
 //! - `GET /api/v1/audit/events/export` : export CSV des événements filtrés
 //!   (mêmes filtres, sans pagination, plafonné à 5 000 entrées). L'export
 //!   exige `audit.read` (FR-AUD-004) et est lui-même audité
@@ -27,9 +29,11 @@
 //! avant/après (`before_data`, `after_data`, données sensibles masquées à
 //! l'écriture).
 //!
-//! Limites : les filtres exposés couvrent action, acteur, ressource, cible
-//! et période (l'enrichissement des filtres et du CSV est prévu en
-//! US-18-03). Le catalogue
+//! Les filtres exposés couvrent période, acteur, action, ressource, cible et
+//! résultat (dérivé du code d'action : suffixe `_failed` → `failure`,
+//! `_refused` → `refused`, sinon `success`). Le CSV inclut le résultat, l'IP,
+//! l'appareil et les valeurs avant/après (déjà masquées à l'écriture). Le
+//! catalogue
 //! ne contient pas de permission `audit.export` dédiée : l'export exige
 //! `audit.read`. L'export est synchrone et plafonné à 5 000 entrées. L'e-mail
 //! de l'acteur est résolu via `iam_lire_membre` ; un acteur qui n'est plus
@@ -69,8 +73,10 @@ const EXPORT_MAX_LIGNES: i64 = 5_000;
 const ACTION_EXPORT_AUDIT: &str = crate::audit_matrice::ACTION_AUDIT_EXPORTED;
 const TYPE_RESSOURCE_JOURNAL_AUDIT: &str = "audit_journal";
 
-const ENTETE_CSV: &str =
-    "date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees";
+const ENTETE_CSV: &str = "date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees";
+
+/// Valeurs admises pour le filtre `result` et pour le champ `result` exposé.
+const RESULTATS_AUDIT_VALIDES: [&str; 3] = ["success", "failure", "refused"];
 
 // Requêtes statiques (liste, export, comptage) : bornage tenant et filtres
 // facultatifs par paramètres liés, jamais interpolés.
@@ -87,8 +93,9 @@ const REQUETE_LISTE: &str = "SELECT id,
    AND ($6::uuid IS NULL OR metadata->>'user_id' = $6::text)
    AND ($7::text IS NULL OR created_at >= ((($7::text)::date)::timestamp AT TIME ZONE 'UTC'))
    AND ($8::text IS NULL OR created_at < ((($8::text)::date + interval '1 day')::timestamp AT TIME ZONE 'UTC'))
+   AND ($9::text IS NULL OR (CASE WHEN right(action, 8) = '_refused' THEN 'refused' WHEN right(action, 7) = '_failed' THEN 'failure' ELSE 'success' END) = $9)
  ORDER BY created_at DESC, id DESC
- LIMIT $9 OFFSET $10";
+ LIMIT $10 OFFSET $11";
 
 const REQUETE_EXPORT: &str = "SELECT id,
         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -103,8 +110,9 @@ const REQUETE_EXPORT: &str = "SELECT id,
    AND ($6::uuid IS NULL OR metadata->>'user_id' = $6::text)
    AND ($7::text IS NULL OR created_at >= ((($7::text)::date)::timestamp AT TIME ZONE 'UTC'))
    AND ($8::text IS NULL OR created_at < ((($8::text)::date + interval '1 day')::timestamp AT TIME ZONE 'UTC'))
+   AND ($9::text IS NULL OR (CASE WHEN right(action, 8) = '_refused' THEN 'refused' WHEN right(action, 7) = '_failed' THEN 'failure' ELSE 'success' END) = $9)
  ORDER BY created_at DESC, id DESC
- LIMIT $9";
+ LIMIT $10";
 
 const REQUETE_COMPTE: &str = "SELECT count(*)
  FROM audit_events
@@ -115,7 +123,8 @@ const REQUETE_COMPTE: &str = "SELECT count(*)
    AND ($5::uuid IS NULL OR resource_id = $5)
    AND ($6::uuid IS NULL OR metadata->>'user_id' = $6::text)
    AND ($7::text IS NULL OR created_at >= ((($7::text)::date)::timestamp AT TIME ZONE 'UTC'))
-   AND ($8::text IS NULL OR created_at < ((($8::text)::date + interval '1 day')::timestamp AT TIME ZONE 'UTC'))";
+   AND ($8::text IS NULL OR created_at < ((($8::text)::date + interval '1 day')::timestamp AT TIME ZONE 'UTC'))
+   AND ($9::text IS NULL OR (CASE WHEN right(action, 8) = '_refused' THEN 'refused' WHEN right(action, 7) = '_failed' THEN 'failure' ELSE 'success' END) = $9)";
 
 /// Ligne d'événement : `(id, created_at, actor_user_id, action,
 /// resource_type, resource_id, request_id, metadata_texte, before_texte,
@@ -145,6 +154,7 @@ struct FiltresAudit {
     target_user_id: Option<Uuid>,
     from: Option<String>,
     to: Option<String>,
+    result: Option<String>,
 }
 
 struct Pagination {
@@ -279,6 +289,15 @@ fn extraire_filtres_et_pagination(
         );
     }
 
+    let result = texte_non_vide(requete, "result");
+    if let Some(result) = result.as_deref()
+        && !RESULTATS_AUDIT_VALIDES.contains(&result)
+    {
+        details.push(
+            "result : Le résultat doit être « success », « failure » ou « refused ».".to_string(),
+        );
+    }
+
     let page = match texte_non_vide(requete, "page") {
         None => 1,
         Some(brut) => match brut.parse::<i64>() {
@@ -318,6 +337,7 @@ fn extraire_filtres_et_pagination(
             target_user_id,
             from,
             to,
+            result,
         },
         Pagination { page, page_size },
     ))
@@ -357,6 +377,7 @@ fn requete_comptage<'q>(
         .bind(filtres.target_user_id)
         .bind(filtres.from.as_deref())
         .bind(filtres.to.as_deref())
+        .bind(filtres.result.as_deref())
 }
 
 fn requete_evenements<'q>(
@@ -375,6 +396,7 @@ fn requete_evenements<'q>(
         .bind(filtres.target_user_id)
         .bind(filtres.from.as_deref())
         .bind(filtres.to.as_deref())
+        .bind(filtres.result.as_deref())
         .bind(limite);
     if let Some(offset) = offset {
         requete = requete.bind(offset);
@@ -431,6 +453,7 @@ fn evenement_en_json(ligne: LigneEvenement, emails: &HashMap<Uuid, Option<String
         "actor_user_id": actor_user_id,
         "actor_email": actor_email,
         "action": action,
+        "result": resultat_action(&action),
         "resource_type": resource_type,
         "resource_id": resource_id,
         "request_id": request_id,
@@ -673,6 +696,7 @@ async fn ecrire_audit_export(
             "target_user_id": filtres.target_user_id,
             "from": filtres.from,
             "to": filtres.to,
+            "result": filtres.result,
         },
     });
     crate::journal_audit::ecrire_evenement(
@@ -688,6 +712,24 @@ async fn ecrire_audit_export(
         },
     )
     .await
+}
+
+/// Classe un code d'action en résultat stable (`success`, `failure`,
+/// `refused`) : les échecs portent le suffixe `_failed`, les refus `_refused`.
+fn resultat_action(action: &str) -> &'static str {
+    if action.ends_with("_refused") {
+        "refused"
+    } else if action.ends_with("_failed") {
+        "failure"
+    } else {
+        "success"
+    }
+}
+
+fn json_compact(texte: &str) -> String {
+    serde_json::from_str::<Value>(texte)
+        .map(|valeur| valeur.to_string())
+        .unwrap_or_default()
 }
 
 fn chaine_metadata(metadata: &Value, cle: &str) -> Option<String> {
@@ -710,10 +752,10 @@ fn construire_csv(lignes: &[LigneEvenement], emails: &HashMap<Uuid, Option<Strin
         resource_id,
         request_id,
         metadata_texte,
-        _before_texte,
-        _after_texte,
-        _ip_address,
-        _device,
+        before_texte,
+        after_texte,
+        ip_address,
+        device,
     ) in lignes
     {
         let metadata: Value = serde_json::from_str(metadata_texte).unwrap_or_else(|_| json!({}));
@@ -739,15 +781,25 @@ fn construire_csv(lignes: &[LigneEvenement], emails: &HashMap<Uuid, Option<Strin
                     .map(Value::to_string)
             })
             .unwrap_or_default();
+        let avant = before_texte
+            .as_deref()
+            .map(json_compact)
+            .unwrap_or_default();
+        let apres = after_texte.as_deref().map(json_compact).unwrap_or_default();
         let champs = [
             created_at.clone(),
             acteur,
             action.clone(),
+            resultat_action(action).to_string(),
             resource_type.clone(),
             resource_id.map(|id| id.to_string()).unwrap_or_default(),
             cible,
             role,
             portee,
+            ip_address.clone().unwrap_or_default(),
+            device.clone().unwrap_or_default(),
+            avant,
+            apres,
             request_id.clone().unwrap_or_default(),
             metadata_texte.clone(),
         ];
@@ -782,7 +834,7 @@ fn echapper_csv(valeur: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{code_valide, date_valide, echapper_csv};
+    use super::{code_valide, date_valide, echapper_csv, resultat_action};
 
     #[test]
     fn les_codes_d_action_et_de_ressource_suivent_la_contrainte_sql() {
@@ -824,6 +876,20 @@ mod tests {
         assert!(!date_valide("2026-12-21T00:00:00Z"));
         assert!(!date_valide("2026-12-2a"));
         assert!(!date_valide(""));
+    }
+
+    #[test]
+    fn les_resultats_d_action_sont_classes_par_suffixe() {
+        assert_eq!(resultat_action("iam.login_failed"), "failure");
+        assert_eq!(resultat_action("iam.mfa_failed"), "failure");
+        assert_eq!(
+            resultat_action("iam.privilege_escalation_refused"),
+            "refused"
+        );
+        assert_eq!(resultat_action("iam.tenant_switch_refused"), "refused");
+        assert_eq!(resultat_action("iam.role_assigned"), "success");
+        assert_eq!(resultat_action("audit.exported"), "success");
+        assert_eq!(resultat_action("action.inconnue"), "success");
     }
 
     #[test]

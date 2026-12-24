@@ -748,10 +748,12 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   niveaux d'enseignement : `GET/PUT /api/v1/tenant/education-levels`
   (`tenant.settings.read` / `tenant.settings.update`, audit
   `tenant.education_levels_updated`, `409 EDUCATION_LEVEL_IN_USE`) ; journal
-  d'audit (US-03-07) : `GET /api/v1/audit/events` et
+  d'audit (US-03-07, US-18-03) : `GET /api/v1/audit/events` et
   `GET /api/v1/audit/events/export` (`audit.read`, lecture seule, isolation
-  par tenant, export CSV plafonné à 5 000 entrées audité `audit.exported` —
-  pas de permission `audit.export` distincte dans le catalogue 0012). La création
+  par tenant, filtres période/acteur/action/ressource/résultat, détail
+  avant/après autorisé, export CSV enrichi plafonné à 5 000 entrées audité
+  `audit.exported` — pas de permission `audit.export` distincte dans le
+  catalogue 0012). La création
   d'invitation (`iam.rs`) refuse les codes SaaS réservés, valide le rôle
   (existence, activité, applicabilité secondaire, anti-escalade) et l'attribue
   en portée Établissement à l'acceptation (`role_assigned`,
@@ -793,7 +795,8 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   et acceptation d'invitation), `audit_tests.rs` (US-03-07 : gating
   `audit.read` — `403 FORBIDDEN` pour un membre sans droit, `200` pour le
   propriétaire et pour un membre portant `DIRECTEUR`, export refusé sans
-  permission), tests web `portee-roles.test.ts`,
+  permission, filtres enrichis et isolation inter-tenant avec `result`,
+  US-18-03), tests web `portee-roles.test.ts`,
   `roles-personnalises-proxy.test.ts`, `roles-personnalises.test.tsx`,
   `editeur-role-personnalise.test.tsx`, `utilisateurs-proxy.test.ts`,
   `utilisateurs.test.tsx`, `audit-proxy.test.ts`, `journal-audit.test.tsx`.

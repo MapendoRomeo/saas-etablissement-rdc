@@ -142,9 +142,26 @@ déclencheur ou restaurer un dump ; la garantie applicative cible les rôles
 Depuis US-18-01, chaque événement renvoyé par `GET /api/v1/audit/events`
 expose en plus `ip_address` (texte sans préfixe de longueur via
 `host(ip_address)`), `device`, `before_data` et `after_data` (objets JSON ou
-`null`). L'en-tête et les colonnes CSV restent inchangés pour l'instant
-(l'enrichissement des filtres et de l'affichage/export est le périmètre de
-US-18-03).
+`null`). Depuis US-18-03, chaque événement expose aussi `result`
+(`success`, `failure` ou `refused`), dérivé du code d'action par une règle
+déterministe unique : suffixe `_refused` → `refused`, suffixe `_failed` →
+`failure`, sinon `success` ; le filtre `result` de la liste et de l'export
+applique la même règle en SQL et refuse toute autre valeur (`422
+VALIDATION_ERROR`, aucun export audité). L'écran web et le relais BFF
+relaient les filtres période, acteur, action, ressource et résultat, le
+détail affiche les valeurs avant/après autorisées (déjà masquées à
+l'écriture), l'IP et l'appareil, et le CSV exporte les colonnes
+`resultat`, `ip_address`, `appareil`, `avant` et `apres` en plus de
+l'en-tête enrichi.
+
+## 7 bis. Fichier CSV exporté (US-18-03)
+
+En-tête :
+`date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees`.
+Les valeurs `avant` et `apres` sont sérialisées en JSON compact puis
+échappées RFC 4180 ; les formules tableur sont neutralisées par préfixe `'`.
+L'export reste plafonné à 5 000 entrées, soumis à `audit.read` et audité
+`audit.exported` (métadonnées `filters.result` comprise).
 
 ## 8. Tests
 
@@ -159,7 +176,11 @@ US-18-03).
   avant/après, horodatage, IP, appareil et `request_id` ; masquage persistant
   en base des secrets/e-mails/téléphones dans `metadata`/`before_data`/
   `after_data` ; présence des cinq index ; refus `42501` d'`UPDATE`, `DELETE`
-  et `TRUNCATE` même pour le rôle admin ; entrée intacte après tentatives.
+  et `TRUNCATE` même pour le rôle admin ; entrée intacte après tentatives ;
+  scénario `filtres_resultat_detail_avant_apres_et_export_enrichi` (US-18-03) :
+  classement `success`/`failure`/`refused`, filtres `result` combinés à
+  acteur/ressource/période, détail avant/après/IP/appareil, refus `422`
+  sans export audité, CSV enrichi et absence de fuite inter-tenant.
 - Matrice et garde-fou CI (`audit_matrice::tests`, 6 tests unitaires) :
   toutes les actions du code sont répertoriées, chaque action déclarée est
   couverte par un test existant et citée dans
@@ -182,6 +203,8 @@ US-18-03).
   catégories notes, paiements, remboursements, salaires et publications sont
   déclarées « Prévue » et le garde-fou CI imposera leur audit à mesure de leur
   livraison (preuve transverse finale à G5) ; l'enrichissement des
-  filtres/UI/export est celui d'US-18-03.
-- Le CSV et le relais BFF n'exposent pas encore `before_data`/`after_data`,
-  `ip_address` ni `device` (US-18-03).
+  filtres/UI/export est livré par US-18-03.
+- `result` est dérivé du suffixe de l'action et n'est pas une colonne
+  persistée : un code inconnu sans suffixe `_refused`/`_failed` est classé
+  `success` (les actions non répertoriées restent refusées à l'écriture par
+  la matrice US-18-02).

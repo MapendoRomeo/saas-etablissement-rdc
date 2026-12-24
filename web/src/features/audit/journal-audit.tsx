@@ -1,7 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, Download, Eye, ShieldCheck } from "lucide-react";
+import {
+  CircleAlert,
+  CircleCheck,
+  CircleSlash,
+  Download,
+  Eye,
+  ShieldCheck,
+} from "lucide-react";
 import {
   DataTable,
   type DataTableColumnDef,
@@ -9,6 +16,7 @@ import {
 import { DateField } from "@/components/patterns/date-field";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
+import { StatusBadge } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,6 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -32,13 +41,17 @@ import {
   type EvenementAudit,
   type FiltresAudit,
   type PaginationAudit,
+  type ResultatAudit,
 } from "@/lib/api/audit";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
 import { decrirePortee, estIdentifiantUuid, normaliserPortees } from "@/lib/roles/portee";
 import {
   ACTIONS_AUDIT,
+  RESULTATS_AUDIT,
+  TYPES_RESSOURCE_AUDIT,
   libelleActionAudit,
+  libelleResultatAudit,
 } from "@/features/audit/actions-audit";
 import {
   messageErreurAudit,
@@ -46,21 +59,24 @@ import {
 } from "@/features/audit/messages-audit";
 
 /**
- * Journal d'audit de l'établissement (US-03-07, FR-AUD-001..004, UX-IAM-07).
+ * Journal d'audit de l'établissement (US-03-07, US-18-03, FR-AUD-001..004,
+ * UX-IAM-07).
  *
- * `DataTable` en lecture seule (append-only) : date, acteur, action, cible,
- * rôle/portée et `request_id`, avec filtre par action, plage de dates et
- * cible (`?cible=<userId>` depuis la fiche utilisateur), panneau de détail
- * (métadonnées JSON), pagination serveur et export CSV si autorisé
- * (`audit.read`, export journalisé `audit.exported`). Les filtres ne portent
- * jamais de données sensibles. Une session invalide ramène à la connexion ;
- * un manque de permission et une panne sont expliqués sans message brut
- * serveur. Limites assumées (US-18-01/03) : ni IP ni appareil, pas de
- * permission `audit.export` dédiée, filtres limités à action, acteur,
- * ressource, cible et dates.
+ * `DataTable` en lecture seule (append-only) : date, acteur, action, résultat,
+ * cible, rôle/portée et `request_id`, avec filtres période, acteur, action,
+ * ressource, résultat et cible (`?cible=<userId>` depuis la fiche utilisateur),
+ * panneau de détail (résultat, IP, appareil, valeurs avant/après autorisées,
+ * métadonnées JSON), pagination serveur et export CSV protégé (`audit.read`)
+ * et audité (`audit.exported`). Les filtres ne portent jamais de données
+ * sensibles. Une session invalide ramène à la connexion ; un manque de
+ * permission et une panne sont expliqués sans message brut serveur. Limites
+ * assumées : pas de permission `audit.export` dédiée, le résultat est dérivé
+ * du code d'action côté API.
  */
 
 const TOUTES_ACTIONS = "__toutes__";
+const TOUS_RESULTATS = "__tous_resultats__";
+const TOUS_TYPES_RESSOURCE = "__tous_types__";
 
 type Etat =
   | { phase: "chargement" }
@@ -183,6 +199,28 @@ function LigneDetail({
   );
 }
 
+function BadgeResultat({ resultat }: { resultat: ResultatAudit }) {
+  if (resultat === "success") {
+    return (
+      <StatusBadge tone="success" icon={CircleCheck}>
+        {libelleResultatAudit(resultat)}
+      </StatusBadge>
+    );
+  }
+  if (resultat === "refused") {
+    return (
+      <StatusBadge tone="warning" icon={CircleSlash}>
+        {libelleResultatAudit(resultat)}
+      </StatusBadge>
+    );
+  }
+  return (
+    <StatusBadge tone="danger" icon={CircleAlert}>
+      {libelleResultatAudit(resultat)}
+    </StatusBadge>
+  );
+}
+
 export type JournalAuditProps = {
   /** Identifiant de membre transmis par `?cible=` (filtre `target_user_id`). */
   cibleInitiale?: string;
@@ -198,6 +236,11 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
   }));
   const [cible, setCible] = React.useState<string | null>(cibleValide);
   const [action, setAction] = React.useState<string>(TOUTES_ACTIONS);
+  const [resultat, setResultat] = React.useState<string>(TOUS_RESULTATS);
+  const [acteur, setActeur] = React.useState("");
+  const [typeRessource, setTypeRessource] =
+    React.useState<string>(TOUS_TYPES_RESSOURCE);
+  const [ressourceId, setRessourceId] = React.useState("");
   const [du, setDu] = React.useState("");
   const [au, setAu] = React.useState("");
   const [erreurFiltres, setErreurFiltres] = React.useState<string | null>(null);
@@ -246,8 +289,24 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
 
   function appliquerFiltres() {
     const filtreAction = action === TOUTES_ACTIONS ? undefined : action;
+    const filtreResultat =
+      resultat === TOUS_RESULTATS ? undefined : (resultat as ResultatAudit);
+    const acteurNettoye = acteur.trim();
+    const ressourceNettoyee = ressourceId.trim();
     const filtreDu = du.trim() === "" ? undefined : du.trim();
     const filtreAu = au.trim() === "" ? undefined : au.trim();
+    if (acteurNettoye && !estIdentifiantUuid(acteurNettoye)) {
+      setErreurFiltres(
+        "L'identifiant de l'acteur doit être un identifiant valide.",
+      );
+      return;
+    }
+    if (ressourceNettoyee && !estIdentifiantUuid(ressourceNettoyee)) {
+      setErreurFiltres(
+        "L'identifiant de la ressource doit être un identifiant valide.",
+      );
+      return;
+    }
     if (filtreDu && filtreAu && filtreAu < filtreDu) {
       setErreurFiltres(
         "La date de fin doit être postérieure ou égale à la date de début.",
@@ -260,6 +319,11 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
       page: 1,
       page_size: TAILLE_PAGE_AUDIT,
       action: filtreAction,
+      result: filtreResultat,
+      actor_user_id: acteurNettoye || undefined,
+      resource_type:
+        typeRessource === TOUS_TYPES_RESSOURCE ? undefined : typeRessource,
+      resource_id: ressourceNettoyee || undefined,
       from: filtreDu,
       to: filtreAu,
       target_user_id: cible ?? undefined,
@@ -268,6 +332,10 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
 
   function reinitialiserFiltres() {
     setAction(TOUTES_ACTIONS);
+    setResultat(TOUS_RESULTATS);
+    setActeur("");
+    setTypeRessource(TOUS_TYPES_RESSOURCE);
+    setRessourceId("");
     setDu("");
     setAu("");
     setCible(null);
@@ -298,6 +366,7 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
     setBanniereExport(null);
     const filtresSansPagination: FiltresAudit = {
       action: filtres.action,
+      result: filtres.result,
       actor_user_id: filtres.actor_user_id,
       resource_type: filtres.resource_type,
       resource_id: filtres.resource_id,
@@ -456,6 +525,12 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
       ),
     },
     {
+      id: "resultat",
+      accessorFn: (ligne) => libelleResultatAudit(ligne.result),
+      header: "Résultat",
+      cell: ({ row }) => <BadgeResultat resultat={row.original.result} />,
+    },
+    {
       id: "cible",
       accessorFn: (ligne) => cibleAudit(ligne) ?? "",
       header: "Cible",
@@ -535,6 +610,68 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
                 </SelectContent>
               </Select>
             )}
+          </FormField>
+          <FormField id="audit-resultat" label="Résultat">
+            {(controlProps) => (
+              <Select value={resultat} onValueChange={setResultat}>
+                <SelectTrigger
+                  id={controlProps.id}
+                  aria-describedby={controlProps["aria-describedby"]}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={TOUS_RESULTATS}>
+                    Tous les résultats
+                  </SelectItem>
+                  {RESULTATS_AUDIT.map((entree) => (
+                    <SelectItem key={entree.code} value={entree.code}>
+                      {entree.libelle}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </FormField>
+          <FormField id="audit-type-ressource" label="Type de ressource">
+            {(controlProps) => (
+              <Select value={typeRessource} onValueChange={setTypeRessource}>
+                <SelectTrigger
+                  id={controlProps.id}
+                  aria-describedby={controlProps["aria-describedby"]}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={TOUS_TYPES_RESSOURCE}>
+                    Tous les types
+                  </SelectItem>
+                  {TYPES_RESSOURCE_AUDIT.map((entree) => (
+                    <SelectItem key={entree.code} value={entree.code}>
+                      {entree.libelle}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </FormField>
+          <FormField id="audit-acteur" label="Acteur (identifiant)">
+            <Input
+              value={acteur}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="UUID de l'acteur"
+              onChange={(evenement) => setActeur(evenement.target.value)}
+            />
+          </FormField>
+          <FormField id="audit-ressource" label="Ressource (identifiant)">
+            <Input
+              value={ressourceId}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="UUID de la ressource"
+              onChange={(evenement) => setRessourceId(evenement.target.value)}
+            />
           </FormField>
           <FormField id="audit-du" label="Du">
             <DateField
@@ -643,6 +780,7 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
                   {formatTime(ligne.created_at)}
                 </span>
               </div>
+              <BadgeResultat resultat={ligne.result} />
               <dl className="flex flex-col gap-1 text-caption text-neutral-700">
                 <div className="flex flex-wrap gap-1">
                   <dt className="font-medium text-neutral-950">Acteur :</dt>
@@ -738,6 +876,9 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
                   ({detail.action})
                 </code>
               </LigneDetail>
+              <LigneDetail libelle="Résultat">
+                <BadgeResultat resultat={detail.result} />
+              </LigneDetail>
               <LigneDetail libelle="Type de ressource">
                 <code>{detail.resource_type}</code>
               </LigneDetail>
@@ -753,10 +894,51 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
               <LigneDetail libelle="Portée">
                 {porteeAudit(detail) ?? "—"}
               </LigneDetail>
+              <LigneDetail libelle="Adresse IP">
+                {detail.ip_address ?? "—"}
+              </LigneDetail>
+              <LigneDetail libelle="Appareil">
+                {detail.device ?? "—"}
+              </LigneDetail>
               <LigneDetail libelle="Request ID">
                 {detail.request_id ?? "—"}
               </LigneDetail>
             </dl>
+            <p className="text-caption text-neutral-700">
+              Valeurs avant/après autorisées : les données sensibles (secrets,
+              e-mails, téléphones, jetons) sont masquées à l&apos;écriture et ne
+              sont jamais restituées en clair.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <h3 className="text-small font-semibold text-neutral-950">
+                  Valeurs avant
+                </h3>
+                {detail.before_data ? (
+                  <pre className="max-h-48 overflow-auto rounded-sm border border-neutral-200 bg-neutral-50 p-3 font-mono text-caption break-all whitespace-pre-wrap text-neutral-950">
+                    {JSON.stringify(detail.before_data, null, 2)}
+                  </pre>
+                ) : (
+                  <p className="text-small text-neutral-700">
+                    Aucune valeur avant.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col gap-1">
+                <h3 className="text-small font-semibold text-neutral-950">
+                  Valeurs après
+                </h3>
+                {detail.after_data ? (
+                  <pre className="max-h-48 overflow-auto rounded-sm border border-neutral-200 bg-neutral-50 p-3 font-mono text-caption break-all whitespace-pre-wrap text-neutral-950">
+                    {JSON.stringify(detail.after_data, null, 2)}
+                  </pre>
+                ) : (
+                  <p className="text-small text-neutral-700">
+                    Aucune valeur après.
+                  </p>
+                )}
+              </div>
+            </div>
             <div className="flex flex-col gap-1">
               <h3 className="text-small font-semibold text-neutral-950">
                 Métadonnées

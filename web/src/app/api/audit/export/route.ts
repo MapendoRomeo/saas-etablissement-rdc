@@ -1,6 +1,6 @@
 /**
  * BFF — relais same-origin de l'export CSV du journal d'audit (US-03-07,
- * FR-AUD-004, UX-IAM-07).
+ * US-18-03, FR-AUD-004, UX-IAM-07).
  *
  * `GET /api/audit/export` relaie les mêmes filtres que la liste à
  * `GET /api/v1/audit/events/export` (permission `audit.read` ; chaque export

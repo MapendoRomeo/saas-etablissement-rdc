@@ -1,15 +1,17 @@
 /**
- * BFF — assainissement des réponses du journal d'audit (US-03-07,
+ * BFF — assainissement des réponses du journal d'audit (US-03-07, US-18-03,
  * FR-AUD-001, FR-AUD-002, FR-AUD-003, FR-AUD-004, UX-IAM-07).
  *
  * Le navigateur ne reçoit que les champs nécessaires aux écrans
  * `/administration/audit` : chaque événement est réduit à son identifiant, sa
- * date, son acteur (identifiant et e-mail résolu côté API), son action, sa
- * ressource, son `request_id` et ses métadonnées (objet JSON), accompagné de
- * la pagination serveur. Les filtres transmis à l'API sont limités à une
- * liste blanche (`action`, `actor_user_id`, `resource_type`, `resource_id`,
- * `target_user_id`, `from`, `to`, `page`, `page_size`) : toute autre clé est
- * ignorée, aucune donnée sensible ne transite par les filtres.
+ * date, son acteur (identifiant et e-mail résolu côté API), son action, son
+ * résultat (`success`, `failure` ou `refused`), sa ressource, son `request_id`,
+ * son IP, son appareil, ses valeurs avant/après (déjà masquées à l'écriture)
+ * et ses métadonnées (objet JSON), accompagné de la pagination serveur. Les
+ * filtres transmis à l'API sont limités à une liste blanche (`action`,
+ * `result`, `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`,
+ * `from`, `to`, `page`, `page_size`) : toute autre clé est ignorée, aucune
+ * donnée sensible ne transite par les filtres.
  *
  * Une réponse `401` de l'API devient `401 SESSION_INVALID` avec purge des
  * cookies `HttpOnly` ; une panne amont devient `503` générique ; une réponse
@@ -39,11 +41,12 @@ export const MESSAGE_EXPORT_AUDIT_INDISPONIBLE =
 
 /** En-tête CSV attendu (BOM UTF-8 inclus) — tout autre corps est un `502`. */
 export const ENTETE_CSV_AUDIT =
-  "﻿date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees";
+  "﻿date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees";
 export const NOM_FICHIER_EXPORT_AUDIT = "journal-audit.csv";
 
 const PARAMS_AUDIT_AUTORISES = new Set([
   "action",
+  "result",
   "actor_user_id",
   "resource_type",
   "resource_id",
@@ -57,15 +60,22 @@ const PARAMS_AUDIT_AUTORISES = new Set([
 const TAILLE_VALEUR_FILTRE_MAX = 128;
 const DELAI_IMPLICITE_MS = 10_000;
 
+export type ResultatAuditBff = "success" | "failure" | "refused";
+
 export type EvenementAuditBff = {
   id: string;
   created_at: string;
   actor_user_id: string | null;
   actor_email: string | null;
   action: string;
+  result: ResultatAuditBff;
   resource_type: string;
   resource_id: string | null;
   request_id: string | null;
+  ip_address: string | null;
+  device: string | null;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
   metadata: Record<string, unknown>;
 };
 
@@ -86,6 +96,19 @@ function estOptionTexte(valeur: unknown): valeur is string | null {
 
 function estEntier(valeur: unknown, minimum: number): valeur is number {
   return typeof valeur === "number" && Number.isInteger(valeur) && valeur >= minimum;
+}
+
+function estResultatAudit(valeur: unknown): valeur is ResultatAuditBff {
+  return valeur === "success" || valeur === "failure" || valeur === "refused";
+}
+
+function estObjetOuNull(
+  valeur: unknown,
+): valeur is Record<string, unknown> | null {
+  return (
+    valeur === null ||
+    (typeof valeur === "object" && valeur !== null && !Array.isArray(valeur))
+  );
 }
 
 /**
@@ -133,9 +156,14 @@ export function assainirEvenementAudit(
     !estOptionTexte(objet.actor_user_id) ||
     !estOptionTexte(objet.actor_email) ||
     !estTexteNonVide(objet.action) ||
+    !estResultatAudit(objet.result) ||
     !estTexteNonVide(objet.resource_type) ||
     !estOptionTexte(objet.resource_id) ||
     !estOptionTexte(objet.request_id) ||
+    !estOptionTexte(objet.ip_address) ||
+    !estOptionTexte(objet.device) ||
+    !estObjetOuNull(objet.before_data) ||
+    !estObjetOuNull(objet.after_data) ||
     typeof objet.metadata !== "object" ||
     objet.metadata === null ||
     Array.isArray(objet.metadata)
@@ -148,9 +176,14 @@ export function assainirEvenementAudit(
     actor_user_id: objet.actor_user_id,
     actor_email: objet.actor_email,
     action: objet.action,
+    result: objet.result,
     resource_type: objet.resource_type,
     resource_id: objet.resource_id,
     request_id: objet.request_id,
+    ip_address: objet.ip_address,
+    device: objet.device,
+    before_data: objet.before_data,
+    after_data: objet.after_data,
     metadata: objet.metadata as Record<string, unknown>,
   };
 }

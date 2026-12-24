@@ -1730,7 +1730,7 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
 - **Erreurs** : `401 SESSION_INVALID`, `403 FORBIDDEN`, `409
   EDUCATION_LEVEL_IN_USE`, `422 VALIDATION_ERROR`, `500 INTERNAL_ERROR`.
 
-### 4.38 `GET /api/v1/audit/events` — consulter le journal d'audit (US-03-07, FR-AUD-001..004, UX-IAM-07)
+### 4.38 `GET /api/v1/audit/events` — consulter le journal d'audit (US-03-07, US-18-03, FR-AUD-001..004, UX-IAM-07)
 
 - **Contexte** : session Bearer + permission `audit.read`
   (`403 FORBIDDEN`, « Vous n'avez pas la permission requise pour consulter le
@@ -1742,6 +1742,10 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   paramètre) :
   - `action` : code d'action (`iam.role_assigned`, `audit.exported`… ; au moins
     deux segments en minuscules, chiffres et `_`) ;
+  - `result` : `success`, `failure` ou `refused` (toute autre valeur refusée).
+    Le résultat est dérivé du code d'action par une règle déterministe
+    (`_refused` → `refused`, `_failed` → `failure`, sinon `success`), appliquée
+    à l'identique en SQL ;
   - `actor_user_id`, `resource_id`, `target_user_id` : UUID (la cible
     `target_user_id` filtre `metadata->>'user_id'`) ;
   - `resource_type` : code de type de ressource (`tenant_membership`,
@@ -1752,11 +1756,15 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
 - **Réponse** : `200 OK`, du plus récent au plus ancien
   (`created_at DESC, id DESC`) :
   `{ "events": [ { id, created_at, actor_user_id, actor_email, action,
-  resource_type, resource_id, request_id, metadata } ], "pagination": { page,
+  result, resource_type, resource_id, request_id, ip_address, device,
+  before_data, after_data, metadata } ], "pagination": { page,
   page_size, total, total_pages } }`. `actor_email` est résolu via
   `iam_lire_membre` dans le tenant (nul si l'acteur n'est plus membre ou si
   l'événement est système) ; `metadata` est l'objet JSON de l'événement
-  (rôle, portée, `email_masked`…) ; `total_pages` vaut `0` si `total` est nul.
+  (rôle, portée, `email_masked`…) ; `ip_address`, `device`,
+  `before_data` et `after_data` proviennent de l'entrée d'audit (masquée à
+  l'écriture par US-18-01) ; `result` est le résultat dérivé ; `total_pages`
+  vaut `0` si `total` est nul.
 - **Lecture seule** : aucune méthode d'écriture (`POST`/`PUT`/`PATCH`/
   `DELETE`) n'est exposée ; `app_rw` ne dispose que de `SELECT` et `INSERT` sur
   `audit_events` (migration 0004), toute altération échoue en `42501`.
@@ -1774,17 +1782,19 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
 - **Réponse** : `200 OK`, `Content-Type: text/csv; charset=utf-8`,
   `Content-Disposition: attachment; filename="journal-audit.csv"`,
   `Cache-Control: no-store` ; corps = BOM UTF-8, en-tête
-  `date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees`
+  `date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees`
   puis une ligne par événement (acteur = e-mail résolu, identifiant ou
-  « Système » ; cible = `metadata.email_masked` ou `metadata.user_id` ; rôle =
-  `role_name` ou `role_code` ; portée = `scope` ou `scopes` JSON ; `metadonnees`
-  = JSON brut). Champs échappés RFC 4180 et formules tableur neutralisées par
-  préfixe `'` (`=`, `+`, `-`, `@`, tabulation, retour chariot).
+  « Système » ; `resultat` = résultat dérivé ; cible = `metadata.email_masked`
+  ou `metadata.user_id` ; rôle = `role_name` ou `role_code` ; portée = `scope`
+  ou `scopes` JSON ; `ip_address`/`appareil` = champs de l'événement ;
+  `avant`/`apres` = JSON compact ; `metadonnees` = JSON brut). Champs échappés
+  RFC 4180 et formules tableur neutralisées par préfixe `'` (`=`, `+`, `-`,
+  `@`, tabulation, retour chariot).
 - **Audit** : chaque export réussi écrit `audit.exported` dans la même
   transaction (ressource `audit_journal`, `resource_id` nul, métadonnées
-  `{ format: "csv", rows, filters: { action, actor_user_id, resource_type,
-  resource_id, target_user_id, from, to } }`), ce qui fait apparaître l'export
-  dans le journal lui-même.
+  `{ format: "csv", rows, filters: { action, result, actor_user_id,
+  resource_type, resource_id, target_user_id, from, to } }`), ce qui fait
+  apparaître l'export dans le journal lui-même.
 - **Erreurs** : `401 SESSION_INVALID`, `403 FORBIDDEN`, `422
   VALIDATION_ERROR`, `422 EXPORT_TOO_LARGE`, `500 INTERNAL_ERROR`.
 
@@ -2152,7 +2162,7 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
 
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
-| `audit.exported` | utilisateur de la session (permission `audit.read`) | `audit_journal` (`resource_id` nul) | `format: "csv"`, `rows` (nombre de lignes exportées), `filters: { action, actor_user_id, resource_type, resource_id, target_user_id, from, to }` (valeurs nulles pour les filtres absents) |
+| `audit.exported` | utilisateur de la session (permission `audit.read`) | `audit_journal` (`resource_id` nul) | `format: "csv"`, `rows` (nombre de lignes exportées), `filters: { action, result, actor_user_id, resource_type, resource_id, target_user_id, from, to }` (valeurs nulles pour les filtres absents) |
 
 - L'export est écrit dans la **même transaction** que la lecture ; le CSV ne
   contient aucune donnée que l'appelant ne peut déjà lire avec `audit.read`, et
@@ -2993,7 +3003,7 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   type pour une portée restreinte sur un rôle système ; le filtre de rôle de la
   liste ne distingue que propriétaire / membre pour l'instant.
 
-### 8.15 Journal d'audit (UX-IAM-07 — `/administration/audit`, US-03-07)
+### 8.15 Journal d'audit (UX-IAM-07 — `/administration/audit`, US-03-07, US-18-03)
 
 - **Route** : `web/src/app/administration/audit/page.tsx` (composant serveur
   Next 16, `searchParams` résolus en `Promise` ; paramètre `?cible=<uuid>` lu
@@ -3006,39 +3016,47 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   appel, `401` amont → purge des cookies, panne amont → `503`
   `SERVICE_UNAVAILABLE` générique sans fuite du corps brut, réponse
   inexploitable → `502`). **Liste blanche stricte** des paramètres transmis :
-  `action`, `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`,
-  `from`, `to`, `page`, `page_size` (les clés inconnues ou les valeurs de plus
-  de 128 caractères sont ignorées ; aucune donnée sensible — ni e-mail, ni
-  recherche plein texte — ne transite dans les filtres). La liste est
-  **assainie** (`assainirEvenementAudit` : champs `id`, `created_at`, `action`,
-  `resource_type` obligatoires non vides, `actor_user_id`/`resource_id`/
-  `request_id` chaînes ou nuls, `actor_email` chaîne ou nul, `metadata` objet
-  JSON strict ; pagination entière `page ≥ 1`, `page_size ≥ 1`, `total ≥ 0`,
-  `total_pages ≥ 0`), tout champ supplémentaire est éliminé. L'export n'est
-  relayé que si le corps `200` commence par l'en-tête CSV attendu (BOM UTF-8
-  compris), avec `Content-Type: text/csv; charset=utf-8`,
+  `action`, `result`, `actor_user_id`, `resource_type`, `resource_id`,
+  `target_user_id`, `from`, `to`, `page`, `page_size` (les clés inconnues ou
+  les valeurs de plus de 128 caractères sont ignorées ; aucune donnée
+  sensible — ni e-mail, ni recherche plein texte — ne transite dans les
+  filtres). La liste est **assainie** (`assainirEvenementAudit` : champs `id`,
+  `created_at`, `action`, `resource_type` obligatoires non vides,
+  `result` limité à `success`/`failure`/`refused`, `actor_user_id`/
+  `resource_id`/`request_id`/`ip_address`/`device` chaînes ou nuls,
+  `actor_email` chaîne ou nul, `before_data`/`after_data` objets JSON stricts
+  ou nuls, `metadata` objet JSON strict ; pagination entière `page ≥ 1`,
+  `page_size ≥ 1`, `total ≥ 0`, `total_pages ≥ 0`), tout champ supplémentaire
+  est éliminé. L'export n'est relayé que si le corps `200` commence par
+  l'en-tête CSV enrichi attendu (BOM UTF-8 compris), avec
+  `Content-Type: text/csv; charset=utf-8`,
   `Content-Disposition: attachment; filename="journal-audit.csv"` et
   `Cache-Control: no-store` ; `403 FORBIDDEN`, `422 VALIDATION_ERROR` et `422
   EXPORT_TOO_LARGE` sont relayés tels quels.
 - **Client** : `web/src/lib/api/audit.ts` (`listerEvenementsAudit`,
   `exporterEvenementsAudit`, `construireParametresAudit`, `EchecAppel` sans
-  exception, `TAILLE_PAGE_AUDIT = 20`), `web/src/features/audit/actions-audit.ts`
-  (libellés français des actions auditées, repli sur le code brut pour une
+  exception, `TAILLE_PAGE_AUDIT = 20`, `ENTETE_EXPORT_AUDIT` enrichi),
+  `web/src/features/audit/actions-audit.ts` (libellés français des actions,
+  résultats et types de ressource audités, repli sur le code brut pour une
   action inconnue), `web/src/features/audit/messages-audit.ts` (messages sans
   corps brut), `web/src/features/audit/journal-audit.tsx`.
 - **Écran** : en-tête « Administration › Journal d'audit », bouton « Retour à
-  mon espace », section « Filtres » (`Select` d'action, `DateField` « Du » /
-  « Au » bornés l'un par l'autre, validation locale `fin ≥ début`, boutons
-  « Appliquer les filtres », « Réinitialiser » et « Exporter en CSV »), puce
-  « Membre ciblé : `<uuid>` » avec « Retirer ce filtre » lorsque
-  `?cible=<uuid>` est présent ; mention « Journal en lecture seule : aucune
-  entrée ne peut être modifiée ni supprimée. Chaque export CSV est lui-même
-  enregistré dans le journal. » ; `DataTable` (Date « le … à … » en
-  `Africa/Kinshasa`, Acteur, Action avec libellé + `<code>` du code brut, Cible,
-  Rôle / portée, Request ID ; cartes en lecture seule sous 768 px ; bouton
-  « Détail » par ligne ouvrant un dialogue `Dialog` « Détail de l'événement »
-  avec date, acteur, action, type et identifiant de ressource, cible, rôle,
-  portée, Request ID et métadonnées JSON en `<pre>` ; aucune action de
+  mon espace », section « Filtres » (`Select` d'action, de résultat et de type
+  de ressource, champs « Acteur (identifiant) » et « Ressource (identifiant) »
+  validés en UUID, `DateField` « Du » / « Au » bornés l'un par l'autre,
+  validation locale `fin ≥ début`, boutons « Appliquer les filtres »,
+  « Réinitialiser » et « Exporter en CSV »), puce « Membre ciblé : `<uuid>` »
+  avec « Retirer ce filtre » lorsque `?cible=<uuid>` est présent ; mention
+  « Journal en lecture seule : aucune entrée ne peut être modifiée ni
+  supprimée. Chaque export CSV est lui-même enregistré dans le journal. » ;
+  `DataTable` (Date « le … à … » en `Africa/Kinshasa`, Acteur, Action avec
+  libellé + `<code>` du code brut, Résultat via `StatusBadge`, Cible, Rôle /
+  portée, Request ID ; cartes en lecture seule sous 768 px ; bouton « Détail »
+  par ligne ouvrant un dialogue `Dialog` « Détail de l'événement » avec date,
+  acteur, action, résultat, type et identifiant de ressource, cible, rôle,
+  portée, Adresse IP, Appareil, Request ID, sections « Valeurs avant » /
+  « Valeurs après » (JSON qui ne contient que les valeurs autorisées, déjà
+  masquées à l'écriture) et métadonnées JSON en `<pre>` ; aucune action de
   création, modification ou suppression) ; pagination serveur étiquetée
   `aria-label="Pagination du journal d'audit"` (Précédent / « Page X sur Y » /
   Suivant, affichée si `total_pages > 1`). Export : téléchargement d'un Blob
@@ -3058,13 +3076,13 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
 - **Limites** : la permission requise est `audit.read` (le catalogue 0012 ne
   contient pas de permission `audit.export` distincte : l'export exige la même
   permission que la consultation) ; les filtres exposés à l'écran couvrent
-  l'action, la période et le membre ciblé (`?cible=`) — le relais BFF accepte
-  aussi `actor_user_id`, `resource_type`, `resource_id` et `page_size` pour
-  les appels directs ; l'écran web n'affiche ni IP, ni appareil, ni valeurs
-  avant/après structurées (l'API les expose depuis US-18-01 ; UI et export
-  enrichis : US-18-03) ; l'export est synchrone et
-  plafonné à 5 000 entrées ; un acteur qui n'est plus membre apparaît par son
-  identifiant (`actor_email` nul, acteur « Système » si aucun acteur).
+  période, acteur, action, type de ressource, identifiant de ressource,
+  résultat et membre ciblé (`?cible=`) — le relais BFF accepte aussi
+  `page_size` pour les appels directs ; l'écran affiche l'IP, l'appareil et
+  les valeurs avant/après autorisées ; `result` est dérivé du suffixe de
+  l'action (pas de colonne dédiée) ; l'export est synchrone et plafonné à
+  5 000 entrées ; un acteur qui n'est plus membre apparaît par son identifiant
+  (`actor_email` nul, acteur « Système » si aucun acteur).
 
 ## 9. Vérifications (tests)
 
@@ -3114,7 +3132,7 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 | Cycle de vie des membres (web, écrans) | `web/tests/unit/utilisateurs.test.tsx` | 27 tests — `ListeUtilisateurs` : affichage membres + invitations en attente sans jeton, navigation vers `/administration/utilisateurs/inviter` et la fiche, filtre de statut « Désactivé », état vide des invitations, session expirée → `/connexion`, `403` « Accès non autorisé » puis panne réessayable ; `FormulaireInvitation` : rôles système + personnalisés actifs (inactif exclu), aperçu, corps `POST` `{ email, role_code, expires_in_hours }`, jeton jamais affiché, réinitialisation et navigation, alerte `invitation_email_sent: false`, validation client, `422` mappé sans message brut, catalogue personnalisé `503` → encore utilisable, `401` → session expirée ; `FicheUtilisateur` : en-tête et onglets (Sessions par défaut), navigation retour, désactivation après confirmation (« Compte désactivé. 2 sessions ont été révoquées immédiatement. ») et bouton ensuite désactivé, `409 LAST_ACTIVE_ADMIN` conservant le dialogue, archivage exigeant la saisie exacte de l'e-mail (« Compte archivé. L'historique et l'audit sont conservés. »), révocation de toutes les sessions (succès, rechargement, appels attendus), `401` pendant une action → session expirée, `404 USER_NOT_FOUND` + retour, `403` puis panne réessayable ; **rôles (US-03-06)** : onglet Rôles chargeant `GET /api/users/{id}/roles` à la première ouverture (badges système/personnalisé/secondaire/désactivé, portée, date, auteur), retrait d'un rôle via `ConfirmDialog` puis `DELETE` et rechargement silencieux, attribution d'un rôle personnalisé restreint dans la portée sélectionnée (cases à cocher, validation locale « Sélectionnez au moins une cible couverte par le rôle. », corps `POST` `{ custom_role_id, scopes }`), attribution d'un rôle système en portée restreinte saisie (validation UUID locale, corps `{ role_code, scopes }`), `403 PRIVILEGE_ESCALATION` traduit sans message brut et dialogue maintenu ouvert, `422 ROLE_NOT_APPLICABLE` avec avertissement secondaire, session expirée pendant l'attribution (`401` → « Votre session n'est pas valide. » + « Se connecter »), `403` sur l'onglet Rôles et panne `503` réessayable, note propriétaire et état vide, membre suspendu (« Rôle désactivé », bouton d'attribution désactivé), `?role=SURVEILLANT` ouvrant la fiche sur l'onglet Rôles avec le dialogue prérempli et l'avertissement secondaire |
 | Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions`, `custom_roles` et `custom_role_permissions`, `custom_role_scopes` (migration 0014), `tenant_education_levels`, `membership_role_assignments` et `membership_role_scopes` (migration 0016, US-03-06) présentes et couvertes par les garde-fous RLS, clés intra-tenant et `MODULES_EXPOSES` ; `verifier_fonctions_iam` : **36** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA, `iam_lister_permissions_tenant`/`iam_lister_roles_systeme` et les quatre fonctions de cycle de vie des membres de la migration 0015 : `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : toutes les tables métier (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes`, `tenant_education_levels`, `membership_role_assignments`, `membership_role_scopes`) déclarées dans `MODULES_EXPOSES` |
 | Journal d'audit : routes protégées et lecture seule (unitaire HTTP) | `backend/crates/api/src/audit_tests.rs` (1 test non ignoré) | sans jeton `401 SESSION_INVALID` sur `GET /api/v1/audit/events` et `GET /api/v1/audit/events/export` ; aucune méthode `POST`/`PUT`/`PATCH`/`DELETE` acceptée sur les routes d'audit (`405`/`404`, AC3 lecture seule) ; codes d'action/de ressource validés selon la contrainte SQL et dates calendaires strictes (`audit.rs` tests unitaires) |
-| Journal d'audit : filtrage tenant et permission, export audité, plafond et append-only (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/audit_tests.rs` (2 tests PostgreSQL) | `403 FORBIDDEN` pour un membre sans `audit.read`, `200` pour le propriétaire et pour un membre portant `DIRECTEUR` (permission `audit.read`) ; attribution et retrait exposés avec acteur (identifiant + e-mail résolu), cible, rôle, portée et date (AC1) ; isolation multi-tenant : aucun événement d'un autre établissement, y compris via filtres (AC2) ; filtres action, acteur, ressource, cible et période, pagination (`page`, `page_size`, `total`, `total_pages`), `422 VALIDATION_ERROR` des filtres invalides ; export CSV (`200` avec `BOM`, en-tête, échappement RFC 4180, neutralisation des formules), filtres respectés, `403` sans permission, `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées sans ligne `audit.exported`, audit `audit.exported` (une ligne par export réussi, `rows` et `filters`, aucun contenu exporté) ; `app_rw` ne peut ni `UPDATE` ni `DELETE` `audit_events` (`42501`) |
+| Journal d'audit : filtrage tenant et permission, export audité, plafond et append-only (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/audit_tests.rs` (3 tests PostgreSQL) | `403 FORBIDDEN` pour un membre sans `audit.read`, `200` pour le propriétaire et pour un membre portant `DIRECTEUR` (permission `audit.read`) ; attribution et retrait exposés avec acteur (identifiant + e-mail résolu), cible, rôle, portée, date et `result` (AC1) ; isolation multi-tenant : aucun événement d'un autre établissement, y compris via filtres et filtre `result` (AC2) ; filtres action, résultat, acteur, ressource, cible et période, pagination (`page`, `page_size`, `total`, `total_pages`), `422 VALIDATION_ERROR` des filtres invalides (`result` strictement `success`/`failure`/`refused`, sans export audité) ; détail avant/après/IP/appareil et `result` (US-18-03) ; export CSV enrichi (`200` avec `BOM`, en-tête `resultat`/`ip_address`/`appareil`/`avant`/`apres`, échappement RFC 4180, neutralisation des formules), filtres respectés, `403` sans permission, `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées sans ligne `audit.exported`, audit `audit.exported` (une ligne par export réussi, `rows` et `filters` dont `result`, aucun contenu exporté) ; `app_rw` ne peut ni `UPDATE` ni `DELETE` `audit_events` (`42501`) |
 | Attributions de rôles, gating par permission et niveaux d'enseignement (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/attributions_roles_tests.rs` (4 tests) | attribution d'un rôle système avec portée, liste des rôles attribués (type, code, nom, portée effective, permissions, auteur, date), **retrait effectif immédiat** — le jeton d'accès émis avant le retrait est refusé `403 FORBIDDEN` sur un endpoint à permission dès la requête suivante, sans attendre son expiration —, audits `iam.role_assigned` / `iam.role_removed` (sans e-mail en clair, avec `email_masked`, `assigned_by`, `removed_by`, `self`) ; gating `role.read`/`role.create`/`role.update`/`role.delete` des endpoints `/api/v1/roles`, `/api/v1/permissions`, `/api/v1/roles/custom…` (membre sans rôle → `403 FORBIDDEN`, membre avec rôle personnalisé portant `role.read`/`role.create`/`role.update` → autorisé, propriétaire → autorisé partout) ; règles d'attribution (`404 USER_NOT_FOUND` pour un membre inconnu ou d'un autre établissement, `409 USER_STATE_INVALID` membre non actif, `404 ROLE_NOT_FOUND`, `409 ROLE_INACTIVE`, `409 ROLE_ALREADY_ASSIGNED`, `422 VALIDATION_ERROR` saisie invalide/portée hors rôle personnalisé, `422 ROLE_NOT_APPLICABLE` rôle secondaire-only sans niveau secondaire puis acceptation après activation `PUT /api/v1/tenant/education-levels`, anti-escalade `403 PRIVILEGE_ESCALATION` d'un acteur aux droits restreints par un rôle personnalisé, audit `iam.privilege_escalation_refused`) et retrait (`404 ASSIGNMENT_NOT_FOUND` pour une attribution inconnue ou d'un autre établissement) ; niveaux d'enseignement (`GET` vide par défaut, `PUT` validé et trié dans l'ordre canonique, audit `tenant.education_levels_updated` avec `previous_levels`/`levels`, `409 EDUCATION_LEVEL_IN_USE` si un rôle secondaire-only est attribué, `403 FORBIDDEN` sans `tenant.settings.read`/`tenant.settings.update`) ; les tests `roles_tests.rs`/`roles_personnalises_tests.rs`/`utilisateurs_tests.rs` existants adaptés au gating `role.*` (jetons de propriétaire) |
 
 Web :
@@ -3276,12 +3294,13 @@ Total web : **45 fichiers / 438 tests**.
   l'export reposent sur la permission `audit.read` — le catalogue 0012 n'a pas
   de permission `audit.export` distincte ; l'export CSV est **synchrone** et
   plafonné à 5 000 entrées (au-delà `422 EXPORT_TOO_LARGE`, aucun export
-  partiel ni asynchrone) ; les filtres exposés sont un sous-ensemble
-  (`action`, `actor_user_id`, `resource_type`, `resource_id`,
-  `target_user_id`, `from`, `to`, `page`, `page_size`) — l'écran n'en propose
-  que action, période et membre ciblé ; `audit_events` porte l'adresse IP,
-  l'appareil et les valeurs avant/après structurées depuis US-18-01
-  (affichage et export enrichis : US-18-03) ; la matrice de couverture des
+  partiel ni asynchrone) ; les filtres exposés couvrent `action`, `result`,
+  `actor_user_id`, `resource_type`, `resource_id`, `target_user_id`, `from`,
+  `to`, `page`, `page_size` — l'écran propose période, acteur, action, type
+  de ressource, identifiant de ressource, résultat et membre ciblé ;
+  `audit_events` porte l'adresse IP, l'appareil et les valeurs avant/après
+  structurées depuis US-18-01, affichées et exportées depuis US-18-03
+  (valeurs déjà masquées à l'écriture) ; la matrice de couverture des
   actions est livrée par US-18-02
   ([`docs/security/matrice-audit-actions-sensibles.md`](../security/matrice-audit-actions-sensibles.md)) ;
   l'e-mail de

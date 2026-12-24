@@ -530,6 +530,7 @@ async fn journal_d_audit_filtre_par_tenant_et_permission_et_export_audite() -> a
         assert_eq!(metadata["role_name"], "Enseignant", "rôle");
         assert_eq!(metadata["scope"], "tenant", "portée");
         assert_eq!(metadata["scopes"], json!([]));
+        assert_eq!(evenement["result"], "success");
     }
     assert_eq!(retrait["metadata"]["removed_by"], owner_a.to_string());
 
@@ -597,6 +598,9 @@ async fn journal_d_audit_filtre_par_tenant_et_permission_et_export_audite() -> a
             2,
         ),
         (format!("{CHEMIN_AUDIT}?to={hier}"), 0),
+        (format!("{CHEMIN_AUDIT}?result=success"), 2),
+        (format!("{CHEMIN_AUDIT}?result=failure"), 0),
+        (format!("{CHEMIN_AUDIT}?result=refused"), 0),
         // 2024 est bissextile : la borne `from` est acceptée sans erreur et
         // inclut les événements créés après cette date.
         (format!("{CHEMIN_AUDIT}?from=2024-02-29"), 2),
@@ -636,6 +640,8 @@ async fn journal_d_audit_filtre_par_tenant_et_permission_et_export_audite() -> a
             "to",
         ),
         (format!("{CHEMIN_AUDIT}?page=0"), "page"),
+        (format!("{CHEMIN_AUDIT}?result=ok"), "result"),
+        (format!("{CHEMIN_AUDIT}?result=SUCCESS"), "result"),
         (format!("{CHEMIN_AUDIT}?page=abc"), "page"),
         (format!("{CHEMIN_AUDIT}?page_size=0"), "page_size"),
         (format!("{CHEMIN_AUDIT}?page_size=101"), "page_size"),
@@ -745,7 +751,7 @@ async fn journal_d_audit_filtre_par_tenant_et_permission_et_export_audite() -> a
         Some("no-store")
     );
     assert!(
-        csv.starts_with("\u{FEFF}date,acteur,action,type_ressource,ressource_id,cible,role,portee,request_id,metadonnees\n"),
+        csv.starts_with("\u{FEFF}date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees\n"),
         "en-tête CSV avec BOM : {csv}"
     );
     assert_eq!(
@@ -1005,6 +1011,7 @@ async fn journal_d_audit_complet_masque_indexe_et_append_only_renforce() -> anyh
     let evenements = reponse["events"].as_array().expect("tableau events");
     assert_eq!(evenements.len(), 1, "{reponse}");
     let evenement = &evenements[0];
+    assert_eq!(evenement["result"], "success");
     assert_eq!(evenement["actor_user_id"], owner.to_string());
     assert_eq!(evenement["actor_email"], email_owner);
     assert_eq!(evenement["action"], "iam.user_deactivated");
@@ -1196,6 +1203,255 @@ async fn journal_d_audit_complet_masque_indexe_et_append_only_renforce() -> anyh
     assert_eq!(action_restante, "iam.user_deactivated");
     assert!(avant_restant.is_some_and(|texte| texte.contains("active")));
     assert!(apres_restant.is_some_and(|texte| texte.contains("suspended")));
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn filtres_resultat_detail_avant_apres_et_export_enrichi() -> anyhow::Result<()> {
+    let Contexte {
+        admin, state, app, ..
+    } = preparer_contexte().await?;
+    let mot_de_passe = "MotDePasseJournalAuditResultat2026";
+
+    let tenant_a = creer_tenant(&admin, "audit-resultat-a").await?;
+    let tenant_b = creer_tenant(&admin, "audit-resultat-b").await?;
+    let (owner_a, email_owner_a) =
+        creer_utilisateur(&admin, "owner-resultat-a", mot_de_passe).await?;
+    let membership_a = creer_appartenance(&admin, tenant_a, owner_a, true).await?;
+    let (owner_b, _email_owner_b) =
+        creer_utilisateur(&admin, "owner-resultat-b", mot_de_passe).await?;
+    let membership_b = creer_appartenance(&admin, tenant_b, owner_b, true).await?;
+    let bearer_a = porteur(&ouvrir_session(&state, owner_a, tenant_a, membership_a).await?);
+    let bearer_b = porteur(&ouvrir_session(&state, owner_b, tenant_b, membership_b).await?);
+
+    // Événements du tenant A : un succès avec avant/après, IP et appareil, un
+    // échec et un refus ; plus un échec isolé dans le tenant B.
+    let evenements_a = [
+        (
+            "iam.role_assigned",
+            "tenant_membership",
+            Some(json!({ "status": "active" }).to_string()),
+            Some(json!({ "status": "assigned" }).to_string()),
+            "req_resultat_succes",
+            Some("203.0.113.10"),
+            Some("Chrome · Windows"),
+        ),
+        (
+            "iam.login_failed",
+            "user",
+            None,
+            None,
+            "req_resultat_echec",
+            Some("203.0.113.11"),
+            Some("Firefox · Linux"),
+        ),
+        (
+            "iam.privilege_escalation_refused",
+            "tenant_membership",
+            None,
+            None,
+            "req_resultat_refus",
+            Some("203.0.113.12"),
+            Some("Safari · macOS"),
+        ),
+    ];
+    for (action, resource_type, avant, apres, requete_id, ip, device) in evenements_a {
+        sqlx::query(
+            "INSERT INTO audit_events
+                 (id, tenant_id, actor_user_id, action, resource_type, resource_id,
+                  before_data, after_data, metadata, request_id, ip_address, device)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, '{}'::jsonb, $9, $10::inet, $11)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_a.as_uuid())
+        .bind(owner_a)
+        .bind(action)
+        .bind(resource_type)
+        .bind(membership_a)
+        .bind(avant)
+        .bind(apres)
+        .bind(requete_id)
+        .bind(ip)
+        .bind(device)
+        .execute(&admin)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO audit_events
+             (id, tenant_id, actor_user_id, action, resource_type, metadata, request_id)
+         VALUES ($1, $2, $3, 'iam.login_failed', 'user', '{}'::jsonb, 'req_resultat_tenant_b')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_b.as_uuid())
+    .bind(owner_b)
+    .execute(&admin)
+    .await?;
+
+    // 1. Liste filtrée par résultat : chaque résultat ne renvoie que ses
+    // événements du tenant courant, avec le champ `result` calculé.
+    for (resultat, action_attendue, requete_attendue) in [
+        ("success", "iam.role_assigned", "req_resultat_succes"),
+        ("failure", "iam.login_failed", "req_resultat_echec"),
+        (
+            "refused",
+            "iam.privilege_escalation_refused",
+            "req_resultat_refus",
+        ),
+    ] {
+        let (status, reponse) = envoyer(
+            &app,
+            "GET",
+            &format!("{CHEMIN_AUDIT}?result={resultat}"),
+            Some(&bearer_a),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{resultat} → {reponse:?}");
+        let reponse = reponse.expect("corps");
+        let evenements = reponse["events"].as_array().expect("events");
+        assert_eq!(evenements.len(), 1, "{resultat} : {reponse}");
+        assert_eq!(reponse["pagination"]["total"], 1, "{resultat}");
+        assert_eq!(evenements[0]["result"], resultat);
+        assert_eq!(evenements[0]["action"], action_attendue);
+        assert_eq!(evenements[0]["request_id"], requete_attendue);
+        assert!(
+            !reponse.to_string().contains("req_resultat_tenant_b"),
+            "aucun échec d'un autre établissement : {reponse}"
+        );
+    }
+
+    // Le tenant B ne voit que son propre échec.
+    let (status, reponse) = envoyer(
+        &app,
+        "GET",
+        &format!("{CHEMIN_AUDIT}?result=failure"),
+        Some(&bearer_b),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps");
+    assert_eq!(reponse["pagination"]["total"], 1);
+    assert_eq!(reponse["events"][0]["request_id"], "req_resultat_tenant_b");
+
+    // 2. Le détail expose les valeurs avant/après et la traçabilité complète.
+    let (status, reponse) = envoyer(
+        &app,
+        "GET",
+        &format!(
+            "{CHEMIN_AUDIT}?result=success&actor_user_id={owner_a}&resource_type=tenant_membership"
+        ),
+        Some(&bearer_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    let reponse = reponse.expect("corps");
+    assert_eq!(reponse["pagination"]["total"], 1);
+    let detail = &reponse["events"][0];
+    assert_eq!(detail["before_data"], json!({ "status": "active" }));
+    assert_eq!(detail["after_data"], json!({ "status": "assigned" }));
+    assert_eq!(detail["ip_address"], "203.0.113.10");
+    assert_eq!(detail["device"], "Chrome · Windows");
+    assert_eq!(detail["actor_email"], email_owner_a);
+    assert_eq!(detail["result"], "success");
+
+    // Filtre résultat combiné à la période.
+    let aujourd_hui: String =
+        sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')")
+            .fetch_one(&admin)
+            .await?;
+    let (status, reponse) = envoyer(
+        &app,
+        "GET",
+        &format!("{CHEMIN_AUDIT}?result=failure&from={aujourd_hui}&to={aujourd_hui}"),
+        Some(&bearer_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse:?}");
+    assert_eq!(reponse.expect("corps")["pagination"]["total"], 1);
+
+    // 3. Validation : résultat inconnu refusé en 422 sans export audité.
+    for uri in [
+        format!("{CHEMIN_AUDIT}?result=ok"),
+        format!("{CHEMIN_EXPORT}?result=SUCCESS"),
+    ] {
+        let (status, reponse) = envoyer(&app, "GET", &uri, Some(&bearer_a), None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{uri} → {reponse:?}"
+        );
+        let details = reponse.expect("corps")["details"].clone();
+        assert!(
+            details.as_array().is_some_and(|details| details
+                .iter()
+                .any(|d| d.as_str().is_some_and(|d| d.starts_with("result")))),
+            "{uri} : {details:?}"
+        );
+    }
+    assert_eq!(compter_audit(&admin, tenant_a, "audit.exported").await?, 0);
+
+    // 4. Export CSV enrichi : résultat, IP, appareil, avant/après, filtres,
+    // isolation et audit de l'export.
+    let (status, headers, csv) = get_texte(
+        &app,
+        &format!("{CHEMIN_EXPORT}?result=success"),
+        Some(&bearer_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "export : {csv}");
+    assert!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|valeur| valeur.to_str().ok())
+            .is_some_and(|valeur| valeur.starts_with("text/csv")),
+        "content-type CSV : {headers:?}"
+    );
+    assert!(
+        csv.starts_with("\u{FEFF}date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees\n"),
+        "en-tête CSV enrichi : {csv}"
+    );
+    assert_eq!(
+        csv.lines().count(),
+        2,
+        "en-tête + une ligne filtrée : {csv}"
+    );
+    assert!(csv.contains("iam.role_assigned"), "{csv}");
+    assert!(csv.contains(",success,"), "{csv}");
+    assert!(csv.contains("203.0.113.10"), "{csv}");
+    assert!(csv.contains("Chrome · Windows"), "{csv}");
+    assert!(csv.contains("\"\"status\"\":\"\"active\"\""), "{csv}");
+    assert!(csv.contains("\"\"status\"\":\"\"assigned\"\""), "{csv}");
+    assert_eq!(compter_audit(&admin, tenant_a, "audit.exported").await?, 1);
+
+    let ligne_export: String = sqlx::query_scalar(
+        "SELECT metadata::text FROM audit_events
+         WHERE tenant_id = $1 AND action = 'audit.exported'",
+    )
+    .bind(tenant_a.as_uuid())
+    .fetch_one(&admin)
+    .await?;
+    let metadata_export: Value = serde_json::from_str(&ligne_export)?;
+    assert_eq!(metadata_export["filters"]["result"], "success");
+    assert_eq!(metadata_export["rows"], 1);
+
+    // L'export filtré sur un autre résultat ne fuit pas l'échec du tenant B.
+    let (status, _headers, csv_echec) = get_texte(
+        &app,
+        &format!("{CHEMIN_EXPORT}?result=failure"),
+        Some(&bearer_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{csv_echec}");
+    assert!(csv_echec.contains("req_resultat_echec"), "{csv_echec}");
+    assert!(
+        !csv_echec.contains("req_resultat_tenant_b"),
+        "aucune fuite inter-tenant : {csv_echec}"
+    );
 
     Ok(())
 }
