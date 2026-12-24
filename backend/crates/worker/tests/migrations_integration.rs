@@ -350,6 +350,7 @@ async fn verifier_modules_isoles(pool: &PgPool) -> anyhow::Result<()> {
         "system_role_permissions",
         "saas_roles",
         "saas_role_permissions",
+        "outbox_events",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -427,6 +428,7 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
         "system_role_permissions",
         "saas_roles",
         "saas_role_permissions",
+        "outbox_events",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(
@@ -576,6 +578,7 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
         "system_role_permissions",
         "saas_roles",
         "saas_role_permissions",
+        "outbox_events",
     ];
 
     let tables_metier: Vec<String> = sqlx::query_scalar(

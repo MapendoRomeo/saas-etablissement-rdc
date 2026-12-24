@@ -69,16 +69,16 @@ Notes :
   `backend/crates/tenant-db/tests/tenant_isolation_integration.rs`,
   `backend/crates/tenant-db/tests/intra_tenant_keys_integration.rs` et
   `backend/crates/tenant-db/tests/cross_tenant_isolation.rs`, complété par
-  `backend/crates/api/src/isolation_tests.rs`, `backend/crates/api/src/iam_tests.rs`,
-  `backend/crates/api/src/auth_tests.rs`,
-  `backend/crates/api/src/email_verification_tests.rs`,
-  `backend/crates/api/src/auth_session_tests.rs`,
-  `backend/crates/api/src/auth_refresh_tests.rs`,
-  `backend/crates/api/src/auth_sessions_tests.rs`,
-  `backend/crates/api/src/password_reset_tests.rs`,
-  `backend/crates/api/src/mfa_tests.rs`,
-  `backend/crates/api/src/roles_tests.rs` et
-  `backend/crates/api/src/roles_personnalises_tests.rs` compilés en test) sont
+  `backend/crates/socle/src/isolation_tests.rs`, `backend/crates/socle/src/iam_tests.rs`,
+  `backend/crates/socle/src/auth_tests.rs`,
+  `backend/crates/socle/src/email_verification_tests.rs`,
+  `backend/crates/socle/src/auth_session_tests.rs`,
+  `backend/crates/socle/src/auth_refresh_tests.rs`,
+  `backend/crates/socle/src/auth_sessions_tests.rs`,
+  `backend/crates/socle/src/password_reset_tests.rs`,
+  `backend/crates/socle/src/mfa_tests.rs`,
+  `backend/crates/socle/src/roles_tests.rs` et
+  `backend/crates/socle/src/roles_personnalises_tests.rs` compilés en test) sont
   marqués `#[ignore]` pour que `cargo test --workspace` reste exécutable sans
   base locale ; la CI les joue grâce à `--include-ignored` avec `DATABASE_URL`
   pointant vers le service PostgreSQL éphémère. Ils vérifient que les
@@ -163,7 +163,7 @@ Notes :
   [`docs/runbooks/isolation-tests.md`](isolation-tests.md) et
   [`docs/security/isolation-coverage.md`](../security/isolation-coverage.md).
   Les garde-fous réseau (US-04-05) sont vérifiés hors ligne dans
-  `backend/crates/api/src/garde_fous_tests.rs` (en-têtes de sécurité, `429` +
+  `backend/crates/socle/src/garde_fous_tests.rs` (en-têtes de sécurité, `429` +
   `Retry-After`, dimensions IP/utilisateur/tenant, `413`, `504`, échec ouvert,
   métriques) et contre le Redis 7 éphémère du job `backend` via
   `tenant-db/tests/rate_limit_integration.rs` et le test `#[ignore]`

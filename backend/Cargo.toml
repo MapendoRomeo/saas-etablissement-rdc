@@ -1,6 +1,31 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/tenant-db", "crates/iam", "crates/api", "crates/worker"]
+members = [
+    "crates/kernel",
+    "crates/tenant-db",
+    "crates/iam",
+    "crates/edition",
+    "crates/socle",
+    "crates/module-tenant",
+    "crates/module-academic",
+    "crates/module-people",
+    "crates/module-staff",
+    "crates/module-timetable",
+    "crates/module-attendance",
+    "crates/module-assessment",
+    "crates/module-reportcard",
+    "crates/module-finance",
+    "crates/module-cash",
+    "crates/module-payroll",
+    "crates/module-document",
+    "crates/module-notification",
+    "crates/module-reporting",
+    "crates/module-platform",
+    "crates/module-family",
+    "crates/module-sync",
+    "crates/api",
+    "crates/worker",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,18 +38,55 @@ anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = "0.8.9"
 base64 = "0.22.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dotenvy = "0.15.7"
+edition = { path = "crates/edition" }
 hex = "0.4.3"
 iam = { path = "crates/iam" }
 ring = "0.17.14"
 sha1 = "0.11.0"
 kernel = { path = "crates/kernel" }
+module-tenant = { path = "crates/module-tenant" }
+module-academic = { path = "crates/module-academic" }
+module-people = { path = "crates/module-people" }
+module-staff = { path = "crates/module-staff" }
+module-timetable = { path = "crates/module-timetable" }
+module-attendance = { path = "crates/module-attendance" }
+module-assessment = { path = "crates/module-assessment" }
+module-reportcard = { path = "crates/module-reportcard" }
+module-finance = { path = "crates/module-finance" }
+module-cash = { path = "crates/module-cash" }
+module-payroll = { path = "crates/module-payroll" }
+module-document = { path = "crates/module-document" }
+module-notification = { path = "crates/module-notification" }
+module-reporting = { path = "crates/module-reporting" }
+module-platform = { path = "crates/module-platform" }
+module-family = { path = "crates/module-family" }
+module-sync = { path = "crates/module-sync" }
+rust_decimal = { version = "1", default-features = false, features = ["serde", "std", "maths"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "migrate", "macros"] }
+socle = { path = "crates/socle" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "migrate", "macros", "chrono", "json", "rust_decimal"] }
 tenant-db = { path = "crates/tenant-db" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "io-util", "time", "sync"] }
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
+
+# Le code du projet garde des traces exploitables ; les dépendances sont
+# compilées sans information de débogage (édition de liens et disque), et le
+# hachage de mots de passe est optimisé pour que les tests restent rapides.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

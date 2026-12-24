@@ -100,15 +100,15 @@ métier de `public` n'est pas déclarée dans `MODULES_EXPOSES`.
 
 | Code module | Table métier | Tests d'isolation | État |
 |---|---|---|---|
-| `iam.appartenances` | `tenant_memberships` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (base, cache, stockage, job) ; `backend/crates/api/src/isolation_tests.rs` (HTTP : path, payload, 404/403) | Couvert |
-| `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) ; `backend/crates/api/src/plateforme_tests.rs` (HTTP US-05-01 : invitation initiale auditée, sans jeton ni donnée d'un autre tenant) | Couvert |
-| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/api/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/api/src/plateforme_tests.rs` (US-05-01 : audit transactionnel `tenant.provisioned` et invitation initiale, tenant en `configuration` isolé) ; `backend/crates/api/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported` ; US-18-01 : entrée complète IP/appareil/`request_id`/avant-après, masquage persistant, cinq index, `UPDATE`/`DELETE`/`TRUNCATE` refusés `42501` même pour admin ; US-18-02 : matrice des actions sensibles, garde-fou `audit_matrice::tests` action → test → rapport et refus d'une action non répertoriée) | Couvert |
-| `iam.roles_personnalises` | `custom_roles` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/roles_personnalises_tests.rs` (HTTP : liste, identifiant d'un autre tenant → `404 ROLE_NOT_FOUND`, code réservé, audit) | Couvert |
-| `iam.permissions_roles_personnalises` | `custom_role_permissions` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/roles_personnalises_tests.rs` (permissions de tenant uniquement, `saas.*` refusé et interdit en base) | Couvert |
-| `iam.portees_roles_personnalises` | `custom_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade, clé étrangère composite inter-tenant) ; `backend/crates/api/src/roles_personnalises_tests.rs` (portées des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité en base) | Couvert |
-| `iam.niveaux_education` | `tenant_education_levels` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/api/src/attributions_roles_tests.rs` (HTTP : lecture, remplacement validé, audit, `409 EDUCATION_LEVEL_IN_USE`) | Couvert |
-| `iam.attributions_roles` | `membership_role_assignments` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/attributions_roles_tests.rs` (HTTP : attribution, retrait effectif immédiat, anti-escalade, identifiant d'un autre tenant → `404`, audit) | Couvert |
-| `iam.portees_attributions_roles` | `membership_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/api/src/attributions_roles_tests.rs` (portées d'attribution validées, couverture par le rôle personnalisé, audit `iam.role_assigned`) | Couvert |
+| `iam.appartenances` | `tenant_memberships` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (base, cache, stockage, job) ; `backend/crates/socle/src/isolation_tests.rs` (HTTP : path, payload, 404/403) | Couvert |
+| `iam.invitations` | `tenant_invitations` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/socle/src/iam_tests.rs` (HTTP : jeton d'un tenant, contextes, non-énumération) ; `backend/crates/socle/src/plateforme_tests.rs` (HTTP US-05-01 : invitation initiale auditée, sans jeton ni donnée d'un autre tenant) | Couvert |
+| `audit.journal` | `audit_events` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, append-only) ; `backend/crates/socle/src/iam_tests.rs` (écriture d'audit sous contexte) ; `backend/crates/socle/src/plateforme_tests.rs` (US-05-01 : audit transactionnel `tenant.provisioned` et invitation initiale, tenant en `configuration` isolé) ; `backend/crates/socle/src/audit_tests.rs` (HTTP US-03-07 : `GET /api/v1/audit/events` et `/export` filtrés par tenant et permission `audit.read`, aucun événement d'un autre établissement, export audité `audit.exported` ; US-18-01 : entrée complète IP/appareil/`request_id`/avant-après, masquage persistant, cinq index, `UPDATE`/`DELETE`/`TRUNCATE` refusés `42501` même pour admin ; US-18-02 : matrice des actions sensibles, garde-fou `audit_matrice::tests` action → test → rapport et refus d'une action non répertoriée) | Couvert |
+| `iam.roles_personnalises` | `custom_roles` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/socle/src/roles_personnalises_tests.rs` (HTTP : liste, identifiant d'un autre tenant → `404 ROLE_NOT_FOUND`, code réservé, audit) | Couvert |
+| `iam.permissions_roles_personnalises` | `custom_role_permissions` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/socle/src/roles_personnalises_tests.rs` (permissions de tenant uniquement, `saas.*` refusé et interdit en base) | Couvert |
+| `iam.portees_roles_personnalises` | `custom_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade, clé étrangère composite inter-tenant) ; `backend/crates/socle/src/roles_personnalises_tests.rs` (portées des six types, filtrage serveur, audit `iam.role_scope_updated`, contraintes `CHECK`/unicité en base) | Couvert |
+| `iam.niveaux_education` | `tenant_education_levels` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte) ; `backend/crates/socle/src/attributions_roles_tests.rs` (HTTP : lecture, remplacement validé, audit, `409 EDUCATION_LEVEL_IN_USE`) | Couvert |
+| `iam.attributions_roles` | `membership_role_assignments` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/socle/src/attributions_roles_tests.rs` (HTTP : attribution, retrait effectif immédiat, anti-escalade, identifiant d'un autre tenant → `404`, audit) | Couvert |
+| `iam.portees_attributions_roles` | `membership_role_scopes` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` (identifiant, payload, contexte, cascade) ; `backend/crates/socle/src/attributions_roles_tests.rs` (portées d'attribution validées, couverture par le rôle personnalisé, audit `iam.role_assigned`) | Couvert |
 
 Seuls les endpoints techniques (`/health/*`, `/version`, `/metrics`), les
 endpoints IAM d'US-02-01, US-02-02, US-02-03, US-02-04, US-02-05, US-02-06,
@@ -339,3 +339,98 @@ métier fera échouer la CI tant qu'elle n'est pas déclarée et couverte.
 3. Compléter ce rapport (§ 1 et § 2) : le test unitaire et le garde-fou CI
    échouent sinon.
 4. `GRANT` et politique RLS selon `docs/runbooks/multi-tenant-rls.md` § 4.
+
+## Modules métier (migrations 0020 à 0028)
+
+Chaque table ci-dessous porte `tenant_id NOT NULL`, la RLS forcée et la politique
+`tenant_isolation` (fonction SQL `isoler_table`), des clés `(tenant_id, id)` et des
+clés étrangères composites. Deux niveaux de preuve :
+
+1. `isolation_modules_tests.rs` parcourt le **catalogue PostgreSQL** : sur un
+   établissement rempli, aucune ligne d'aucune table n'est lisible, modifiable ou
+   supprimable depuis un autre établissement, et toute lecture sans contexte échoue.
+   Une table ajoutée plus tard est couverte sans modifier le test.
+2. `tests/api.rs` de chaque module vérifie les identifiants d'un autre établissement
+   à travers l'API (`404` ou liste vide).
+
+| Module | Table | Tests |
+|---|---|---|
+| `transverse.idempotency_keys` | `idempotency_keys` | `isolation_modules_tests.rs` |
+| `tenant.schools` | `schools` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `tenant.campuses` | `campuses` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `tenant.academic_years` | `academic_years` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `tenant.academic_periods` | `academic_periods` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `tenant.numbering_rules` | `numbering_rules` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `tenant.document_sequences` | `document_sequences` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `academic.cycles` | `cycles` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.grades` | `grades` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.sections` | `sections` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.grade_sections` | `grade_sections` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.classes` | `classes` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.subjects` | `subjects` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.subject_offerings` | `subject_offerings` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.class_subjects` | `class_subjects` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `people.persons` | `persons` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.students` | `students` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.student_categories` | `student_categories` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.student_medical_info` | `student_medical_info` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.guardians` | `guardians` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.guardian_students` | `guardian_students` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.enrollments` | `enrollments` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `people.enrollment_class_history` | `enrollment_class_history` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
+| `staff.employees` | `employees` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.teachers` | `teachers` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.contract_types` | `contract_types` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.contracts` | `contracts` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.salary_revisions` | `salary_revisions` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.homeroom_assignments` | `homeroom_assignments` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.teaching_assignments` | `teaching_assignments` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `timetable.rooms` | `rooms` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
+| `timetable.time_slots` | `time_slots` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
+| `timetable.timetables` | `timetables` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
+| `timetable.timetable_entries` | `timetable_entries` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
+| `attendance.attendance_sessions` | `attendance_sessions` | `isolation_modules_tests.rs`, `module-attendance/tests/api.rs` |
+| `attendance.attendance_records` | `attendance_records` | `isolation_modules_tests.rs`, `module-attendance/tests/api.rs` |
+| `attendance.absence_justifications` | `absence_justifications` | `isolation_modules_tests.rs`, `module-attendance/tests/api.rs` |
+| `assessment.evaluation_categories` | `evaluation_categories` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.assessment_schemes` | `assessment_schemes` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.category_weights` | `category_weights` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.appreciation_scales` | `appreciation_scales` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.decision_rules` | `decision_rules` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.evaluations` | `evaluations` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.marks` | `marks` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.mark_revisions` | `mark_revisions` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.subject_results` | `subject_results` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `reportcard.report_card_templates` | `report_card_templates` | `isolation_modules_tests.rs`, `module-reportcard/tests/api.rs` |
+| `reportcard.report_cards` | `report_cards` | `isolation_modules_tests.rs`, `module-reportcard/tests/api.rs` |
+| `finance.exchange_rates` | `exchange_rates` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.fees` | `fees` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.fee_applicabilities` | `fee_applicabilities` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.fee_installments` | `fee_installments` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.discounts` | `discounts` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.invoices` | `invoices` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.invoice_lines` | `invoice_lines` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.invoice_installments` | `invoice_installments` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `cash.payment_methods` | `payment_methods` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.cash_registers` | `cash_registers` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.cash_sessions` | `cash_sessions` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.payments` | `payments` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.payment_allocations` | `payment_allocations` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.student_credits` | `student_credits` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.receipts` | `receipts` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.refunds` | `refunds` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.expense_categories` | `expense_categories` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.expenses` | `expenses` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `payroll.salary_components` | `salary_components` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.contract_salary_components` | `contract_salary_components` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.employee_advances` | `employee_advances` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.payroll_runs` | `payroll_runs` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.payroll_items` | `payroll_items` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.payroll_item_details` | `payroll_item_details` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.payroll_payments` | `payroll_payments` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.payslips` | `payslips` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `document.documents` | `documents` | `isolation_modules_tests.rs`, `module-document/tests/api.rs` |
+| `notification.notifications` | `notifications` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
+| `notification.notification_preferences` | `notification_preferences` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
+| `reporting.export_jobs` | `export_jobs` | `isolation_modules_tests.rs`, `module-reporting/tests/api.rs` |
+| `finance.invoice_line_discounts` | `invoice_line_discounts` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |

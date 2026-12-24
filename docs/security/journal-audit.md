@@ -36,13 +36,13 @@ type (`jsonb_typeof(...) = 'object'` ou `NULL`) et une bornage de `device`
 
 ## 2. Écriture centralisée et contexte de requête
 
-- Le middleware `observe` (`backend/crates/api/src/observability.rs`) enrichit
+- Le middleware `observe` (`backend/crates/socle/src/observability.rs`) enrichit
   `RequestContext` avec l'adresse IP cliente validée (`appareil_depuis_entetes` :
   `x-forwarded-for`, puis `x-real-ip`, puis `ConnectInfo` du pair TCP) et le
   libellé d'appareil dérivé de l'agent utilisateur (`iam::libelle_appareil`).
   Les logs techniques JSON **ne** reprennent ni l'IP ni l'appareil.
 - Toute écriture d'audit passe par `journal_audit::ecrire_evenement`
-  (`backend/crates/api/src/journal_audit.rs`) : `ContexteAudit::depuis_requete`
+  (`backend/crates/socle/src/journal_audit.rs`) : `ContexteAudit::depuis_requete`
   construit le bornage `tenant_id`, `actor_user_id`, `request_id`, `ip` et
   `appareil` depuis le `RequestContext` ; `EntreeAudit` décrit l'action, la
   ressource, les valeurs avant/après et les métadonnées. Depuis US-18-02,
@@ -179,7 +179,7 @@ L'export reste plafonné à 5 000 entrées, soumis à `audit.read` et audité
   téléphones, jetons dans les chaînes, récursivité et borne de profondeur,
   conservation des champs utiles (`email_masked`, `role_code`, compteurs),
   construction du contexte et nettoyage/bornage de l'appareil.
-- PostgreSQL (`backend/crates/api/src/audit_tests.rs`,
+- PostgreSQL (`backend/crates/socle/src/audit_tests.rs`,
   `journal_d_audit_complet_masque_indexe_et_append_only_renforce`,
   `#[ignore]` exécuté en CI) : requête HTTP réelle avec `x-forwarded-for`,
   `User-Agent` et `x-request-id` → entrée exposée avec acteur, ressource,

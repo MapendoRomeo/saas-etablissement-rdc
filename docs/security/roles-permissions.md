@@ -545,7 +545,7 @@ la clé étrangère composite inter-tenant de `custom_role_scopes`, et
 `roles_personnalises_tests.rs`, qui vérifie les contraintes `CHECK` et
 d'unicité en base).
 
-### 5.2 API (`backend/crates/api/src/roles_personnalises.rs`)
+### 5.2 API (`backend/crates/socle/src/roles_personnalises.rs`)
 
 | Endpoint | Rôle |
 |---|---|
@@ -702,7 +702,7 @@ Activer/Désactiver et Supprimer.
 ## 6. Séparation des tâches (PRD § 9.3)
 
 Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec_la_matrice_attendue`
-(`backend/crates/api/src/roles_tests.rs`) :
+(`backend/crates/socle/src/roles_tests.rs`) :
 
 | Règle | Vérification |
 |---|---|
@@ -746,7 +746,7 @@ Points explicitement vérifiés par `les_roles_systeme_et_saas_sont_fournis_avec
   anti-escalade (`backend/crates/iam/src/escalade.rs`) : `DroitsActeur`,
   `EcartEscalade`, `portee_acteur_couvre_cible`, `portee_couvre_attribution`,
   `verifier_attribution` — 5 tests unitaires (§ 5.6).
-- **API** (`backend/crates/api/src/roles.rs`, `roles_personnalises.rs`,
+- **API** (`backend/crates/socle/src/roles.rs`, `roles_personnalises.rs`,
   `attributions_roles.rs`, `etablissement.rs`) :
   `GET /api/v1/roles` (12 rôles système de tenant avec permissions,
   `secondary_only`), `GET /api/v1/permissions` (91 permissions de tenant +

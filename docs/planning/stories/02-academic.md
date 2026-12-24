@@ -36,7 +36,7 @@
     expiration 1 à 720 h, défaut 72 h) est créée par l'API dans le contexte
     `TenantDb` du seul tenant créé.
   - **US-05-01.b — Endpoint et audit** :
-    `POST /api/v1/platform/tenants` (`backend/crates/api/src/plateforme.rs`)
+    `POST /api/v1/platform/tenants` (`backend/crates/socle/src/plateforme.rs`)
     exige une session `Bearer` portant `saas.tenant.approve`, normalise le
     domaine et le code, refuse un domaine déjà pris (`409
     DOMAIN_ALREADY_USED`), crée le tenant en état `configuration` et
@@ -125,7 +125,7 @@
   - **US-05-02.b — Endpoints et audit** :
     `GET /api/v1/platform/tenants` et
     `POST /api/v1/platform/tenants/{id}/activate|suspend|reactivate|archive`
-    (`backend/crates/api/src/plateforme.rs`) exigent une session `Bearer` et la
+    (`backend/crates/socle/src/plateforme.rs`) exigent une session `Bearer` et la
     permission globale requise, valident le motif (`422 VALIDATION_ERROR`),
     répondent `404 TENANT_NOT_FOUND`, `403 FORBIDDEN`, `409
     TENANT_STATE_INVALID` ou `200` avec le tenant, le statut précédent et le

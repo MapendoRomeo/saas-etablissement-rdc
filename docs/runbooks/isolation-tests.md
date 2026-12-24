@@ -55,8 +55,8 @@ vecteurs de l'architecture § 6.6 :
 | Code vecteur | Test | Preuve attendue |
 |---|---|---|
 | `identifiant` | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `SELECT`/`UPDATE`/`DELETE` par identifiant d'une ligne d'un autre tenant (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes`) sous le contexte A : 0 ligne lue, 0 ligne affectée (ou `42501` pour l'append-only), donnée du tenant B intacte (vérifiée côté admin) ; endpoints `/api/v1/roles/custom…` : rôle d'un autre tenant → `404 ROLE_NOT_FOUND` |
-| `payload` | `cross_tenant_isolation.rs` + `backend/crates/api/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` (y compris `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions` et `custom_role_scopes`) ; clé étrangère composite inter-tenant de `custom_role_scopes` (rôle d'un autre tenant) → `23503` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` sans données ; rôle personnalisé d'un autre tenant → `404 ROLE_NOT_FOUND` ; filtre de portée invalide → `422` sans données |
-| `path` | `backend/crates/api/src/isolation_tests.rs` + `backend/crates/api/src/iam_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` ; jeton d'invitation altéré (préfixe tenant A + secret du tenant B) → `404` générique sans mention du tenant ni de l'e-mail d'origine |
+| `payload` | `cross_tenant_isolation.rs` + `backend/crates/socle/src/isolation_tests.rs` | Base : `INSERT`/`UPDATE` avec `tenant_id` forgé → SQLSTATE `42501` (y compris `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions` et `custom_role_scopes`) ; clé étrangère composite inter-tenant de `custom_role_scopes` (rôle d'un autre tenant) → `23503` ; HTTP : `POST` avec `tenant_id` ≠ contexte → `403` `{"error":"forbidden"}`, aucune ligne créée ; jeton d'invitation d'un autre tenant → `404` `INVITATION_INVALID` sans données ; rôle personnalisé d'un autre tenant → `404 ROLE_NOT_FOUND` ; filtre de portée invalide → `422` sans données |
+| `path` | `backend/crates/socle/src/isolation_tests.rs` + `backend/crates/socle/src/iam_tests.rs` | `GET /isolation-test/memberships/{id_autre_tenant}` → `404` `{"error":"not_found"}` sans données ; chemins forgés (traversée `..`, préfixe d'un autre tenant, segment vide) → `404`/`401` sans données ; requête sans tenant → `401` ; jeton d'invitation altéré (préfixe tenant A + secret du tenant B) → `404` générique sans mention du tenant ni de l'e-mail d'origine |
 | `cache` | `backend/crates/tenant-db/src/cache.rs` (unitaire) + `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (Redis réel, CI) | Clés Redis préfixées `t:{tenant_id}:` avec TTL obligatoire (`EX`, 1 s à 7 jours, valeur hors borne refusée sans commande) : sur Redis réel, le TTL constaté est entre 1 et 120 s, une lecture du tenant B sur la même clé logique ne retourne jamais la valeur du tenant A et l'invalidation explicite est effective |
 | `stockage` | `backend/crates/tenant-db/src/storage.rs` (unitaire) + `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (MinIO réel, CI) | Chemins objet préfixés `tenants/{tenant_id}/`, traversée `..`, chemin absolu et séparateur `\` refusés ; URLs présignées SigV4 `GET`/`PUT` de 1 à 900 s sur bucket privé : sur MinIO réel, dépôt + lecture présignés du tenant A, accès non signé → `403`, URL altérée (préfixe d'un autre tenant, signature inchangée) → `403`, objet A du tenant A lisible par A seul (`404`/`403` pour B), dépôt B sous le même chemin relatif sans effet sur l'objet de A, secret jamais dans l'URL |
 | `job` | `backend/crates/tenant-db/src/jobs.rs` (unitaire) + `backend/crates/tenant-db/tests/infrastructure_isolation.rs` (Redis + PostgreSQL réels, CI) | Payload sans tenant ou invalide rejeté (`TenantJob::depuis_json`), tenant inconnu ou archivé rejeté avant toute lecture (`verifier_tenant_actif`, `ouvrir_contexte_job`), contexte RLS du job C ne lit pas l'appartenance A ; file Redis `t:{tenant_id}:jobs:{file}` expirante et cloisonnée (job A invisible de B, payload au tenant forgé rejeté `TenantIncoherent`) |
@@ -65,7 +65,7 @@ vecteurs de l'architecture § 6.6 :
 
 Les vecteurs HTTP sont exercés sur un **module de test représentatif**
 (`/isolation-test/memberships`, compilé uniquement sous `#[cfg(test)]` dans
-`backend/crates/api/src/isolation_tests.rs`) adossé à la table métier réelle
+`backend/crates/socle/src/isolation_tests.rs`) adossé à la table métier réelle
 `tenant_memberships` et au wrapper `TenantDb` ; il n'est jamais monté dans
 `build_app` (voir § 5 limites).
 
@@ -164,15 +164,15 @@ aucun fichier de rapport.
   `POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/mfa/verify`,
   `POST /api/v1/auth/step-up`, `GET /api/v1/roles`, `GET /api/v1/permissions`
   et `/api/v1/roles/custom…`), couverts par
-  `backend/crates/api/src/iam_tests.rs`, `backend/crates/api/src/auth_tests.rs`,
-  `backend/crates/api/src/email_verification_tests.rs`,
-  `backend/crates/api/src/auth_session_tests.rs`,
-  `backend/crates/api/src/auth_refresh_tests.rs`,
-  `backend/crates/api/src/auth_sessions_tests.rs`,
-  `backend/crates/api/src/password_reset_tests.rs`,
-  `backend/crates/api/src/mfa_tests.rs`,
-  `backend/crates/api/src/roles_tests.rs` et
-  `backend/crates/api/src/roles_personnalises_tests.rs` (pour la connexion : audit
+  `backend/crates/socle/src/iam_tests.rs`, `backend/crates/socle/src/auth_tests.rs`,
+  `backend/crates/socle/src/email_verification_tests.rs`,
+  `backend/crates/socle/src/auth_session_tests.rs`,
+  `backend/crates/socle/src/auth_refresh_tests.rs`,
+  `backend/crates/socle/src/auth_sessions_tests.rs`,
+  `backend/crates/socle/src/password_reset_tests.rs`,
+  `backend/crates/socle/src/mfa_tests.rs`,
+  `backend/crates/socle/src/roles_tests.rs` et
+  `backend/crates/socle/src/roles_personnalises_tests.rs` (pour la connexion : audit
   tenanté par établissement actif, filtrage des établissements suspendus,
   aucun privilège direct de `app_rw` sur `login_throttles` ; pour la
   vérification d'e-mail : jeton propre au compte global, réponse générique au

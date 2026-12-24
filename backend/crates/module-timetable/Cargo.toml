@@ -1,0 +1,24 @@
+[package]
+name = "module-timetable"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+edition.workspace = true
+kernel.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socle.workspace = true
+sqlx.workspace = true
+tenant-db.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+socle = { workspace = true, features = ["banc-essai"] }
+tokio.workspace = true

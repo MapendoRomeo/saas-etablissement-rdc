@@ -12,11 +12,11 @@
 | Contrôle | Implémentation | Emplacement |
 |---|---|---|
 | Limiteur Redis à fenêtre fixe | `INCR` + `EXPIRE` (60 s) + `TTL` pour `Retry-After` | `backend/crates/tenant-db/src/rate_limit.rs` |
-| Middleware transversal | limitation, en-têtes, délai maximal | `backend/crates/api/src/garde_fous.rs` |
-| Limiteur mémoire (dév/tests) | compteur à fenêtre fixe par processus si `REDIS_URL` absent | `backend/crates/api/src/garde_fous.rs` |
+| Middleware transversal | limitation, en-têtes, délai maximal | `backend/crates/socle/src/garde_fous.rs` |
+| Limiteur mémoire (dév/tests) | compteur à fenêtre fixe par processus si `REDIS_URL` absent | `backend/crates/socle/src/garde_fous.rs` |
 | Taille maximale de corps | `DefaultBodyLimit::max(API_MAX_BODY_BYTES)` → `413` | `backend/crates/api/src/main.rs` |
-| Métriques des dépassements | `/metrics` (Prometheus texte) | `backend/crates/api/src/metrics.rs` |
-| Tests HTTP | 9 tests hors ligne + 1 test Redis (`#[ignore]` → CI) | `backend/crates/api/src/garde_fous_tests.rs` |
+| Métriques des dépassements | `/metrics` (Prometheus texte) | `backend/crates/socle/src/metrics.rs` |
+| Tests HTTP | 9 tests hors ligne + 1 test Redis (`#[ignore]` → CI) | `backend/crates/socle/src/garde_fous_tests.rs` |
 | Tests Redis | 5 tests unitaires faux Redis + 1 test Redis réel | `backend/crates/tenant-db/src/rate_limit.rs`, `tests/rate_limit_integration.rs` |
 
 L'ordre des couches (de l'intérieur vers l'extérieur) est : taille maximale de

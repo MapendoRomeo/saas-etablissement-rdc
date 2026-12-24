@@ -9,12 +9,12 @@
 
 | Sujet | Implémentation | Emplacement |
 |---|---|---|
-| Contexte de requête | `RequestContext { request_id, trace_id, ip, appareil }` (l'IP et l'appareil servent au seul journal d'audit, US-18-01, et ne sont jamais journalisés ici) | `backend/crates/api/src/observability.rs` |
+| Contexte de requête | `RequestContext { request_id, trace_id, ip, appareil }` (l'IP et l'appareil servent au seul journal d'audit, US-18-01, et ne sont jamais journalisés ici) | `backend/crates/socle/src/observability.rs` |
 | Identifiants | `request_id` (`req_<uuidv7>`) et `trace_id` W3C (32 hex) | en-têtes `x-request-id`, `x-trace-id`, `traceparent` |
 | Logs | JSON structuré (`tracing-subscriber` feature `json`, événement aplati) | `main.rs` + middleware `observe` |
-| Métriques | Exposition Prometheus texte (`/metrics`) | `backend/crates/api/src/metrics.rs` |
-| Santé | `/health/live`, `/health/ready` (+ `/health/live/db` conservé) | `backend/crates/api/src/health.rs` |
-| État partagé | `AppState { pool, readiness, metrics }` | `backend/crates/api/src/state.rs` |
+| Métriques | Exposition Prometheus texte (`/metrics`) | `backend/crates/socle/src/metrics.rs` |
+| Santé | `/health/live`, `/health/ready` (+ `/health/live/db` conservé) | `backend/crates/socle/src/health.rs` |
+| État partagé | `AppState { pool, readiness, metrics }` | `backend/crates/socle/src/state.rs` |
 
 ## 2. Identifiants de corrélation
 
