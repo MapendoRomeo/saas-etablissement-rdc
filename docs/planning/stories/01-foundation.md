@@ -2367,6 +2367,10 @@
     migrations_integration -- --include-ignored` (1 test) ; côté web
     `npm run lint`, `npm run typecheck`, `npm test` (45 fichiers / 439
     tests) et `npm run build` : tout passe.
+  - **CI verte** : run `51578166052` (commit `e92b5e0`, PR #38) sur les 10
+    contrôles requis (`backend`, `web`, `android`, `ios`, `secrets`,
+    `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+    `backup-restore`).
 - **Limites** : `result` est dérivé du suffixe du code d'action et n'est pas
   une colonne persistée (règle : `_refused` → `refused`, `_failed` →
   `failure`, sinon `success`), ce qui couvre les 31 actions de la matrice sans
