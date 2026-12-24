@@ -1,0 +1,482 @@
+//! Types de notification connus, leur libellé et leurs réglages par défaut.
+//!
+//! Un module dépose librement un type (`domaine.evenement`), mais seuls les
+//! types déclarés ici ont un libellé, une préférence et un envoi par e-mail. Un
+//! test vérifie que chaque type déposé par le code du projet y figure.
+
+/// À qui un type s'adresse : n'afficher à un parent que ce qui le concerne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Public {
+    Tous,
+    Familles,
+    Personnel,
+}
+
+/// Canaux qu'un destinataire ne peut pas couper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obligation {
+    Aucune,
+    /// Toujours déposée dans la boîte ; l'e-mail reste facultatif.
+    Boite,
+    /// Boîte et e-mail (sécurité du compte).
+    Totale,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TypeNotification {
+    pub code: &'static str,
+    pub libelle: &'static str,
+    pub description: &'static str,
+    pub categorie: &'static str,
+    pub public: Public,
+    pub obligation: Obligation,
+    pub email_par_defaut: bool,
+}
+
+impl TypeNotification {
+    pub fn boite_imposee(&self) -> bool {
+        self.obligation != Obligation::Aucune
+    }
+
+    pub fn email_impose(&self) -> bool {
+        self.obligation == Obligation::Totale
+    }
+}
+
+/// Catégories, dans l'ordre d'affichage : `(code, libellé)`.
+pub const CATEGORIES: &[(&str, &str)] = &[
+    ("account", "Compte et sécurité"),
+    ("school", "Vie de l'établissement"),
+    ("enrollment", "Inscriptions"),
+    ("attendance", "Présences"),
+    ("grades", "Notes et bulletins"),
+    ("finance", "Finances"),
+    ("staff", "Personnel et paie"),
+    ("documents", "Documents et exports"),
+    ("subscription", "Abonnement"),
+];
+
+const fn declarer(
+    code: &'static str,
+    categorie: &'static str,
+    public: Public,
+    libelle: &'static str,
+    description: &'static str,
+) -> TypeNotification {
+    TypeNotification {
+        code,
+        libelle,
+        description,
+        categorie,
+        public,
+        obligation: Obligation::Aucune,
+        email_par_defaut: false,
+    }
+}
+
+const fn par_email(mut type_notification: TypeNotification) -> TypeNotification {
+    type_notification.email_par_defaut = true;
+    type_notification
+}
+
+const fn imposer(
+    mut type_notification: TypeNotification,
+    obligation: Obligation,
+) -> TypeNotification {
+    type_notification.obligation = obligation;
+    type_notification
+}
+
+use Public::{Familles, Personnel, Tous};
+
+pub const TYPE_ANNONCE: &str = "announcement.published";
+
+pub const TYPES: &[TypeNotification] = &[
+    imposer(
+        par_email(declarer(
+            "account.security",
+            "account",
+            Tous,
+            "Sécurité du compte",
+            "Connexion inhabituelle, mot de passe ou double authentification modifiés.",
+        )),
+        Obligation::Totale,
+    ),
+    imposer(
+        par_email(declarer(
+            "account.roles_changed",
+            "account",
+            Tous,
+            "Droits d'accès modifiés",
+            "Un rôle vous a été attribué ou retiré.",
+        )),
+        Obligation::Boite,
+    ),
+    imposer(
+        par_email(declarer(
+            TYPE_ANNONCE,
+            "school",
+            Tous,
+            "Annonces de l'établissement",
+            "Messages adressés par la direction à une classe ou à un groupe.",
+        )),
+        Obligation::Boite,
+    ),
+    declarer(
+        "timetable.published",
+        "school",
+        Tous,
+        "Emploi du temps publié",
+        "Un emploi du temps qui vous concerne est publié ou modifié.",
+    ),
+    par_email(declarer(
+        "enrollment.created",
+        "enrollment",
+        Tous,
+        "Inscription enregistrée",
+        "Un élève est inscrit dans une classe.",
+    )),
+    declarer(
+        "enrollment.class_changed",
+        "enrollment",
+        Tous,
+        "Changement de classe",
+        "Un élève change de classe ou quitte l'établissement.",
+    ),
+    par_email(declarer(
+        "attendance.absence",
+        "attendance",
+        Familles,
+        "Absence d'un élève",
+        "Une absence est enregistrée à l'appel.",
+    )),
+    declarer(
+        "attendance.late",
+        "attendance",
+        Familles,
+        "Retard d'un élève",
+        "Un retard est enregistré à l'appel.",
+    ),
+    declarer(
+        "attendance.justification_submitted",
+        "attendance",
+        Personnel,
+        "Justificatif à traiter",
+        "Un justificatif d'absence attend une décision.",
+    ),
+    par_email(declarer(
+        "attendance.justification_reviewed",
+        "attendance",
+        Familles,
+        "Justificatif traité",
+        "Votre justificatif d'absence est accepté ou refusé.",
+    )),
+    declarer(
+        "evaluation.published",
+        "grades",
+        Familles,
+        "Notes publiées",
+        "Les notes d'une évaluation sont disponibles.",
+    ),
+    declarer(
+        "mark.corrected",
+        "grades",
+        Familles,
+        "Note corrigée",
+        "Une note déjà publiée a été corrigée.",
+    ),
+    par_email(declarer(
+        "reportcard.published",
+        "grades",
+        Familles,
+        "Bulletin publié",
+        "Un bulletin est disponible.",
+    )),
+    par_email(declarer(
+        "reportcard.amended",
+        "grades",
+        Familles,
+        "Bulletin corrigé",
+        "Un bulletin publié est remplacé par une version corrigée.",
+    )),
+    par_email(declarer(
+        "invoice.issued",
+        "finance",
+        Familles,
+        "Facture émise",
+        "Une nouvelle facture est disponible.",
+    )),
+    par_email(declarer(
+        "invoice.overdue",
+        "finance",
+        Familles,
+        "Échéance dépassée",
+        "Une facture n'est pas réglée à son échéance.",
+    )),
+    par_email(declarer(
+        "payment.recorded",
+        "finance",
+        Familles,
+        "Paiement enregistré",
+        "Un paiement est encaissé et son reçu est disponible.",
+    )),
+    par_email(declarer(
+        "payment.reversed",
+        "finance",
+        Familles,
+        "Paiement annulé",
+        "Un paiement enregistré est annulé.",
+    )),
+    declarer(
+        "refund.requested",
+        "finance",
+        Personnel,
+        "Remboursement à approuver",
+        "Une demande de remboursement attend une décision.",
+    ),
+    declarer(
+        "refund.decided",
+        "finance",
+        Tous,
+        "Décision sur un remboursement",
+        "Une demande de remboursement est approuvée ou refusée.",
+    ),
+    declarer(
+        "discount.requested",
+        "finance",
+        Personnel,
+        "Remise à approuver",
+        "Une remise attend une décision.",
+    ),
+    declarer(
+        "discount.decided",
+        "finance",
+        Personnel,
+        "Décision sur une remise",
+        "Une remise que vous avez demandée est approuvée ou refusée.",
+    ),
+    declarer(
+        "expense.submitted",
+        "finance",
+        Personnel,
+        "Dépense à approuver",
+        "Une dépense attend une décision.",
+    ),
+    declarer(
+        "expense.decided",
+        "finance",
+        Personnel,
+        "Décision sur une dépense",
+        "Une dépense que vous avez soumise est approuvée ou refusée.",
+    ),
+    par_email(declarer(
+        "payroll.payslip_available",
+        "staff",
+        Personnel,
+        "Fiche de paie disponible",
+        "Votre fiche de paie peut être consultée.",
+    )),
+    declarer(
+        "payroll.run_approved",
+        "staff",
+        Personnel,
+        "Paie approuvée",
+        "Un cycle de paie approuvé peut être versé.",
+    ),
+    declarer(
+        "payroll.advance_approved",
+        "staff",
+        Personnel,
+        "Avance approuvée",
+        "Une avance sur salaire que vous avez enregistrée est approuvée.",
+    ),
+    declarer(
+        "assignment.changed",
+        "staff",
+        Personnel,
+        "Affectation modifiée",
+        "Un cours ou une classe vous est attribué ou retiré.",
+    ),
+    declarer(
+        "contract.expiring",
+        "staff",
+        Personnel,
+        "Contrat à échéance",
+        "Un contrat de travail arrive à son terme.",
+    ),
+    declarer(
+        "document.available",
+        "documents",
+        Tous,
+        "Document disponible",
+        "Un document partagé avec vous peut être téléchargé.",
+    ),
+    declarer(
+        "document.rejected",
+        "documents",
+        Personnel,
+        "Document refusé",
+        "Un document que vous avez déposé n'a pas passé les contrôles.",
+    ),
+    declarer(
+        "report.ready",
+        "documents",
+        Personnel,
+        "Export terminé",
+        "Un rapport demandé est prêt.",
+    ),
+    par_email(declarer(
+        "subscription.changed",
+        "subscription",
+        Personnel,
+        "Abonnement de l'établissement",
+        "Échéance, suspension ou changement d'abonnement.",
+    )),
+    imposer(
+        par_email(declarer(
+            "support.access_requested",
+            "subscription",
+            Personnel,
+            "Demande d'accès du support",
+            "Le support demande à consulter le diagnostic de l'établissement.",
+        )),
+        Obligation::Boite,
+    ),
+];
+
+pub fn trouver(code: &str) -> Option<&'static TypeNotification> {
+    TYPES.iter().find(|type_connu| type_connu.code == code)
+}
+
+/// Libellé et catégorie d'affichage ; un type inconnu reste lisible.
+pub fn presenter(code: &str) -> (String, &'static str) {
+    match trouver(code) {
+        Some(type_connu) => (type_connu.libelle.to_string(), type_connu.categorie),
+        None => ("Information".to_string(), "school"),
+    }
+}
+
+/// Canaux d'envoi réellement en service, pour que les clients n'affichent pas
+/// un réglage sans effet.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Canaux {
+    email: bool,
+    push: bool,
+}
+
+impl Canaux {
+    pub fn nouveau(email: bool, push: bool) -> Self {
+        Self { email, push }
+    }
+
+    /// Le push reste indisponible tant qu'aucune passerelle n'existe
+    /// ([`crate::push`]).
+    pub fn depuis_env() -> Self {
+        Self::nouveau(crate::smtp::email_configure(), false)
+    }
+
+    pub fn email(&self) -> bool {
+        self.email
+    }
+
+    pub fn push(&self) -> bool {
+        self.push
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn les_types_sont_uniques_et_bien_formes() {
+        let codes: BTreeSet<&str> = TYPES.iter().map(|t| t.code).collect();
+        assert_eq!(codes.len(), TYPES.len(), "type déclaré deux fois");
+        for type_connu in TYPES {
+            let segments: Vec<&str> = type_connu.code.split('.').collect();
+            assert!(
+                segments.len() >= 2
+                    && segments.iter().all(|segment| {
+                        !segment.is_empty()
+                            && segment.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    }),
+                "code refusé par la base : {}",
+                type_connu.code
+            );
+            assert!(
+                CATEGORIES
+                    .iter()
+                    .any(|(code, _)| *code == type_connu.categorie),
+                "catégorie inconnue : {}",
+                type_connu.categorie
+            );
+        }
+    }
+
+    #[test]
+    fn la_securite_du_compte_est_entierement_obligatoire() {
+        let securite = trouver("account.security").expect("type déclaré");
+        assert!(securite.boite_imposee() && securite.email_impose());
+        let annonce = trouver(TYPE_ANNONCE).expect("type déclaré");
+        assert!(annonce.boite_imposee() && !annonce.email_impose());
+    }
+
+    fn sources(dossier: &Path, sortie: &mut Vec<PathBuf>) {
+        for entree in std::fs::read_dir(dossier)
+            .expect("dossier lisible")
+            .flatten()
+        {
+            let chemin = entree.path();
+            if chemin.is_dir() {
+                sources(&chemin, sortie);
+            } else if chemin
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                sortie.push(chemin);
+            }
+        }
+    }
+
+    /// Un type déposé sans être déclaré n'aurait ni libellé, ni préférence.
+    #[test]
+    fn chaque_type_depose_par_le_projet_est_declare() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut fichiers = Vec::new();
+        for entree in std::fs::read_dir(crates)
+            .expect("dossier des crates")
+            .flatten()
+        {
+            let source = entree.path().join("src");
+            if source.is_dir() {
+                sources(&source, &mut fichiers);
+            }
+        }
+        let mut inconnus = BTreeSet::new();
+        for fichier in fichiers {
+            let texte = std::fs::read_to_string(&fichier).unwrap_or_default();
+            // `type_code: "…"`, ou une constante `NOTIFICATION_…: &str = "…"`.
+            let directs = texte.split("type_code: \"").skip(1);
+            let constantes = texte
+                .split("const NOTIFICATION_")
+                .skip(1)
+                .filter_map(|reste| reste.split_once("&str = \"").map(|(_, code)| code));
+            for reste in directs.chain(constantes) {
+                let code = reste.split('"').next().unwrap_or_default();
+                let est_un_code = code.contains('.')
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b"._".contains(&b));
+                if est_un_code && trouver(code).is_none() {
+                    inconnus.insert(format!("{code} ({})", fichier.display()));
+                }
+            }
+        }
+        assert!(
+            inconnus.is_empty(),
+            "types de notification non déclarés : {inconnus:?}"
+        );
+    }
+}

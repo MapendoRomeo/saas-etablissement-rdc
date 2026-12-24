@@ -9,7 +9,7 @@ use anyhow::Context;
 use axum::Router;
 use socle::metrics::Metrics;
 use socle::state::{AppState, AuthConfig, ReadinessConfig};
-use socle::{composer, garde_fous, mail};
+use socle::{composer, garde_fous};
 use sqlx::postgres::PgPoolOptions;
 use tenant_db::TenantDb;
 use tracing_subscriber::EnvFilter;
@@ -72,7 +72,8 @@ async fn main() -> anyhow::Result<()> {
             s3_endpoint: non_empty_env("S3_ENDPOINT"),
         },
         metrics: Arc::new(Metrics::default()),
-        mailer: mail::transport_depuis_env(),
+        mailer: module_notification::smtp::transport_depuis_env()
+            .context("configuration SMTP invalide (voir .env.example)")?,
         auth: AuthConfig::depuis_env()?,
         garde_fous,
     };

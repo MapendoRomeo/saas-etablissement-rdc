@@ -1,0 +1,144 @@
+//! Côté établissement : lecture de son abonnement et de ses factures, décision
+//! sur les accès support. Tout se passe dans le contexte de la session.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use socle::{Acteur, AppState, Corps, ErreurApi, Pagination, Resultat};
+use uuid::Uuid;
+
+use crate::abonnements::paginer;
+use crate::acces::traduire;
+use crate::saisie::Anomalies;
+use crate::support::trace;
+
+const LECTURE: &str = "tenant.subscription.read";
+/// Ouvrir ses données à un tiers relève de la direction.
+const DECISION: &str = "tenant.settings.update";
+
+/// `{ "subscription": … | null }` : l'abonnement en cours, sinon le dernier.
+pub async fn abonnement(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, LECTURE).await?;
+    let abonnement: Option<Value> = sqlx::query_scalar("SELECT saas_abonnement_etablissement()")
+        .fetch_one(&mut *op)
+        .await?;
+    op.valider().await?;
+    Ok(Json(json!({ "subscription": abonnement })).into_response())
+}
+
+/// Modules ouverts, pour tout membre : la navigation masque les autres.
+pub async fn modules_ouverts(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
+    let mut op = acteur.ouvrir_membre(&etat).await?;
+    let modules: Value = sqlx::query_scalar("SELECT saas_modules_etablissement()")
+        .fetch_one(&mut *op)
+        .await?;
+    op.valider().await?;
+    Ok(Json(modules).into_response())
+}
+
+pub async fn factures(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Query(pagination): Query<Pagination>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, LECTURE).await?;
+    let mut corps: Value = sqlx::query_scalar("SELECT saas_factures_etablissement($1, $2)")
+        .bind(pagination.limite())
+        .bind(pagination.decalage())
+        .fetch_one(&mut *op)
+        .await?;
+    op.valider().await?;
+    paginer(&mut corps, &pagination);
+    Ok(Json(corps).into_response())
+}
+
+pub async fn acces_support(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, LECTURE).await?;
+    let corps: Value = sqlx::query_scalar("SELECT support_acces_etablissement()")
+        .fetch_one(&mut *op)
+        .await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Decision {
+    /// Facultative pour autoriser, obligatoire pour refuser ou révoquer.
+    note: Option<String>,
+}
+
+/// `approve`, `refuse` ou `revoke`.
+pub async fn decider(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path((id, decision)): Path<(Uuid, String)>,
+    Corps(saisie): Corps<Decision>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, DECISION).await?;
+    let mut anomalies = Anomalies::default();
+    let note = anomalies.texte_facultatif("note", saisie.note.as_deref(), 500);
+    let autoriser = match decision.as_str() {
+        "approve" => true,
+        "refuse" | "revoke" => {
+            anomalies.exiger(
+                note.as_ref().is_some_and(|note| note.chars().count() >= 5),
+                "note",
+                "indiquez le motif (5 caractères au moins).",
+            );
+            false
+        }
+        _ => return Err(ErreurApi::introuvable("Cette action n'existe pas.")),
+    };
+    anomalies.verifier()?;
+    let requete = if decision == "revoke" {
+        sqlx::query_scalar("SELECT support_revoquer_acces($1, $2, $3)")
+            .bind(acteur.user_id())
+            .bind(id)
+            .bind(note)
+    } else {
+        sqlx::query_scalar("SELECT support_decider_acces($1, $2, $3, $4)")
+            .bind(acteur.user_id())
+            .bind(id)
+            .bind(autoriser)
+            .bind(note)
+    };
+    let acces: Value = requete.fetch_one(&mut *op).await.map_err(traduire)?;
+    let apres = Some(trace(&acces));
+    let (type_ressource, id) = ("support_access", Some(id));
+    match decision.as_str() {
+        "approve" => {
+            op.auditer(
+                "support.access_granted",
+                type_ressource,
+                id,
+                None,
+                apres.as_ref(),
+            )
+            .await?;
+        }
+        "refuse" => {
+            op.auditer(
+                "support.access_refused",
+                type_ressource,
+                id,
+                None,
+                apres.as_ref(),
+            )
+            .await?;
+        }
+        _ => {
+            op.auditer(
+                "support.access_revoked",
+                type_ressource,
+                id,
+                None,
+                apres.as_ref(),
+            )
+            .await?;
+        }
+    }
+    op.valider().await?;
+    Ok(Json(acces).into_response())
+}

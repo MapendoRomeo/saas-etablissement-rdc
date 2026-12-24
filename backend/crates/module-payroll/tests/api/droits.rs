@@ -1,0 +1,383 @@
+//! Permissions, montants masqués, isolation entre établissements, périmètre et
+//! confirmation renforcée.
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use socle::banc::Compte;
+use uuid::Uuid;
+
+use crate::outils::{AVANCES, CYCLES, MES_FICHES, Paie, RUBRIQUES, montants_visibles, uuid};
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn sans_salary_read_aucun_montant_n_est_rendu() {
+    let paie = Paie::nouvelle().await;
+    let (employe, contrat) = paie.salarie("Kabila", 40_000).await;
+    paie.rubrique(json!({
+        "code": "TRANSP", "name": "Transport", "kind": "earning", "calculation_type": "fixed",
+        "default_amount_minor": 3_000, "currency": "USD",
+    }))
+    .await;
+    paie.pourcentage(contrat, "RET", "deduction", "5").await;
+    paie.avance(employe, 5_000).await;
+    let (_, negatif) = paie.salarie("Mbuyi", 1_000).await;
+    let fixe = paie
+        .rubrique(json!({
+            "code": "PRET", "name": "Prêt", "kind": "deduction", "calculation_type": "fixed",
+        }))
+        .await;
+    paie.rattacher(
+        negatif,
+        json!({ "component_id": fixe, "amount_minor": 9_000 }),
+    )
+    .await;
+    let cycle = paie.cycle().await;
+    paie.calculer(cycle).await;
+
+    let direction = &paie.directeur;
+    for chemin in [
+        CYCLES.to_string(),
+        format!("{CYCLES}/{cycle}"),
+        format!("{CYCLES}/{cycle}/items"),
+        RUBRIQUES.to_string(),
+        AVANCES.to_string(),
+        "/api/v1/payroll/employees".to_string(),
+    ] {
+        let (statut, corps) = paie.lire(&chemin, direction).await;
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");
+        assert_eq!(montants_visibles(&corps), Vec::<String>::new(), "{chemin}");
+        assert_eq!(corps["amounts_visible"], false, "{chemin}");
+        let (_, corps) = paie.lire(&chemin, &paie.comptable).await;
+        assert!(
+            !montants_visibles(&corps).is_empty(),
+            "{chemin} : la comptable les voit"
+        );
+    }
+    let (_, lignes) = paie
+        .lire(&format!("{CYCLES}/{cycle}/items"), direction)
+        .await;
+    let ligne = &lignes["items"][0];
+    assert_eq!(ligne["employee"]["display_name"], "Kabila Essai");
+    assert_eq!(
+        ligne["lines"][1]["label"], "Rubrique RET",
+        "les rubriques restent lisibles"
+    );
+    let chemin = format!("/api/v1/payroll/contracts/{contrat}/components");
+    let (statut, _) = paie.lire(&chemin, direction).await;
+    assert_eq!(statut, StatusCode::FORBIDDEN);
+
+    // Le journal d'audit se lit sans `salary.read` : aucun montant n'y figure.
+    let traces: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_array(before_data, after_data, metadata) FROM audit_events
+         WHERE tenant_id = $1 AND action LIKE 'pay%'",
+    )
+    .bind(paie.banc.tenant)
+    .fetch_all(&paie.banc.admin)
+    .await
+    .expect("audit");
+    assert!(traces.len() >= 8);
+    assert_eq!(
+        montants_visibles(&Value::Array(traces)),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn chaque_action_exige_sa_permission() {
+    let paie = Paie::nouvelle().await;
+    let (employe, contrat) = paie.salarie("Kabila", 40_000).await;
+    let retenue = paie.pourcentage(contrat, "RET", "deduction", "5").await;
+    let avance = paie.avance(employe, 5_000).await;
+    let cycle = paie.cycle().await;
+    paie.calculer(cycle).await;
+    let enseignant = paie.banc.compte("ENSEIGNANT").await;
+    let parent = paie.banc.compte("PARENT").await;
+    let (comptable, direction) = (&paie.comptable, &paie.directeur);
+    let version = paie.version(cycle).await;
+    let motif = json!({ "reason": "Motif suffisant" });
+    let interdits: Vec<(&Compte, &str, String, Option<Value>)> = vec![
+        (&enseignant, "GET", CYCLES.into(), None),
+        (&parent, "GET", CYCLES.into(), None),
+        (&enseignant, "GET", format!("{CYCLES}/{cycle}/items"), None),
+        (&enseignant, "GET", RUBRIQUES.into(), None),
+        (&parent, "GET", AVANCES.into(), None),
+        (&enseignant, "GET", "/api/v1/payroll/employees".into(), None),
+        (direction, "POST", CYCLES.into(), Some(paie.mois())),
+        (
+            direction,
+            "POST",
+            format!("{CYCLES}/{cycle}/calculate"),
+            Some(json!({})),
+        ),
+        (
+            direction,
+            "POST",
+            format!("{CYCLES}/{cycle}/correct"),
+            Some(motif.clone()),
+        ),
+        (
+            comptable,
+            "POST",
+            format!("{CYCLES}/{cycle}/approve"),
+            Some(json!({ "version": version })),
+        ),
+        (
+            comptable,
+            "POST",
+            format!("{AVANCES}/{avance}/approve"),
+            Some(json!({})),
+        ),
+        (
+            &enseignant,
+            "POST",
+            format!("{CYCLES}/{cycle}/cancel"),
+            Some(motif),
+        ),
+        (
+            direction,
+            "POST",
+            format!("{RUBRIQUES}/{retenue}/apply"),
+            Some(json!({ "effective_from": paie.debut })),
+        ),
+        (
+            direction,
+            "POST",
+            RUBRIQUES.into(),
+            Some(json!({ "code": "XX", "name": "Essai", "kind": "earning",
+                          "calculation_type": "fixed" })),
+        ),
+    ];
+    for (compte, methode, chemin, corps) in interdits {
+        let (statut, reponse) = paie.banc.appeler(methode, &chemin, compte, corps).await;
+        assert_eq!(
+            statut,
+            StatusCode::FORBIDDEN,
+            "{methode} {chemin} : {reponse}"
+        );
+    }
+    paie.approuver(cycle).await;
+    let (statut, _) = paie
+        .verser_par(cycle, direction, &Uuid::now_v7().to_string())
+        .await;
+    assert_eq!(
+        statut,
+        StatusCode::FORBIDDEN,
+        "approuver ne permet pas de verser"
+    );
+    // Sans fiche d'employé, la liste personnelle est vide, jamais celle d'un autre.
+    for compte in [&enseignant, &parent] {
+        let (statut, corps) = paie.lire(MES_FICHES, compte).await;
+        assert_eq!((statut, &corps["items"]), (StatusCode::OK, &json!([])));
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_autre_etablissement_ne_voit_et_ne_touche_rien() {
+    let paie = Paie::nouvelle().await;
+    let (employe, contrat) = paie.salarie("Kabila", 40_000).await;
+    let retenue = paie.pourcentage(contrat, "RET", "deduction", "5").await;
+    let lien = paie
+        .voir(&format!("/api/v1/payroll/contracts/{contrat}/components"))
+        .await["items"][0]["id"]
+        .clone();
+    let avance = paie.avance(employe, 5_000).await;
+    let cycle = paie.cycle_verse().await;
+    let fiche = paie.lignes(cycle).await[0]["payslip"]["id"].clone();
+    let (_, etranger) = paie.banc.autre_etablissement().await;
+    let (lien, fiche) = (uuid(&lien), uuid(&fiche));
+    let motif = json!({ "reason": "Motif suffisant" });
+    let composants = format!("/api/v1/payroll/contracts/{contrat}/components");
+    let essais: Vec<(&str, String, Option<Value>)> = vec![
+        ("GET", format!("{CYCLES}/{cycle}"), None),
+        ("GET", format!("{CYCLES}/{cycle}/items"), None),
+        (
+            "POST",
+            format!("{CYCLES}/{cycle}/calculate"),
+            Some(json!({})),
+        ),
+        (
+            "POST",
+            format!("{CYCLES}/{cycle}/approve"),
+            Some(json!({ "version": 1 })),
+        ),
+        (
+            "POST",
+            format!("{CYCLES}/{cycle}/cancel"),
+            Some(motif.clone()),
+        ),
+        (
+            "POST",
+            format!("{CYCLES}/{cycle}/correct"),
+            Some(motif.clone()),
+        ),
+        ("GET", composants.clone(), None),
+        (
+            "POST",
+            composants.clone(),
+            Some(json!({ "component_id": retenue, "effective_from": paie.debut })),
+        ),
+        ("DELETE", format!("{composants}/{lien}"), None),
+        (
+            "POST",
+            format!("{composants}/{lien}/end"),
+            Some(json!({ "effective_to": paie.fin })),
+        ),
+        (
+            "POST",
+            format!("{AVANCES}/{avance}/approve"),
+            Some(json!({})),
+        ),
+        ("POST", format!("{AVANCES}/{avance}/cancel"), Some(motif)),
+        ("GET", format!("/api/v1/payroll/payslips/{fiche}"), None),
+        ("GET", format!("/api/v1/payroll/payslips/{fiche}/pdf"), None),
+        (
+            "PUT",
+            format!("{RUBRIQUES}/{retenue}"),
+            Some(json!({ "code": "RET", "name": "Vol", "kind": "deduction",
+                          "calculation_type": "percentage", "version": 1 })),
+        ),
+        (
+            "POST",
+            format!("{RUBRIQUES}/{retenue}/apply"),
+            Some(json!({ "effective_from": paie.debut })),
+        ),
+    ];
+    for (methode, chemin, corps) in essais {
+        let (statut, reponse) = paie.banc.appeler(methode, &chemin, &etranger, corps).await;
+        assert_eq!(
+            statut,
+            StatusCode::NOT_FOUND,
+            "{methode} {chemin} : {reponse}"
+        );
+    }
+    let versement = paie.versement(cycle).await;
+    let (statut, _) = paie
+        .verser_avec(cycle, &etranger, versement, &Uuid::now_v7().to_string())
+        .await;
+    assert_eq!(statut, StatusCode::NOT_FOUND);
+    let (statut, corps) = paie
+        .poster(
+            AVANCES,
+            &etranger,
+            json!({ "employee_id": employe, "amount_minor": 100, "currency": "USD",
+                    "reason": "Autre école" }),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{corps}");
+    for chemin in [
+        CYCLES,
+        RUBRIQUES,
+        AVANCES,
+        MES_FICHES,
+        "/api/v1/payroll/employees",
+    ] {
+        let (statut, corps) = paie.lire(chemin, &etranger).await;
+        assert_eq!(
+            (statut, &corps["items"]),
+            (StatusCode::OK, &json!([])),
+            "{chemin}"
+        );
+    }
+    // Écarter l'employé d'un autre établissement est refusé.
+    let (_, corps) = paie.poster(CYCLES, &etranger, paie.mois()).await;
+    let (statut, _) = paie
+        .poster(
+            &format!("{CYCLES}/{}/calculate", uuid(&corps["id"])),
+            &etranger,
+            json!({ "exclusions": [{ "employee_id": employe, "reason": "Hors école" }] }),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+async fn activer_mfa(paie: &Paie, compte: &Compte, mot_de_passe: &str) {
+    let hachage = iam::hash_password(mot_de_passe).expect("hachage");
+    sqlx::query("UPDATE users SET mfa_enabled = true, password_hash = $2 WHERE id = $1")
+        .bind(compte.user_id)
+        .bind(hachage)
+        .execute(&paie.banc.admin)
+        .await
+        .expect("MFA");
+    sqlx::query(
+        "INSERT INTO mfa_credentials (user_id, secret_encrypted, enabled_at)
+         VALUES ($1, repeat('x', 40), now())",
+    )
+    .bind(compte.user_id)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("second facteur");
+}
+
+async fn confirmer(paie: &Paie, compte: &Compte, mot_de_passe: &str) -> String {
+    let (statut, corps) = paie
+        .poster(
+            "/api/v1/auth/step-up",
+            compte,
+            json!({ "password": mot_de_passe }),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    corps["step_up_token"].as_str().expect("jeton").to_string()
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn approuver_et_verser_demandent_une_confirmation_aux_comptes_avec_mfa() {
+    let paie = Paie::nouvelle().await;
+    paie.salarie("Kabila", 40_000).await;
+    let cycle = paie.cycle().await;
+    paie.calculer(cycle).await;
+    let mot_de_passe = Uuid::now_v7().to_string();
+    for compte in [&paie.directeur, &paie.payeuse] {
+        activer_mfa(&paie, compte, &mot_de_passe).await;
+    }
+    let approbation = json!({ "version": paie.version(cycle).await });
+    let chemin = format!("{CYCLES}/{cycle}/approve");
+    let (statut, corps) = paie
+        .poster(&chemin, &paie.directeur, approbation.clone())
+        .await;
+    assert_eq!(
+        (statut, &corps["code"]),
+        (StatusCode::UNAUTHORIZED, &json!("STEP_UP_REQUIRED"))
+    );
+
+    // Le jeton d'un autre compte ne vaut rien.
+    let etranger = confirmer(&paie, &paie.payeuse, &mot_de_passe).await;
+    let jeton = confirmer(&paie, &paie.directeur, &mot_de_passe).await;
+    for (jeton, attendu) in [
+        (&etranger, StatusCode::UNAUTHORIZED),
+        (&jeton, StatusCode::OK),
+    ] {
+        let (statut, corps) = paie
+            .banc
+            .appeler_avec(
+                "POST",
+                &chemin,
+                &paie.directeur,
+                Some(approbation.clone()),
+                &[("X-Step-Up-Token", jeton)],
+            )
+            .await;
+        assert_eq!(statut, attendu, "{corps}");
+    }
+
+    let cle = Uuid::now_v7().to_string();
+    let (statut, corps) = paie.verser_par(cycle, &paie.payeuse, &cle).await;
+    assert_eq!(
+        (statut, &corps["code"]),
+        (StatusCode::UNAUTHORIZED, &json!("STEP_UP_REQUIRED"))
+    );
+    let (statut, corps) = paie
+        .banc
+        .appeler_avec(
+            "POST",
+            &format!("{CYCLES}/{cycle}/pay"),
+            &paie.payeuse,
+            Some(paie.versement(cycle).await),
+            &[("Idempotency-Key", &cle), ("X-Step-Up-Token", &etranger)],
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}

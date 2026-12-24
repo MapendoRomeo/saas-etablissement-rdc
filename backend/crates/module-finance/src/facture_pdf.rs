@@ -1,0 +1,297 @@
+//! Facture imprimable (A4). Reprend la facture enregistrée, sans recalcul.
+
+use axum::extract::{Path, State};
+use axum::http::header;
+use axum::response::IntoResponse;
+use chrono::{DateTime, NaiveDate, Utc};
+use edition::{Bloc, Cellule, Colonne, Document, Format, Marges, Style, Tableau};
+use kernel::Devise;
+use serde::Deserialize;
+use serde_json::json;
+use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
+use uuid::Uuid;
+
+use crate::commun::aujourdhui;
+use crate::factures;
+
+/// « 1 234,50 USD », « 125 000 CDF », espaces insécables.
+fn montant(mineur: i64, devise: Devise) -> String {
+    let unite = 10_u64.pow(devise.exposant());
+    let absolu = mineur.unsigned_abs();
+    let chiffres = (absolu / unite).to_string();
+    let mut texte = String::from(if mineur < 0 { "−" } else { "" });
+    for (rang, chiffre) in chiffres.chars().enumerate() {
+        if rang > 0 && (chiffres.len() - rang).is_multiple_of(3) {
+            texte.push('\u{202f}');
+        }
+        texte.push(chiffre);
+    }
+    if devise == Devise::Usd {
+        texte.push_str(&format!(",{:02}", absolu % unite));
+    }
+    format!("{texte}\u{a0}{devise}")
+}
+
+fn date(jour: NaiveDate) -> String {
+    jour.format("%d/%m/%Y").to_string()
+}
+
+#[derive(Debug, Default, sqlx::FromRow)]
+struct Ecole {
+    nom: String,
+    agrement: Option<String>,
+    adresse: Option<String>,
+    contact: Option<String>,
+}
+
+async fn ecole(op: &mut Operation<'_>) -> Result<Ecole, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    // Avant la saisie de l'identité de l'école, le nom de l'établissement suffit.
+    Ok(sqlx::query_as(
+        "SELECT coalesce(s.legal_name, s.name, t.name) AS nom,
+                nullif(btrim(s.approval_number), '') AS agrement,
+                nullif(concat_ws(' · ', nullif(btrim(s.address), ''), nullif(btrim(s.commune), ''),
+                                 nullif(btrim(s.education_province), '')), '') AS adresse,
+                nullif(concat_ws(' · ', nullif(btrim(s.phone), ''), nullif(btrim(s.email), '')), '')
+                    AS contact
+         FROM tenant_courant() t LEFT JOIN schools s ON s.tenant_id = t.id AND t.id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut **op)
+    .await?)
+}
+
+/// Forme publique de la facture (voir `factures::detail`), relue telle quelle.
+#[derive(Debug, Deserialize)]
+struct Vue {
+    number: Option<String>,
+    student: Personne,
+    class: Classe,
+    year: Annee,
+    issue_date: Option<NaiveDate>,
+    due_date: Option<NaiveDate>,
+    created_at: DateTime<Utc>,
+    currency: Devise,
+    subtotal_minor: i64,
+    discount_minor: i64,
+    total_minor: i64,
+    paid_minor: i64,
+    balance_minor: i64,
+    status: String,
+    void_reason: Option<String>,
+    lines: Vec<Ligne>,
+    installments: Vec<Echeance>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Personne {
+    matricule: String,
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Classe {
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Annee {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Ligne {
+    description: String,
+    unit_amount_minor: i64,
+    quantity: i64,
+    discount_minor: i64,
+    total_minor: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Echeance {
+    label: String,
+    due_date: NaiveDate,
+    amount_minor: i64,
+}
+
+fn composer(ecole: &Ecole, facture: &Vue, jour: NaiveDate) -> Vec<u8> {
+    let numero = facture.number.as_deref().unwrap_or("brouillon");
+    let intitule = format!("Facture {numero}");
+    let devise = facture.currency;
+    let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(16.0));
+    doc.titre(intitule.clone())
+        .auteur(ecole.nom.clone())
+        .cree_le(facture.created_at);
+    doc.pied(intitule.clone());
+    doc.rappel(ecole.nom.clone(), intitule);
+    match facture.status.as_str() {
+        "void" => {
+            doc.filigrane("ANNULÉE");
+        }
+        "draft" => {
+            doc.filigrane("BROUILLON");
+        }
+        _ => {}
+    }
+
+    let mut identite = Bloc::nouveau(3.0).ligne(&ecole.nom, Style::sous_titre());
+    if let Some(adresse) = &ecole.adresse {
+        identite = identite.ligne(adresse, Style::corps());
+    }
+    if let Some(contact) = &ecole.contact {
+        identite = identite.ligne(contact, Style::corps());
+    }
+    if let Some(agrement) = &ecole.agrement {
+        identite = identite.ligne(format!("Agrément {agrement}"), Style::mention());
+    }
+    let mut entete = Bloc::nouveau(2.0)
+        .ligne("FACTURE", Style::titre().droite())
+        .ligne(numero, Style::sous_titre().droite());
+    if let Some(emission) = facture.issue_date {
+        entete = entete.ligne(
+            format!("Émise le {}", date(emission)),
+            Style::corps().droite(),
+        );
+    }
+    doc.colonnes(8.0, &[identite, entete]);
+    doc.espace(5.0);
+    doc.filet(0.6);
+    doc.espace(4.0);
+
+    let echeance = facture.due_date.map(date).unwrap_or_default();
+    let mut champs = vec![
+        ("Élève", facture.student.display_name.as_str()),
+        ("Classe", facture.class.display_name.as_str()),
+        ("Matricule", facture.student.matricule.as_str()),
+        ("Année scolaire", facture.year.name.as_str()),
+    ];
+    if facture.total_minor > 0 && !echeance.is_empty() {
+        champs.push(("À régler au plus tard le", echeance.as_str()));
+    }
+    doc.champs(2, &champs, &Style::corps());
+    doc.espace(6.0);
+
+    let remise = facture.discount_minor > 0;
+    let mut colonnes = vec![Colonne::part("Désignation", 1.0)];
+    if remise {
+        colonnes.push(Colonne::fixe("Montant", 34.0).a_droite());
+        colonnes.push(Colonne::fixe("Remise", 34.0).a_droite());
+    }
+    colonnes.push(Colonne::fixe(if remise { "Net" } else { "Montant" }, 38.0).a_droite());
+    let mut lignes = Tableau::nouveau(colonnes);
+    for ligne in &facture.lines {
+        let mut cellules = vec![Cellule::from(ligne.description.as_str())];
+        if remise {
+            let brut = ligne.unit_amount_minor * ligne.quantity;
+            cellules.push(montant(brut, devise).into());
+            cellules.push(if ligne.discount_minor > 0 {
+                montant(-ligne.discount_minor, devise).into()
+            } else {
+                "".into()
+            });
+        }
+        cellules.push(montant(ligne.total_minor, devise).into());
+        lignes.ligne(cellules);
+    }
+    let mut total = vec![Cellule::from("Total à payer")];
+    if remise {
+        total.push(montant(facture.subtotal_minor, devise).into());
+        total.push(montant(-facture.discount_minor, devise).into());
+    }
+    total.push(montant(facture.total_minor, devise).into());
+    lignes.total(total);
+    doc.tableau(&lignes);
+
+    if !facture.installments.is_empty() {
+        doc.espace(8.0);
+        doc.reserver(25.0);
+        doc.paragraphe("Échéancier", &Style::sous_titre());
+        doc.espace(1.5);
+        let mut echeances = Tableau::nouveau(vec![
+            Colonne::fixe("Au plus tard le", 32.0),
+            Colonne::part("Échéance", 1.0),
+            Colonne::fixe("Montant", 38.0).a_droite(),
+        ]);
+        for echeance in &facture.installments {
+            echeances.ligne([
+                date(echeance.due_date),
+                echeance.label.clone(),
+                montant(echeance.amount_minor, devise),
+            ]);
+        }
+        doc.tableau(&echeances);
+    }
+
+    doc.espace(6.0);
+    if facture.status == "void" {
+        let motif = facture.void_reason.as_deref().unwrap_or_default();
+        doc.paragraphe(
+            &format!("Facture annulée. Motif : {motif}"),
+            &Style::corps().gras(),
+        );
+    } else if facture.paid_minor > 0 {
+        doc.paragraphe(
+            &format!(
+                "Situation au {} : {} déjà réglés, {} restant à payer.",
+                date(jour),
+                montant(facture.paid_minor, devise),
+                montant(facture.balance_minor, devise)
+            ),
+            &Style::corps(),
+        );
+    } else if facture.total_minor == 0 && facture.status == "paid" {
+        doc.paragraphe(
+            "Exonération totale : aucune somme n'est due.",
+            &Style::corps(),
+        );
+    }
+    doc.terminer()
+}
+
+pub async fn telecharger(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "invoice.read").await?;
+    let perimetre = op.perimetre("invoice.read").await?;
+    let jour = aujourdhui(&mut op).await?;
+    let corps = factures::detail(&mut op, id, &perimetre, jour).await?;
+    let ecole = ecole(&mut op).await?;
+    op.auditer(
+        "invoice.downloaded",
+        "invoice",
+        Some(id),
+        None,
+        Some(&json!({ "number": corps["number"] })),
+    )
+    .await?;
+    op.valider().await?;
+    let facture: Vue = serde_json::from_value(corps).map_err(|err| ErreurApi::interne(&err))?;
+    let nom = facture.number.as_deref().unwrap_or("brouillon");
+    let entetes = [
+        (header::CONTENT_TYPE, "application/pdf".to_string()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("inline; filename=\"facture-{nom}.pdf\""),
+        ),
+    ];
+    Ok((entetes, composer(&ecole, &facture, jour)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_montants_suivent_l_usage_francais() {
+        assert_eq!(montant(123_450, Devise::Usd), "1\u{202f}234,50\u{a0}USD");
+        assert_eq!(montant(5, Devise::Usd), "0,05\u{a0}USD");
+        assert_eq!(
+            montant(1_250_000, Devise::Cdf),
+            "1\u{202f}250\u{202f}000\u{a0}CDF"
+        );
+        assert_eq!(montant(-4_100, Devise::Usd), "−41,00\u{a0}USD");
+    }
+}

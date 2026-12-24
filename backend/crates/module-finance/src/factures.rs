@@ -1,0 +1,544 @@
+//! Lecture, émission et annulation des factures (US-13-02, US-13-07).
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::response::IntoResponse;
+use chrono::{DateTime, NaiveDate, Utc};
+use kernel::texte::normaliser;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre, Resultat, page};
+use uuid::Uuid;
+
+use crate::commun::{Auteurs, annee, aujourdhui, nom_personne, texte, vue_familiale};
+use crate::facturation::emettre;
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct Facture {
+    id: Uuid,
+    number: Option<String>,
+    student_id: Uuid,
+    matricule: String,
+    eleve: String,
+    classe_id: Uuid,
+    classe: String,
+    academic_year_id: Uuid,
+    annee: String,
+    issue_date: Option<NaiveDate>,
+    due_date: Option<NaiveDate>,
+    currency: String,
+    subtotal_minor: i64,
+    discount_minor: i64,
+    total_minor: i64,
+    paid_minor: i64,
+    balance_minor: i64,
+    status: String,
+    void_reason: Option<String>,
+    voided_at: Option<DateTime<Utc>>,
+    voided_by: Option<Uuid>,
+    issued_by: Option<Uuid>,
+    created_by: Uuid,
+    created_at: DateTime<Utc>,
+    version: i64,
+    overdue_minor: i64,
+    next_due_date: Option<NaiveDate>,
+}
+
+impl Facture {
+    pub fn json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "number": self.number,
+            "student": {
+                "id": self.student_id, "matricule": self.matricule, "display_name": self.eleve,
+            },
+            "class": { "id": self.classe_id, "display_name": self.classe },
+            "year": { "id": self.academic_year_id, "name": self.annee },
+            "issue_date": self.issue_date,
+            "due_date": self.due_date,
+            "next_due_date": self.next_due_date,
+            "currency": self.currency,
+            "subtotal_minor": self.subtotal_minor,
+            "discount_minor": self.discount_minor,
+            "total_minor": self.total_minor,
+            "paid_minor": self.paid_minor,
+            "balance_minor": self.balance_minor,
+            "overdue_minor": self.overdue_minor,
+            "overdue": self.overdue_minor > 0,
+            "status": self.status,
+            "void_reason": self.void_reason,
+            "voided_at": self.voided_at,
+            "created_at": self.created_at,
+            "version": self.version,
+        })
+    }
+}
+
+/// Tables, retard compris. Le retard se lit sur les échéances : une facture en
+/// plusieurs tranches est en retard dès qu'une tranche passée n'est pas soldée.
+/// `$2` est la date du jour de l'établissement.
+macro_rules! source_factures {
+    () => {
+        " FROM invoices i
+          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+          JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
+          JOIN students s ON s.tenant_id = i.tenant_id AND s.id = i.student_id
+          JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
+          JOIN academic_years y ON y.tenant_id = i.tenant_id AND y.id = i.academic_year_id
+          LEFT JOIN LATERAL (
+              SELECT coalesce(sum(x.amount_minor - x.paid_minor)
+                              FILTER (WHERE x.due_date < $2), 0)::bigint AS montant,
+                     min(x.due_date) AS prochaine
+              FROM invoice_installments x
+              WHERE x.tenant_id = i.tenant_id AND x.invoice_id = i.id
+                AND x.paid_minor < x.amount_minor) r ON i.status IN ('issued', 'partially_paid') "
+    };
+}
+
+/// `$3` complet, `$4` classes, `$5` élèves : une famille ne voit que les
+/// factures émises de ses enfants.
+macro_rules! filtre_perimetre {
+    () => {
+        " i.tenant_id = $1
+          AND ($3 OR e.class_id = ANY($4) OR (i.student_id = ANY($5) AND i.number IS NOT NULL)) "
+    };
+}
+
+macro_rules! selection_factures {
+    ($suite:expr) => {
+        concat!(
+            "SELECT i.id, i.number, i.student_id, s.matricule, ",
+            nom_personne!(),
+            " AS eleve, c.id AS classe_id, c.display_name AS classe, i.academic_year_id,
+                y.name AS annee, i.issue_date, i.due_date, i.currency, i.subtotal_minor,
+                i.discount_minor, i.total_minor, i.paid_minor, i.balance_minor, i.status,
+                i.void_reason, i.voided_at, i.voided_by, i.issued_by, i.created_by, i.created_at,
+                i.version, coalesce(r.montant, 0)::bigint AS overdue_minor,
+                r.prochaine AS next_due_date",
+            source_factures!(),
+            " WHERE ",
+            filtre_perimetre!(),
+            $suite
+        )
+    };
+}
+
+macro_rules! filtres_liste {
+    () => {
+        " AND ($6::uuid IS NULL OR i.academic_year_id = $6)
+          AND ($7::uuid IS NULL OR i.student_id = $7)
+          AND ($8::uuid IS NULL OR e.class_id = $8)
+          AND ($9::text IS NULL OR i.status = $9)
+          AND (NOT $10 OR r.montant > 0)
+          AND ($11::text IS NULL OR p.search_name LIKE '%' || $11 || '%'
+               OR lower(s.matricule) LIKE '%' || $11 || '%'
+               OR lower(i.number) LIKE '%' || $12 || '%')
+          AND ($13::text IS NULL OR i.currency = $13) "
+    };
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Filtres {
+    year_id: Option<Uuid>,
+    student_id: Option<Uuid>,
+    class_id: Option<Uuid>,
+    status: Option<String>,
+    #[serde(default)]
+    overdue: bool,
+    currency: Option<String>,
+    q: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct TotalListe {
+    currency: String,
+    nombre: i64,
+    total_minor: i64,
+    balance_minor: i64,
+    overdue_minor: i64,
+}
+
+pub async fn lister(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Query(filtres): Query<Filtres>,
+    Query(pagination): Query<Pagination>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "invoice.read").await?;
+    let perimetre = op.perimetre("invoice.read").await?;
+    // Le dossier d'un élève couvre toutes ses années ; une liste, l'année.
+    let annee_id = match (filtres.year_id, filtres.student_id) {
+        (None, Some(_)) => None,
+        (demandee, _) => Some(annee(&mut op, demandee).await?.id),
+    };
+    let jour = aujourdhui(&mut op).await?;
+    let classes = perimetre.classes_visibles();
+    let brut = filtres
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
+    let recherche = brut.map(normaliser);
+    // Un numéro contient des tirets, que la recherche de noms efface.
+    let numero = brut.map(str::to_lowercase);
+    macro_rules! lier {
+        ($requete:expr) => {
+            $requete
+                .bind(acteur.tenant_id())
+                .bind(jour)
+                .bind(perimetre.complet)
+                .bind(&classes)
+                .bind(&perimetre.eleves)
+                .bind(annee_id)
+                .bind(filtres.student_id)
+                .bind(filtres.class_id)
+                .bind(&filtres.status)
+                .bind(filtres.overdue)
+                .bind(&recherche)
+                .bind(&numero)
+                .bind(&filtres.currency)
+        };
+    }
+    let totaux: Vec<TotalListe> = lier!(sqlx::query_as(concat!(
+        "SELECT i.currency, count(*) AS nombre,
+                coalesce(sum(i.total_minor) FILTER (WHERE i.status <> 'void'), 0)::bigint AS total_minor,
+                coalesce(sum(i.balance_minor)
+                         FILTER (WHERE i.status IN ('issued', 'partially_paid')), 0)::bigint AS balance_minor,
+                coalesce(sum(r.montant), 0)::bigint AS overdue_minor",
+        source_factures!(),
+        " WHERE ",
+        filtre_perimetre!(),
+        filtres_liste!(),
+        " GROUP BY i.currency ORDER BY i.currency DESC"
+    )))
+    .fetch_all(&mut *op)
+    .await?;
+    let factures: Vec<Facture> = lier!(sqlx::query_as(selection_factures!(concat!(
+        filtres_liste!(),
+        " ORDER BY i.issue_date DESC NULLS FIRST, i.number DESC, p.search_name, i.id
+          LIMIT $14 OFFSET $15"
+    ))))
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
+    .fetch_all(&mut *op)
+    .await?;
+    op.valider().await?;
+    let items = factures.iter().map(Facture::json).collect();
+    let mut corps = page::<Value>(items, totaux.iter().map(|t| t.nombre).sum(), &pagination);
+    corps["totals"] = totaux
+        .iter()
+        .map(|t| {
+            json!({
+                "currency": t.currency, "invoice_count": t.nombre, "total_minor": t.total_minor,
+                "balance_minor": t.balance_minor, "overdue_minor": t.overdue_minor,
+            })
+        })
+        .collect();
+    Ok(Json(corps).into_response())
+}
+
+/// Factures émises d'un élève, pour son relevé de compte.
+pub async fn emises_d_un_eleve(
+    op: &mut Operation<'_>,
+    perimetre: &Perimetre,
+    eleve: Uuid,
+    annee_id: Uuid,
+    jour: NaiveDate,
+) -> Result<Vec<Value>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let factures: Vec<Facture> = sqlx::query_as(selection_factures!(
+        " AND i.student_id = $6 AND i.academic_year_id = $7 AND i.status NOT IN ('draft', 'void')
+          ORDER BY i.issue_date, i.number"
+    ))
+    .bind(tenant_id)
+    .bind(jour)
+    .bind(perimetre.complet)
+    .bind(perimetre.classes_visibles())
+    .bind(&perimetre.eleves)
+    .bind(eleve)
+    .bind(annee_id)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(factures.iter().map(Facture::json).collect())
+}
+
+async fn charger(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    perimetre: &Perimetre,
+    jour: NaiveDate,
+) -> Result<Facture, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query_as(selection_factures!(" AND i.id = $6"))
+        .bind(tenant_id)
+        .bind(jour)
+        .bind(perimetre.complet)
+        .bind(perimetre.classes_visibles())
+        .bind(&perimetre.eleves)
+        .bind(id)
+        .fetch_optional(&mut **op)
+        .await?
+        .ok_or_else(|| ErreurApi::introuvable("Facture introuvable."))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct LigneFacture {
+    id: Uuid,
+    fee_id: Option<Uuid>,
+    description: String,
+    quantity: i32,
+    unit_amount_minor: i64,
+    discount_minor: i64,
+    total_minor: i64,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RemiseLigne {
+    invoice_line_id: Uuid,
+    discount_id: Uuid,
+    amount_minor: i64,
+    reason: String,
+    percentage: Option<rust_decimal::Decimal>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Encaissement {
+    payment_id: Uuid,
+    number: String,
+    paid_at: DateTime<Utc>,
+    methode: String,
+    amount_invoice_minor: i64,
+    amount_payment_minor: i64,
+    currency: String,
+    taux: Option<rust_decimal::Decimal>,
+    reversed_at: Option<DateTime<Utc>>,
+}
+
+/// Facture complète : lignes, échéances et encaissements affectés.
+pub async fn detail(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    perimetre: &Perimetre,
+    jour: NaiveDate,
+) -> Result<Value, ErreurApi> {
+    let facture = charger(op, id, perimetre, jour).await?;
+    let familiale = vue_familiale(perimetre);
+    let tenant_id = op.acteur.tenant_id();
+    // Identifiants v7 : leur ordre est celui de la création.
+    let lignes: Vec<LigneFacture> = sqlx::query_as(
+        "SELECT id, fee_id, description, quantity, unit_amount_minor, discount_minor, total_minor
+         FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY id",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&mut **op)
+    .await?;
+    let remises: Vec<RemiseLigne> = sqlx::query_as(
+        "SELECT a.invoice_line_id, a.discount_id, a.amount_minor, d.reason, d.percentage
+         FROM invoice_line_discounts a
+         JOIN discounts d ON d.tenant_id = a.tenant_id AND d.id = a.discount_id
+         WHERE a.tenant_id = $1 AND a.invoice_id = $2 ORDER BY d.decided_at, d.id",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&mut **op)
+    .await?;
+    let echeances: Vec<(i32, String, NaiveDate, i64, i64)> = sqlx::query_as(
+        "SELECT sequence, label, due_date, amount_minor, paid_minor FROM invoice_installments
+         WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY sequence",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&mut **op)
+    .await?;
+    let encaissements: Vec<Encaissement> = if op.peut("payment.read") {
+        sqlx::query_as(
+            "SELECT a.payment_id, p.number, p.paid_at, m.name AS methode, a.amount_invoice_minor,
+                    a.amount_payment_minor, p.currency, x.rate AS taux, a.reversed_at
+             FROM payment_allocations a
+             JOIN payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
+             JOIN payment_methods m ON m.tenant_id = p.tenant_id AND m.id = p.payment_method_id
+             LEFT JOIN exchange_rates x ON x.tenant_id = a.tenant_id AND x.id = a.exchange_rate_id
+             WHERE a.tenant_id = $1 AND a.invoice_id = $2 ORDER BY p.paid_at, a.id",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_all(&mut **op)
+        .await?
+    } else {
+        Vec::new()
+    };
+    let mut corps = facture.json();
+    corps["lines"] = lignes
+        .iter()
+        .map(|ligne| {
+            json!({
+                "id": ligne.id,
+                "fee_id": ligne.fee_id,
+                "description": ligne.description,
+                "quantity": ligne.quantity,
+                "unit_amount_minor": ligne.unit_amount_minor,
+                "discount_minor": ligne.discount_minor,
+                "total_minor": ligne.total_minor,
+                "discounts": remises.iter()
+                    .filter(|remise| remise.invoice_line_id == ligne.id)
+                    .map(|remise| json!({
+                        "discount_id": remise.discount_id,
+                        "amount_minor": remise.amount_minor,
+                        "percentage": remise.percentage.map(|p| p.to_string()),
+                        "reason": remise.reason,
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let exigible = matches!(facture.status.as_str(), "issued" | "partially_paid");
+    corps["installments"] = echeances
+        .iter()
+        .map(|(sequence, libelle, date, montant, paye)| {
+            json!({
+                "sequence": sequence, "label": libelle, "due_date": date,
+                "amount_minor": montant, "paid_minor": paye,
+                "overdue": exigible && paye < montant && *date < jour,
+            })
+        })
+        .collect();
+    corps["payments"] = encaissements
+        .iter()
+        .map(|e| {
+            json!({
+                "payment_id": e.payment_id, "number": e.number, "paid_at": e.paid_at,
+                "method": e.methode, "amount_invoice_minor": e.amount_invoice_minor,
+                "amount_payment_minor": e.amount_payment_minor, "currency": e.currency,
+                "exchange_rate": e.taux.map(|taux| taux.to_string()),
+                "reversed_at": e.reversed_at,
+            })
+        })
+        .collect();
+    if !familiale {
+        let auteurs = Auteurs::charger(
+            op,
+            [
+                Some(facture.created_by),
+                facture.issued_by,
+                facture.voided_by,
+            ],
+        )
+        .await?;
+        corps["created_by"] = auteurs.json(Some(facture.created_by));
+        corps["issued_by"] = auteurs.json(facture.issued_by);
+        corps["voided_by"] = auteurs.json(facture.voided_by);
+    }
+    Ok(corps)
+}
+
+pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "invoice.read").await?;
+    let perimetre = op.perimetre("invoice.read").await?;
+    let jour = aujourdhui(&mut op).await?;
+    let corps = detail(&mut op, id, &perimetre, jour).await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+/// Verrouille une facture du périmètre ; renvoie son statut et l'encaissé.
+async fn verrouiller(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    perimetre: &Perimetre,
+) -> Result<(String, i64), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query_as(
+        "SELECT i.status, i.paid_minor FROM invoices i
+         JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+         WHERE i.tenant_id = $1 AND i.id = $2 AND ($3 OR e.class_id = ANY($4))
+         FOR UPDATE OF i",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .bind(perimetre.complet)
+    .bind(perimetre.classes_visibles())
+    .fetch_optional(&mut **op)
+    .await?
+    .ok_or_else(|| ErreurApi::introuvable("Facture introuvable."))
+}
+
+pub async fn emettre_une(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "invoice.update").await?;
+    let perimetre = op.perimetre("invoice.update").await?;
+    let (statut, _) = verrouiller(&mut op, id, &perimetre).await?;
+    if statut != "draft" {
+        return Err(ErreurApi::conflit(
+            "INVOICE_NOT_DRAFT",
+            "Cette facture est déjà émise ou annulée.",
+        ));
+    }
+    let jour = aujourdhui(&mut op).await?;
+    emettre(&mut op, &[id], jour).await?;
+    let corps = detail(&mut op, id, &perimetre, jour).await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaisieAnnulation {
+    reason: String,
+}
+
+/// Annule une facture sans encaissement. Son numéro reste attribué, et ses
+/// frais redeviennent facturables.
+pub async fn annuler(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(id): Path<Uuid>,
+    Corps(saisie): Corps<SaisieAnnulation>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "invoice.void").await?;
+    let perimetre = op.perimetre("invoice.void").await?;
+    let mut erreurs = Vec::new();
+    let motif = texte("reason", &saisie.reason, 5, 500, &mut erreurs);
+    if !erreurs.is_empty() {
+        return Err(ErreurApi::validation(erreurs));
+    }
+    let (statut, encaisse) = verrouiller(&mut op, id, &perimetre).await?;
+    if statut == "void" {
+        return Err(ErreurApi::conflit(
+            "INVOICE_ALREADY_VOID",
+            "Cette facture est déjà annulée.",
+        ));
+    }
+    if encaisse > 0 {
+        return Err(ErreurApi::conflit(
+            "INVOICE_HAS_PAYMENTS",
+            "Un encaissement est affecté à cette facture. Annulez d'abord le paiement.",
+        ));
+    }
+    sqlx::query(
+        "UPDATE invoices
+            SET status = 'void', void_reason = $3, voided_by = $4, voided_at = now(),
+                updated_at = now(), version = version + 1
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(&motif)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await?;
+    op.auditer(
+        "invoice.voided",
+        "invoice",
+        Some(id),
+        Some(&json!({ "status": statut })),
+        Some(&json!({ "status": "void", "reason": motif })),
+    )
+    .await?;
+    let jour = aujourdhui(&mut op).await?;
+    let corps = detail(&mut op, id, &perimetre, jour).await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}

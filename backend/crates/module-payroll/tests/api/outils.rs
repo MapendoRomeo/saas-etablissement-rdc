@@ -1,0 +1,358 @@
+//! Établissement d'essai : trois personnes distinctes pour créer, approuver et
+//! verser, et des employés posés directement en base (autre module).
+
+use axum::http::StatusCode;
+use chrono::{Datelike, Months, NaiveDate};
+use serde_json::{Value, json};
+use socle::banc::{Banc, Compte};
+use uuid::Uuid;
+
+pub const CYCLES: &str = "/api/v1/payroll/runs";
+pub const RUBRIQUES: &str = "/api/v1/payroll/components";
+pub const AVANCES: &str = "/api/v1/payroll/advances";
+pub const MES_FICHES: &str = "/api/v1/payroll/me/payslips";
+
+pub struct Paie {
+    pub banc: Banc,
+    /// Crée et calcule.
+    pub comptable: Compte,
+    /// Approuve, sans `salary.read`.
+    pub directeur: Compte,
+    /// Verse : une autre comptable.
+    pub payeuse: Compte,
+    /// Dernier mois civil écoulé : les tests ne dépendent pas de la date.
+    pub debut: NaiveDate,
+    pub fin: NaiveDate,
+    pub mode: Uuid,
+    pub type_contrat: Uuid,
+}
+
+impl Paie {
+    pub async fn nouvelle() -> Self {
+        let banc = Banc::nouveau(module_payroll::routes()).await;
+        let comptable = banc.compte("COMPTABLE").await;
+        let directeur = banc.compte("DIRECTEUR").await;
+        let payeuse = banc.compte("COMPTABLE").await;
+        let jour: NaiveDate =
+            sqlx::query_scalar("SELECT (now() AT TIME ZONE 'Africa/Kinshasa')::date")
+                .fetch_one(&banc.admin)
+                .await
+                .expect("date");
+        let mois = jour.with_day(1).expect("premier du mois");
+        let (mode, type_contrat) = (Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO payment_methods (id, tenant_id, code, name, kind)
+             VALUES ($1, $2, 'VIR', 'Virement bancaire', 'transfer')",
+        )
+        .bind(mode)
+        .bind(banc.tenant)
+        .execute(&banc.admin)
+        .await
+        .expect("mode de paiement");
+        sqlx::query(
+            "INSERT INTO contract_types (id, tenant_id, code, name)
+             VALUES ($1, $2, 'CDI', 'Durée indéterminée')",
+        )
+        .bind(type_contrat)
+        .bind(banc.tenant)
+        .execute(&banc.admin)
+        .await
+        .expect("type de contrat");
+        Self {
+            debut: mois - Months::new(1),
+            fin: mois.pred_opt().expect("veille"),
+            banc,
+            comptable,
+            directeur,
+            payeuse,
+            mode,
+            type_contrat,
+        }
+    }
+
+    pub fn jours(&self) -> i64 {
+        (self.fin - self.debut).num_days() + 1
+    }
+
+    pub async fn employe(&self, nom: &str, prenom: &str, compte: Option<Uuid>) -> Uuid {
+        let personne = self.banc.personne(nom, prenom, compte).await;
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO employees
+                 (id, tenant_id, person_id, employee_number, function_title, hire_date)
+             VALUES ($1, $2, $3, $4, 'Enseignant', DATE '2024-09-02')",
+        )
+        .bind(id)
+        .bind(self.banc.tenant)
+        .bind(personne)
+        .bind(&id.simple().to_string()[20..])
+        .execute(&self.banc.admin)
+        .await
+        .expect("employé");
+        id
+    }
+
+    pub async fn contrat_date(
+        &self,
+        employe: Uuid,
+        (debut, fin): (NaiveDate, Option<NaiveDate>),
+        salaire: i64,
+        devise: &str,
+        statut: &str,
+    ) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO contracts
+                 (id, tenant_id, employee_id, contract_type_id, start_date, end_date,
+                  base_salary_minor, currency, status, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(id)
+        .bind(self.banc.tenant)
+        .bind(employe)
+        .bind(self.type_contrat)
+        .bind(debut)
+        .bind(fin)
+        .bind(salaire)
+        .bind(devise)
+        .bind(statut)
+        .bind(self.banc.directeur.user_id)
+        .execute(&self.banc.admin)
+        .await
+        .expect("contrat");
+        id
+    }
+
+    /// Contrat actif bien avant la période.
+    pub async fn contrat(&self, employe: Uuid, salaire: i64, devise: &str) -> Uuid {
+        let debut = self.debut - Months::new(12);
+        self.contrat_date(employe, (debut, None), salaire, devise, "active")
+            .await
+    }
+
+    /// Employé sous contrat en dollars, sans compte.
+    pub async fn salarie(&self, nom: &str, salaire: i64) -> (Uuid, Uuid) {
+        let employe = self.employe(nom, "Essai", None).await;
+        (employe, self.contrat(employe, salaire, "USD").await)
+    }
+
+    pub async fn poster(&self, chemin: &str, compte: &Compte, corps: Value) -> (StatusCode, Value) {
+        self.banc.appeler("POST", chemin, compte, Some(corps)).await
+    }
+
+    pub async fn lire(&self, chemin: &str, compte: &Compte) -> (StatusCode, Value) {
+        self.banc.appeler("GET", chemin, compte, None).await
+    }
+
+    /// Lecture réussie par la comptable.
+    pub async fn voir(&self, chemin: &str) -> Value {
+        let (statut, corps) = self.lire(chemin, &self.comptable).await;
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");
+        corps
+    }
+
+    pub async fn rubrique(&self, corps: Value) -> Uuid {
+        let (statut, corps) = self.poster(RUBRIQUES, &self.comptable, corps).await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        uuid(&corps["id"])
+    }
+
+    /// Rubrique en pourcentage, rattachée au contrat depuis son début.
+    pub async fn pourcentage(&self, contrat: Uuid, code: &str, nature: &str, taux: &str) -> Uuid {
+        let id = self
+            .rubrique(json!({
+                "code": code, "name": format!("Rubrique {code}"), "kind": nature,
+                "calculation_type": "percentage", "default_percentage": taux,
+            }))
+            .await;
+        self.rattacher(contrat, json!({ "component_id": id })).await;
+        id
+    }
+
+    pub async fn rattacher(&self, contrat: Uuid, mut corps: Value) -> Value {
+        if corps["effective_from"].is_null() {
+            corps["effective_from"] = json!(self.debut - Months::new(6));
+        }
+        let chemin = format!("/api/v1/payroll/contracts/{contrat}/components");
+        let (statut, corps) = self.poster(&chemin, &self.comptable, corps).await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps
+    }
+
+    /// Avance demandée par la comptable et approuvée par la direction.
+    pub async fn avance(&self, employe: Uuid, montant: i64) -> Uuid {
+        let (statut, corps) = self
+            .poster(
+                AVANCES,
+                &self.comptable,
+                json!({
+                    "employee_id": employe, "amount_minor": montant, "currency": "USD",
+                    "request_date": self.debut, "reason": "Soins de santé",
+                }),
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        let id = uuid(&corps["id"]);
+        let chemin = format!("{AVANCES}/{id}/approve");
+        let (statut, corps) = self.poster(&chemin, &self.directeur, json!({})).await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        id
+    }
+
+    pub async fn reste(&self, avance: Uuid) -> (i64, String) {
+        sqlx::query_as("SELECT remaining_minor, status FROM employee_advances WHERE id = $1")
+            .bind(avance)
+            .fetch_one(&self.banc.admin)
+            .await
+            .expect("avance")
+    }
+
+    pub async fn taux(&self, valeur: &str) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO exchange_rates
+                 (id, tenant_id, from_currency, to_currency, rate, effective_at, source, status,
+                  entered_by, validated_by, validated_at)
+             VALUES ($1, $2, 'USD', 'CDF', $3::numeric, now() - interval '1 day', 'Essai',
+                     'validated', $4, $4, now())",
+        )
+        .bind(id)
+        .bind(self.banc.tenant)
+        .bind(valeur)
+        .bind(self.banc.directeur.user_id)
+        .execute(&self.banc.admin)
+        .await
+        .expect("taux");
+        id
+    }
+
+    pub fn mois(&self) -> Value {
+        json!({ "period_start": self.debut, "period_end": self.fin })
+    }
+
+    pub async fn cycle(&self) -> Uuid {
+        let (statut, corps) = self.poster(CYCLES, &self.comptable, self.mois()).await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        uuid(&corps["id"])
+    }
+
+    pub async fn calculer(&self, cycle: Uuid) -> Value {
+        self.calculer_avec(cycle, json!({})).await
+    }
+
+    pub async fn calculer_avec(&self, cycle: Uuid, corps: Value) -> Value {
+        let chemin = format!("{CYCLES}/{cycle}/calculate");
+        let (statut, corps) = self.poster(&chemin, &self.comptable, corps).await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps
+    }
+
+    pub async fn version(&self, cycle: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT version FROM payroll_runs WHERE id = $1")
+            .bind(cycle)
+            .fetch_one(&self.banc.admin)
+            .await
+            .expect("version")
+    }
+
+    pub async fn approuver_par(&self, cycle: Uuid, compte: &Compte) -> (StatusCode, Value) {
+        let corps = json!({ "version": self.version(cycle).await });
+        self.poster(&format!("{CYCLES}/{cycle}/approve"), compte, corps)
+            .await
+    }
+
+    pub async fn approuver(&self, cycle: Uuid) -> Value {
+        let (statut, corps) = self.approuver_par(cycle, &self.directeur).await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps
+    }
+
+    pub async fn verser_par(&self, cycle: Uuid, compte: &Compte, cle: &str) -> (StatusCode, Value) {
+        let corps = self.versement(cycle).await;
+        self.verser_avec(cycle, compte, corps, cle).await
+    }
+
+    pub async fn versement(&self, cycle: Uuid) -> Value {
+        json!({
+            "version": self.version(cycle).await, "payment_method_id": self.mode,
+            "reference": "VIR-2026-0042",
+        })
+    }
+
+    pub async fn verser_avec(
+        &self,
+        cycle: Uuid,
+        compte: &Compte,
+        corps: Value,
+        cle: &str,
+    ) -> (StatusCode, Value) {
+        self.banc
+            .appeler_avec(
+                "POST",
+                &format!("{CYCLES}/{cycle}/pay"),
+                compte,
+                Some(corps),
+                &[("Idempotency-Key", cle)],
+            )
+            .await
+    }
+
+    pub async fn verser(&self, cycle: Uuid) -> Value {
+        let cle = Uuid::now_v7().to_string();
+        let (statut, corps) = self.verser_par(cycle, &self.payeuse, &cle).await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps
+    }
+
+    /// Cycle créé, calculé, approuvé et versé.
+    pub async fn cycle_verse(&self) -> Uuid {
+        let cycle = self.cycle().await;
+        self.calculer(cycle).await;
+        self.approuver(cycle).await;
+        self.verser(cycle).await;
+        cycle
+    }
+
+    /// Lignes du cycle, dans l'ordre alphabétique des employés.
+    pub async fn lignes(&self, cycle: Uuid) -> Vec<Value> {
+        let corps = self
+            .voir(&format!("{CYCLES}/{cycle}/items?page_size=100"))
+            .await;
+        corps["items"].as_array().expect("lignes").clone()
+    }
+}
+
+pub fn uuid(valeur: &Value) -> Uuid {
+    valeur
+        .as_str()
+        .and_then(|texte| texte.parse().ok())
+        .unwrap_or_else(|| panic!("identifiant attendu : {valeur}"))
+}
+
+pub fn codes(cycle: &Value, severite: &str) -> Vec<String> {
+    cycle["findings"]
+        .as_array()
+        .expect("constats")
+        .iter()
+        .filter(|constat| constat["severity"] == severite)
+        .map(|constat| constat["code"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Chemins des champs `*_minor` renseignés : doit être vide sans `salary.read`.
+pub fn montants_visibles(valeur: &Value) -> Vec<String> {
+    match valeur {
+        Value::Object(champs) => champs
+            .iter()
+            .flat_map(|(cle, contenu)| {
+                if cle.ends_with("_minor") && !contenu.is_null() {
+                    vec![format!("{cle} = {contenu}")]
+                } else {
+                    montants_visibles(contenu)
+                }
+            })
+            .collect(),
+        Value::Array(elements) => elements.iter().flat_map(montants_visibles).collect(),
+        _ => Vec::new(),
+    }
+}

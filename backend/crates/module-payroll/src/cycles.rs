@@ -1,0 +1,826 @@
+//! Cycles de paie : liste, fiche, création, correction et annulation
+//! (US-14-02, US-14-07). Le calcul est dans `preparation.rs`, l'approbation et
+//! le versement dans `decision.rs`.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use chrono::{DateTime, Months, NaiveDate, Utc};
+use kernel::texte::{nom_affiche, normaliser};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
+use uuid::Uuid;
+
+use crate::calcul::Periode;
+use crate::commun::{
+    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, introuvable, taux_json,
+};
+use crate::format::libelle_mois;
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct Cycle {
+    pub id: Uuid,
+    pub period_label: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub payment_date: Option<NaiveDate>,
+    pub base_currency: String,
+    pub exchange_rate_id: Option<Uuid>,
+    pub status: String,
+    pub total_gross_base_minor: i64,
+    pub total_net_base_minor: i64,
+    pub corrects_run_id: Option<Uuid>,
+    pub correction_reason: Option<String>,
+    pub cancel_reason: Option<String>,
+    pub approval_exception_reason: Option<String>,
+    pub calculation_checksum: Option<String>,
+    pub findings: Value,
+    pub created_by: Uuid,
+    pub approved_by: Option<Uuid>,
+    pub paid_by: Option<Uuid>,
+    pub cancelled_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub calculated_at: Option<DateTime<Utc>>,
+    pub approved_at: Option<DateTime<Utc>>,
+    pub paid_at: Option<DateTime<Utc>>,
+    pub cancelled_at: Option<DateTime<Utc>>,
+    pub version: i64,
+    from_currency: Option<String>,
+    to_currency: Option<String>,
+    rate: Option<Decimal>,
+    effective_at: Option<DateTime<Utc>>,
+    /// `[{currency, employee_count, gross_minor, …}]`
+    totals: Value,
+    excluded_count: i64,
+    total: i64,
+}
+
+impl Cycle {
+    pub fn periode(&self) -> Result<Periode, ErreurApi> {
+        Periode::mois(self.period_start, self.period_end).ok_or_else(|| {
+            ErreurApi::regle(
+                "PAYROLL_PERIOD_INVALID",
+                "Ce cycle ne couvre pas un mois civil entier : il ne peut pas être calculé.",
+            )
+        })
+    }
+
+    pub fn anomalies(&self) -> usize {
+        self.compter("blocking")
+    }
+
+    fn compter(&self, severite: &str) -> usize {
+        self.findings.as_array().map_or(0, |constats| {
+            constats
+                .iter()
+                .filter(|constat| constat["severity"] == severite)
+                .count()
+        })
+    }
+
+    fn effectif(&self) -> i64 {
+        self.totals.as_array().map_or(0, |totaux| {
+            totaux
+                .iter()
+                .filter_map(|total| total["employee_count"].as_i64())
+                .sum()
+        })
+    }
+
+    fn json(&self, montants: Montants, auteurs: &Auteurs) -> Value {
+        let mut totaux = self.totals.clone();
+        if !montants.visibles {
+            masquer(&mut totaux);
+        }
+        json!({
+            "id": self.id,
+            "period_label": self.period_label,
+            "period_start": self.period_start,
+            "period_end": self.period_end,
+            "payment_date": self.payment_date,
+            "status": self.status,
+            "base_currency": self.base_currency,
+            "exchange_rate": self.exchange_rate_id.map(|id| json!({
+                "id": id,
+                "from_currency": self.from_currency,
+                "to_currency": self.to_currency,
+                "rate": taux_json(self.rate),
+                "effective_at": self.effective_at,
+            })),
+            "employee_count": self.effectif(),
+            "excluded_count": self.excluded_count,
+            "totals": totaux,
+            "total_gross_base_minor": montants.json(self.total_gross_base_minor),
+            "total_net_base_minor": montants.json(self.total_net_base_minor),
+            "blocking_count": self.compter("blocking"),
+            "warning_count": self.compter("warning"),
+            "corrects_run_id": self.corrects_run_id,
+            "correction_reason": self.correction_reason,
+            "cancel_reason": self.cancel_reason,
+            "approval_exception_reason": self.approval_exception_reason,
+            "created_by": auteurs.json(Some(self.created_by)),
+            "approved_by": auteurs.json(self.approved_by),
+            "paid_by": auteurs.json(self.paid_by),
+            "cancelled_by": auteurs.json(self.cancelled_by),
+            "created_at": self.created_at,
+            "calculated_at": self.calculated_at,
+            "approved_at": self.approved_at,
+            "paid_at": self.paid_at,
+            "cancelled_at": self.cancelled_at,
+            "amounts_visible": montants.visibles,
+            "version": self.version,
+        })
+    }
+
+    fn comptes(&self) -> [Option<Uuid>; 4] {
+        [
+            Some(self.created_by),
+            self.approved_by,
+            self.paid_by,
+            self.cancelled_by,
+        ]
+    }
+}
+
+/// Remplace par `null` toutes les valeurs dont la clé finit par `_minor`.
+fn masquer(valeur: &mut Value) {
+    match valeur {
+        Value::Object(champs) => champs.iter_mut().for_each(|(cle, contenu)| {
+            if cle.ends_with("_minor") {
+                *contenu = Value::Null;
+            } else {
+                masquer(contenu);
+            }
+        }),
+        Value::Array(elements) => elements.iter_mut().for_each(masquer),
+        _ => {}
+    }
+}
+
+const SELECTION: &str = "SELECT r.id, r.period_label, r.period_start, r.period_end, r.payment_date,
+        r.base_currency, r.exchange_rate_id, r.status, r.total_gross_base_minor,
+        r.total_net_base_minor, r.corrects_run_id, r.correction_reason, r.cancel_reason,
+        r.approval_exception_reason, r.calculation_checksum, r.findings, r.created_by,
+        r.approved_by, r.paid_by, r.cancelled_by, r.created_at, r.calculated_at, r.approved_at,
+        r.paid_at, r.cancelled_at, r.version,
+        t.from_currency, t.to_currency, t.rate, t.effective_at,
+        coalesce((SELECT jsonb_agg(jsonb_build_object(
+                      'currency', x.currency, 'employee_count', x.effectif,
+                      'gross_minor', x.brut, 'deductions_minor', x.retenues,
+                      'advances_minor', x.avances, 'employer_minor', x.patronal,
+                      'already_settled_minor', x.regle, 'overpaid_minor', x.trop,
+                      'net_minor', x.net, 'base_net_minor', x.net_reference) ORDER BY x.currency)
+                    FROM (SELECT i.currency, count(*) AS effectif, sum(i.gross_minor) AS brut,
+                                 sum(i.deductions_minor) AS retenues,
+                                 sum(i.advances_minor) AS avances,
+                                 sum(i.employer_minor) AS patronal,
+                                 sum(i.already_settled_minor) AS regle,
+                                 sum(i.overpaid_minor) AS trop, sum(i.net_minor) AS net,
+                                 sum(i.base_net_minor) AS net_reference
+                            FROM payroll_items i
+                           WHERE i.tenant_id = r.tenant_id AND i.payroll_run_id = r.id
+                           GROUP BY i.currency) x), '[]'::jsonb) AS totals,
+        (SELECT count(*) FROM payroll_run_exclusions x
+          WHERE x.tenant_id = r.tenant_id AND x.payroll_run_id = r.id) AS excluded_count,
+        count(*) OVER () AS total
+ FROM payroll_runs r
+ LEFT JOIN exchange_rates t ON t.tenant_id = r.tenant_id AND t.id = r.exchange_rate_id
+ WHERE r.tenant_id = $1 AND ($2::uuid IS NULL OR r.id = $2)
+   AND ($3::text IS NULL OR r.status = $3)
+ ORDER BY r.period_start DESC, r.created_at DESC
+ LIMIT $4 OFFSET $5";
+
+async fn charger(
+    op: &mut Operation<'_>,
+    id: Option<Uuid>,
+    statut: Option<&str>,
+    (limite, decalage): (i64, i64),
+) -> Result<Vec<Cycle>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_as(SELECTION)
+        .bind(tenant_id)
+        .bind(id)
+        .bind(statut)
+        .bind(limite)
+        .bind(decalage)
+        .fetch_all(&mut **op)
+        .await?)
+}
+
+/// Verrouille le cycle jusqu'à la fin de la transaction, puis le lit : les
+/// actions concurrentes sur un même cycle passent l'une après l'autre.
+pub(crate) async fn verrouiller(op: &mut Operation<'_>, id: Uuid) -> Result<Cycle, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query("SELECT 1 FROM payroll_runs WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&mut **op)
+        .await?;
+    lire_cycle(op, id).await
+}
+
+pub(crate) async fn lire_cycle(op: &mut Operation<'_>, id: Uuid) -> Result<Cycle, ErreurApi> {
+    charger(op, Some(id), None, (1, 0))
+        .await?
+        .pop()
+        .ok_or_else(introuvable)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FiltreStatut {
+    status: Option<String>,
+}
+
+pub async fn lister(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Filtres(pagination): Filtres<Pagination>,
+    Filtres(filtre): Filtres<FiltreStatut>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
+    let montants = Montants::de(&op);
+    let statut = filtre.status.as_deref().filter(|statut| !statut.is_empty());
+    let bornes = (pagination.limite(), pagination.decalage());
+    let cycles = charger(&mut op, None, statut, bornes).await?;
+    let auteurs = Auteurs::lire(&mut op, cycles.iter().flat_map(Cycle::comptes)).await?;
+    op.valider().await?;
+    let total = cycles.first().map_or(0, |cycle| cycle.total);
+    let items = cycles
+        .iter()
+        .map(|cycle| cycle.json(montants, &auteurs))
+        .collect();
+    let mut corps = page(items, total, &pagination);
+    corps["amounts_visible"] = json!(montants.visibles);
+    Ok(Json(corps).into_response())
+}
+
+pub async fn lire(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
+    let corps = representer(&mut op, id).await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+type Correctif = (Uuid, String, String, DateTime<Utc>);
+/// Employé, matricule, nom, post-nom, prénom, motif, auteur.
+type Exclusion = (Uuid, String, String, Option<String>, String, String, Uuid);
+type Versement = (NaiveDate, String, String, i64, Option<Uuid>, DateTime<Utc>);
+
+/// Fiche complète d'un cycle : constats, répartition par rubrique, exclusions,
+/// versement et actions permises à cet utilisateur.
+pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let montants = Montants::de(op);
+    let cycle = lire_cycle(op, id).await?;
+
+    let repartition: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT d.kind, CASE WHEN d.kind = 'advance' THEN 'Avances' ELSE d.label END, i.currency,
+                count(DISTINCT i.id), sum(d.amount_minor)::bigint
+         FROM payroll_item_details d
+         JOIN payroll_items i ON i.tenant_id = d.tenant_id AND i.id = d.payroll_item_id
+         WHERE i.tenant_id = $1 AND i.payroll_run_id = $2
+         GROUP BY 1, 2, 3
+         ORDER BY array_position(ARRAY['base', 'earning', 'deduction', 'advance',
+                                       'employer_contribution'], d.kind), min(d.sequence), 2, 3",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&mut **op)
+    .await?;
+    let exclusions: Vec<Exclusion> = sqlx::query_as(
+        "SELECT x.employee_id, e.employee_number, p.last_name, p.middle_name, p.first_name,
+                    x.reason, x.excluded_by
+             FROM payroll_run_exclusions x
+             JOIN employees e ON e.tenant_id = x.tenant_id AND e.id = x.employee_id
+             JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+             WHERE x.tenant_id = $1 AND x.payroll_run_id = $2 ORDER BY p.search_name",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&mut **op)
+    .await?;
+    let correctifs: Vec<Correctif> = sqlx::query_as(
+        "SELECT id, period_label, status, created_at FROM payroll_runs
+         WHERE tenant_id = $1 AND corrects_run_id = $2 ORDER BY created_at",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&mut **op)
+    .await?;
+    let versement: Option<Versement> = sqlx::query_as(
+        "SELECT v.payment_date, m.name, v.reference, v.base_amount_minor, v.document_id, v.paid_at
+         FROM payroll_payments v
+         JOIN payment_methods m ON m.tenant_id = v.tenant_id AND m.id = v.payment_method_id
+         WHERE v.tenant_id = $1 AND v.payroll_run_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(&mut **op)
+    .await?;
+    let comptes = cycle
+        .comptes()
+        .into_iter()
+        .chain(exclusions.iter().map(|exclusion| Some(exclusion.6)));
+    let auteurs = Auteurs::lire(op, comptes).await?;
+
+    let mut constats = cycle.findings.clone();
+    if !montants.visibles {
+        masquer(&mut constats);
+    }
+    let mut corps = cycle.json(montants, &auteurs);
+    corps["findings"] = constats;
+    corps["breakdown"] = repartition
+        .iter()
+        .map(|(nature, libelle, devise, effectif, montant)| {
+            json!({
+                "kind": nature,
+                "label": libelle,
+                "currency": devise,
+                "employee_count": effectif,
+                "amount_minor": montants.json(*montant),
+            })
+        })
+        .collect();
+    corps["exclusions"] = exclusions
+        .iter()
+        .map(
+            |(employe, matricule, nom, post_nom, prenom, motif, auteur)| {
+                json!({
+                    "employee": {
+                        "id": employe,
+                        "display_name": nom_affiche(nom, post_nom.as_deref(), prenom),
+                        "employee_number": matricule,
+                    },
+                    "reason": motif,
+                    "excluded_by": auteurs.json(Some(*auteur)),
+                })
+            },
+        )
+        .collect();
+    corps["corrections"] = correctifs
+        .iter()
+        .map(|(id, libelle, statut, creation)| {
+            json!({ "id": id, "period_label": libelle, "status": statut, "created_at": creation })
+        })
+        .collect();
+    corps["payment"] = versement.map_or(
+        Value::Null,
+        |(date, mode, reference, montant, piece, le)| {
+            json!({
+                "payment_date": date,
+                "method": mode,
+                "reference": reference,
+                "base_amount_minor": montants.json(montant),
+                "document_id": piece,
+                "recorded_at": le,
+            })
+        },
+    );
+    corps["actions"] = actions(op, &cycle, &correctifs);
+    Ok(corps)
+}
+
+/// Ce que l'utilisateur peut faire maintenant et, sinon, pourquoi : l'écran
+/// explique la séparation des tâches avant le bouton, pas après un refus.
+fn actions(op: &Operation<'_>, cycle: &Cycle, correctifs: &[Correctif]) -> Value {
+    let moi = op.acteur.user_id();
+    let statut = cycle.status.as_str();
+    let ouvert = matches!(statut, "draft" | "calculated");
+    let action = |permission: bool, etat: bool, obstacle: Option<&str>| {
+        json!({
+            "visible": permission && etat,
+            "allowed": permission && etat && obstacle.is_none(),
+            "reason": if permission && etat { obstacle } else { None },
+        })
+    };
+    let approbation = if cycle.created_by == moi {
+        Some("Vous avez créé ce cycle : une autre personne doit l'approuver.")
+    } else if cycle.anomalies() > 0 {
+        Some("Des anomalies bloquent l'approbation. Corrigez-les puis recalculez le cycle.")
+    } else if cycle.effectif() == 0 {
+        Some("Ce cycle ne contient aucune paie à approuver.")
+    } else {
+        None
+    };
+    let versement = if cycle.approved_by == Some(moi) {
+        Some("Vous avez approuvé ce cycle : une autre personne doit le verser.")
+    } else if cycle.created_by == moi {
+        Some("Vous avez créé ce cycle : une autre personne doit le verser.")
+    } else {
+        None
+    };
+    let correctif_ouvert = correctifs
+        .iter()
+        .any(|(_, _, statut, _)| matches!(statut.as_str(), "draft" | "calculated" | "approved"));
+    json!({
+        "calculate": action(op.peut("payroll.create"), ouvert, None),
+        "approve": action(op.peut("payroll.approve"), statut == "calculated", approbation),
+        "pay": action(op.peut("payroll.pay"), statut == "approved", versement),
+        "cancel": action(
+            op.peut("payroll.approve") || (ouvert && op.peut("payroll.create")),
+            ouvert || statut == "approved",
+            None,
+        ),
+        "correct": action(
+            op.peut("payroll.create"),
+            statut == "paid" && cycle.corrects_run_id.is_none(),
+            correctif_ouvert.then_some("Un cycle correctif est déjà en cours pour cette période."),
+        ),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Creation {
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    payment_date: Option<NaiveDate>,
+}
+
+pub async fn creer(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Corps(saisie): Corps<Creation>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "payroll.create").await?;
+    let ecole = Etablissement::lire(&mut op).await?;
+    let mut controle = Controle::default();
+    if Periode::mois(saisie.period_start, saisie.period_end).is_none() {
+        controle.refuser(
+            "period_end",
+            "Un cycle couvre un mois civil entier, du premier au dernier jour.",
+        );
+    }
+    if ecole
+        .jour
+        .checked_add_months(Months::new(1))
+        .is_some_and(|limite| saisie.period_start > limite)
+    {
+        controle.refuser(
+            "period_start",
+            "Un cycle se prépare au plus tôt le mois précédent.",
+        );
+    }
+    if saisie
+        .payment_date
+        .is_some_and(|date| date < saisie.period_start)
+    {
+        controle.refuser(
+            "payment_date",
+            "Le versement ne peut pas précéder la période.",
+        );
+    }
+    controle.conclure()?;
+    let (id, libelle) = (Uuid::now_v7(), libelle_mois(saisie.period_start));
+    sqlx::query(
+        "INSERT INTO payroll_runs
+             (id, tenant_id, period_label, period_start, period_end, payment_date, base_currency,
+              created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id)
+    .bind(acteur.tenant_id())
+    .bind(&libelle)
+    .bind(saisie.period_start)
+    .bind(saisie.period_end)
+    .bind(saisie.payment_date)
+    .bind(ecole.devise.code())
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await
+    .map_err(|err| {
+        ErreurApi::contrainte(
+            err,
+            &[(
+                "payroll_runs_periode_unique",
+                "PAYROLL_PERIOD_EXISTS",
+                "Un cycle de paie existe déjà pour ce mois.",
+            )],
+        )
+    })?;
+    auditer_creation(&mut op, id, &libelle, None).await?;
+    let corps = representer(&mut op, id).await?;
+    op.valider().await?;
+    Ok((StatusCode::CREATED, Json(corps)).into_response())
+}
+
+async fn auditer_creation(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    libelle: &str,
+    correction: Option<(Uuid, &str)>,
+) -> Result<(), ErreurApi> {
+    op.auditer(
+        "payroll.run_created",
+        "payroll_run",
+        Some(id),
+        None,
+        Some(&json!({
+            "period_label": libelle,
+            "status": "draft",
+            "corrects_run_id": correction.map(|(origine, _)| origine),
+            "correction_reason": correction.map(|(_, motif)| motif),
+        })),
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Motif {
+    reason: String,
+    version: Option<i64>,
+}
+
+impl Motif {
+    fn controler(&self) -> Result<String, ErreurApi> {
+        let mut controle = Controle::default();
+        let motif = controle.texte(
+            "reason",
+            &self.reason,
+            (5, 500),
+            "Expliquez la raison en quelques mots.",
+        );
+        controle.conclure()?;
+        Ok(motif)
+    }
+}
+
+/// `POST /payroll/runs/{id}/correct` : un cycle versé ne se modifie pas ; le
+/// cycle correctif recalcule la même période et ne règle que l'écart.
+pub async fn corriger(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Corps(saisie): Corps<Motif>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "payroll.create").await?;
+    let motif = saisie.controler()?;
+    let origine = verrouiller(&mut op, id).await?;
+    if origine.corrects_run_id.is_some() {
+        return Err(ErreurApi::conflit(
+            "PAYROLL_RUN_STATUS",
+            "Ce cycle est déjà un correctif : ouvrez la correction depuis le cycle d'origine.",
+        ));
+    }
+    if origine.status != "paid" {
+        return Err(ErreurApi::conflit(
+            "PAYROLL_RUN_STATUS",
+            "Seul un cycle versé se corrige. Avant le versement, annulez ce cycle avec un motif \
+             puis créez-en un nouveau.",
+        ));
+    }
+    let rang: i64 = sqlx::query_scalar(
+        "SELECT count(*) + 1 FROM payroll_runs
+         WHERE tenant_id = $1 AND corrects_run_id = $2 AND status <> 'cancelled'",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_one(&mut *op)
+    .await?;
+    let nouveau = Uuid::now_v7();
+    let libelle = format!("{}, correctif {rang}", origine.period_label);
+    sqlx::query(
+        "INSERT INTO payroll_runs
+             (id, tenant_id, period_label, period_start, period_end, base_currency,
+              corrects_run_id, correction_reason, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(nouveau)
+    .bind(acteur.tenant_id())
+    .bind(&libelle)
+    .bind(origine.period_start)
+    .bind(origine.period_end)
+    .bind(&origine.base_currency)
+    .bind(id)
+    .bind(&motif)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await
+    .map_err(|err| {
+        ErreurApi::contrainte(
+            err,
+            &[(
+                "payroll_runs_correctif_unique",
+                "PAYROLL_CORRECTION_OPEN",
+                "Un cycle correctif est déjà en cours pour cette période.",
+            )],
+        )
+    })?;
+    // Les employés écartés à l'origine le restent, sauf décision contraire.
+    sqlx::query(
+        "INSERT INTO payroll_run_exclusions
+             (id, tenant_id, payroll_run_id, employee_id, reason, excluded_by)
+         SELECT gen_random_uuid(), tenant_id, $3, employee_id, reason, $4
+         FROM payroll_run_exclusions WHERE tenant_id = $1 AND payroll_run_id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(nouveau)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await?;
+    auditer_creation(&mut op, nouveau, &libelle, Some((id, &motif))).await?;
+    let corps = representer(&mut op, nouveau).await?;
+    op.valider().await?;
+    Ok((StatusCode::CREATED, Json(corps)).into_response())
+}
+
+/// `POST /payroll/runs/{id}/cancel` : revenir sur une approbation demande la
+/// permission d'approuver ; un cycle versé ne s'annule plus.
+pub async fn annuler(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Corps(saisie): Corps<Motif>,
+) -> Resultat {
+    let mut op = acteur
+        .ouvrir_avec_une(&etat, &["payroll.create", "payroll.approve"])
+        .await?;
+    let motif = saisie.controler()?;
+    let cycle = verrouiller(&mut op, id).await?;
+    if saisie
+        .version
+        .is_some_and(|version| version != cycle.version)
+    {
+        return Err(ErreurApi::version_perimee());
+    }
+    match cycle.status.as_str() {
+        "draft" | "calculated" => {}
+        "approved" => op.exiger("payroll.approve")?,
+        "paid" => {
+            return Err(ErreurApi::conflit(
+                "PAYROLL_ALREADY_PAID",
+                "Ce cycle est versé : il ne s'annule plus. Ouvrez un cycle correctif.",
+            ));
+        }
+        _ => {
+            return Err(ErreurApi::conflit(
+                "PAYROLL_RUN_STATUS",
+                "Ce cycle est déjà annulé.",
+            ));
+        }
+    }
+    sqlx::query(
+        "UPDATE payroll_runs
+         SET status = 'cancelled', cancel_reason = $3, cancelled_by = $4, cancelled_at = now(),
+             updated_at = now(), version = version + 1
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(&motif)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await?;
+    op.auditer(
+        "payroll.run_cancelled",
+        "payroll_run",
+        Some(id),
+        Some(&json!({ "status": cycle.status })),
+        Some(&json!({ "status": "cancelled", "reason": motif })),
+    )
+    .await?;
+    let corps = representer(&mut op, id).await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Recherche {
+    q: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct LigneDePaie {
+    id: Uuid,
+    employee_id: Uuid,
+    employee_number: String,
+    function_title: String,
+    last_name: String,
+    middle_name: Option<String>,
+    first_name: String,
+    contract_id: Uuid,
+    currency: String,
+    days_covered: Option<i32>,
+    days_in_period: Option<i32>,
+    base_salary_minor: i64,
+    gross_minor: i64,
+    deductions_minor: i64,
+    advances_minor: i64,
+    employer_minor: i64,
+    already_settled_minor: i64,
+    overpaid_minor: i64,
+    net_minor: i64,
+    base_net_minor: i64,
+    payslip_id: Option<Uuid>,
+    payslip_number: Option<String>,
+    lines: Value,
+    total: i64,
+}
+
+/// `GET /payroll/runs/{id}/items` : une ligne par employé avec ses rubriques.
+pub async fn lignes(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Filtres(pagination): Filtres<Pagination>,
+    Filtres(filtres): Filtres<Recherche>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
+    let montants = Montants::de(&op);
+    lire_cycle(&mut op, id).await?;
+    let recherche = filtres
+        .q
+        .as_deref()
+        .map(normaliser)
+        .filter(|q| !q.is_empty());
+    let lignes: Vec<LigneDePaie> = sqlx::query_as(
+        "SELECT i.id, i.employee_id, e.employee_number, e.function_title, p.last_name,
+                p.middle_name, p.first_name, i.contract_id, i.currency, i.days_covered,
+                i.days_in_period, i.base_salary_minor, i.gross_minor, i.deductions_minor,
+                i.advances_minor, i.employer_minor, i.already_settled_minor, i.overpaid_minor,
+                i.net_minor, i.base_net_minor, f.id AS payslip_id, f.number AS payslip_number,
+                coalesce((SELECT jsonb_agg(jsonb_build_object(
+                              'kind', d.kind, 'label', d.label,
+                              'percentage', trim_scale(d.percentage)::text,
+                              'base_amount_minor', d.base_amount_minor,
+                              'amount_minor', d.amount_minor, 'note', d.note)
+                              ORDER BY d.sequence)
+                            FROM payroll_item_details d
+                           WHERE d.tenant_id = i.tenant_id AND d.payroll_item_id = i.id),
+                         '[]'::jsonb) AS lines,
+                count(*) OVER () AS total
+         FROM payroll_items i
+         JOIN employees e ON e.tenant_id = i.tenant_id AND e.id = i.employee_id
+         JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+         LEFT JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
+         WHERE i.tenant_id = $1 AND i.payroll_run_id = $2
+           AND ($3::text IS NULL OR p.search_name LIKE '%' || $3 || '%'
+                OR lower(e.employee_number) LIKE '%' || $3 || '%')
+         ORDER BY p.search_name, e.employee_number
+         LIMIT $4 OFFSET $5",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(recherche)
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
+    .fetch_all(&mut *op)
+    .await?;
+    op.valider().await?;
+    let total = lignes.first().map_or(0, |ligne| ligne.total);
+    let items = lignes
+        .into_iter()
+        .map(|ligne| ligne.json(montants))
+        .collect();
+    let mut corps = page(items, total, &pagination);
+    corps["amounts_visible"] = json!(montants.visibles);
+    Ok(Json(corps).into_response())
+}
+
+impl LigneDePaie {
+    /// Sans `salary.read`, les libellés restent lisibles ; montants, assiettes
+    /// et justifications chiffrées disparaissent.
+    fn json(self, montants: Montants) -> Value {
+        let mut detail = self.lines;
+        if !montants.visibles {
+            masquer(&mut detail);
+            for ligne in detail.as_array_mut().into_iter().flatten() {
+                ligne["note"] = Value::Null;
+            }
+        }
+        json!({
+            "id": self.id,
+            "employee": {
+                "id": self.employee_id,
+                "display_name":
+                    nom_affiche(&self.last_name, self.middle_name.as_deref(), &self.first_name),
+                "employee_number": self.employee_number,
+                "function_title": self.function_title,
+            },
+            "contract_id": self.contract_id,
+            "currency": self.currency,
+            "days_covered": self.days_covered,
+            "days_in_period": self.days_in_period,
+            "base_salary_minor": montants.json(self.base_salary_minor),
+            "gross_minor": montants.json(self.gross_minor),
+            "deductions_minor": montants.json(self.deductions_minor),
+            "advances_minor": montants.json(self.advances_minor),
+            "employer_minor": montants.json(self.employer_minor),
+            "already_settled_minor": montants.json(self.already_settled_minor),
+            "overpaid_minor": montants.json(self.overpaid_minor),
+            "net_minor": montants.json(self.net_minor),
+            "base_net_minor": montants.json(self.base_net_minor),
+            "lines": detail,
+            "payslip": self.payslip_id.map(|id| json!({
+                "id": id, "number": self.payslip_number,
+            })),
+        })
+    }
+}

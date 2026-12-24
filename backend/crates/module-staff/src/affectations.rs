@@ -1,0 +1,1229 @@
+//! Affectations pédagogiques (US-08-03, US-08-04) : un titulaire par classe,
+//! un enseignant par cours de classe. Remplacer termine l'affectation en place
+//! et crée la nouvelle dans la même transaction ; rien n'est effacé.
+//!
+//! Une affectation ouvre l'accès aux élèves et aux notes dès son écriture. Sa
+//! date de début ne peut donc pas être postérieure à aujourd'hui, sauf avant
+//! la rentrée, où elle prend la date de début de l'année.
+
+use std::collections::HashMap;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use chrono::{Days, NaiveDate};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Perimetre, Resultat};
+use uuid::Uuid;
+
+use crate::annees::{self, Annee, Visee};
+use crate::commun::{
+    Auteurs, Controle, Filtres, Identifiant, Personne, aujourd_hui, jour, regle_champ,
+};
+use crate::enseignants::LECTURE;
+
+const GESTION: &str = "assignment.manage";
+
+/// Classes que l'acteur peut voir et celles qu'il peut modifier : un rôle
+/// borné à un campus ou à un niveau ne touche pas aux autres classes.
+pub struct Portee {
+    lecture: Perimetre,
+    gestion: Perimetre,
+}
+
+impl Portee {
+    pub async fn charger(op: &mut Operation<'_>) -> Result<Self, ErreurApi> {
+        let gestion = op.perimetre(GESTION).await?;
+        let mut lecture = op.perimetre("teacher.read").await?;
+        if gestion.complet {
+            lecture = Perimetre::tout();
+        } else if !lecture.complet {
+            lecture.classes.extend(&gestion.classes);
+        }
+        Ok(Self { lecture, gestion })
+    }
+
+    pub fn voit(&self, classe: Uuid) -> bool {
+        self.lecture.complet || self.lecture.classes.contains(&classe)
+    }
+
+    fn gere(&self, classe: Uuid) -> bool {
+        self.gestion.complet || self.gestion.classes.contains(&classe)
+    }
+}
+
+/// Distingue un champ absent d'un champ explicitement nul.
+fn presente<'de, D: Deserializer<'de>>(lecteur: D) -> Result<Option<Option<Uuid>>, D::Error> {
+    Option::<Uuid>::deserialize(lecteur).map(Some)
+}
+
+#[derive(sqlx::FromRow)]
+struct Enseignant {
+    id: Uuid,
+    #[sqlx(flatten)]
+    personne: Personne,
+    teacher_type: String,
+    affectable: bool,
+}
+
+/// Enseignant verrouillé en partage : une fin de collaboration simultanée
+/// attend, puis retire aussi l'affectation créée ici.
+async fn enseignant_affectable(op: &mut Operation<'_>, id: Uuid) -> Result<Enseignant, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let enseignant: Enseignant = sqlx::query_as(
+        "SELECT t.id, t.teacher_type, p.id AS person_id, p.last_name, p.middle_name, p.first_name,
+                t.status = 'active' AND coalesce(e.status IN ('active', 'on_leave'), true)
+                    AS affectable
+         FROM teachers t
+         JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id
+         LEFT JOIN employees e ON e.tenant_id = t.tenant_id AND e.id = t.employee_id
+         WHERE t.tenant_id = $1 AND t.id = $2
+         FOR SHARE OF t",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(&mut **op)
+    .await?
+    .ok_or_else(|| ErreurApi::introuvable("Enseignant introuvable."))?;
+    if enseignant.affectable {
+        Ok(enseignant)
+    } else {
+        Err(ErreurApi::conflit(
+            "TEACHER_NOT_ASSIGNABLE",
+            format!(
+                "{} n'est pas en activité et ne peut pas recevoir d'affectation.",
+                enseignant.personne.affiche()
+            ),
+        ))
+    }
+}
+
+/// Classe visée par une écriture, avec son année.
+#[derive(sqlx::FromRow)]
+struct Cible {
+    class_id: Uuid,
+    class_name: String,
+    class_status: String,
+    level_code: String,
+}
+
+impl Cible {
+    /// Hors du périmètre de gestion, la classe est réputée absente.
+    async fn exiger_modifiable(
+        &self,
+        op: &mut Operation<'_>,
+        annee: &Annee,
+    ) -> Result<(), ErreurApi> {
+        if !Portee::charger(op).await?.gere(self.class_id) {
+            return Err(ErreurApi::introuvable("Classe introuvable."));
+        }
+        if self.class_status == "archived" {
+            return Err(ErreurApi::conflit(
+                "CLASS_ARCHIVED",
+                "Cette classe est archivée : ses affectations ne changent plus.",
+            ));
+        }
+        annee.exiger_ouverte()
+    }
+
+    /// Signalement non bloquant : le profil de l'enseignant ne correspond pas
+    /// au niveau de la classe.
+    fn alerte_niveau(&self, enseignant: &Enseignant) -> Option<Value> {
+        if niveau_adapte(&enseignant.teacher_type, &self.level_code) {
+            return None;
+        }
+        Some(json!({
+            "code": "LEVEL_MISMATCH",
+            "message": format!(
+                "Le profil de {} n'est pas déclaré pour le niveau de {}.",
+                enseignant.personne.affiche(), self.class_name
+            ),
+        }))
+    }
+}
+
+pub fn niveau_adapte(profil: &str, niveau: &str) -> bool {
+    match profil {
+        "secondary" => niveau == "secondaire",
+        "fundamental" => niveau != "secondaire",
+        _ => true,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct EnPlace {
+    id: Uuid,
+    teacher_id: Uuid,
+    start_date: NaiveDate,
+}
+
+/// Règles communes à la création d'une affectation : date admise, version
+/// attendue par l'écran, doublon. Rend la date de début et, si l'affectation
+/// en remplace une autre, la date de fin de celle-ci.
+fn regler(
+    annee: &Annee,
+    aujourd_hui: NaiveDate,
+    saisie: Option<NaiveDate>,
+    en_place: Option<&EnPlace>,
+    attendue: Option<Option<Uuid>>,
+    enseignant: Uuid,
+) -> Result<(NaiveDate, Option<NaiveDate>), ErreurApi> {
+    if attendue.is_some_and(|attendue| attendue != en_place.map(|affectation| affectation.id)) {
+        return Err(ErreurApi::version_perimee());
+    }
+    if en_place.is_some_and(|affectation| affectation.teacher_id == enseignant) {
+        return Err(ErreurApi::conflit(
+            "ALREADY_ASSIGNED",
+            "Cet enseignant tient déjà cette affectation.",
+        ));
+    }
+    let limite = annee.date_par_defaut(aujourd_hui);
+    let debut = saisie.unwrap_or(limite);
+    if debut < annee.start_date || debut > limite {
+        return Err(regle_champ(
+            "START_DATE_OUT_OF_RANGE",
+            "start_date",
+            format!(
+                "Choisissez une date du {} au {}.",
+                jour(annee.start_date),
+                jour(limite)
+            ),
+        ));
+    }
+    let Some(en_place) = en_place else {
+        return Ok((debut, None));
+    };
+    if debut < en_place.start_date {
+        return Err(regle_champ(
+            "START_BEFORE_CURRENT",
+            "start_date",
+            format!(
+                "L'affectation en place commence le {}.",
+                jour(en_place.start_date)
+            ),
+        ));
+    }
+    let veille = debut.checked_sub_days(Days::new(1)).unwrap_or(debut);
+    Ok((debut, Some(veille.max(en_place.start_date))))
+}
+
+#[derive(sqlx::FromRow)]
+struct LigneAffectation {
+    id: Uuid,
+    class_id: Uuid,
+    class_name: String,
+    class_subject_id: Option<Uuid>,
+    subject_id: Option<Uuid>,
+    subject_name: Option<String>,
+    weekly_hours: Option<Decimal>,
+    teacher_id: Uuid,
+    #[sqlx(flatten)]
+    personne: Personne,
+    start_date: NaiveDate,
+    end_date: Option<NaiveDate>,
+    status: String,
+    created_by: Uuid,
+}
+
+impl LigneAffectation {
+    fn en_json(&self, auteurs: &Auteurs) -> Value {
+        let mut valeur = json!({
+            "id": self.id,
+            "class": { "id": self.class_id, "display_name": self.class_name },
+            "teacher": { "id": self.teacher_id, "display_name": self.personne.affiche() },
+            "start_date": self.start_date,
+            "end_date": self.end_date,
+            "status": self.status,
+            "created_by": auteurs.en_json(self.created_by),
+        });
+        if let Some(cours) = self.class_subject_id {
+            valeur["class_subject_id"] = json!(cours);
+            valeur["subject"] = json!({ "id": self.subject_id, "name": self.subject_name });
+            valeur["weekly_hours"] = json!(self.weekly_hours);
+        }
+        valeur
+    }
+}
+
+// Paramètres communs aux deux listes : $1 établissement, $2 affectation,
+// $3 année, $4 classe, $5 enseignant, $6 cours, $7 statut (nul : tous).
+macro_rules! filtre_affectations {
+    () => {
+        " WHERE a.tenant_id = $1
+            AND ($2::uuid IS NULL OR a.id = $2)
+            AND ($3::uuid IS NULL OR a.academic_year_id = $3)
+            AND ($4::uuid IS NULL OR c.id = $4)
+            AND ($5::uuid IS NULL OR a.teacher_id = $5)
+            AND ($7::text IS NULL OR a.status = $7)"
+    };
+}
+
+const TITULARIATS: &str = concat!(
+    "SELECT a.id, c.id AS class_id, c.display_name AS class_name,
+            NULL::uuid AS class_subject_id, NULL::uuid AS subject_id, NULL::text AS subject_name,
+            NULL::numeric AS weekly_hours, a.teacher_id,
+            p.id AS person_id, p.last_name, p.middle_name, p.first_name,
+            a.start_date, a.end_date, a.status, a.created_by
+     FROM homeroom_assignments a
+     JOIN classes c ON c.tenant_id = a.tenant_id AND c.id = a.class_id
+     JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
+     JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id",
+    filtre_affectations!(),
+    " AND $6::uuid IS NULL
+      ORDER BY c.display_name, a.start_date DESC, a.created_at DESC"
+);
+
+const COURS: &str = concat!(
+    "SELECT a.id, c.id AS class_id, c.display_name AS class_name,
+            k.id AS class_subject_id, s.id AS subject_id, s.name AS subject_name,
+            coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours) AS weekly_hours,
+            a.teacher_id, p.id AS person_id, p.last_name, p.middle_name, p.first_name,
+            a.start_date, a.end_date, a.status, a.created_by
+     FROM teaching_assignments a
+     JOIN class_subjects k ON k.tenant_id = a.tenant_id AND k.id = a.class_subject_id
+     JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
+     JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
+     JOIN classes c ON c.tenant_id = k.tenant_id AND c.id = k.class_id
+     JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
+     JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id",
+    filtre_affectations!(),
+    " AND ($6::uuid IS NULL OR k.id = $6)
+      ORDER BY c.display_name, s.name, a.start_date DESC, a.created_at DESC"
+);
+
+#[derive(Debug, Deserialize)]
+pub struct FiltresAffectations {
+    year_id: Option<Uuid>,
+    class_id: Option<Uuid>,
+    teacher_id: Option<Uuid>,
+    class_subject_id: Option<Uuid>,
+    /// `active` par défaut ; `all` ajoute l'historique.
+    status: Option<String>,
+}
+
+async fn lister(
+    acteur: &Acteur,
+    etat: &AppState,
+    filtres: FiltresAffectations,
+    requete: &'static str,
+) -> Resultat {
+    let mut op = acteur.ouvrir_avec_une(etat, &LECTURE).await?;
+    let statut = match filtres.status.as_deref() {
+        None | Some("active") => Some("active"),
+        Some("all") => None,
+        Some(autre) if ["suspended", "replaced", "ended"].contains(&autre) => Some(autre),
+        Some(_) => {
+            return Err(ErreurApi::validation(vec![
+                "status : statut inconnu.".into(),
+            ]));
+        }
+    };
+    let annee = annees::charger(&mut op, filtres.year_id).await?;
+    let portee = Portee::charger(&mut op).await?;
+    let lignes: Vec<LigneAffectation> = sqlx::query_as(requete)
+        .bind(acteur.tenant_id())
+        .bind(None::<Uuid>)
+        .bind(annee.id)
+        .bind(filtres.class_id)
+        .bind(filtres.teacher_id)
+        .bind(filtres.class_subject_id)
+        .bind(statut)
+        .fetch_all(&mut *op)
+        .await?;
+    let visibles: Vec<LigneAffectation> = lignes
+        .into_iter()
+        .filter(|ligne| portee.voit(ligne.class_id))
+        .collect();
+    let comptes: Vec<Uuid> = visibles.iter().map(|ligne| ligne.created_by).collect();
+    let auteurs = Auteurs::charger(&mut op, &comptes).await?;
+    op.valider().await?;
+    let items: Vec<Value> = visibles
+        .iter()
+        .map(|ligne| ligne.en_json(&auteurs))
+        .collect();
+    Ok(Json(json!({ "year": annee.en_json(), "items": items })).into_response())
+}
+
+/// `GET /staff/assignments/homeroom`
+pub async fn lister_titulariats(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Filtres(filtres): Filtres<FiltresAffectations>,
+) -> Resultat {
+    lister(&acteur, &etat, filtres, TITULARIATS).await
+}
+
+/// `GET /staff/assignments/courses`
+pub async fn lister_cours(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Filtres(filtres): Filtres<FiltresAffectations>,
+) -> Resultat {
+    lister(&acteur, &etat, filtres, COURS).await
+}
+
+async fn une(op: &mut Operation<'_>, requete: &'static str, id: Uuid) -> Result<Value, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let ligne: LigneAffectation = sqlx::query_as(requete)
+        .bind(tenant_id)
+        .bind(id)
+        .bind(None::<Uuid>)
+        .bind(None::<Uuid>)
+        .bind(None::<Uuid>)
+        .bind(None::<Uuid>)
+        .bind(None::<String>)
+        .fetch_one(&mut **op)
+        .await?;
+    let auteurs = Auteurs::charger(op, &[ligne.created_by]).await?;
+    Ok(ligne.en_json(&auteurs))
+}
+
+/// Ce que l'audit retient d'une affectation.
+fn pour_audit(affectation: &Value) -> Value {
+    json!({
+        "class": affectation["class"],
+        "subject": affectation["subject"],
+        "teacher": affectation["teacher"],
+        "start_date": affectation["start_date"],
+        "end_date": affectation["end_date"],
+        "status": affectation["status"],
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NouveauTitulaire {
+    class_id: Option<Uuid>,
+    teacher_id: Option<Uuid>,
+    start_date: Option<NaiveDate>,
+    /// Affectation que l'écran affichait (`null` : aucune). Si elle a changé
+    /// entre-temps, l'écriture est refusée.
+    #[serde(default, deserialize_with = "presente")]
+    replaces_id: Option<Option<Uuid>>,
+}
+
+/// `POST /staff/assignments/homeroom`
+pub async fn designer_titulaire(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Corps(saisie): Corps<NouveauTitulaire>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut controle = Controle::default();
+    let classe = controle.present("class_id", saisie.class_id, "Choisissez la classe.");
+    let enseignant = controle.present("teacher_id", saisie.teacher_id, "Choisissez l'enseignant.");
+    controle.verifier()?;
+    let (classe, enseignant) = (classe.unwrap_or_default(), enseignant.unwrap_or_default());
+    let annee = annees::tenir(&mut op, Visee::Classe(classe)).await?;
+    let cible: Cible = sqlx::query_as(
+        "SELECT c.id AS class_id, c.display_name AS class_name, c.status AS class_status,
+                l.level_code
+         FROM classes c
+         JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
+         JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
+         JOIN tenant_education_levels l
+           ON l.tenant_id = y.tenant_id AND l.id = y.education_level_id
+         WHERE c.tenant_id = $1 AND c.id = $2
+         FOR NO KEY UPDATE OF c",
+    )
+    .bind(acteur.tenant_id())
+    .bind(classe)
+    .fetch_optional(&mut *op)
+    .await?
+    .ok_or_else(|| ErreurApi::introuvable("Classe introuvable."))?;
+    cible.exiger_modifiable(&mut op, &annee).await?;
+    let enseignant = enseignant_affectable(&mut op, enseignant).await?;
+    let en_place: Option<EnPlace> = sqlx::query_as(
+        "SELECT id, teacher_id, start_date FROM homeroom_assignments
+         WHERE tenant_id = $1 AND class_id = $2 AND status = 'active' FOR UPDATE",
+    )
+    .bind(acteur.tenant_id())
+    .bind(classe)
+    .fetch_optional(&mut *op)
+    .await?;
+    let jour = aujourd_hui(&mut op).await?;
+    let (debut, fin) = regler(
+        &annee,
+        jour,
+        saisie.start_date,
+        en_place.as_ref(),
+        saisie.replaces_id,
+        enseignant.id,
+    )?;
+
+    let avant = match &en_place {
+        Some(affectation) => {
+            let avant = une(&mut op, TITULARIATS, affectation.id).await?;
+            sqlx::query(
+                "UPDATE homeroom_assignments
+                 SET status = 'replaced', end_date = $3, updated_at = now()
+                 WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(acteur.tenant_id())
+            .bind(affectation.id)
+            .bind(fin)
+            .execute(&mut *op)
+            .await?;
+            Some(avant)
+        }
+        None => None,
+    };
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO homeroom_assignments
+             (id, tenant_id, academic_year_id, class_id, teacher_id, start_date, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(acteur.tenant_id())
+    .bind(annee.id)
+    .bind(classe)
+    .bind(enseignant.id)
+    .bind(debut)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await
+    .map_err(|erreur| {
+        ErreurApi::contrainte(
+            erreur,
+            &[(
+                "homeroom_assignments_actif_unique",
+                "CONCURRENT_UPDATE",
+                "Un titulaire vient d'être désigné pour cette classe. Rechargez la page.",
+            )],
+        )
+    })?;
+    let mut corps = une(&mut op, TITULARIATS, id).await?;
+    op.auditer(
+        "assignment.homeroom_set",
+        "homeroom_assignment",
+        Some(id),
+        avant.as_ref().map(pour_audit).as_ref(),
+        Some(&pour_audit(&corps)),
+    )
+    .await?;
+    op.valider().await?;
+    corps["replaced_id"] = json!(en_place.map(|affectation| affectation.id));
+    corps["warnings"] = json!(
+        cible
+            .alerte_niveau(&enseignant)
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    Ok((StatusCode::CREATED, Json(corps)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NouveauCours {
+    class_subject_id: Option<Uuid>,
+    teacher_id: Option<Uuid>,
+    start_date: Option<NaiveDate>,
+    /// Heures confiées si elles diffèrent de celles du cours.
+    weekly_hours: Option<Decimal>,
+    #[serde(default, deserialize_with = "presente")]
+    replaces_id: Option<Option<Uuid>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct CibleCours {
+    #[sqlx(flatten)]
+    classe: Cible,
+    active: bool,
+    subject_name: String,
+}
+
+/// `POST /staff/assignments/courses`
+pub async fn affecter_cours(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Corps(saisie): Corps<NouveauCours>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut controle = Controle::default();
+    let cours = controle.present(
+        "class_subject_id",
+        saisie.class_subject_id,
+        "Choisissez le cours.",
+    );
+    let enseignant = controle.present("teacher_id", saisie.teacher_id, "Choisissez l'enseignant.");
+    let heures = controle.heures("weekly_hours", saisie.weekly_hours);
+    controle.verifier()?;
+    let (cours, enseignant) = (cours.unwrap_or_default(), enseignant.unwrap_or_default());
+    let annee = annees::tenir(&mut op, Visee::Cours(cours)).await?;
+    let cible: CibleCours = sqlx::query_as(
+        "SELECT c.id AS class_id, c.display_name AS class_name, c.status AS class_status,
+                l.level_code, k.active, s.name AS subject_name
+         FROM class_subjects k
+         JOIN classes c ON c.tenant_id = k.tenant_id AND c.id = k.class_id
+         JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
+         JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
+         JOIN tenant_education_levels l
+           ON l.tenant_id = y.tenant_id AND l.id = y.education_level_id
+         JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
+         JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
+         WHERE k.tenant_id = $1 AND k.id = $2
+         FOR NO KEY UPDATE OF k",
+    )
+    .bind(acteur.tenant_id())
+    .bind(cours)
+    .fetch_optional(&mut *op)
+    .await?
+    .ok_or_else(|| ErreurApi::introuvable("Cours introuvable."))?;
+    cible.classe.exiger_modifiable(&mut op, &annee).await?;
+    if !cible.active {
+        return Err(ErreurApi::conflit(
+            "COURSE_INACTIVE",
+            format!(
+                "Le cours {} n'est plus donné dans cette classe.",
+                cible.subject_name
+            ),
+        ));
+    }
+    let enseignant = enseignant_affectable(&mut op, enseignant).await?;
+    let en_place: Option<EnPlace> = sqlx::query_as(
+        "SELECT id, teacher_id, start_date FROM teaching_assignments
+         WHERE tenant_id = $1 AND class_subject_id = $2 AND status = 'active' FOR UPDATE",
+    )
+    .bind(acteur.tenant_id())
+    .bind(cours)
+    .fetch_optional(&mut *op)
+    .await?;
+    let jour = aujourd_hui(&mut op).await?;
+    let (debut, fin) = regler(
+        &annee,
+        jour,
+        saisie.start_date,
+        en_place.as_ref(),
+        saisie.replaces_id,
+        enseignant.id,
+    )?;
+
+    let avant = match &en_place {
+        Some(affectation) => {
+            let avant = une(&mut op, COURS, affectation.id).await?;
+            sqlx::query(
+                "UPDATE teaching_assignments
+                 SET status = 'ended', end_date = $3, updated_at = now()
+                 WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(acteur.tenant_id())
+            .bind(affectation.id)
+            .bind(fin)
+            .execute(&mut *op)
+            .await?;
+            Some(avant)
+        }
+        None => None,
+    };
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO teaching_assignments
+             (id, tenant_id, academic_year_id, class_subject_id, teacher_id, weekly_hours,
+              start_date, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id)
+    .bind(acteur.tenant_id())
+    .bind(annee.id)
+    .bind(cours)
+    .bind(enseignant.id)
+    .bind(heures)
+    .bind(debut)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await
+    .map_err(|erreur| {
+        ErreurApi::contrainte(
+            erreur,
+            &[(
+                "teaching_assignments_actif_unique",
+                "CONCURRENT_UPDATE",
+                "Ce cours vient d'être confié à quelqu'un. Rechargez la page.",
+            )],
+        )
+    })?;
+    let mut corps = une(&mut op, COURS, id).await?;
+    op.auditer(
+        "assignment.course_set",
+        "teaching_assignment",
+        Some(id),
+        avant.as_ref().map(pour_audit).as_ref(),
+        Some(&pour_audit(&corps)),
+    )
+    .await?;
+    let mut alertes: Vec<Value> = cible
+        .classe
+        .alerte_niveau(&enseignant)
+        .into_iter()
+        .collect();
+    // L'emploi du temps garde l'enseignant inscrit lors de sa saisie.
+    let ancien_planifie: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM timetable_entries te
+           JOIN timetables tt ON tt.tenant_id = te.tenant_id AND tt.id = te.timetable_id
+          WHERE te.tenant_id = $1 AND te.class_subject_id = $2 AND te.teacher_id <> $3
+            AND tt.status IN ('draft', 'published'))",
+    )
+    .bind(acteur.tenant_id())
+    .bind(cours)
+    .bind(enseignant.id)
+    .fetch_one(&mut *op)
+    .await?;
+    if ancien_planifie {
+        alertes.push(json!({
+            "code": "TIMETABLE_OUTDATED",
+            "message": "L'emploi du temps de cette classe prévoit encore l'ancien enseignant.",
+        }));
+    }
+    op.valider().await?;
+    corps["replaced_id"] = json!(en_place.map(|affectation| affectation.id));
+    corps["warnings"] = json!(alertes);
+    Ok((StatusCode::CREATED, Json(corps)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FinAffectation {
+    end_date: Option<NaiveDate>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ATerminer {
+    class_id: Uuid,
+    academic_year_id: Uuid,
+    start_date: NaiveDate,
+    status: String,
+}
+
+/// Contrôle une fin d'affectation et rend la date retenue.
+async fn date_de_fin(
+    op: &mut Operation<'_>,
+    affectation: Option<ATerminer>,
+    saisie: Option<NaiveDate>,
+) -> Result<NaiveDate, ErreurApi> {
+    let absente = || ErreurApi::introuvable("Affectation introuvable.");
+    let affectation = affectation.ok_or_else(absente)?;
+    if !Portee::charger(op).await?.gere(affectation.class_id) {
+        return Err(absente());
+    }
+    if !matches!(affectation.status.as_str(), "active" | "suspended") {
+        return Err(ErreurApi::conflit(
+            "ASSIGNMENT_NOT_ACTIVE",
+            "Cette affectation est déjà terminée.",
+        ));
+    }
+    let annee = annees::charger(op, Some(affectation.academic_year_id)).await?;
+    annee.exiger_ouverte()?;
+    let limite = annee
+        .date_par_defaut(aujourd_hui(op).await?)
+        .max(affectation.start_date);
+    let fin = saisie.unwrap_or(limite);
+    if fin < affectation.start_date || fin > limite {
+        return Err(regle_champ(
+            "END_DATE_OUT_OF_RANGE",
+            "end_date",
+            format!(
+                "Choisissez une date du {} au {}.",
+                jour(affectation.start_date),
+                jour(limite)
+            ),
+        ));
+    }
+    Ok(fin)
+}
+
+/// `POST /staff/assignments/homeroom/{id}/end`
+pub async fn terminer_titulariat(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Corps(saisie): Corps<FinAffectation>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let affectation = sqlx::query_as(
+        "SELECT class_id, academic_year_id, start_date, status FROM homeroom_assignments
+         WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_optional(&mut *op)
+    .await?;
+    let fin = date_de_fin(&mut op, affectation, saisie.end_date).await?;
+    let avant = une(&mut op, TITULARIATS, id).await?;
+    sqlx::query(
+        "UPDATE homeroom_assignments SET status = 'ended', end_date = $3, updated_at = now()
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(fin)
+    .execute(&mut *op)
+    .await?;
+    let corps = une(&mut op, TITULARIATS, id).await?;
+    op.auditer(
+        "assignment.homeroom_ended",
+        "homeroom_assignment",
+        Some(id),
+        Some(&pour_audit(&avant)),
+        Some(&pour_audit(&corps)),
+    )
+    .await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+/// `POST /staff/assignments/courses/{id}/end`
+pub async fn terminer_cours(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Corps(saisie): Corps<FinAffectation>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let affectation = sqlx::query_as(
+        "SELECT k.class_id, a.academic_year_id, a.start_date, a.status
+         FROM teaching_assignments a
+         JOIN class_subjects k ON k.tenant_id = a.tenant_id AND k.id = a.class_subject_id
+         WHERE a.tenant_id = $1 AND a.id = $2 FOR UPDATE OF a",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_optional(&mut *op)
+    .await?;
+    let fin = date_de_fin(&mut op, affectation, saisie.end_date).await?;
+    let avant = une(&mut op, COURS, id).await?;
+    sqlx::query(
+        "UPDATE teaching_assignments SET status = 'ended', end_date = $3, updated_at = now()
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(fin)
+    .execute(&mut *op)
+    .await?;
+    let corps = une(&mut op, COURS, id).await?;
+    op.auditer(
+        "assignment.course_ended",
+        "teaching_assignment",
+        Some(id),
+        Some(&pour_audit(&avant)),
+        Some(&pour_audit(&corps)),
+    )
+    .await?;
+    op.valider().await?;
+    Ok(Json(corps).into_response())
+}
+
+/// Affectation touchée par un changement de situation de l'employé.
+#[derive(Debug, sqlx::FromRow)]
+pub struct Touchee {
+    pub id: Uuid,
+    pub class_id: Uuid,
+    pub class_name: String,
+    pub subject_id: Option<Uuid>,
+    pub subject_name: Option<String>,
+    pub weekly_hours: Option<Decimal>,
+    pub status: String,
+    /// Une affectation suspendue se reprend si le cours est resté libre.
+    pub restorable: bool,
+}
+
+impl Touchee {
+    pub fn en_json(&self) -> Value {
+        let mut valeur = json!({
+            "assignment_id": self.id,
+            "class": { "id": self.class_id, "display_name": self.class_name },
+        });
+        if self.subject_id.is_some() {
+            valeur["subject"] = json!({ "id": self.subject_id, "name": self.subject_name });
+            valeur["weekly_hours"] = json!(self.weekly_hours);
+        }
+        valeur
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Retrait {
+    pub cours: Vec<Touchee>,
+    pub titulariats: Vec<Touchee>,
+}
+
+impl Retrait {
+    pub fn pour_audit(&self) -> Value {
+        json!({
+            "courses": self.cours.iter().map(Touchee::en_json).collect::<Vec<_>>(),
+            "homerooms": self.titulariats.iter().map(Touchee::en_json).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Affectations en cours ou suspendues de l'employé, toutes années comprises.
+pub async fn en_cours(op: &mut Operation<'_>, employe: Uuid) -> Result<Retrait, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let cours = sqlx::query_as(
+        "SELECT a.id, c.id AS class_id, c.display_name AS class_name, s.id AS subject_id,
+                s.name AS subject_name, a.status,
+                coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours) AS weekly_hours,
+                a.status = 'suspended' AND k.active AND c.status <> 'archived'
+                    AND y.status IN ('planned', 'active')
+                    AND NOT EXISTS (SELECT 1 FROM teaching_assignments autre
+                                     WHERE autre.tenant_id = a.tenant_id
+                                       AND autre.class_subject_id = a.class_subject_id
+                                       AND autre.status = 'active') AS restorable
+         FROM teaching_assignments a
+         JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
+         JOIN academic_years y ON y.tenant_id = a.tenant_id AND y.id = a.academic_year_id
+         JOIN class_subjects k ON k.tenant_id = a.tenant_id AND k.id = a.class_subject_id
+         JOIN classes c ON c.tenant_id = k.tenant_id AND c.id = k.class_id
+         JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
+         JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
+         WHERE a.tenant_id = $1 AND t.employee_id = $2 AND a.status IN ('active', 'suspended')
+         ORDER BY c.display_name, s.name",
+    )
+    .bind(tenant_id)
+    .bind(employe)
+    .fetch_all(&mut **op)
+    .await?;
+    let titulariats = sqlx::query_as(
+        "SELECT h.id, c.id AS class_id, c.display_name AS class_name, NULL::uuid AS subject_id,
+                NULL::text AS subject_name, NULL::numeric AS weekly_hours, h.status,
+                false AS restorable
+         FROM homeroom_assignments h
+         JOIN teachers t ON t.tenant_id = h.tenant_id AND t.id = h.teacher_id
+         JOIN classes c ON c.tenant_id = h.tenant_id AND c.id = h.class_id
+         WHERE h.tenant_id = $1 AND t.employee_id = $2 AND h.status = 'active'
+         ORDER BY c.display_name",
+    )
+    .bind(tenant_id)
+    .bind(employe)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(Retrait { cours, titulariats })
+}
+
+/// Change le statut de plusieurs cours affectés ; `fin` nulle pour une
+/// suspension ou une reprise. Une affectation à venir finit le jour de son
+/// début.
+pub async fn changer_cours(
+    op: &mut Operation<'_>,
+    ids: &[Uuid],
+    statut: &str,
+    fin: Option<NaiveDate>,
+) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query(
+        "UPDATE teaching_assignments
+         SET status = $3, updated_at = now(),
+             end_date = CASE WHEN $4::date IS NOT NULL THEN greatest(start_date, $4) END
+         WHERE tenant_id = $1 AND id = ANY($2) AND status IN ('active', 'suspended')",
+    )
+    .bind(tenant_id)
+    .bind(ids)
+    .bind(statut)
+    .bind(fin)
+    .execute(&mut **op)
+    .await?;
+    Ok(())
+}
+
+/// Termine les titulariats donnés.
+pub async fn terminer_titulariats(
+    op: &mut Operation<'_>,
+    ids: &[Uuid],
+    fin: NaiveDate,
+) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query(
+        "UPDATE homeroom_assignments
+         SET status = 'ended', end_date = greatest(start_date, $3::date), updated_at = now()
+         WHERE tenant_id = $1 AND id = ANY($2) AND status = 'active'",
+    )
+    .bind(tenant_id)
+    .bind(ids)
+    .bind(fin)
+    .execute(&mut **op)
+    .await?;
+    Ok(())
+}
+
+pub fn identifiants(affectations: &[Touchee]) -> Vec<Uuid> {
+    affectations
+        .iter()
+        .map(|affectation| affectation.id)
+        .collect()
+}
+
+/// Termine toutes les affectations de l'employé (fin de contrat).
+pub async fn retirer(
+    op: &mut Operation<'_>,
+    employe: Uuid,
+    fin: NaiveDate,
+) -> Result<Retrait, ErreurApi> {
+    let retrait = en_cours(op, employe).await?;
+    changer_cours(op, &identifiants(&retrait.cours), "ended", Some(fin)).await?;
+    terminer_titulariats(op, &identifiants(&retrait.titulariats), fin).await?;
+    Ok(retrait)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FiltresVue {
+    year_id: Option<Uuid>,
+    class_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct LigneClasse {
+    id: Uuid,
+    display_name: String,
+    grade_id: Uuid,
+    grade_name: String,
+    homeroom_id: Option<Uuid>,
+    homeroom_since: Option<NaiveDate>,
+    teacher_id: Option<Uuid>,
+    teacher_name: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct LigneCours {
+    id: Uuid,
+    class_id: Uuid,
+    subject_id: Uuid,
+    subject_code: String,
+    subject_name: String,
+    is_optional: bool,
+    weekly_hours: Option<Decimal>,
+    assignment_id: Option<Uuid>,
+    assignment_status: Option<String>,
+    assignment_since: Option<NaiveDate>,
+    teacher_id: Option<Uuid>,
+    teacher_name: Option<String>,
+}
+
+impl LigneCours {
+    fn est_pourvu(&self) -> bool {
+        self.assignment_status.as_deref() == Some("active")
+    }
+
+    fn en_json(&self) -> Value {
+        json!({
+            "class_subject_id": self.id,
+            "subject": {
+                "id": self.subject_id, "code": self.subject_code, "name": self.subject_name,
+            },
+            "is_optional": self.is_optional,
+            "weekly_hours": self.weekly_hours,
+            "assignment": self.assignment_id.map(|id| json!({
+                "id": id,
+                "status": self.assignment_status,
+                "start_date": self.assignment_since,
+                "teacher": { "id": self.teacher_id, "display_name": self.teacher_name },
+            })),
+        })
+    }
+}
+
+/// `GET /staff/assignments/overview` : par classe, le titulaire et l'enseignant
+/// de chaque cours. Un cours dont l'enseignant est suspendu compte comme non
+/// pourvu.
+pub async fn vue_par_classe(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Filtres(filtres): Filtres<FiltresVue>,
+) -> Resultat {
+    let mut op = acteur.ouvrir_avec_une(&etat, &LECTURE).await?;
+    let annee = annees::charger(&mut op, filtres.year_id).await?;
+    let portee = Portee::charger(&mut op).await?;
+    let classes: Vec<LigneClasse> = sqlx::query_as(
+        "SELECT c.id, c.display_name, g.id AS grade_id, g.name AS grade_name,
+                h.id AS homeroom_id, h.start_date AS homeroom_since, h.teacher_id,
+                concat_ws(' ', p.last_name, nullif(p.middle_name, ''), p.first_name)
+                    AS teacher_name
+         FROM classes c
+         JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
+         JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
+         JOIN tenant_education_levels l
+           ON l.tenant_id = y.tenant_id AND l.id = y.education_level_id
+         LEFT JOIN homeroom_assignments h
+           ON h.tenant_id = c.tenant_id AND h.class_id = c.id AND h.status = 'active'
+         LEFT JOIN teachers t ON t.tenant_id = h.tenant_id AND t.id = h.teacher_id
+         LEFT JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id
+         WHERE c.tenant_id = $1 AND c.academic_year_id = $2 AND c.status <> 'archived'
+           AND ($3::uuid IS NULL OR c.id = $3)
+         ORDER BY array_position(ARRAY['maternelle', 'primaire', 'secondaire'], l.level_code),
+                  y.sequence, g.sequence, c.display_name",
+    )
+    .bind(acteur.tenant_id())
+    .bind(annee.id)
+    .bind(filtres.class_id)
+    .fetch_all(&mut *op)
+    .await?;
+    let cours: Vec<LigneCours> = sqlx::query_as(
+        "SELECT k.id, k.class_id, s.id AS subject_id, s.code AS subject_code,
+                s.name AS subject_name, k.is_optional,
+                coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours) AS weekly_hours,
+                a.id AS assignment_id, a.status AS assignment_status,
+                a.start_date AS assignment_since, a.teacher_id,
+                concat_ws(' ', p.last_name, nullif(p.middle_name, ''), p.first_name)
+                    AS teacher_name
+         FROM class_subjects k
+         JOIN classes c ON c.tenant_id = k.tenant_id AND c.id = k.class_id
+         JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
+         JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
+         LEFT JOIN LATERAL (
+             SELECT x.id, x.status, x.start_date, x.teacher_id, x.weekly_hours
+             FROM teaching_assignments x
+             WHERE x.tenant_id = k.tenant_id AND x.class_subject_id = k.id
+               AND x.status IN ('active', 'suspended')
+             ORDER BY x.status, x.start_date DESC LIMIT 1
+         ) a ON true
+         LEFT JOIN teachers t ON t.tenant_id = k.tenant_id AND t.id = a.teacher_id
+         LEFT JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id
+         WHERE k.tenant_id = $1 AND c.academic_year_id = $2 AND c.status <> 'archived'
+           AND k.active AND ($3::uuid IS NULL OR c.id = $3)
+         ORDER BY k.is_optional, s.name",
+    )
+    .bind(acteur.tenant_id())
+    .bind(annee.id)
+    .bind(filtres.class_id)
+    .fetch_all(&mut *op)
+    .await?;
+    op.valider().await?;
+
+    let mut par_classe: HashMap<Uuid, Vec<LigneCours>> = HashMap::new();
+    for ligne in cours {
+        par_classe.entry(ligne.class_id).or_default().push(ligne);
+    }
+    let (mut nombre_cours, mut a_pourvoir, mut sans_titulaire) = (0, 0, 0);
+    let items: Vec<Value> = classes
+        .iter()
+        .filter(|classe| portee.voit(classe.id))
+        .map(|classe| {
+            let cours = par_classe.remove(&classe.id).unwrap_or_default();
+            let vacants = cours.iter().filter(|cours| !cours.est_pourvu()).count();
+            nombre_cours += cours.len();
+            a_pourvoir += vacants;
+            sans_titulaire += usize::from(classe.homeroom_id.is_none());
+            json!({
+                "class": { "id": classe.id, "display_name": classe.display_name },
+                "grade": { "id": classe.grade_id, "name": classe.grade_name },
+                "editable": portee.gere(classe.id),
+                "homeroom": classe.homeroom_id.map(|id| json!({
+                    "id": id,
+                    "start_date": classe.homeroom_since,
+                    "teacher": { "id": classe.teacher_id, "display_name": classe.teacher_name },
+                })),
+                "courses": cours.iter().map(LigneCours::en_json).collect::<Vec<_>>(),
+                "unassigned_count": vacants,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "year": annee.en_json(),
+        "summary": {
+            "classes": items.len(),
+            "courses": nombre_cours,
+            "unassigned_courses": a_pourvoir,
+            "classes_without_homeroom": sans_titulaire,
+        },
+        "items": items,
+    }))
+    .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(texte: &str) -> NaiveDate {
+        texte.parse().expect("date")
+    }
+
+    fn annee() -> Annee {
+        Annee {
+            id: Uuid::nil(),
+            name: "2026-2027".into(),
+            status: "active".into(),
+            start_date: date("2026-09-07"),
+            end_date: date("2027-07-02"),
+        }
+    }
+
+    fn en_place(debut: &str) -> EnPlace {
+        EnPlace {
+            id: Uuid::from_u128(1),
+            teacher_id: Uuid::from_u128(2),
+            start_date: date(debut),
+        }
+    }
+
+    #[test]
+    fn un_remplacement_termine_la_veille_sans_preceder_le_debut() {
+        let nouveau = Uuid::from_u128(3);
+        let ancien = en_place("2026-09-07");
+        let jour = date("2026-12-24");
+        let (debut, fin) =
+            regler(&annee(), jour, None, Some(&ancien), None, nouveau).expect("remplacement");
+        assert_eq!((debut, fin), (jour, Some(date("2026-12-23"))));
+        // Correction le jour même : les deux affectations portent cette date.
+        let ancien = en_place("2026-12-24");
+        let (_, fin) =
+            regler(&annee(), jour, None, Some(&ancien), None, nouveau).expect("correction");
+        assert_eq!(fin, Some(jour));
+    }
+
+    #[test]
+    fn dates_doublon_et_affectation_changee_sont_refuses() {
+        let nouveau = Uuid::from_u128(3);
+        let jour = date("2026-12-24");
+        let ancien = en_place("2026-10-01");
+        let refus = |saisie: Option<&str>, attendue, enseignant| {
+            regler(
+                &annee(),
+                jour,
+                saisie.map(date),
+                Some(&ancien),
+                attendue,
+                enseignant,
+            )
+            .expect_err("refus")
+            .code()
+            .to_string()
+        };
+        assert_eq!(
+            refus(Some("2027-01-10"), None, nouveau),
+            "START_DATE_OUT_OF_RANGE"
+        );
+        assert_eq!(
+            refus(Some("2026-08-01"), None, nouveau),
+            "START_DATE_OUT_OF_RANGE"
+        );
+        assert_eq!(
+            refus(Some("2026-09-15"), None, nouveau),
+            "START_BEFORE_CURRENT"
+        );
+        assert_eq!(refus(None, None, ancien.teacher_id), "ALREADY_ASSIGNED");
+        assert_eq!(refus(None, Some(None), nouveau), "VERSION_CONFLICT");
+    }
+
+    #[test]
+    fn avant_la_rentree_l_affectation_prend_la_date_de_debut_de_l_annee() {
+        let (debut, fin) = regler(
+            &annee(),
+            date("2026-08-10"),
+            None,
+            None,
+            Some(None),
+            Uuid::from_u128(3),
+        )
+        .expect("préparation");
+        assert_eq!((debut, fin), (date("2026-09-07"), None));
+    }
+
+    #[test]
+    fn le_profil_est_compare_au_niveau_de_la_classe() {
+        assert!(niveau_adapte("both", "maternelle"));
+        assert!(niveau_adapte("fundamental", "primaire"));
+        assert!(!niveau_adapte("fundamental", "secondaire"));
+        assert!(!niveau_adapte("secondary", "primaire"));
+    }
+}
