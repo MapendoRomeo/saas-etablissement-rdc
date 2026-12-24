@@ -22,3 +22,9 @@ uuid.workspace = true
 [dev-dependencies]
 socle = { workspace = true, features = ["banc-essai"] }
 tokio.workspace = true
+
+# Mesure sur un volume réaliste, à lancer à la main :
+# DATABASE_URL=… cargo test -p module-reporting --bench volume
+[[bench]]
+name = "volume"
+harness = false
