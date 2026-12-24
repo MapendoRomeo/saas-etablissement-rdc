@@ -32,6 +32,7 @@ mod metrics;
 mod mfa;
 mod observability;
 mod password_reset;
+mod plateforme;
 mod roles;
 mod roles_personnalises;
 mod session;
@@ -63,6 +64,8 @@ mod isolation_tests;
 mod mfa_tests;
 #[cfg(test)]
 mod password_reset_tests;
+#[cfg(test)]
+mod plateforme_tests;
 #[cfg(test)]
 mod roles_personnalises_tests;
 #[cfg(test)]
@@ -290,6 +293,7 @@ fn routes() -> Router<AppState> {
             "/api/v1/roles/custom/{role_id}/deactivate",
             post(roles_personnalises::desactiver_role_personnalise),
         )
+        .route("/api/v1/platform/tenants", post(plateforme::creer_tenant))
         .route("/api/v1/audit/events", get(audit::lister_evenements))
         .route(
             "/api/v1/audit/events/export",

@@ -7,10 +7,11 @@
 > CI pour les actions futures, `.d` recette transverse et rapport de
 > couverture.
 > Références : [`docs/security/journal-audit.md`](journal-audit.md) (modèle
-> des entrées, masquage, append-only), story
-> `docs/planning/stories/01-foundation.md` (US-18-02), backlog
+> des entrées, masquage, append-only), stories
+> `docs/planning/stories/01-foundation.md` (US-18-02) et
+> `docs/planning/stories/02-academic.md` (US-05-01), backlog
 > `docs/planning/developer-backlog.md` § 3.2 et § 3.3.
-> Dernière mise à jour : 2026-12-23.
+> Dernière mise à jour : 2026-12-24.
 
 Ce rapport est **vérifié en CI** par les tests unitaires
 `audit_matrice::tests` (`backend/crates/api/src/audit_matrice.rs`) :
@@ -49,7 +50,7 @@ les constantes `ACTION_*` de `audit_matrice.rs` comme source unique des codes.
 | `invitations` | Invitations et activation de compte | FR-IAM, architecture § 13.4 | Instrumentée | V0 | US-02-01, US-03-05 |
 | `roles_permissions` | Rôles, permissions et attributions | FR-AUD-003 (rôles, permissions) | Instrumentée | V0 | US-03-02, US-03-03, US-03-04, US-03-06 |
 | `suppression_archivage` | Suppression et archivage | FR-AUD-003 (suppression/archivage) | Instrumentée | V0 | US-03-02, US-03-05 |
-| `configuration_sensible` | Configuration sensible | FR-AUD-003 (configuration sensible) | Instrumentée | V0 | US-03-06 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01 |
+| `configuration_sensible` | Configuration sensible | FR-AUD-003 (configuration sensible) | Instrumentée | V0 | US-03-06, US-05-01 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01 |
 | `journal_audit` | Journal d'audit et export | FR-AUD-004, architecture § 13.4 (export massif) | Instrumentée | V0 | US-03-07 |
 | `notes` | Notes et résultats | FR-AUD-003 (note) | Prévue | V3A | US-11-03.c, US-11-04, US-12-07 |
 | `paiements` | Paiements et encaissements | FR-AUD-003 (paiement) | Prévue | V3B | US-13-04, US-13-05, US-05-05 |
@@ -95,8 +96,8 @@ valeurs JSON sont masquées avant insertion.
 
 | Action | Ressource | Avant / après | Test de référence |
 |---|---|---|---|
-| `iam.invitation_created` | `tenant_invitation` | `null` / `{ status: "pending", role_code, expires_at }` | `backend/crates/api/src/iam_tests.rs` — `invitation_et_activation_respectent_les_regles_iam` |
-| `iam.invitation_accepted` | `tenant_invitation` | `{ status: "pending" }` / `{ status: "accepted", role_code, user_id, membership_id, account_created, role_assigned }` | `backend/crates/api/src/attributions_roles_tests.rs` — `niveaux_d_enseignement_et_acceptation_d_invitation` |
+| `iam.invitation_created` | `tenant_invitation` | `null` / `{ status: "pending", role_code, expires_at }` (+ `is_initial_admin: true` et métadonnées masquées pour l'administrateur initial, US-05-01) | `backend/crates/api/src/iam_tests.rs` — `invitation_et_activation_respectent_les_regles_iam` ; `backend/crates/api/src/plateforme_tests.rs` — `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` |
+| `iam.invitation_accepted` | `tenant_invitation` | `{ status: "pending" }` / `{ status: "accepted", role_code, user_id, membership_id, account_created, role_assigned, is_initial_admin }` | `backend/crates/api/src/attributions_roles_tests.rs` — `niveaux_d_enseignement_et_acceptation_d_invitation` |
 
 ### 2.3 `roles_permissions` — Rôles, permissions et attributions
 
@@ -124,6 +125,7 @@ valeurs JSON sont masquées avant insertion.
 | Action | Ressource | Avant / après | Test de référence |
 |---|---|---|---|
 | `tenant.education_levels_updated` | `tenant` | `{ levels }` / `{ levels }` | `backend/crates/api/src/attributions_roles_tests.rs` — `niveaux_d_enseignement_et_acceptation_d_invitation` |
+| `tenant.provisioned` | `tenant` | `null` / `{ code, name, status: "configuration", establishment_type, country, domain }` | `backend/crates/api/src/plateforme_tests.rs` — `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` |
 
 ### 2.6 `journal_audit` — Journal d'audit et export
 
@@ -133,7 +135,7 @@ valeurs JSON sont masquées avant insertion.
 
 ## 3. Synthèse de couverture
 
-- 31 actions d'audit répertoriées dans `ACTIONS_AUDIT`
+- 32 actions d'audit répertoriées dans `ACTIONS_AUDIT`
   (`backend/crates/api/src/audit_matrice.rs`), toutes instrumentées et
   couvertes par un test de la matrice.
 - 6 catégories instrumentées en V0 : `authentification`, `invitations`,
@@ -144,8 +146,9 @@ valeurs JSON sont masquées avant insertion.
 - Codes non-action exemptés du scan : `audit.read` et
   `tenant.settings.read` / `tenant.settings.update` (permissions du catalogue
   RBAC, pas des événements d'audit).
-- Réserve connue : la catégorie `configuration_sensible` ne couvre à ce stade
-  que les niveaux d'enseignement (`tenant.education_levels_updated`) ; les
+- Réserve connue : la catégorie `configuration_sensible` couvre à ce stade
+  les niveaux d'enseignement (`tenant.education_levels_updated`) et le
+  provisionnement d'un établissement (`tenant.provisioned`, US-05-01) ; les
   autres paramètres sensibles (année scolaire, périodes, barèmes, paramètres
   de paie, etc.) seront instrumentés par les stories citées (US-06-01,
   US-11-01, US-12-01, US-13-01, US-13-10, US-14-01) et le garde-fou CI

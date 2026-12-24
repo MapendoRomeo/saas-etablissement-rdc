@@ -12,14 +12,81 @@
 - **En tant qu'** administrateur de plateforme, **je veux** créer un établissement et
   son premier administrateur, **afin de** rendre le tenant opérationnel.
 - **Critères d'acceptation**
-  - [ ] La création exige le nom, le type d'établissement, le pays et un domaine
+  - [x] La création exige le nom, le type d'établissement, le pays et un domaine
     unique.
-  - [ ] Un administrateur initial reçoit une invitation expirante.
-  - [ ] Le tenant est créé en état « en configuration ».
-  - [ ] Aucune donnée métier d'un autre tenant n'est accessible pendant l'opération.
-  - [ ] La création et l'invitation sont auditées.
+  - [x] Un administrateur initial reçoit une invitation expirante.
+  - [x] Le tenant est créé en état « en configuration ».
+  - [x] Aucune donnée métier d'un autre tenant n'est accessible pendant l'opération.
+  - [x] La création et l'invitation sont auditées.
 - **Dépend de** : E-02 (invitation), E-04 (isolation).
 - **Références** : FR-SAAS-001..003, FR-SAAS-011 ; UX-PLAT-01.
+- **Progression** :
+  - **US-05-01.a — Modèle et provisionnement transactionnel** : migration
+    `backend/migrations/0018_plateforme_provisionnement_tenant.sql` — statut
+    `configuration` admis sur `tenants`, colonnes `establishment_type`
+    (`maternelle`, `primaire`, `secondaire`, `mixte`), `country` (ISO alpha-2
+    majuscule) et `domain` (minuscule, unique, format validé), contrainte de
+    complétude en état `configuration`, colonne
+    `tenant_invitations.is_initial_admin` (`NOT is_initial_admin OR role_code =
+    'PROMOTEUR'`) ; deux fonctions `SECURITY DEFINER`
+    (`iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`)
+    réservées à `app_rw` et retirées de `PUBLIC`, qui vérifient la permission
+    globale `saas.tenant.approve` en base et créent le tenant en `configuration`
+    dans une même transaction ; l'invitation initiale `PROMOTEUR` (`pending`,
+    expiration 1 à 720 h, défaut 72 h) est créée par l'API dans le contexte
+    `TenantDb` du seul tenant créé.
+  - **US-05-01.b — Endpoint et audit** :
+    `POST /api/v1/platform/tenants` (`backend/crates/api/src/plateforme.rs`)
+    exige une session `Bearer` portant `saas.tenant.approve`, normalise le
+    domaine et le code, refuse un domaine déjà pris (`409
+    DOMAIN_ALREADY_USED`), crée le tenant en état `configuration` et
+    l'invitation initiale, puis renvoie `201` avec le tenant, l'invitation
+    (`is_initial_admin: true`) et un jeton brut réservé à l'e-mail ; audit
+    transactionnel `tenant.provisioned` (`ConfigurationSensible`) et
+    `iam.invitation_created` avec `is_initial_admin: true`, e-mail masqué, ni
+    jeton ni hachage ; e-mail d'activation envoyé après commit
+    (`invitation_email_sent`) ; l'acceptation d'une invitation d'administrateur
+    initial autorise un tenant en `configuration` et marque l'appartenance
+    `is_owner = true`. Matrice et journal d'audit mis à jour (32 actions).
+  - **US-05-01.c — Écran web et relais BFF** : page
+    `/plateforme/etablissements/nouveau`
+    (`web/src/app/plateforme/etablissements/nouveau/page.tsx`) et formulaire
+    `FormulaireProvisionnement` (nom, type, pays, domaine, adresse de
+    l'administrateur initial, durée d'expiration) avec validation locale et
+    aperçu ; relais same-origin `POST /api/platform/tenants`
+    (`web/src/lib/auth/bff-plateforme.ts`) avec liste blanche de la saisie,
+    réponse `201` assainie et **jeton brut retiré** (jamais renvoyé au
+    navigateur), `Cache-Control: no-store`, purge des cookies sur `401`, erreurs
+    métier (`403`, `409`, `422`) relayées et pannes amont génériques ; messages
+    français stables.
+  - **Tests** : backend — `plateforme_tests::provisionnement_tenant_et_administrateur_initial_audites_et_isoles`
+    (création en `configuration`, invitation initiale expirante, refus du
+    domaine dupliqué, isolation inter-tenant, audit, e-mail, acceptation avec
+    `is_owner`), tests unitaires de normalisation (`plateforme.rs`), garde-fou
+    catalogue `verifier_fonctions_iam` (38 fonctions) ; web —
+    `tests/unit/plateforme-proxy.test.ts` (8 tests) et
+    `tests/unit/plateforme.test.tsx` (6 tests).
+  - **Vérifications locales** : `cargo fmt --all --check` et
+    `cargo clippy --offline --workspace --all-targets -- -D warnings` verts ;
+    `cargo test --offline -p api --bin api -- --include-ignored` (108 tests
+    passés) ; `cargo test --offline -p worker --test migrations_integration --
+    --include-ignored` vert ; `npm run lint`, `npm run typecheck`, `npm test`
+    (47 fichiers / 453 tests) et `npm run build` verts.
+  - **CI** : en attente de la PR (à compléter après exécution des 10 jobs
+    requis).
+- **Limites** : le statut d'un tenant créé est `configuration` en base et dans
+  l'API alors que le libellé FR-SAAS-003 et certains documents de référence
+  mentionnent encore `pending_activation` — alignement à faire avec US-05-02 ;
+  la session d'un administrateur de plateforme reste une session tenant valide
+  portant la permission globale `saas.tenant.approve` (le back-office et les
+  sessions de plateforme dédiés relèvent de FR-SAAS-011) ; un domaine déjà
+  utilisé renvoie `409 DOMAIN_ALREADY_USED` (pas de normalisation DNS ni
+  punycode) ; le jeton d'activation n'est jamais exposé au navigateur et
+  l'échec d'envoi d'e-mail laisse le tenant et l'invitation créés
+  (`invitation_email_sent: false`) ; aucune annulation ni suppression de
+  provisionnement n'est prévue ici (cycle de vie US-05-02) ; pas de limitation
+  de débit dédiée supplémentaire au-delà du garde-fou global des routes
+  sensibles (US-04-05).
 
 ### US-05-02 — Suspendre, réactiver et archiver un tenant
 

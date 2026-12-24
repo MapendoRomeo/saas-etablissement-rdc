@@ -1,23 +1,27 @@
-# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07)
+# Matrice des rôles et permissions (US-03-01, US-03-02, US-03-03, US-03-04, US-03-06, US-03-07, US-05-01)
 
 > Stories : **US-03-01** — Fournir le catalogue de permissions et les rôles
 > système ; **US-03-02** — Créer et modifier un rôle personnalisé ;
 > **US-03-03** — Limiter un rôle à une portée ; **US-03-04** — Empêcher
 > l'escalade de privilèges ; **US-03-06** — Attribuer et retirer un rôle avec
 > effet immédiat ; **US-03-07** — Auditer et consulter les changements
-> d'accès (epic E-03, sprint S3, profil BE/Web).
-> Références : PRD FR-IAM-003, FR-IAM-004, FR-IAM-005,
+> d'accès ; **US-05-01** — Provisionner un tenant et son administrateur initial
+> (contrôle global `saas.tenant.approve` ; epic E-03/E-05, sprint S3, profil
+> BE/Web).
+> Références : PRD FR-SAAS-001..003, FR-SAAS-011, FR-IAM-003, FR-IAM-004, FR-IAM-005,
 > FR-IAM-006, FR-IAM-007, FR-IAM-008, FR-IAM-009, FR-IAM-012, FR-IAM-014,
 > PRD § 9.1 (permissions),
 > § 9.2 (rôles système),
 > § 9.3 (séparation des tâches et portées) ; architecture § 7.3 ; migrations
 > `backend/migrations/0012_iam_permissions_roles.sql`,
 > `backend/migrations/0013_iam_roles_personnalises.sql`,
-> `backend/migrations/0014_iam_portees_roles.sql` et
-> `backend/migrations/0016_iam_attributions_roles.sql` ; runbook
-> [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; story
-> `docs/planning/stories/01-foundation.md`.
-> Dernière mise à jour : 2026-12-22.
+> `backend/migrations/0014_iam_portees_roles.sql`,
+> `backend/migrations/0016_iam_attributions_roles.sql` et
+> `backend/migrations/0018_plateforme_provisionnement_tenant.sql` ; runbook
+> [`docs/runbooks/iam-auth.md`](../runbooks/iam-auth.md) ; stories
+> `docs/planning/stories/01-foundation.md` et
+> `docs/planning/stories/02-academic.md`.
+> Dernière mise à jour : 2026-12-24.
 
 ## 1. Règles et invariants
 
@@ -63,9 +67,14 @@
 5. **Rôles système non modifiables par un tenant** (FR-IAM-004) : les cinq
    tables du catalogue sont des **tables de plateforme** — `REVOKE ALL … FROM
    PUBLIC` et `REVOKE ALL … FROM app_rw`, aucun privilège `SELECT`/`INSERT`/
-   `UPDATE`/`DELETE`. Seules deux fonctions `SECURITY DEFINER` en lecture seule
-   sont exécutables par `app_rw` : `iam_lister_permissions_tenant()` et
-   `iam_lister_roles_systeme()`. Aucune API d'écriture du catalogue n'existe.
+   `UPDATE`/`DELETE`. Les seules fonctions `SECURITY DEFINER` exécutables par
+   `app_rw` sur le catalogue sont en lecture seule :
+   `iam_lister_permissions_tenant()`, `iam_lister_roles_systeme()` et
+   `iam_permissions_globales_utilisateur(uuid)` (US-05-01, contrôle de la
+   permission globale `saas.tenant.approve`). Le provisionnement de tenant
+   (US-05-01, migration 0018) utilise en outre `iam_creer_tenant_plateforme`,
+   qui re-vérifie `saas.tenant.approve` en base avant de créer le tenant en
+   `configuration`. Aucune API d'écriture du catalogue n'existe.
 6. **Secondaire uniquement** (FR-IAM-007) : quatre rôles portent
    `secondary_only = true` — `PREFET_ETUDES`, `DIRECTEUR_ETUDES`,
    `DIRECTEUR_DISCIPLINES`, `SURVEILLANT`. Depuis **US-03-06**, le contrôle
