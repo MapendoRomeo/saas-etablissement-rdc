@@ -83,12 +83,15 @@ private struct EvaluationsView: View {
     }
 }
 
-private struct LigneEvaluation: View {
+struct LigneEvaluation: View {
     let evaluation: Evaluation
+    /// Classe et matière, quand la liste mêle plusieurs cours.
+    var montrerCours = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(evaluation.title).font(.headline)
+            if montrerCours { Text("\(evaluation.classe.displayName) · \(evaluation.subject.name)").font(.subheadline) }
             Text("\(evaluation.evaluationDate.court) · sur \(FormatNote.texte(evaluation.maxScore.valeur))")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

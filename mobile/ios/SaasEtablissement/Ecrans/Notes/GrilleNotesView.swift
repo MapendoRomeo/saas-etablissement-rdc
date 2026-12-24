@@ -7,6 +7,7 @@ struct GrilleNotesView: View {
     let evaluation: Evaluation
     @StateObject private var modele: ModeleNotes
     @FocusState private var focus: UUID?
+    @Environment(\.scenePhase) private var scene
 
     init(session: SessionDeTravail, evaluation: Evaluation) {
         self.session = session
@@ -34,6 +35,8 @@ struct GrilleNotesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await modele.charger() }
         .onChange(of: session.etatFile) { modele.actualiser($0) }
+        .onChange(of: scene) { if $0 != .active { modele.conserver() } }
+        .onDisappear { modele.conserver() }
         .alert("Enregistrement impossible", isPresented: $modele.echecEnregistrement) {
             Button("Fermer", role: .cancel) {}
         } message: {
@@ -134,6 +137,7 @@ final class ModeleNotes: ObservableObject {
     private let evaluation: Evaluation
     private var etat: Evaluation
     private var editable = false
+    private var raisonDuServeur: String?
     private var chargement = false
 
     init(session: SessionDeTravail, evaluation: Evaluation) {
@@ -146,6 +150,7 @@ final class ModeleNotes: ObservableObject {
 
     var raisonLectureSeule: String? {
         guard notes != nil else { return nil }
+        if let raisonDuServeur { return raisonDuServeur }
         if etat.status == .publiee { return "Ces notes sont publiées. Une correction motivée se fait depuis le site web." }
         if !etat.period.estOuverte { return "Cette période est clôturée. Demandez une réouverture à la direction." }
         return "Consultation seule : ces notes ne sont pas modifiables."
@@ -166,6 +171,7 @@ final class ModeleNotes: ObservableObject {
             guard notes?.estModifiee != true else { return }
             etat = lecture.valeur.evaluation
             editable = lecture.valeur.editable
+            raisonDuServeur = lecture.valeur.lockReason
             notes = NotesEnCours(grille: lecture.valeur, file: file)
             misAJourLe = lecture.misAJourLe
             provientDuCache = lecture.provientDuCache
@@ -181,6 +187,13 @@ final class ModeleNotes: ObservableObject {
     func texte(_ id: UUID) -> String { notes?.lignes.first { $0.id == id }?.texte ?? "" }
     func definir(_ texte: String, pour id: UUID) { notes?.definir(texte, pour: id) }
     func definirAbsent(_ absent: Bool, pour id: UUID) { notes?.definirAbsent(absent, pour: id) }
+
+    /// Quitter l'écran ou l'application garde les notes valides : ce sont des brouillons
+    /// jusqu'à leur publication.
+    func conserver() {
+        guard modifiable, notes?.estModifiee == true else { return }
+        Task { await enregistrer() }
+    }
 
     /// Les notes valides sont enregistrées ; celles hors barème restent à l'écran, signalées.
     func enregistrer() async {

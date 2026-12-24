@@ -91,14 +91,23 @@ public struct EspaceLocal: Sendable {
         return existait
     }
 
-    /// Lectures mises en cache, effaçables sans toucher aux saisies en attente.
-    public var cache: StockageDossier {
-        StockageDossier(dossier: racine.appendingPathComponent("lectures", isDirectory: true), options: options, preparer: preparer)
-    }
+    /// Dernières réponses lues à l'écran.
+    public var cache: StockageDossier { magasin("lectures") }
+
+    /// Copie du périmètre de l'enseignant, tirée du serveur pour travailler sans réseau.
+    public var copie: StockageDossier { magasin("copie") }
 
     /// Saisies hors ligne en attente d'envoi.
-    public var saisies: StockageDossier {
-        StockageDossier(dossier: racine.appendingPathComponent("saisies", isDirectory: true), options: options, preparer: preparer)
+    public var saisies: StockageDossier { magasin("saisies") }
+
+    private func magasin(_ nom: String) -> StockageDossier {
+        StockageDossier(dossier: racine.appendingPathComponent(nom, isDirectory: true), options: options, preparer: preparer)
+    }
+
+    /// Efface tout ce qui a été lu, sans toucher aux saisies en attente d'envoi.
+    public func effacerLectures() throws {
+        try cache.toutSupprimer()
+        try copie.toutSupprimer()
     }
 
     public func toutEffacer() throws {

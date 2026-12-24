@@ -39,6 +39,8 @@ public struct EmploiDuTemps: Decodable, Equatable, Sendable {
             case classe = "class"
         }
 
+        public var estLeMatin: Bool { startTime.minutesDepuisMinuit < 12 * 60 }
+
         /// « 08:00 – 09:40 »
         public var horaire: String { startTime.texte + " – " + endTime.texte }
     }
@@ -49,6 +51,11 @@ public struct EmploiDuTemps: Decodable, Equatable, Sendable {
 
     /// Jours portant au moins un cours, dans l'ordre de la semaine.
     public var joursOccupes: [Int] { Set(entries.map(\.dayOfWeek)).sorted() }
+
+    /// Cours en train d'avoir lieu.
+    public func coursEnCours(jour: JourCalendaire, heure: HeureLocale) -> Cours? {
+        cours(duJour: jour.jourDeSemaine).first { $0.startTime <= heure && heure < $0.endTime }
+    }
 
     /// Premier cours non terminé à partir de cet instant, dans les sept jours à venir.
     public func prochainCours(jour: JourCalendaire, heure: HeureLocale) -> (cours: Cours, jour: JourCalendaire)? {

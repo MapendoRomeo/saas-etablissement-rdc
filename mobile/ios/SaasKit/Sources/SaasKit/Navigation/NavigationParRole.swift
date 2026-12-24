@@ -86,28 +86,31 @@ public enum NavigationParRole {
     }
 }
 
-/// Destination ouverte depuis une notification. Elle ne transporte que des identifiants :
-/// l'écran recharge les données, donc revérifie la session et les droits.
-public enum DestinationNotification: Equatable, Hashable, Sendable {
-    case bulletins(enfant: UUID)
-    case notes(enfant: UUID)
-    case presences(enfant: UUID)
-    case finances(enfant: UUID)
-    case emploiDuTemps(enfant: UUID)
+/// Destination ouverte depuis une notification familiale. Elle ne transporte qu'un
+/// identifiant : l'écran recharge les données, donc revérifie la session et les droits.
+public struct DestinationNotification: Equatable, Hashable, Sendable {
+    public enum Rubrique: Hashable, Sendable {
+        case bulletins, notes, presences, finances, emploiDuTemps
+    }
+
+    public let rubrique: Rubrique
+    /// Absent quand la notification concerne plusieurs enfants, ou ne le précise pas.
+    public let enfant: UUID?
 
     public init?(_ notification: NotificationRecue) {
-        let donnees = notification.data ?? [:]
-        let depuisLien = notification.link?
-            .split(whereSeparator: { "/?&=#".contains($0) })
-            .lazy.compactMap { UUID(uuidString: String($0)) }.first
-        guard let enfant = donnees["student_id"]?.identifiant ?? depuisLien else { return nil }
+        // Les envois au personnel portent d'autres liens, sans écran mobile correspondant.
+        guard let lien = notification.link, lien.hasPrefix("/famille") else { return nil }
         switch notification.notificationType.split(separator: ".").first.map(String.init) ?? "" {
-        case "reportcard", "report_card": self = .bulletins(enfant: enfant)
-        case "mark", "grade", "assessment", "evaluation": self = .notes(enfant: enfant)
-        case "attendance", "absence", "justification": self = .presences(enfant: enfant)
-        case "invoice", "payment", "receipt", "finance", "cash", "refund": self = .finances(enfant: enfant)
-        case "timetable": self = .emploiDuTemps(enfant: enfant)
+        case "reportcard": rubrique = .bulletins
+        case "evaluation", "mark": rubrique = .notes
+        case "attendance": rubrique = .presences
+        case "invoice", "payment": rubrique = .finances
+        case "timetable": rubrique = .emploiDuTemps
         default: return nil
         }
+        let depuisLien = lien
+            .split(whereSeparator: { "/?&=#".contains($0) })
+            .lazy.compactMap { UUID(uuidString: String($0)) }.first
+        enfant = notification.data?["student_id"]?.identifiant ?? depuisLien
     }
 }

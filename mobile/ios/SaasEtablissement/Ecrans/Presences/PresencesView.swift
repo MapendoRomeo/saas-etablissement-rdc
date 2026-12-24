@@ -30,6 +30,14 @@ struct RouteAppel: Hashable {
     let jour: JourCalendaire
     /// Feuille existante, pour un compte qui consulte sans pouvoir saisir.
     let feuille: UUID?
+    let peutSaisir: Bool
+
+    init(_ classe: ClasseDuJour, jour: JourCalendaire) {
+        self.classe = classe.classe
+        self.jour = jour
+        feuille = classe.session?.id
+        peutSaisir = classe.canRecord ?? true
+    }
 }
 
 private struct ListeDesAppels: View {
@@ -49,8 +57,8 @@ private struct ListeDesAppels: View {
                 EtatVide(phrase: "Aucune classe ne vous est confiée pour l’appel.", symbole: "checklist")
             } else {
                 List(journee.classes) { classe in
-                    NavigationLink(value: RouteAppel(classe: classe.classe, jour: jour, feuille: classe.session?.id)) {
-                        LigneAppelDuJour(classe: classe, enAttente: enAttente(classe))
+                    NavigationLink(value: RouteAppel(classe, jour: jour)) {
+                        LigneAppelDuJour(classe: classe, enAttente: session.appelEnAttente(classe: classe.id, jour: jour))
                     }
                 }
                 .listStyle(.plain)
@@ -65,15 +73,6 @@ private struct ListeDesAppels: View {
                 .padding(.vertical, 8)
                 .background(Color(uiColor: .systemBackground))
         }
-    }
-
-    private func enAttente(_ classe: ClasseDuJour) -> Bool {
-        let seance = SeanceAppel.journaliere(classe: classe.id, date: jour)
-        return session.etatFile.transmissions.contains { $0.seance == seance }
-            || session.etatFile.enAttente.contains { saisie in
-                if case .presence(let presence) = saisie.contenu { return presence.seance == seance }
-                return false
-            }
     }
 }
 

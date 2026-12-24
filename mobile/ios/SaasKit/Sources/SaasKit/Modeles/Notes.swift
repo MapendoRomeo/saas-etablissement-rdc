@@ -15,7 +15,7 @@ public struct CoursEnseigne: Decodable, Equatable, Hashable, Identifiable, Senda
     public var id: UUID { classSubjectId }
 }
 
-public enum EtatEvaluation: String, ValeurOuverte, Hashable, Sendable {
+public enum EtatEvaluation: String, ValeurOuverte, Encodable, Hashable, Sendable {
     case brouillon = "draft"
     case ouverte = "open"
     case close = "closed"
@@ -33,7 +33,7 @@ public enum EtatEvaluation: String, ValeurOuverte, Hashable, Sendable {
     }
 }
 
-public struct Evaluation: Decodable, Equatable, Hashable, Identifiable, Sendable {
+public struct Evaluation: Codable, Equatable, Hashable, Identifiable, Sendable {
     public let id: UUID
     public let title: String
     public let classSubjectId: UUID
@@ -46,25 +46,33 @@ public struct Evaluation: Decodable, Equatable, Hashable, Identifiable, Sendable
     public let status: EtatEvaluation
     public let enteredCount: Int?
     public let studentCount: Int?
+    public let missingCount: Int?
+    /// Absent des données tirées hors ligne : la publication et la période en tiennent lieu.
+    public let editable: Bool?
     public let version: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, classSubjectId, subject, period, category, evaluationDate, maxScore
-        case status, enteredCount, studentCount, version
+        case status, enteredCount, studentCount, missingCount, editable, version
         case classe = "class"
     }
 
     /// Notes encore attendues ; `nil` si le serveur ne communique pas les effectifs.
     public var manquantes: Int? {
+        if let missingCount { return missingCount }
         guard let enteredCount, let studentCount else { return nil }
         return max(0, studentCount - enteredCount)
     }
+
+    public var estModifiable: Bool { editable ?? (status != .publiee && period.estOuverte) }
 }
 
 /// `GET /assessment/evaluations/{id}/marks`
 public struct GrilleNotes: Decodable, Equatable, Sendable {
     public let evaluation: Evaluation
     public let editable: Bool
+    /// Phrase du serveur expliquant pourquoi la grille ne se modifie pas.
+    public let lockReason: String?
     public let marks: [Ligne]
 
     public struct Ligne: Decodable, Equatable, Identifiable, Sendable {

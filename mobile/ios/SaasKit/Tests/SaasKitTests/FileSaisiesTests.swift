@@ -146,16 +146,31 @@ final class FileSaisiesTests: XCTestCase {
         XCTAssertNotEqual(renvoi.first?.id, conflit.id)
     }
 
-    func testAccepterLaValeurDuServeurRetireLaSaisie() async throws {
+    func testGarderLaValeurDuServeurLuiEstConfirmePourEtreJournalise() async throws {
         let file = ouvrir()
         try await file.enregistrer([Appel.presence(1, .absent, base: 1)], sujet: "1re A")
         let lot = try await file.prendreLot(maximum: 10)
         try await file.appliquer([
-            resultat(lot[0], #""status":"conflict","server":{"status":"late","minutes_late":10,"version":2}"#),
+            resultat(lot[0], #""status":"conflict","server":{"status":"late","minutes_late":10,"note":"Bus","version":2,"updated_by":{"user_id":"\#(Exemple.utilisateur.texteApi)","label":"M. Kalala"},"updated_at":"2026-10-17T07:35:00Z"}"#),
         ], lot: lot)
         let conflit = await file.courant.aTraiter[0]
         XCTAssertEqual(conflit.valeurServeur?.texte(comme: conflit.contenu), "Retard de 10 min")
+        XCTAssertEqual(conflit.valeurServeur?.auteur, "M. Kalala")
+
         try await file.accepterServeur(conflit.id)
+        let decision = try await file.prendreLot(maximum: 10)
+        XCTAssertEqual(decision.map(\.contenu), [.presence(SaisiePresence(
+            seance: Appel.seance, enrollmentId: Appel.inscription(1), status: .retard, minutesLate: 10, note: "Bus"
+        ))])
+        XCTAssertEqual(decision.first?.versionDeBase, 2)
+    }
+
+    func testRetirerUneSaisieRefuseeNEnvoieRien() async throws {
+        let file = ouvrir()
+        try await file.enregistrer([Appel.note(1, "14")], sujet: "Maths")
+        let lot = try await file.prendreLot(maximum: 10)
+        try await file.appliquer([resultat(lot[0], #""status":"rejected","code":"GRADE_PERIOD_LOCKED""#)], lot: lot)
+        try await file.accepterServeur(lot[0].id)
         let estAJour = await file.courant.estAJour
         XCTAssertTrue(estAJour)
     }
@@ -198,6 +213,8 @@ final class FileSaisiesTests: XCTestCase {
         pretes = await file.transmissionsPretes()
         XCTAssertTrue(pretes.isEmpty, "Un conflit bloque la clôture.")
         try await file.accepterServeur(lot[1].id)
+        let decision = try await file.prendreLot(maximum: 10)
+        try await file.appliquer([resultat(decision[0], #""status":"duplicate","version":4"#)], lot: decision)
         pretes = await file.transmissionsPretes()
         XCTAssertEqual(pretes.map(\.seance), [Appel.seance])
     }

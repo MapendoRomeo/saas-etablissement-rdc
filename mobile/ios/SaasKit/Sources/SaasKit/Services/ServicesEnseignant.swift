@@ -3,9 +3,21 @@ import Foundation
 /// Feuille d'appel prête à afficher, avec son origine.
 public struct FeuilleChargee: Equatable, Sendable {
     public let etat: EtatSeance
+    /// Droit annoncé par le serveur ; `nil` hors ligne.
+    public let estModifiable: Bool?
     public let lignes: [FeuilleAppel.Ligne]
     public let misAJourLe: Date
     public let provientDuCache: Bool
+
+    public init(
+        etat: EtatSeance, estModifiable: Bool?, lignes: [FeuilleAppel.Ligne], misAJourLe: Date, provientDuCache: Bool
+    ) {
+        self.etat = etat
+        self.estModifiable = estModifiable
+        self.lignes = lignes
+        self.misAJourLe = misAJourLe
+        self.provientDuCache = provientDuCache
+    }
 }
 
 /// Appels : lecture en ligne avec repli local. L'écriture passe toujours par `FileSaisies`,
@@ -14,12 +26,17 @@ public struct ServicePresences: Sendable {
     private let client: ClientAuthentifie
     private let lecteur: LecteurApi
     private let cache: CacheLecture
+    private let copie: CopieHorsLigne
     private let horloge: @Sendable () -> Date
 
-    public init(client: ClientAuthentifie, lecteur: LecteurApi, cache: CacheLecture, horloge: @escaping @Sendable () -> Date = { Date() }) {
+    public init(
+        client: ClientAuthentifie, lecteur: LecteurApi, cache: CacheLecture, copie: CopieHorsLigne,
+        horloge: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.client = client
         self.lecteur = lecteur
         self.cache = cache
+        self.copie = copie
         self.horloge = horloge
     }
 
@@ -27,7 +44,7 @@ public struct ServicePresences: Sendable {
         lecteur.ressource(
             RequeteApi(.get, "/api/v1/attendance/today", parametres: parametresDefinis(["date": date.iso])),
             JourneeAppels.self
-        )
+        ).avecCopie { await copie.journee(date) }
     }
 
     public func eleves(classe: UUID) -> Ressource<[EleveInscrit]> {
@@ -36,8 +53,8 @@ public struct ServicePresences: Sendable {
         ).map(\.items)
     }
 
-    /// Ouvre la feuille d'une séance (le serveur la crée au besoin). Sans réseau : dernière
-    /// copie connue, sinon la liste de classe mise en cache, sans aucun statut.
+    /// Ouvre la feuille d'une séance (le serveur la crée au besoin). Sans réseau : la plus
+    /// récente entre la dernière feuille ouverte et la copie hors ligne de la classe.
     public func ouvrir(_ seance: SeanceAppel) async throws -> FeuilleChargee {
         let cle = "feuille/" + seance.cle
         do {
@@ -45,22 +62,27 @@ public struct ServicePresences: Sendable {
             let feuille = try Self.lire(donnees)
             let maintenant = horloge()
             try? await cache.enregistrer(donnees, cle: cle, le: maintenant)
-            return FeuilleChargee(etat: feuille.status, lignes: feuille.records, misAJourLe: maintenant, provientDuCache: false)
+            return Self.charger(feuille, le: maintenant, provientDuCache: false)
         } catch {
             let erreur = ErreurApi.depuis(error)
             guard erreur.estReseau else { throw erreur }
-            if let copie = await cache.lire(cle: cle), let feuille = try? Self.lire(copie.donnees) {
-                return FeuilleChargee(etat: feuille.status, lignes: feuille.records, misAJourLe: copie.misAJourLe, provientDuCache: true)
+            let ouverte = await cache.lire(cle: cle).flatMap { copie -> FeuilleChargee? in
+                (try? Self.lire(copie.donnees)).map { Self.charger($0, le: copie.misAJourLe, provientDuCache: true) }
             }
-            guard let liste = await eleves(classe: seance.classId).enCache() else { throw erreur }
-            let lignes = liste.valeur.map { eleve in
-                FeuilleAppel.Ligne(
-                    enrollmentId: eleve.enrollmentId, student: eleve.student,
-                    status: nil, minutesLate: nil, note: nil, version: nil
-                )
+            let tiree = await copie.feuille(seance)
+            guard let ouverte, let tiree else {
+                if let seule = ouverte ?? tiree { return seule }
+                throw erreur
             }
-            return FeuilleChargee(etat: .ouverte, lignes: lignes, misAJourLe: liste.misAJourLe, provientDuCache: true)
+            return tiree.misAJourLe > ouverte.misAJourLe ? tiree : ouverte
         }
+    }
+
+    private static func charger(_ feuille: FeuilleAppel, le date: Date, provientDuCache: Bool) -> FeuilleChargee {
+        FeuilleChargee(
+            etat: feuille.status, estModifiable: provientDuCache ? nil : feuille.editable,
+            lignes: feuille.records, misAJourLe: date, provientDuCache: provientDuCache
+        )
     }
 
     /// Consultation d'une feuille existante, sans la créer.
@@ -79,23 +101,44 @@ public struct ServicePresences: Sendable {
 
 public struct ServiceNotes: Sendable {
     private let lecteur: LecteurApi
+    private let copie: CopieHorsLigne
 
-    public init(lecteur: LecteurApi) { self.lecteur = lecteur }
+    public init(lecteur: LecteurApi, copie: CopieHorsLigne) {
+        self.lecteur = lecteur
+        self.copie = copie
+    }
 
     /// Seuls les cours affectés à l'enseignant sont renvoyés par le serveur.
     public func cours() -> Ressource<[CoursEnseigne]> {
-        lecteur.ressource(RequeteApi(.get, "/api/v1/assessment/courses"), Liste<CoursEnseigne>.self).map(\.items)
+        lecteur.ressource(RequeteApi(.get, "/api/v1/assessment/courses"), Liste<CoursEnseigne>.self)
+            .map(\.items)
+            .avecCopie { await copie.cours() }
     }
 
     public func evaluations(cours: UUID) -> Ressource<[Evaluation]> {
         lecteur.ressource(
-            RequeteApi(.get, "/api/v1/assessment/evaluations", parametres: parametresDefinis(["class_subject_id": cours.texteApi])),
+            RequeteApi(.get, "/api/v1/assessment/evaluations", parametres: parametresDefinis(["class_subject_id": cours.texteApi, "page_size": "100"])),
             Liste<Evaluation>.self
-        ).map(\.items)
+        ).map(\.items).avecCopie { await copie.evaluations(cours: cours) }
+    }
+
+    /// Évaluations encore modifiables auxquelles il manque des notes, la plus ancienne d'abord.
+    public func aCompleter() -> Ressource<[Evaluation]> {
+        lecteur.ressource(
+            RequeteApi(.get, "/api/v1/assessment/evaluations", parametres: parametresDefinis(["page_size": "100"])),
+            Liste<Evaluation>.self
+        ).map(\.items).avecCopie { await copie.evaluations() }.map(Self.incompletes)
+    }
+
+    static func incompletes(_ evaluations: [Evaluation]) -> [Evaluation] {
+        evaluations
+            .filter { $0.estModifiable && ($0.manquantes ?? 0) > 0 }
+            .sorted { ($0.evaluationDate, $0.title) < ($1.evaluationDate, $1.title) }
     }
 
     public func grille(evaluation: UUID) -> Ressource<GrilleNotes> {
         lecteur.ressource(RequeteApi(.get, "/api/v1/assessment/evaluations/\(evaluation.texteApi)/marks"), GrilleNotes.self)
+            .avecCopie { await copie.grille(evaluation) }
     }
 }
 
@@ -114,56 +157,5 @@ public struct ServiceScolarite: Sendable {
 
     public func emploiDuTemps(classe: UUID) -> Ressource<EmploiDuTemps> {
         lecteur.ressource(RequeteApi(.get, "/api/v1/timetable/classes/\(classe.texteApi)"), EmploiDuTemps.self)
-    }
-}
-
-/// Télécharge à l'avance ce qu'il faut pour faire l'appel et saisir les notes sans réseau.
-public struct PreparationHorsLigne: Sendable {
-    private let presences: ServicePresences
-    private let notes: ServiceNotes
-    private let scolarite: ServiceScolarite
-
-    public init(presences: ServicePresences, notes: ServiceNotes, scolarite: ServiceScolarite) {
-        self.presences = presences
-        self.notes = notes
-        self.scolarite = scolarite
-    }
-
-    /// Renvoie `false` si une partie n'a pas pu être téléchargée. Les appels se suivent un par
-    /// un : sur un réseau faible, les paralléliser les ferait échouer ensemble.
-    public func executer(jour: JourCalendaire, profil: ProfilUtilisateur) async -> Bool {
-        var complet = true
-        if profil.peut("timetable.read") {
-            complet = await reussit { _ = try await scolarite.monEmploiDuTemps().charger() } && complet
-        }
-        if profil.peut("attendance.create"), let journee = try? await presences.journee(jour).charger() {
-            for classe in journee.valeur.classes {
-                guard !Task.isCancelled else { return false }
-                complet = await reussit { _ = try await presences.eleves(classe: classe.id).charger() } && complet
-            }
-        }
-        if profil.peut("grade.create"), let cours = try? await notes.cours().charger() {
-            for un in cours.valeur {
-                guard !Task.isCancelled else { return false }
-                guard let evaluations = try? await notes.evaluations(cours: un.id).charger() else {
-                    complet = false
-                    continue
-                }
-                for evaluation in evaluations.valeur where evaluation.status == .ouverte && evaluation.period.estOuverte {
-                    guard !Task.isCancelled else { return false }
-                    complet = await reussit { _ = try await notes.grille(evaluation: evaluation.id).charger() } && complet
-                }
-            }
-        }
-        return complet
-    }
-
-    private func reussit(_ operation: () async throws -> Void) async -> Bool {
-        do {
-            try await operation()
-            return true
-        } catch {
-            return false
-        }
     }
 }

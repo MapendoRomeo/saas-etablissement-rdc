@@ -100,6 +100,7 @@ public struct ValeurServeur: Codable, Hashable, Sendable {
     public var minutesLate: Int?
     public var score: Decimale?
     public var isAbsent: Bool?
+    public var remarque: String?
     public var version: Int?
     public var auteur: String?
     public var modifieeLe: Date?
@@ -113,6 +114,23 @@ public struct ValeurServeur: Codable, Hashable, Sendable {
         case .note:
             if isAbsent == true { return "Absent" }
             return score.map { FormatNote.texte($0.valeur) } ?? "Aucune note"
+        }
+    }
+
+    /// La valeur du serveur, sous la forme d'une saisie pour le même élève.
+    func contenu(comme modele: ContenuSaisie) -> ContenuSaisie? {
+        switch modele {
+        case .presence(let saisie):
+            guard let status else { return nil }
+            return .presence(SaisiePresence(
+                seance: saisie.seance, enrollmentId: saisie.enrollmentId, status: status,
+                minutesLate: minutesLate, note: remarque
+            ))
+        case .note(let saisie):
+            return .note(SaisieNote(
+                evaluationId: saisie.evaluationId, enrollmentId: saisie.enrollmentId,
+                score: score, isAbsent: isAbsent ?? false, comment: remarque
+            ))
         }
     }
 

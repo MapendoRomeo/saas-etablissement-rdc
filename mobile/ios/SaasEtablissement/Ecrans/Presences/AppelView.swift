@@ -7,6 +7,7 @@ struct AppelView: View {
     let route: RouteAppel
     @StateObject private var modele: ModeleAppel
     @State private var ligneOuverte: LigneChoisie?
+    @Environment(\.scenePhase) private var scene
 
     init(session: SessionDeTravail, route: RouteAppel) {
         self.session = session
@@ -32,6 +33,8 @@ struct AppelView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await modele.charger() }
         .onChange(of: session.etatFile) { modele.actualiser($0) }
+        .onChange(of: scene) { if $0 != .active { modele.conserver() } }
+        .onDisappear { modele.conserver() }
         .sheet(item: $ligneOuverte) { choisie in
             DetailLigneAppel(modele: modele, session: session, id: choisie.id)
         }
@@ -81,8 +84,10 @@ struct AppelView: View {
     private var bandeau: some View {
         if modele.etat == .verrouillee {
             Bandeau(ton: .info, symbole: "lock", phrase: "Cet appel est verrouillé. Demandez une correction à la direction.")
-        } else if !modele.peutSaisir {
-            Bandeau(ton: .info, symbole: "eye", phrase: "Consultation seule : votre rôle ne permet pas de faire l’appel.")
+        } else if !modele.modifiable {
+            Bandeau(ton: .info, symbole: "eye", phrase: modele.etat == .transmise
+                ? "Cet appel est transmis. Demandez une correction à la direction."
+                : "Consultation seule : votre rôle ne permet pas de faire cet appel.")
         } else if modele.provientDuCache, let date = modele.misAJourLe {
             Bandeau(ton: .alerte, symbole: "wifi.slash", phrase: "Hors ligne. Liste du \(FormatDate.courtAvecHeure(date)).")
         }
@@ -141,6 +146,8 @@ final class ModeleAppel: ObservableObject {
     @Published private(set) var erreur: ErreurApi?
     @Published private(set) var misAJourLe: Date?
     @Published private(set) var provientDuCache = false
+    /// Droit annoncé par le serveur pour cette feuille ; inconnu hors ligne.
+    @Published private(set) var autoriseParLeServeur: Bool?
     @Published private(set) var enCours = false
     @Published var confirmerIncomplet = false
     @Published var echecEnregistrement = false
@@ -155,10 +162,10 @@ final class ModeleAppel: ObservableObject {
         self.session = session
         self.route = route
         seance = .journaliere(classe: route.classe.id, date: route.jour)
-        peutSaisir = session.profil?.peut("attendance.create") ?? false
+        peutSaisir = route.peutSaisir && (session.profil?.peut("attendance.create") ?? false)
     }
 
-    var modifiable: Bool { peutSaisir && etat != .verrouillee }
+    var modifiable: Bool { peutSaisir && etat != .verrouillee && autoriseParLeServeur != false }
 
     func charger() async {
         guard !chargement, appel?.estModifie != true else { return }
@@ -177,6 +184,7 @@ final class ModeleAppel: ObservableObject {
             etat = feuille.etat
             misAJourLe = feuille.misAJourLe
             provientDuCache = feuille.provientDuCache
+            autoriseParLeServeur = feuille.estModifiable
             erreur = nil
         } catch {
             let echec = ErreurApi.depuis(error)
@@ -187,11 +195,11 @@ final class ModeleAppel: ObservableObject {
     private func lire() async throws -> FeuilleChargee {
         if peutSaisir { return try await session.presences.ouvrir(seance) }
         guard let id = route.feuille else {
-            return FeuilleChargee(etat: .ouverte, lignes: [], misAJourLe: Date(), provientDuCache: false)
+            return FeuilleChargee(etat: .ouverte, estModifiable: false, lignes: [], misAJourLe: Date(), provientDuCache: false)
         }
         let lecture = try await session.presences.consulter(id).charger()
         return FeuilleChargee(
-            etat: lecture.valeur.status, lignes: lecture.valeur.records,
+            etat: lecture.valeur.status, estModifiable: false, lignes: lecture.valeur.records,
             misAJourLe: lecture.misAJourLe, provientDuCache: lecture.provientDuCache
         )
     }
@@ -204,6 +212,12 @@ final class ModeleAppel: ObservableObject {
     func marquerLesAutresPresents() { appel?.marquerLesAutresPresents() }
     func annulerRemplissage() { appel?.annulerRemplissage() }
 
+    /// Quitter l'écran ou l'application garde les statuts déjà posés, sans clôturer l'appel.
+    func conserver() {
+        guard modifiable, !enCours, let appel, appel.estModifie else { return }
+        Task { await ecrire(appel, clore: false) }
+    }
+
     /// Écrit sur l'appareil, puis envoie dès que possible. L'appel n'est clôturé que complet.
     func enregistrer(incomplet: Bool = false) async {
         guard !enCours, let appel else { return }
@@ -212,13 +226,17 @@ final class ModeleAppel: ObservableObject {
             confirmerIncomplet = true
             return
         }
+        await ecrire(appel, clore: complet && etat == .ouverte)
+    }
+
+    private func ecrire(_ appel: AppelEnCours, clore: Bool) async {
         enCours = true
         defer { enCours = false }
         do {
             try await session.enregistrer(
                 appel.aEnregistrer,
                 sujet: "Présences · \(route.classe.displayName) · \(route.jour.court)",
-                transmettre: complet && etat == .ouverte ? seance : nil
+                transmettre: clore ? seance : nil
             )
             self.appel?.actualiser(session.etatFile)
         } catch {
@@ -322,8 +340,8 @@ struct SelecteurDeStatut: View {
                     Text(complet ? statut.libelle : statut.lettre)
                         .font(.body.weight(actif ? .semibold : .regular))
                         .foregroundStyle(actif ? statut.ton.texte : Color.primary)
-                        .frame(minWidth: complet ? 72 : 36, minHeight: Mesure.cibleTactile)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, complet ? 8 : 0)
+                        .frame(minWidth: complet ? 80 : Mesure.cibleTactile, minHeight: Mesure.cibleTactile)
                         .background(
                             actif ? statut.ton.fond : Color(uiColor: .tertiarySystemFill),
                             in: RoundedRectangle(cornerRadius: 8)

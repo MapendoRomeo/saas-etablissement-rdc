@@ -74,12 +74,19 @@ final class ContratsTests: XCTestCase {
         let liste = try lire(Liste<Enfant>.self, """
         {"items":[{"student":{"id":"\(a)","matricule":"ELV-2026-00001","display_name":"Mukendi Kabeya Jean"},
           "class":{"id":"\(b)","display_name":"1re A"},"relationship_type":"mother","year":{"id":"\(b)","name":"2026-2027"},
-          "alerts":{"absences_30d":2,"unread_report_cards":1,"overdue_invoices":0}},
-         {"student":{"id":"\(b)","matricule":null,"display_name":"Mukendi Alice"},"class":null,"relationship_type":"mother","year":null}]}
+          "alerts":{"absences_30d":2,"late_30d":1,"unread_report_cards":1,"overdue_invoices":0},
+          "latest_report_card":{"id":"\(b)","type":"semester","period":{"id":"\(b)","name":"1er semestre"},"percentage":"70.5","rank":3,"class_size":28,"published_at":"2026-12-20T10:00:00.5Z"},
+          "balances":[{"currency":"USD","balance_minor":60000,"overdue_minor":0}]},
+         {"student":{"id":"\(b)","matricule":null,"display_name":"Mukendi Alice"},"class":null,"relationship_type":"self","year":null,
+          "alerts":{"absences_30d":0,"late_30d":0,"unread_report_cards":0,"overdue_invoices":null},"latest_report_card":null,"balances":null}]}
         """)
         XCTAssertEqual(liste.items[0].alerts?.absences30Jours, 2)
         XCTAssertEqual(liste.items[0].alerts?.bulletinsNonLus, 1)
+        XCTAssertEqual(liste.items[0].latestReportCard?.resultat, "70,5\u{00A0}% · 3e sur 28")
+        XCTAssertEqual(liste.items[0].balances?.map(\.montant.texte), ["600,00\u{00A0}USD"])
+        XCTAssertTrue(liste.items[0].financesAccessibles)
         XCTAssertNil(liste.items[1].classe)
+        XCTAssertFalse(liste.items[1].financesAccessibles, "Un élève n'a pas à connaître la situation financière.")
     }
 
     func testLesNotesPublieesDUnEnfant() throws {
@@ -142,18 +149,26 @@ final class ContratsTests: XCTestCase {
         XCTAssertEqual(EmploiDuTemps.nomDuJour(1), "Lundi")
     }
 
-    func testUneNotificationMeneALEnfantConcerne() throws {
-        func notification(_ type: String, lien: String?, donnees: String) throws -> NotificationRecue {
-            try lire(NotificationRecue.self, """
-            {"id":"\(a)","notification_type":"\(type)","title":"T","body":"C","link":\(lien.map { "\"\($0)\"" } ?? "null"),
-             "data":\(donnees),"read_at":null,"created_at":"2026-10-17T08:00:00Z"}
-            """)
+    func testUneNotificationFamilialeMeneALaBonneRubrique() throws {
+        func destination(_ type: String, lien: String?, donnees: String) throws -> DestinationNotification? {
+            DestinationNotification(try lire(NotificationRecue.self, """
+            {"id":"\(a)","notification_type":"\(type)","type_label":"T","category":"school","title":"T","body":"C",
+             "link":\(lien.map { "\"\($0)\"" } ?? "null"),"data":\(donnees),"read_at":null,"created_at":"2026-10-17T08:00:00.123456Z"}
+            """))
         }
         let enfant = UUID(uuidString: b)!
-        XCTAssertEqual(DestinationNotification(try notification("reportcard.published", lien: nil, donnees: #"{"student_id":"\#(b)","n":1,"x":[1]}"#)), .bulletins(enfant: enfant))
-        XCTAssertEqual(DestinationNotification(try notification("invoice.overdue", lien: "/famille/\(b)/finances", donnees: "{}")), .finances(enfant: enfant))
-        XCTAssertNil(DestinationNotification(try notification("announcement.published", lien: nil, donnees: "{}")))
-        XCTAssertNil(DestinationNotification(try notification("reportcard.published", lien: "/famille", donnees: "{}")))
+        let facture = try destination("invoice.issued", lien: "/famille/finances", donnees: #"{"student_id":"\#(b)","n":1,"x":[1]}"#)
+        XCTAssertEqual(facture?.rubrique, .finances)
+        XCTAssertEqual(facture?.enfant, enfant)
+        let bulletin = try destination("reportcard.published", lien: "/famille/\(b)/bulletins", donnees: "{}")
+        XCTAssertEqual(bulletin?.rubrique, .bulletins)
+        XCTAssertEqual(bulletin?.enfant, enfant)
+        let note = try destination("evaluation.published", lien: "/famille", donnees: "{}")
+        XCTAssertEqual(note?.rubrique, .notes)
+        XCTAssertNil(note?.enfant, "Une notification collective ne désigne aucun enfant.")
+        XCTAssertNil(try destination("announcement.published", lien: "/famille", donnees: "{}"))
+        XCTAssertNil(try destination("timetable.published", lien: "/scolarite/emploi-du-temps", donnees: "{}"), "Envoi au personnel.")
+        XCTAssertNil(try destination("invoice.issued", lien: nil, donnees: "{}"))
     }
 
     func testLesDecimauxRefusentLesFormesAmbigues() throws {
@@ -199,46 +214,6 @@ final class ContratsTests: XCTestCase {
         }
         await assertEchec(try await documents(serveur).telecharger(.recu(UUID()), nom: "Reçu"), .illisible(statut: 200, reference: nil))
         XCTAssertEqual(serveur.requetes.count, 1)
-    }
-
-    // MARK: Lecture hors ligne de l'appel
-
-    func testLaFeuilleHorsLigneSAppuieSurLaCopiePuisSurLaListeDeClasse() async throws {
-        let serveur = ServeurSimule { requete, _ in
-            guard requete.url?.path.hasSuffix("/students") == true else { throw URLError(.notConnectedToInternet) }
-            return .json("""
-            {"items":[{"enrollment_id":"01900000-0000-7000-8000-000000000001","student":{"id":"01900000-0000-7000-8000-0000000000aa","matricule":"ELV-1","display_name":"Kabila Aline"},"gender":"F","birth_date":"2012-02-03","enrollment_date":"2026-09-01"}]}
-            """)
-        }
-        let racine = FileManager.default.temporaryDirectory.appendingPathComponent("saaskit-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: racine) }
-        let sessions = GestionnaireSession(client: Exemple.client(serveur), coffre: CoffreMemoire())
-        try await sessions.ouvrir(Exemple.session(accesExpireLe: Date().addingTimeInterval(900)))
-        let client = ClientAuthentifie(client: Exemple.client(serveur), jetons: sessions)
-        let cache = CacheLecture(stockage: StockageDossier(dossier: racine))
-        let lecteur = LecteurApi(client: client, cache: cache)
-        let presences = ServicePresences(client: client, lecteur: lecteur, cache: cache)
-
-        await assertEchec(try await presences.ouvrir(Appel.seance), .horsLigne)
-        _ = try await presences.eleves(classe: Appel.classe).charger()
-        let depuisListe = try await presences.ouvrir(Appel.seance)
-        XCTAssertEqual(depuisListe.lignes.map(\.student.displayName), ["Kabila Aline"])
-        XCTAssertNil(depuisListe.lignes[0].status)
-        XCTAssertTrue(depuisListe.provientDuCache)
-
-        serveur.repondre { _, _ in
-            .json("""
-            {"id":"01900000-0000-7000-8000-00000000005e","class":{"id":"\(Appel.classe.texteApi)","display_name":"1re A"},"date":"2026-10-17","session_type":"daily","status":"open","version":1,
-             "records":[{"enrollment_id":"01900000-0000-7000-8000-000000000001","student":{"id":"01900000-0000-7000-8000-0000000000aa","matricule":"ELV-1","display_name":"Kabila Aline"},"status":"absent","minutes_late":null,"note":null,"version":1}]}
-            """, statut: 201)
-        }
-        let enLigne = try await presences.ouvrir(Appel.seance)
-        XCTAssertFalse(enLigne.provientDuCache)
-        XCTAssertEqual(serveur.requetes.last?.corpsJson["class_id"] as? String, Appel.classe.texteApi)
-        serveur.repondre { _, _ in throw URLError(.timedOut) }
-        let copie = try await presences.ouvrir(Appel.seance)
-        XCTAssertEqual(copie.lignes[0].status, .absent)
-        XCTAssertTrue(copie.provientDuCache)
     }
 }
 

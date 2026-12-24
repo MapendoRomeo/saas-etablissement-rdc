@@ -93,6 +93,8 @@ public enum MessagesErreur {
         "NOT_FOUND": "Cette information est introuvable. Elle a peut-être été retirée.",
         "NO_ACTIVE_YEAR": "Aucune année scolaire n’est active dans l’établissement.",
         "VERSION_CONFLICT": "Cette information a été modifiée entre-temps. Actualisez puis réessayez.",
+        "SYNC_BUSY": "Le service est occupé. La synchronisation reprendra d’elle-même.",
+        "STORAGE_UNAVAILABLE": "Les documents sont momentanément indisponibles. Réessayez plus tard.",
         "REQUEST_TIMEOUT": "Le service met trop de temps à répondre. Réessayez dans un instant.",
         "PAYLOAD_TOO_LARGE": "L’envoi est trop volumineux.",
     ]
@@ -108,14 +110,24 @@ public enum MessagesSynchronisation {
 
     static let parCode: [CodeErreur: String] = [
         "GRADE_PERIOD_LOCKED": "Cette période est clôturée. Demandez une réouverture à la direction.",
+        "YEAR_CLOSED": "L’année scolaire est clôturée. Contactez la direction.",
+        "ACADEMIC_YEAR_NOT_ACTIVE": "L’année scolaire n’est pas active. Contactez la direction.",
+        "NO_ACTIVE_YEAR": "Aucune année scolaire n’est active dans l’établissement.",
         "MARK_OUT_OF_RANGE": "La note dépasse le maximum de l’évaluation.",
         "MARK_ALREADY_PUBLISHED": "Cette note est déjà publiée. Une correction motivée se fait depuis le site web.",
+        "COURSE_INACTIVE": "Ce cours n’est plus actif.",
+        "ATTENDANCE_SESSION_LOCKED": "Cet appel est verrouillé. Demandez une correction à la direction.",
+        "ATTENDANCE_PERIOD_CLOSED": "La période de cet appel est clôturée. Contactez la direction.",
+        "ATTENDANCE_DATE_FUTURE": "Un appel ne peut pas porter sur une date à venir. Vérifiez la date de l’appareil.",
+        "ATTENDANCE_DATE_OUT_OF_YEAR": "Cette date est en dehors de l’année scolaire.",
+        "ATTENDANCE_EMPTY_CLASS": "Aucun élève n’est inscrit dans cette classe à cette date.",
+        "ATTENDANCE_INCOMPLETE": "Des élèves n’ont pas encore de statut dans cet appel.",
+        "CLASS_ARCHIVED": "Cette classe est archivée.",
+        "ENROLLMENT_NOT_IN_CLASS": "Cet élève n’est plus dans cette classe.",
         "VERSION_CONFLICT": "Cette valeur a été modifiée sur un autre appareil.",
         "FORBIDDEN": "Votre rôle ne permet pas cette saisie. Contactez la direction.",
         "NOT_FOUND": "Cet élève, cette classe ou cette évaluation ne vous est plus accessible.",
         "VALIDATION_ERROR": "Le serveur juge cette saisie invalide. Vérifiez la valeur.",
-        "NO_ACTIVE_YEAR": "Aucune année scolaire n’est active dans l’établissement.",
-        "ATTENDANCE_LOCKED": "Cet appel est verrouillé. Demandez une correction à la direction.",
-        "ATTENDANCE_INCOMPLETE": "Des élèves n’ont pas encore de statut dans cet appel.",
+        "UNKNOWN_MUTATION": "Le serveur ne reconnaît pas ce type de saisie. Mettez l’application à jour.",
     ]
 }

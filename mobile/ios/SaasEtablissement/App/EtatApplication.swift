@@ -122,7 +122,7 @@ final class EtatApplication: ObservableObject {
             // rattachées au même compte et au même établissement : la réponse à un
             // renouvellement de session peut s'être perdue sur un réseau faible, et effacer
             // ici détruirait le travail d'un enseignant.
-            try? services.local.cache.toutSupprimer()
+            try? services.local.effacerLectures()
             Documents.toutEffacer()
             deverrouiller()
             revenirALaConnexion(avis: Self.avisDeSessionFermee(saisies: travail?.etatFile.enAttente.count ?? 0))

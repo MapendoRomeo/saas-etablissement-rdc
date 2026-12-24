@@ -44,14 +44,11 @@ private struct ListeDesEnfants: View {
         .onChange(of: session.destination) { suivre($0) }
     }
 
+    /// Une notification collective ne désigne aucun enfant : on ouvre celui qui est affiché.
     private func suivre(_ destination: DestinationNotification?) {
         guard let destination else { return }
-        switch destination {
-        case .bulletins(let enfant): routeDemandee = RouteEnfant(enfant: enfant, rubrique: .bulletins)
-        case .notes(let enfant): routeDemandee = RouteEnfant(enfant: enfant, rubrique: .notes)
-        case .presences(let enfant): routeDemandee = RouteEnfant(enfant: enfant, rubrique: .presences)
-        case .finances(let enfant): routeDemandee = RouteEnfant(enfant: enfant, rubrique: .finances)
-        case .emploiDuTemps(let enfant): routeDemandee = RouteEnfant(enfant: enfant, rubrique: .emploiDuTemps)
+        if let enfant = destination.enfant ?? famille.enfant?.id {
+            routeDemandee = RouteEnfant(enfant: enfant, rubrique: RubriqueEnfant(destination.rubrique))
         }
         session.destination = nil
     }
@@ -62,13 +59,13 @@ struct AlertesEnfant: View {
 
     var body: some View {
         if let alertes = enfant.alerts {
-            if alertes.facturesEnRetard > 0 {
-                StatutEnLigne(
-                    texte: Pluriel.texte(alertes.facturesEnRetard, "facture") + " en retard", ton: .alerte, symbole: "clock"
-                )
+            if let factures = alertes.facturesEnRetard, factures > 0 {
+                StatutEnLigne(texte: Pluriel.texte(factures, "facture") + " en retard", ton: .alerte, symbole: "clock")
             }
             if alertes.absences30Jours > 0 {
-                StatutEnLigne(texte: Pluriel.texte(alertes.absences30Jours, "absence") + " en 30 jours")
+                StatutEnLigne(
+                    texte: Pluriel.texte(alertes.absences30Jours, "absence non justifiée", "absences non justifiées") + " en 30 jours"
+                )
             }
         }
     }
@@ -90,7 +87,7 @@ struct DossierEnfantView: View {
                 }
             }
             Section {
-                ForEach(RubriqueEnfant.allCases, id: \.self) { rubrique in
+                ForEach(RubriqueEnfant.accessibles(famille.enfant(id)), id: \.self) { rubrique in
                     NavigationLink(value: RouteEnfant(enfant: id, rubrique: rubrique)) {
                         Label(rubrique.libelle, systemImage: rubrique.symbole)
                     }

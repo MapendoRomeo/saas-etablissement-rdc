@@ -4,17 +4,30 @@ import Foundation
 public struct Enfant: Decodable, Equatable, Identifiable, Sendable {
     public struct Alertes: Decodable, Equatable, Sendable {
         public let absences30Jours: Int
+        public let retards30Jours: Int
         public let bulletinsNonLus: Int
-        public let facturesEnRetard: Int
+        /// `nil` quand le compte n'a pas à connaître la situation financière (élève).
+        public let facturesEnRetard: Int?
 
         public init(from decoder: Decoder) throws {
             // Lu comme dictionnaire : la conversion automatique de « absences_30d » en nom de
             // propriété diffère selon la version du système.
             let valeurs = try decoder.singleValueContainer().decode([String: Int?].self)
             absences30Jours = (valeurs["absences_30d"] ?? nil) ?? 0
+            retards30Jours = (valeurs["late_30d"] ?? nil) ?? 0
             bulletinsNonLus = (valeurs["unread_report_cards"] ?? nil) ?? 0
-            facturesEnRetard = (valeurs["overdue_invoices"] ?? nil) ?? 0
+            facturesEnRetard = valeurs["overdue_invoices"] ?? nil
         }
+    }
+
+    public struct Solde: Decodable, Equatable, Identifiable, Sendable {
+        public let currency: String
+        public let balanceMinor: Int64
+        public let overdueMinor: Int64
+
+        public var id: String { currency }
+        public var montant: Montant { Montant(unitesMineures: balanceMinor, devise: currency) }
+        public var enRetard: Montant { Montant(unitesMineures: overdueMinor, devise: currency) }
     }
 
     public let student: ReferenceEleve
@@ -22,13 +35,17 @@ public struct Enfant: Decodable, Equatable, Identifiable, Sendable {
     public let relationshipType: String?
     public let year: ReferenceNommee?
     public let alerts: Alertes?
+    public let latestReportCard: Bulletin?
+    /// Un solde par devise, jamais additionnés ; `nil` si les finances ne sont pas accessibles.
+    public let balances: [Solde]?
 
     enum CodingKeys: String, CodingKey {
-        case student, relationshipType, year, alerts
+        case student, relationshipType, year, alerts, latestReportCard, balances
         case classe = "class"
     }
 
     public var id: UUID { student.id }
+    public var financesAccessibles: Bool { balances != nil || alerts?.facturesEnRetard != nil }
 }
 
 /// `GET /family/children/{id}/marks` : notes publiées uniquement.
@@ -166,9 +183,10 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
 public struct DocumentPartage: Decodable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let title: String?
-    public let fileName: String?
-    public let mimeType: String?
+    public let originalFilename: String?
+    public let categoryLabel: String?
+    public let canDownload: Bool?
     public let createdAt: Date?
 
-    public var nom: String { title ?? fileName ?? "Document" }
+    public var nom: String { title ?? originalFilename ?? "Document" }
 }

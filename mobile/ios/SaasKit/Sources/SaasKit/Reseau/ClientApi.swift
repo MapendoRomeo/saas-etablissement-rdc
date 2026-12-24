@@ -32,6 +32,7 @@ public struct ClientApi: Sendable {
     }
 
     /// Exécute la requête et ne renvoie que des réponses `2xx`.
+    /// `304` compte comme une réussite quand la requête portait une empreinte.
     func executer(_ requete: RequeteApi, jeton: String?) async throws -> ReponseBrute {
         let demande = try construire(requete, jeton: jeton)
         let donnees: Data
@@ -42,7 +43,9 @@ public struct ClientApi: Sendable {
             throw ErreurApi.depuis(error)
         }
         let brute = ReponseBrute(donnees, http)
-        guard (200..<300).contains(brute.statut) else { throw Self.erreur(brute) }
+        guard (200..<300).contains(brute.statut) || (brute.statut == 304 && requete.empreinteConnue != nil) else {
+            throw Self.erreur(brute)
+        }
         return brute
     }
 
@@ -67,6 +70,9 @@ public struct ClientApi: Sendable {
         }
         if let cle = requete.cleIdempotence {
             demande.setValue(cle, forHTTPHeaderField: "Idempotency-Key")
+        }
+        if let empreinte = requete.empreinteConnue {
+            demande.setValue(empreinte, forHTTPHeaderField: "If-None-Match")
         }
         if let jeton {
             demande.setValue("Bearer " + jeton, forHTTPHeaderField: "Authorization")
@@ -115,7 +121,10 @@ struct ReponseBrute: Sendable {
     let reference: String?
     let reessayerApres: Int?
     let typeContenu: String?
-    let etiquette: String?
+    /// `Content-Disposition` : nom de fichier proposé.
+    let disposition: String?
+    /// `ETag` : empreinte de la réponse, renvoyée pour éviter de la retélécharger.
+    let empreinte: String?
 
     init(_ donnees: Data, _ http: HTTPURLResponse) {
         self.donnees = donnees
@@ -123,7 +132,8 @@ struct ReponseBrute: Sendable {
         reference = http.value(forHTTPHeaderField: "x-request-id")
         reessayerApres = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) }
         typeContenu = http.value(forHTTPHeaderField: "Content-Type")
-        etiquette = http.value(forHTTPHeaderField: "Content-Disposition")
+        disposition = http.value(forHTTPHeaderField: "Content-Disposition")
+        empreinte = http.value(forHTTPHeaderField: "ETag")
     }
 }
 

@@ -90,7 +90,7 @@ extension Decimale: Codable {
 
 /// Libellé transmis tantôt comme texte, tantôt comme objet `{id, name}` ou
 /// `{id, display_name}` selon le module : seul le nom est utile à l'affichage.
-public struct Libelle: Decodable, Hashable, Sendable {
+public struct Libelle: Codable, Hashable, Sendable {
     public let texte: String
 
     public init(_ texte: String) { self.texte = texte }
@@ -112,6 +112,11 @@ public struct Libelle: Decodable, Hashable, Sendable {
             throw DecodingError.dataCorruptedError(in: conteneur, debugDescription: "Libellé absent.")
         }
         self.texte = texte
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var conteneur = encoder.singleValueContainer()
+        try conteneur.encode(texte)
     }
 }
 

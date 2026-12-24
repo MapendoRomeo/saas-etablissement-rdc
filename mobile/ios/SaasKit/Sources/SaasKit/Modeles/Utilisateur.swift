@@ -64,7 +64,7 @@ public struct Annee: Decodable, Equatable, Identifiable, Sendable {
     public let status: String?
 }
 
-public struct Periode: Decodable, Equatable, Hashable, Identifiable, Sendable {
+public struct Periode: Codable, Equatable, Hashable, Identifiable, Sendable {
     public let id: UUID
     public let name: String
     public let status: String?

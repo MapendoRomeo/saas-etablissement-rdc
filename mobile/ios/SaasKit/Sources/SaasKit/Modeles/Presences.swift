@@ -19,7 +19,7 @@ public enum StatutPresence: String, Codable, CaseIterable, Hashable, Sendable {
     public var lettre: String { String(libelle.prefix(1)) }
 }
 
-public enum EtatSeance: String, ValeurOuverte, Hashable, Sendable {
+public enum EtatSeance: String, ValeurOuverte, Encodable, Hashable, Sendable {
     case ouverte = "open"
     case transmise = "submitted"
     case verrouillee = "locked"
@@ -44,10 +44,12 @@ public struct ClasseDuJour: Decodable, Equatable, Identifiable, Sendable {
 
     public let classe: ReferenceClasse
     public let studentCount: Int
+    /// Faux pour une classe que le compte peut consulter sans y faire l'appel.
+    public let canRecord: Bool?
     public let session: Resume?
 
     enum CodingKeys: String, CodingKey {
-        case studentCount, session
+        case studentCount, canRecord, session
         case classe = "class"
     }
 
@@ -60,11 +62,12 @@ public struct FeuilleAppel: Decodable, Equatable, Sendable {
     public let date: JourCalendaire
     public let sessionType: String
     public let status: EtatSeance
-    public let version: Int?
+    /// Droit de modifier cette feuille, selon son état et le rôle.
+    public let editable: Bool?
     public let records: [Ligne]
 
     enum CodingKeys: String, CodingKey {
-        case id, date, sessionType, status, version, records
+        case id, date, sessionType, status, editable, records
         case classe = "class"
     }
 

@@ -32,30 +32,30 @@ final class SessionDeTravail: ObservableObject {
     let modeleFamille: ModeleFamille
 
     private let moteur: MoteurSynchronisation
-    private let preparation: PreparationHorsLigne
+    private let copie: CopieHorsLigne
+    private let cache: CacheLecture
     private let reseau: SurveillantReseau
     private let preferences: Preferences
     private var taches: [Task<Void, Never>] = []
     private var reprise: Task<Void, Never>?
-    private var dernierePreparation: Date?
 
     init(session: SessionOuverte, services: Services, reseau: SurveillantReseau, preferences: Preferences) {
         ouverte = session
         self.reseau = reseau
         self.preferences = preferences
         let client = ClientAuthentifie(client: services.client, jetons: services.sessions)
-        let cache = CacheLecture(stockage: services.local.cache)
+        cache = CacheLecture(stockage: services.local.cache)
+        copie = CopieHorsLigne(client: client, stockage: services.local.copie)
         let lecteur = LecteurApi(client: client, cache: cache)
         compte = ServiceCompte(client: client, lecteur: lecteur)
         famille = ServiceFamille(lecteur: lecteur)
-        presences = ServicePresences(client: client, lecteur: lecteur, cache: cache)
-        notes = ServiceNotes(lecteur: lecteur)
+        presences = ServicePresences(client: client, lecteur: lecteur, cache: cache, copie: copie)
+        notes = ServiceNotes(lecteur: lecteur, copie: copie)
         scolarite = ServiceScolarite(lecteur: lecteur)
         notifications = ServiceNotifications(client: client, lecteur: lecteur)
         documents = ServiceDocuments(client: client, configuration: services.configuration, transport: services.transport)
         file = FileSaisies(stockage: services.local.saisies, proprietaire: session.proprietaire)
         moteur = MoteurSynchronisation(client: client, file: file)
-        preparation = PreparationHorsLigne(presences: presences, notes: notes, scolarite: scolarite)
         modeleFamille = ModeleFamille(service: famille, preferences: preferences)
     }
 
@@ -157,6 +157,16 @@ final class SessionDeTravail: ObservableObject {
 
     // MARK: Synchronisation
 
+    /// Une saisie ou la transmission de cet appel attend encore sur l'appareil.
+    func appelEnAttente(classe: UUID, jour: JourCalendaire) -> Bool {
+        let seance = SeanceAppel.journaliere(classe: classe, date: jour)
+        return etatFile.transmissions.contains { $0.seance == seance }
+            || etatFile.enAttente.contains { saisie in
+                if case .presence(let presence) = saisie.contenu { return presence.seance == seance }
+                return false
+            }
+    }
+
     /// - Parameter forcer: demande explicite de l'utilisateur.
     func synchroniser(forcer: Bool = false) async {
         guard forcer || !etatFile.enAttente.isEmpty || !etatFile.transmissions.isEmpty else { return }
@@ -208,11 +218,14 @@ final class SessionDeTravail: ObservableObject {
         etatFile = await file.courant
     }
 
-    /// Garde à jour, toutes les six heures au plus, ce qu'il faut pour travailler sans réseau.
+    /// Tire ce qui a changé depuis la dernière fois, pour travailler sans réseau. Si un accès a
+    /// été retiré, les lectures déjà faites disparaissent aussi de l'appareil.
     private func preparerHorsLigne() async {
         guard let profil, reseau.estEnLigne, profil.peut("attendance.create") || profil.peut("grade.create") else { return }
-        if let derniere = dernierePreparation, Date().timeIntervalSince(derniere) < 6 * 3_600 { return }
-        if await preparation.executer(jour: JourCalendaire(date: Date()), profil: profil) { dernierePreparation = Date() }
+        guard (try? await copie.actualiser()) == true else { return }
+        try? await cache.vider()
+        // Relu aussitôt : sans profil en cache, l'application serait inutilisable hors ligne.
+        await chargerProfil()
     }
 
     // MARK: Notifications

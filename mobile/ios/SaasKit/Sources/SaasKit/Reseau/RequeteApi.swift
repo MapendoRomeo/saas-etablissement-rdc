@@ -13,6 +13,8 @@ public struct RequeteApi: Sendable {
     public var parametres: [URLQueryItem]
     public var corps: Data?
     public var cleIdempotence: String?
+    /// Empreinte de la version déjà détenue : le serveur répond `304` si elle est à jour.
+    var empreinteConnue: String?
 
     public init(
         _ methode: Methode = .get,

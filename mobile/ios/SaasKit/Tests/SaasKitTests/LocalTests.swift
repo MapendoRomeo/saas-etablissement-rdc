@@ -69,6 +69,27 @@ final class LocalTests: XCTestCase {
         XCTAssertEqual(copie?.valeur.className, "1re A")
     }
 
+    func testUneReponseInchangeeNEstPasRetelechargee() async throws {
+        let horloge = HorlogeSimulee()
+        let serveur = ServeurSimule { requete, _ in
+            requete.value(forHTTPHeaderField: "If-None-Match") == "\"v1\""
+                ? .init(statut: 304, entetes: ["ETag": "\"v1\""])
+                : .json(#"{"class_name":"1re A"}"#, entetes: ["ETag": "\"v1\""])
+        }
+        let ressource = try await lecteur(serveur, horloge: horloge).ressource(RequeteApi(.get, "/api/v1/c"), Classe.self)
+        _ = try await ressource.charger()
+        horloge.avancer(60)
+        let relue = try await ressource.charger()
+        XCTAssertEqual(relue, Lecture(valeur: Classe(className: "1re A"), misAJourLe: horloge.maintenant, provientDuCache: false))
+        XCTAssertEqual(serveur.requetes.count, 2)
+
+        // Sans copie locale, un 304 serait une réponse vide : il n'est alors pas demandé.
+        let vierge = ServeurSimule { _, _ in .init(statut: 304) }
+        let autre = try await lecteur(vierge).ressource(RequeteApi(.get, "/api/v1/d"), Classe.self)
+        await assertEchec(try await autre.charger(), .illisible(statut: 304, reference: nil))
+        XCTAssertNil(vierge.requetes.first?.value(forHTTPHeaderField: "If-None-Match"))
+    }
+
     func testDeuxRequetesDifferentesNePartagentPasLeurCache() {
         let a = RequeteApi(.get, "/api/v1/c", parametres: parametresDefinis(["a": "1", "b": "2"]))
         let memeOrdreInverse = RequeteApi(.get, "/api/v1/c", parametres: parametresDefinis(["b": "2", "a": "1"]))

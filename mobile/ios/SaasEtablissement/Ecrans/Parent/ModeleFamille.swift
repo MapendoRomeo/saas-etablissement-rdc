@@ -122,6 +122,21 @@ struct SelecteurEnfant: View {
 enum RubriqueEnfant: Hashable, CaseIterable {
     case notes, bulletins, presences, emploiDuTemps, finances, documents
 
+    init(_ rubrique: DestinationNotification.Rubrique) {
+        switch rubrique {
+        case .bulletins: self = .bulletins
+        case .notes: self = .notes
+        case .presences: self = .presences
+        case .finances: self = .finances
+        case .emploiDuTemps: self = .emploiDuTemps
+        }
+    }
+
+    /// Un élève n'a pas accès aux finances : la rubrique n'apparaît pas.
+    static func accessibles(_ enfant: Enfant?) -> [RubriqueEnfant] {
+        enfant?.financesAccessibles == false ? allCases.filter { $0 != .finances } : allCases
+    }
+
     var libelle: String {
         switch self {
         case .notes: return "Notes"

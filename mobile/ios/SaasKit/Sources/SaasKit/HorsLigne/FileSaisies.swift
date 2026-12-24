@@ -134,9 +134,21 @@ public actor FileSaisies {
 
     // MARK: Résolution
 
-    /// Garde la valeur du serveur : la saisie locale est retirée.
+    /// Garde la valeur du serveur. Pour un conflit, cette valeur est renvoyée à l'identique :
+    /// le serveur la reconnaît et inscrit la décision au journal d'audit. Une saisie refusée
+    /// est simplement retirée.
     public func accepterServeur(_ id: Saisie.ID) throws {
-        try modifier { $0.saisies.removeAll { $0.id == id && $0.demandeUneAction } }
+        try modifier { etat in
+            guard let rang = etat.saisies.firstIndex(where: { $0.id == id && $0.demandeUneAction }) else { return }
+            let ancienne = etat.saisies.remove(at: rang)
+            guard ancienne.etat == .conflit, let serveur = ancienne.valeurServeur, let version = serveur.version,
+                  let contenu = serveur.contenu(comme: ancienne.contenu)
+            else { return }
+            etat.saisies.append(Saisie(
+                id: UUID(), proprietaire: ancienne.proprietaire, contenu: contenu,
+                eleve: ancienne.eleve, sujet: ancienne.sujet, saisieLe: horloge(), versionDeBase: version
+            ))
+        }
     }
 
     /// Renvoie la valeur locale en s'appuyant sur la version du serveur, que l'utilisateur a

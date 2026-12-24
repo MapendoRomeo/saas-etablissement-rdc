@@ -15,87 +15,39 @@ struct AccueilFamilleView: View {
     }
 }
 
+/// Quatre lignes, dont trois arrivent avec la liste des enfants : sur un réseau lent, l'écran
+/// ne demande qu'une réponse de plus, l'emploi du temps.
 private struct ResumeEnfant: View {
     @ObservedObject var session: SessionDeTravail
     @ObservedObject var famille: ModeleFamille
     let enfant: Enfant
-
-    @StateObject private var bulletins: Chargeur<[Bulletin]>
-    @StateObject private var presences: Chargeur<HistoriquePresences>
     @StateObject private var emploi: Chargeur<EmploiDuTemps>
-    @StateObject private var finances: Chargeur<FinancesEnfant>
     private let jour = JourCalendaire(date: Date())
 
     init(session: SessionDeTravail, famille: ModeleFamille, enfant: Enfant) {
         self.session = session
         self.famille = famille
         self.enfant = enfant
-        let jour = JourCalendaire(date: Date())
-        let debutDuMois = JourCalendaire(annee: jour.annee, mois: jour.mois, jour: 1)
-        _bulletins = StateObject(wrappedValue: Chargeur(session.famille.bulletins(enfant: enfant.id)))
-        _presences = StateObject(wrappedValue: Chargeur(session.famille.presences(enfant: enfant.id, du: debutDuMois, au: jour)))
         _emploi = StateObject(wrappedValue: Chargeur(session.famille.emploiDuTemps(enfant: enfant.id)))
-        _finances = StateObject(wrappedValue: Chargeur(session.famille.finances(enfant: enfant.id)))
     }
 
     var body: some View {
         List {
             Section { SelecteurEnfant(famille: famille, enfant: enfant) }
-
-            Section("Dernier bulletin") {
-                Bloc(chargeur: bulletins) { liste in
-                    if let dernier = liste.first {
-                        NavigationLink(value: RouteEnfant(enfant: enfant.id, rubrique: .bulletins)) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(dernier.titre).font(.headline)
-                                if let resultat = dernier.resultat { Text(resultat).monospacedDigit() }
-                            }
-                        }
-                    } else {
-                        Text("Aucun bulletin publié.").foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            Section("Ce mois-ci") {
-                Bloc(chargeur: presences) { historique in
-                    NavigationLink(value: RouteEnfant(enfant: enfant.id, rubrique: .presences)) {
-                        Text("Absences : \(historique.summary.absent + historique.summary.justified) · Retards : \(historique.summary.late)")
-                            .monospacedDigit()
-                    }
-                }
-            }
-
-            Section("Prochain cours") {
-                Bloc(chargeur: emploi) { semaine in
-                    NavigationLink(value: RouteEnfant(enfant: enfant.id, rubrique: .emploiDuTemps)) {
-                        if let prochain = semaine.prochainCours(jour: jour, heure: HeureLocale(date: Date())) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                if prochain.jour != jour {
-                                    Text(prochain.jour.titre).font(.subheadline).foregroundStyle(.secondary)
-                                }
-                                LigneCours(cours: prochain.cours, montrerClasse: false)
-                            }
-                        } else {
-                            Text("Aucun cours programmé.").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-
-            Section("Situation financière") {
-                Bloc(chargeur: finances) { finances in
-                    NavigationLink(value: RouteEnfant(enfant: enfant.id, rubrique: .finances)) {
-                        SoldesView(totaux: finances.currencyTotals)
-                    }
+            Section {
+                LigneResume(enfant: enfant, rubrique: .bulletins, libelle: "Dernier bulletin") { dernierBulletin }
+                LigneResume(enfant: enfant, rubrique: .presences, libelle: "Assiduité, 30 derniers jours") { assiduite }
+                LigneResume(enfant: enfant, rubrique: .emploiDuTemps, libelle: "Prochain cours") { prochainCours }
+                if enfant.financesAccessibles {
+                    LigneResume(enfant: enfant, rubrique: .finances, libelle: "Solde dû") { soldes }
                 }
             }
         }
-        .task { await charger() }
+        .task { await emploi.charger() }
         .refreshable {
             await Task {
                 await famille.charger()
-                await charger()
+                await emploi.charger()
             }.value
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -105,27 +57,77 @@ private struct ResumeEnfant: View {
         }
     }
 
-    private func charger() async {
-        await bulletins.charger()
-        await presences.charger()
-        await emploi.charger()
-        await finances.charger()
+    @ViewBuilder
+    private var dernierBulletin: some View {
+        if let bulletin = enfant.latestReportCard {
+            Text([bulletin.titre, bulletin.resultat].compactMap { $0 }.joined(separator: " · "))
+        } else {
+            Text("Aucun bulletin publié")
+        }
+        if let nouveaux = enfant.alerts?.bulletinsNonLus, nouveaux > 0 {
+            StatutEnLigne(texte: Pluriel.texte(nouveaux, "bulletin") + " à lire", ton: .info, symbole: "doc.text")
+        }
+    }
+
+    @ViewBuilder
+    private var assiduite: some View {
+        if let alertes = enfant.alerts {
+            Text(
+                Pluriel.texte(alertes.absences30Jours, "absence non justifiée", "absences non justifiées")
+                    + " · " + Pluriel.texte(alertes.retards30Jours, "retard")
+            )
+        } else {
+            Text("Non communiquée")
+        }
+    }
+
+    @ViewBuilder
+    private var prochainCours: some View {
+        if let semaine = emploi.valeur {
+            if let prochain = semaine.prochainCours(jour: jour, heure: HeureLocale(date: Date())) {
+                Text(prochain.cours.subject.name)
+                Text((prochain.jour == jour ? "" : prochain.jour.titre + " · ") + prochain.cours.horaire)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Aucun cours programmé")
+            }
+        } else if let erreur = emploi.erreur {
+            Text(MessagesErreur.texte(erreur)).font(.subheadline).foregroundStyle(.secondary)
+        } else {
+            Text("Chargement…").foregroundStyle(.secondary)
+        }
+    }
+
+    /// Une devise par ligne, sans total : elles ne s'additionnent pas. Seul un retard est coloré.
+    @ViewBuilder
+    private var soldes: some View {
+        let dus = (enfant.balances ?? []).filter { $0.balanceMinor > 0 }
+        if dus.isEmpty { Text("Aucun solde dû") }
+        ForEach(dus) { solde in
+            Text(solde.montant.texte).accessibilityLabel(solde.montant.texteAccessible)
+            if solde.overdueMinor > 0 {
+                Text("Dont \(solde.enRetard.texte) en retard").font(.subheadline).foregroundStyle(TonStatut.alerte.texte)
+            }
+        }
     }
 }
 
-/// Partie d'un écran qui se charge seule : son échec n'empêche pas de lire le reste.
-private struct Bloc<Valeur: Sendable, Contenu: View>: View {
-    @ObservedObject var chargeur: Chargeur<Valeur>
-    @ViewBuilder let contenu: (Valeur) -> Contenu
+/// Libellé, valeur, chevron.
+private struct LigneResume<Valeur: View>: View {
+    let enfant: Enfant
+    let rubrique: RubriqueEnfant
+    let libelle: String
+    @ViewBuilder let valeur: () -> Valeur
 
     var body: some View {
-        if let valeur = chargeur.valeur {
-            contenu(valeur)
-        } else if let erreur = chargeur.erreur {
-            Text(MessagesErreur.texte(erreur)).font(.subheadline).foregroundStyle(.secondary)
-            Button("Réessayer") { Task { await chargeur.charger() } }
-        } else {
-            Text("Chargement…").foregroundStyle(.secondary)
+        NavigationLink(value: RouteEnfant(enfant: enfant.id, rubrique: rubrique)) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(libelle).font(.subheadline).foregroundStyle(.secondary)
+                valeur()
+            }
+            .monospacedDigit()
+            .padding(.vertical, 4)
         }
     }
 }

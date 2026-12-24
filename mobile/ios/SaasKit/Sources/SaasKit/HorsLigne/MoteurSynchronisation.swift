@@ -30,18 +30,18 @@ private struct ValeurServeurRecue: Decodable {
     let minutesLate: Int?
     let score: Decimale?
     let isAbsent: Bool?
+    let note: String?
+    let comment: String?
     let version: Int?
     let updatedBy: Libelle?
-    let recordedBy: Libelle?
-    let enteredBy: Libelle?
     let updatedAt: Date?
 
     var valeur: ValeurServeur {
         ValeurServeur(
             // Le champ `status` d'une note désigne son cycle de vie, pas une présence.
             status: status.flatMap(StatutPresence.init(rawValue:)),
-            minutesLate: minutesLate, score: score, isAbsent: isAbsent, version: version,
-            auteur: (updatedBy ?? recordedBy ?? enteredBy)?.texte, modifieeLe: updatedAt
+            minutesLate: minutesLate, score: score, isAbsent: isAbsent, remarque: note ?? comment,
+            version: version, auteur: updatedBy?.texte, modifieeLe: updatedAt
         )
     }
 }

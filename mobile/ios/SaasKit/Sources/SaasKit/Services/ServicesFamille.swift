@@ -104,7 +104,7 @@ public struct ServiceDocuments: Sendable {
 
     private func fichier(_ reponse: ReponseBrute, nom: String) throws -> FichierTelecharge {
         guard !reponse.donnees.isEmpty else { throw ErreurApi.illisible(statut: reponse.statut, reference: reponse.reference) }
-        let annonce = Self.nomAnnonce(reponse.etiquette)
+        let annonce = Self.nomAnnonce(reponse.disposition)
         let extensionFichier = annonce.flatMap(Self.extensionDe) ?? Self.extensionDuType(reponse.typeContenu)
         return FichierTelecharge(donnees: reponse.donnees, nom: Self.nomSur(nom, extension: extensionFichier))
     }

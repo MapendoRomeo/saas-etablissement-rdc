@@ -25,6 +25,13 @@ public actor CacheLecture {
         let cle: String
         let misAJourLe: Date
         let donnees: Data
+        let empreinte: String?
+    }
+
+    public struct Copie: Sendable {
+        public let donnees: Data
+        public let misAJourLe: Date
+        public let empreinte: String?
     }
 
     private let stockage: StockageFichiers
@@ -33,16 +40,16 @@ public actor CacheLecture {
         self.stockage = stockage
     }
 
-    public func enregistrer(_ donnees: Data, cle: String, le date: Date) throws {
-        let entree = Entree(cle: cle, misAJourLe: date, donnees: donnees)
+    public func enregistrer(_ donnees: Data, cle: String, le date: Date, empreinte: String? = nil) throws {
+        let entree = Entree(cle: cle, misAJourLe: date, donnees: donnees, empreinte: empreinte)
         try stockage.ecrire(try CodageJson.encoder(entree), nom: Self.nomFichier(cle))
     }
 
-    public func lire(cle: String) -> (donnees: Data, misAJourLe: Date)? {
+    public func lire(cle: String) -> Copie? {
         guard let brut = try? stockage.lire(Self.nomFichier(cle)),
               let entree = try? CodageJson.decoder(Entree.self, depuis: brut), entree.cle == cle
         else { return nil }
-        return (entree.donnees, entree.misAJourLe)
+        return Copie(donnees: entree.donnees, misAJourLe: entree.misAJourLe, empreinte: entree.empreinte)
     }
 
     public func oublier(cle: String) {
@@ -116,15 +123,28 @@ public struct LecteurApi: Sendable {
     private func charger<T: Decodable & Sendable>(_ requete: RequeteApi, _ type: T.Type) async throws -> Lecture<T> {
         let cle = Self.cle(requete)
         do {
-            let brute = try await client.executer(requete)
+            let copie = await cache.lire(cle: cle)
+            var demande = requete
+            demande.empreinteConnue = copie?.empreinte
+            var brute = try await client.executer(demande)
+            var donnees = brute.donnees
+            if brute.statut == 304 {
+                if let copie, (try? CodageJson.decoder(type, depuis: copie.donnees)) != nil {
+                    donnees = copie.donnees
+                } else {
+                    // Copie devenue illisible (nouvelle version de l'application) : tout relire.
+                    brute = try await client.executer(requete)
+                    donnees = brute.donnees
+                }
+            }
             let valeur: T
             do {
-                valeur = try CodageJson.decoder(type, depuis: brute.donnees)
+                valeur = try CodageJson.decoder(type, depuis: donnees)
             } catch {
                 throw ErreurApi.illisible(statut: brute.statut, reference: brute.reference)
             }
             let maintenant = horloge()
-            try? await cache.enregistrer(brute.donnees, cle: cle, le: maintenant)
+            try? await cache.enregistrer(donnees, cle: cle, le: maintenant, empreinte: brute.empreinte)
             return Lecture(valeur: valeur, misAJourLe: maintenant, provientDuCache: false)
         } catch {
             let erreur = ErreurApi.depuis(error)
