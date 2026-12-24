@@ -36,10 +36,10 @@ impl Capricieux {
 
 impl TransportEmail for Capricieux {
     fn envoyer(&self, message: &MessageEmail) -> Result<(), ErreurTransportEmail> {
-        let en_panne = self
-            .pannes
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok();
+        let restantes = self.pannes.load(Ordering::SeqCst);
+        let en_panne = restantes > 0;
+        self.pannes
+            .store(restantes.saturating_sub(1), Ordering::SeqCst);
         if en_panne {
             return Err(ErreurTransportEmail("serveur indisponible".to_string()));
         }
