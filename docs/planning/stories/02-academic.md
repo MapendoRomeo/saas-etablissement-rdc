@@ -72,8 +72,10 @@
     passés) ; `cargo test --offline -p worker --test migrations_integration --
     --include-ignored` vert ; `npm run lint`, `npm run typecheck`, `npm test`
     (47 fichiers / 453 tests) et `npm run build` verts.
-  - **CI** : en attente de la PR (à compléter après exécution des 10 jobs
-    requis).
+  - **CI verte** : run `51595470693` (commit `9b7d637`, PR #39) sur les 10
+    contrôles requis (`backend`, `web`, `android`, `ios`, `secrets`,
+    `dependencies`, `images (api)`, `images (worker)`, `images (web)`,
+    `backup-restore`).
 - **Limites** : le statut d'un tenant créé est `configuration` en base et dans
   l'API alors que le libellé FR-SAAS-003 et certains documents de référence
   mentionnent encore `pending_activation` — alignement à faire avec US-05-02 ;
