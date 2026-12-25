@@ -41,7 +41,7 @@ function Bilan({ classes }: { classes: readonly ClasseSuivie[] }) {
   const placees = somme("planned_hours");
   const prevues = somme("expected_hours");
   return (
-    <div className="grid gap-3 md:grid-cols-3">
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
       <Tuile
         aplat="menthe"
         titre="Classes publiées"
@@ -65,6 +65,8 @@ function Bilan({ classes }: { classes: readonly ClasseSuivie[] }) {
             fait={placees}
             total={prevues}
             libelle={`${heures(String(placees))} placées sur ${heures(String(prevues))} prévues`}
+            // Haute comme les cases voisines : les trois chiffres s'alignent.
+            className="h-3.5"
           />
         </Tuile>
       ) : null}
@@ -77,7 +79,15 @@ function Bilan({ classes }: { classes: readonly ClasseSuivie[] }) {
             ? "Chaque classe est publiée, sans conflit"
             : `${reprises > 1 ? "classes" : "classe"} à établir, en conflit ou sans enseignant`
         }
-      />
+        className={prevues > 0 ? "max-md:col-span-2" : undefined}
+      >
+        {/* Ce qui reste à reprendre est la part hachurée. */}
+        <Registre
+          fait={classes.length - reprises}
+          total={classes.length}
+          libelle={`${compter(classes.length - reprises, "classe en ordre", "classes en ordre")} sur ${classes.length}`}
+        />
+      </Tuile>
     </div>
   );
 }
@@ -110,7 +120,13 @@ function ATraiter({ classe }: { classe: ClasseSuivie }) {
   const conflits = conflitsDe(classe);
   if (!conflits && !sansEnseignant && !classe.outdated) {
     // « À établir » se lit déjà dans la colonne voisine.
-    return classe.published ? <Statut>Rien</Statut> : null;
+    return classe.published ? (
+      <Statut>
+        Rien
+        {/* Au téléphone, la colonne n'a plus de titre. */}
+        <span className="md:hidden"> à traiter</span>
+      </Statut>
+    ) : null;
   }
   return (
     <span className="flex flex-col items-start gap-0.5">

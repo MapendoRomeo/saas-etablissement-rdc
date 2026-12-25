@@ -11,8 +11,9 @@ import {
 import { Alerte } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { Initiales } from "@/components/patterns/initiales";
+import { EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
-import { StatusBadge, type StatusTone } from "@/components/patterns/status-badge";
+import { Statut, type StatusTone } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -100,13 +101,10 @@ const SIGNAUX: Record<string, { ton: StatusTone; icone: LucideIcon }> = {
 
 function StatutEtablissement({ statut }: { statut: string }) {
   const signal = SIGNAUX[statut];
-  const libelle = libelleStatutTenant(statut);
-  return signal ? (
-    <StatusBadge tone={signal.ton} icon={signal.icone}>
-      {libelle}
-    </StatusBadge>
-  ) : (
-    <span className="text-small text-texte-2">{libelle}</span>
+  return (
+    <Statut ton={signal?.ton} icone={signal?.icone}>
+      {libelleStatutTenant(statut)}
+    </Statut>
   );
 }
 
@@ -196,9 +194,10 @@ function LigneEtablissement({
   return (
     <article
       data-slot="etablissement"
-      className="flex flex-col gap-3 border-b border-separateur py-5 last:border-b-0"
+      className="relative flex flex-col gap-3 border-b border-separateur py-5 last:border-b-0 md:gap-0"
     >
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-3">
+      {/* À partir de 768 px, « Changer l'état » se place au bout de la ligne. */}
+      <header className="flex flex-wrap items-start gap-x-4 gap-y-3 md:pr-42">
         <Initiales nom={tenant.name} className="mt-0.5" />
         <div className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
           <h2 className="text-headline font-semibold break-words text-texte-1">
@@ -210,14 +209,14 @@ function LigneEtablissement({
           </p>
           <p className="text-caption text-texte-3">{historiqueDe(tenant)}</p>
         </div>
-        <span data-slot="statut-tenant">
+        <span data-slot="statut-tenant" className="text-small md:pt-2">
           <StatutEtablissement statut={tenant.status} />
         </span>
       </header>
 
       {actions.length > 0 ? (
         <details className="group/etat md:pl-13">
-          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center rounded-full bg-survol px-4.5 text-small font-semibold text-texte-1 transition-colors select-none group-open/etat:bg-selection hover:bg-selection md:min-h-9 [&::-webkit-details-marker]:hidden">
+          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center rounded-full bg-survol px-4.5 text-small font-semibold text-texte-1 transition-colors select-none group-open/etat:bg-selection hover:bg-selection md:absolute md:top-5 md:right-0 md:min-h-9 [&::-webkit-details-marker]:hidden">
             Changer l&apos;état
           </summary>
           <form
@@ -264,7 +263,7 @@ function LigneEtablissement({
           </form>
         </details>
       ) : (
-        <p className="max-w-texte text-small text-texte-2 md:pl-13">
+        <p className="max-w-texte text-small text-texte-2 md:pt-3 md:pl-13">
           Établissement archivé : les écritures sont interdites et les données
           sont conservées selon la politique de rétention. Aucune transition
           n&apos;est possible depuis cet état.
@@ -316,57 +315,6 @@ export function ListeEtablissements() {
     );
   }
 
-  if (etat === "expiree") {
-    return (
-      <Alerte
-        ton="danger"
-        titre="Votre session n'est pas valide."
-        action={
-          <Button type="button" onClick={() => naviguerVers("/connexion")}>
-            Se connecter
-          </Button>
-        }
-      >
-        Connectez-vous à nouveau pour gérer les établissements.
-      </Alerte>
-    );
-  }
-
-  if (etat === "interdit") {
-    return (
-      <Alerte ton="danger" titre="Accès non autorisé">
-        Vous n&apos;avez pas la permission de plateforme requise pour consulter
-        les établissements.
-      </Alerte>
-    );
-  }
-
-  if (etat === "indisponible") {
-    return (
-      <Alerte
-        ton="danger"
-        titre="Liste indisponible"
-        action={
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              setEtat("chargement");
-              setErreurChargement(null);
-              setRechargement((valeur) => valeur + 1);
-            }}
-          >
-            Réessayer
-          </Button>
-        }
-      >
-        {erreurChargement}
-      </Alerte>
-    );
-  }
-
-  if (etat === "chargement") return <SkeletonTable rows={4} columns={3} />;
-
   const creer = (
     <Button
       type="button"
@@ -376,24 +324,70 @@ export function ListeEtablissements() {
       Créer un établissement
     </Button>
   );
-  if (tenants.length === 0) {
-    return (
-      <EmptyState
-        title="Aucun établissement n'est encore enregistré sur la plateforme."
-        action={creer}
-      />
-    );
-  }
+  const nombre = etat === "pret" ? tenants.length : 0;
 
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-small text-texte-2">
-          {tenants.length} établissement{tenants.length > 1 ? "s" : ""} sur la
-          plateforme
-        </p>
-        {creer}
-      </div>
+  function contenu() {
+    if (etat === "expiree") {
+      return (
+        <Alerte
+          ton="danger"
+          titre="Votre session n'est pas valide."
+          action={
+            <Button type="button" onClick={() => naviguerVers("/connexion")}>
+              Se connecter
+            </Button>
+          }
+        >
+          Connectez-vous à nouveau pour gérer les établissements.
+        </Alerte>
+      );
+    }
+
+    if (etat === "interdit") {
+      return (
+        <Alerte ton="danger" titre="Accès non autorisé">
+          Vous n&apos;avez pas la permission de plateforme requise pour consulter
+          les établissements.
+        </Alerte>
+      );
+    }
+
+    if (etat === "indisponible") {
+      return (
+        <Alerte
+          ton="danger"
+          titre="Liste indisponible"
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setEtat("chargement");
+                setErreurChargement(null);
+                setRechargement((valeur) => valeur + 1);
+              }}
+            >
+              Réessayer
+            </Button>
+          }
+        >
+          {erreurChargement}
+        </Alerte>
+      );
+    }
+
+    if (etat === "chargement") return <SkeletonTable rows={4} columns={3} />;
+
+    if (tenants.length === 0) {
+      return (
+        <EmptyState
+          title="Aucun établissement n'est encore enregistré sur la plateforme."
+          action={creer}
+        />
+      );
+    }
+
+    return (
       <div className="flex flex-col">
         {tenants.map((tenant) => (
           <LigneEtablissement
@@ -404,6 +398,17 @@ export function ListeEtablissements() {
           />
         ))}
       </div>
-    </div>
+    );
+  }
+
+  return (
+    <>
+      <EntetePage
+        titre="Établissements de la plateforme"
+        precision={nombre > 0 ? `${nombre} au total` : undefined}
+        actions={nombre > 0 ? creer : null}
+      />
+      {contenu()}
+    </>
   );
 }

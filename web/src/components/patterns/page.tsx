@@ -113,7 +113,9 @@ export function EntetePage({
   return (
     <header className={cn("flex flex-col gap-4", className)}>
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-        <div className="flex min-w-0 items-center gap-4">
+        {/* Un long contexte passe à la ligne sous le titre au lieu de chasser les
+            actions. */}
+        <div className="flex min-w-0 flex-1 basis-72 items-center gap-4">
           {avant}
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex flex-wrap items-baseline gap-x-2.5">

@@ -1,6 +1,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { ChevronRight, type LucideIcon } from "lucide-react";
+import { decouperChiffre } from "@/components/patterns/grand-chiffre";
 import { cn } from "@/lib/utils";
 
 const TONS = {
@@ -82,6 +83,33 @@ export function Ligne({
       </div>
       {children}
     </li>
+  );
+}
+
+/**
+ * Un chiffre dans une ligne ou dans un anneau : le nombre, puis son unité plus
+ * petite. `GrandChiffre` impose la taille du chiffre unique d'un écran ; ici
+ * elle vient de la classe reçue.
+ */
+export function Valeur({
+  children,
+  className,
+}: {
+  /** Valeur déjà formatée, unité comprise. */
+  children: string;
+  className?: string;
+}) {
+  const [nombre, unite] = decouperChiffre(children);
+  return (
+    <span className={cn("font-semibold whitespace-nowrap tabular", className)}>
+      {nombre}
+      {unite ? (
+        <span className="text-[0.6em] font-medium tracking-normal">
+          {"\u00a0"}
+          {unite}
+        </span>
+      ) : null}
+    </span>
   );
 }
 

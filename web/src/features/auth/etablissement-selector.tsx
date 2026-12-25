@@ -3,7 +3,7 @@
 import * as React from "react";
 import { ArrowRight, Check, Loader2 } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
-import { aplatDe } from "@/components/patterns/aplats";
+import { APLATS, aplatDe, type Aplat } from "@/components/patterns/aplats";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { ErrorState } from "@/components/patterns/error-state";
 import { Button } from "@/components/ui/button";
@@ -77,8 +77,25 @@ type PanneAction = {
   requestId?: string;
 };
 
+const TEINTES = Object.keys(APLATS) as Aplat[];
+
+/** La couleur de chaque école vient de son nom ; déjà prise dans la liste, elle
+ * laisse la place à la première libre, pour qu'on les distingue d'un regard. */
+function teintesDistinctes(noms: string[]): Aplat[] {
+  const prises = new Set<Aplat>();
+  return noms.map((nom) => {
+    const sienne = aplatDe(nom);
+    const teinte = prises.has(sienne)
+      ? (TEINTES.find((autre) => !prises.has(autre)) ?? sienne)
+      : sienne;
+    prises.add(teinte);
+    return teinte;
+  });
+}
+
 type CarteEtablissementProps = {
   appartenance: AppartenanceActive;
+  teinte: Aplat;
   courant?: boolean;
   enCours?: boolean;
   desactive: boolean;
@@ -88,6 +105,7 @@ type CarteEtablissementProps = {
 
 function CarteEtablissement({
   appartenance,
+  teinte,
   courant = false,
   enCours = false,
   desactive,
@@ -111,9 +129,9 @@ function CarteEtablissement({
           desactive && !enCours && !courant && "opacity-50",
         )}
       >
-        <MiniCahier teinte={aplatDe(appartenance.tenant_name)} />
+        <MiniCahier teinte={teinte} />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-headline font-semibold break-words text-texte-1">
+          <span className="text-headline font-semibold text-balance break-words text-texte-1">
             {appartenance.tenant_name}
           </span>
           {courant ? (
@@ -303,6 +321,9 @@ export function EtablissementSelector() {
     etat.phase === "selection" ? etat.selection.selection_ticket : undefined;
   const courantId =
     etat.phase === "bascule" ? etat.session.tenant.tenant_id : null;
+  const teintes = teintesDistinctes(
+    appartenances.map((appartenance) => appartenance.tenant_name),
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -331,7 +352,7 @@ export function EtablissementSelector() {
         className="-mx-3 flex flex-col gap-1"
         aria-label="Établissements accessibles"
       >
-        {appartenances.map((appartenance) => {
+        {appartenances.map((appartenance, rang) => {
           const courant = appartenance.tenant_id === courantId;
           const enCours = cibleEnCours === appartenance.tenant_id;
           const libelleAction = courant
@@ -344,6 +365,7 @@ export function EtablissementSelector() {
             <CarteEtablissement
               key={appartenance.membership_id}
               appartenance={appartenance}
+              teinte={teintes[rang]!}
               courant={courant}
               enCours={enCours}
               desactive={occupe}

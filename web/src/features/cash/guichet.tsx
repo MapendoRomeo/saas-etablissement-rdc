@@ -423,7 +423,8 @@ function Encaissement({
               </Button>
             ) : null}
           </div>
-          <div className="grid gap-4 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.1fr)_minmax(0,1.3fr)]">
+          {/* Le nom du payeur est long : il a sa ligne. */}
+          <div className="grid gap-4 md:grid-cols-2 md:[&>:last-child]:col-span-2">
             <ChampChoix
               nom="payment_method_id"
               libelle="Mode de paiement"

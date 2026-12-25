@@ -494,7 +494,7 @@ export function EcranStructure() {
         }
         actions={
           modifiable && structure && structure.levels.length > 0 ? (
-            <>
+            <div className="flex flex-wrap gap-2 max-md:w-min">
               {peutActiver ? (
                 <Button
                   variant="secondary"
@@ -509,7 +509,7 @@ export function EcranStructure() {
                   Ajouter une section
                 </Button>
               ) : null}
-            </>
+            </div>
           ) : null
         }
       />

@@ -25,6 +25,7 @@ import { BarreActions } from "@/components/patterns/barre-actions";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { Initiales } from "@/components/patterns/initiales";
 import { CorpsPage, EntetePage, SectionPage } from "@/components/patterns/page";
 import { AccesRefuse } from "@/components/shell/acces-refuse";
 import { Button } from "@/components/ui/button";
@@ -387,11 +388,16 @@ function FormulaireLot({
                           />
                           <label
                             htmlFor={id}
-                            className="flex flex-1 flex-wrap items-baseline justify-between gap-x-4 py-1.5 text-small"
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2 text-small"
                           >
-                            {ligne.student.display_name}
-                            <span className="font-mono text-caption text-texte-2">
-                              {ligne.student.matricule}
+                            <Initiales nom={ligne.student.display_name} />
+                            <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-4">
+                              <span className="font-medium break-words text-texte-1">
+                                {ligne.student.display_name}
+                              </span>
+                              <span className="text-caption text-texte-2 tabular">
+                                {ligne.student.matricule}
+                              </span>
                             </span>
                           </label>
                         </li>

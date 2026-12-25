@@ -2,15 +2,14 @@
 
 /** Bulletins publiés et leur PDF (UX-PAR-02, US-21-06). */
 
-import { CircleDot } from "lucide-react";
+import { Award, CircleDot } from "lucide-react";
 import { APLATS } from "@/components/patterns/aplats";
 import { Anneau } from "@/components/patterns/avancement";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { StatusBadge } from "@/components/patterns/status-badge";
 import { BoutonFichier } from "@/features/famille/bouton-fichier";
-import { SqueletteAplats } from "@/features/famille/ligne";
+import { SqueletteAplats, Valeur } from "@/features/famille/ligne";
 import {
   FRAICHEUR,
   formatPourcentage,
@@ -56,9 +55,9 @@ function LigneBulletin({
             fait={Number(bulletin.percentage)}
             total={100}
             libelle={`${pourcentage} des points`}
-            className="shrink-0 max-md:self-center"
+            className="size-40 shrink-0 max-md:self-center md:size-44"
           >
-            <GrandChiffre className="text-title">{pourcentage}</GrandChiffre>
+            <Valeur className="text-heading">{pourcentage}</Valeur>
           </Anneau>
         ) : null}
         <div className="flex min-w-0 flex-col gap-1">
@@ -92,9 +91,7 @@ function LigneBulletin({
           </span>
         </div>
         {dernier ? null : (
-          <GrandChiffre className="shrink-0 text-heading">
-            {pourcentage}
-          </GrandChiffre>
+          <Valeur className="shrink-0 text-heading">{pourcentage}</Valeur>
         )}
       </div>
       <BoutonFichier
@@ -133,6 +130,7 @@ export function BulletinsDeLEnfant({ eleveId }: { eleveId: string }) {
       estVide={({ items }) => items.length === 0}
       vide={
         <EmptyState
+          icon={Award}
           title="Aucun bulletin n'est encore publié."
           description="Il apparaîtra ici dès que l'école l'aura publié."
         />

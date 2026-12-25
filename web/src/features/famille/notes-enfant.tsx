@@ -3,12 +3,12 @@
 /** Notes publiées d'une année, par matière (UX-PAR-02). */
 
 import * as React from "react";
+import { NotebookPen } from "lucide-react";
 import { APLATS, aplatMatiere } from "@/components/patterns/aplats";
 import { Avancement } from "@/components/patterns/avancement";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { GrandChiffre } from "@/components/patterns/grand-chiffre";
-import { SqueletteAplats } from "@/features/famille/ligne";
+import { SqueletteAplats, Valeur } from "@/features/famille/ligne";
 import { SelecteurNatif } from "@/features/famille/selecteur-natif";
 import {
   FRAICHEUR,
@@ -39,9 +39,9 @@ function Evaluation({ note }: { note: Note }) {
         ) : score === null ? (
           <span className="shrink-0 text-small font-medium">Non noté</span>
         ) : (
-          <GrandChiffre className="shrink-0 text-heading">
+          <Valeur className="shrink-0 text-heading">
             {formatNote(score, max_score)}
-          </GrandChiffre>
+          </Valeur>
         )}
       </div>
       {score !== null && !note.is_absent ? (
@@ -162,6 +162,7 @@ export function NotesDeLEnfant({ eleveId }: { eleveId: string }) {
       estVide={({ subjects }) => subjects.length === 0}
       vide={
         <EmptyState
+          icon={NotebookPen}
           title="Aucune note n'est encore publiée."
           description="Les notes apparaissent ici dès que l'enseignant les publie."
         />

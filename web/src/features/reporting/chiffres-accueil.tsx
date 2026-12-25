@@ -23,7 +23,8 @@ const SUJETS: Record<string, Aplat> = {
   attendance: "menthe",
   absences: "rose",
   late: "beurre",
-  marks_entered: "lilas",
+  // À côté de la moyenne, déjà lilas.
+  marks_entered: "peche",
   results: "lilas",
   outstanding: "beurre",
   collected_today: "menthe",
@@ -110,17 +111,24 @@ function contexteDe(indicateur: Indicateur): string[] {
   return elements.filter((element): element is string => Boolean(element));
 }
 
-/** Une précision (« 67 garçons ») passe à la ligne en entier. */
-function Precisions({ elements }: { elements: readonly string[] }) {
+/**
+ * Une précision (« 67 garçons ») passe à la ligne en entier. Le point qui la
+ * précède sort du cadre en début de ligne : aucun ne traîne au bord.
+ */
+export function Precisions({ elements }: { elements: readonly string[] }) {
   return (
-    <span>
-      {elements.map((element, rang) => (
-        <React.Fragment key={element}>
-          {rang > 0 ? " · " : null}
-          <span className="inline-block">{element}</span>
-        </React.Fragment>
-      ))}
-    </span>
+    <div className="overflow-hidden">
+      <p className="-ml-3 flex flex-wrap">
+        {elements.map((element) => (
+          <span
+            key={element}
+            className="relative pl-3 before:absolute before:left-1 before:content-['·']"
+          >
+            {element}
+          </span>
+        ))}
+      </p>
+    </div>
   );
 }
 
@@ -164,7 +172,11 @@ export function ChiffresAccueil({
   if (indicateurs.length === 0) return null;
   return (
     <section aria-label="Chiffres clés" className="flex flex-col gap-3">
-      <ChiffresCles chiffres={indicateurs.map(chiffreCle)} />
+      <ChiffresCles
+        chiffres={indicateurs.map(chiffreCle)}
+        // Les chiffres d'une rangée se lisent sur la même ligne.
+        className="[&_dd:first-of-type]:mt-0"
+      />
       <Definitions
         titre="Comment ces chiffres sont calculés"
         elements={indicateurs.map(({ label, definition }) => ({

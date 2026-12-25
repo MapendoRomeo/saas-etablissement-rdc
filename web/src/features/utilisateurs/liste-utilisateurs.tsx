@@ -72,6 +72,24 @@ const FILTRE_ROLE: FiltreListe = {
 
 const PAR_PAGE = 20;
 
+/** L'API ne donne que le code du rôle ; ceux-ci ont un accent ou un article. */
+const NOMS_ROLES: Record<string, string> = {
+  BIBLIOTHECAIRE: "Bibliothécaire",
+  DIRECTEUR_DISCIPLINES: "Directeur des disciplines",
+  DIRECTEUR_ETUDES: "Directeur des études",
+  ELEVE: "Élève",
+  PREFET: "Préfet",
+  SECRETAIRE: "Secrétaire",
+};
+
+function RoleInvite({ code }: { code: string }) {
+  return (
+    <span className="font-medium text-texte-1 lowercase first-letter:uppercase">
+      {NOMS_ROLES[code] ?? code.replaceAll("_", " ")}
+    </span>
+  );
+}
+
 const COLONNES: readonly Colonne<Utilisateur>[] = [
   {
     cle: "email",
@@ -118,7 +136,10 @@ function Entete({
     <EntetePage
       titre="Utilisateurs"
       precision={nombre}
-      contexte={contexte}
+      // Largeur de lecture : la phrase passe à la ligne, l'action reste à droite.
+      contexte={
+        contexte ? <span className="max-w-texte">{contexte}</span> : undefined
+      }
       actions={
         <SiPermission code="user.create">
           <Button
@@ -164,9 +185,7 @@ function Invitations({
             <li key={invitation.id} className="text-small">
               <IdentiteUtilisateur email={invitation.email} attendue>
                 <span className="flex flex-wrap gap-x-1.5 text-caption font-normal text-texte-2">
-                  <span className="font-medium text-texte-1">
-                    {invitation.role_code}
-                  </span>
+                  <RoleInvite code={invitation.role_code} />
                   <span>
                     · expire {momentEnPhrase(invitation.expires_at)}
                   </span>

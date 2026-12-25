@@ -25,17 +25,25 @@ export function GrandChiffre({
   return (
     <span
       className={cn(
-        "text-display font-semibold whitespace-nowrap tabular [font-size:clamp(1.375rem,15cqi,var(--taille-chiffre))] [line-height:1.1]",
+        "text-[length:clamp(1.375rem,15cqi,var(--taille-chiffre))] leading-[1.1] font-semibold tracking-[-0.035em] whitespace-nowrap tabular",
         className,
       )}
     >
-      {nombre}
       {unite ? (
-        <span className="text-[0.5em] font-medium tracking-normal">
-          {"\u00a0"}
-          {unite}
-        </span>
-      ) : null}
+        <>
+          {/* Lu d'un trait : « 318,00 USD », pas un nombre puis une unité. */}
+          <span className="sr-only">{children}</span>
+          <span aria-hidden="true">
+            {nombre}
+            <span className="text-[0.5em] font-medium tracking-normal">
+              {"\u00a0"}
+              {unite}
+            </span>
+          </span>
+        </>
+      ) : (
+        nombre
+      )}
     </span>
   );
 }

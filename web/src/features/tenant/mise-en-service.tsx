@@ -138,7 +138,9 @@ function CaseEtape({
   return (
     <li
       className={cn(
-        "group/etape relative isolate flex min-h-44 flex-col gap-4 overflow-hidden rounded-xl p-5",
+        "group/etape relative isolate flex flex-col gap-2 overflow-hidden rounded-xl p-5 md:min-h-44 md:gap-4",
+        // Au téléphone, la prochaine étape ne se cherche pas sous les autres.
+        suivante && "max-md:order-first",
         etape.done
           ? "bg-sarcelle text-encre-sarcelle"
           : suivante

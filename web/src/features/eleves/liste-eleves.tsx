@@ -22,7 +22,10 @@ import { SiPermission, useAnnee } from "@/lib/session";
 
 export function StatutDeLEleve({ statut }: { statut: StatutEleve }) {
   const libelle = LIBELLES_STATUT_ELEVE[statut];
-  if (statut === "active") return <Statut>{libelle}</Statut>;
+  // Au téléphone, l'état normal se tait : la place va au nom et à la classe.
+  if (statut === "active") {
+    return <Statut className="max-md:sr-only">{libelle}</Statut>;
+  }
   return (
     <Statut ton="neutral" icone={statut === "archived" ? Archive : LogOut}>
       {libelle}
@@ -53,6 +56,7 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
   {
     cle: "matricule",
     titre: "Matricule",
+    mobile: "masquee",
     className: "whitespace-nowrap tabular",
     rendu: (e) => <span className="text-texte-2">{e.matricule}</span>,
   },

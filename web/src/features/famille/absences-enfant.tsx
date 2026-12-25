@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import {
+  CalendarCheck,
   CircleCheck,
   CircleX,
   Clock,
@@ -156,6 +157,7 @@ export function AbsencesDeLEnfant({ eleveId }: { eleveId: string }) {
       estVide={({ summary }) => summary.total === 0}
       vide={
         <EmptyState
+          icon={CalendarCheck}
           title="Aucun appel n'est encore enregistré cette année."
           description="Les absences et les retards apparaîtront ici après l'appel."
         />

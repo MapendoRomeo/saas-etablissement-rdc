@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { expect, test as base, type Page } from "@playwright/test";
 
 /** Comptes de l'école de démonstration (`scripts/db/jeu-demo.sql`). */
@@ -34,7 +33,7 @@ export async function seConnecter(
   await expect(page).not.toHaveURL(/connexion/);
 }
 
-const AXE = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
 
 type Manquement = { id: string; impact: string | null; aide: string; cibles: string[] };
 

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { CorpsPage, EntetePage } from "@/components/patterns/page";
+import { CorpsPage } from "@/components/patterns/page";
 import { ListeEtablissements } from "@/features/plateforme/liste-etablissements";
 
 /* Cycle de vie des établissements de la plateforme (US-05-02, FR-SAAS-004,
@@ -17,7 +17,6 @@ export const metadata: Metadata = {
 export default function EtablissementsPlateformePage() {
   return (
     <CorpsPage largeur="fiche">
-      <EntetePage titre="Établissements de la plateforme" />
       <ListeEtablissements />
     </CorpsPage>
   );

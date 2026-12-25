@@ -2,7 +2,13 @@
 
 /** Factures, paiements et reçus (UX-PAR-05, US-21-08), en lecture seule. */
 
-import { ChevronDown, CircleAlert, CircleCheck, ReceiptText } from "lucide-react";
+import {
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  ReceiptText,
+  Wallet,
+} from "lucide-react";
 import { APLATS } from "@/components/patterns/aplats";
 import { Avancement } from "@/components/patterns/avancement";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -77,8 +83,9 @@ function Soldes({
             <dt className="text-headline font-semibold">
               Reste à payer en {total.currency === "USD" ? "dollars" : "francs"}
             </dt>
-            <dd className="pt-1">
-              <GrandChiffre className="text-[clamp(2.5rem,13vw,3.75rem)] leading-[1.1]">
+            {/* La taille suit la largeur de l'aplat : des millions de francs tiennent. */}
+            <dd className="@container pt-1">
+              <GrandChiffre className="[font-size:clamp(1.75rem,14cqi,3.75rem)]">
                 {formatMontant(total.balance_minor, total.currency)}
               </GrandChiffre>
             </dd>
@@ -270,6 +277,7 @@ export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
       }
       vide={
         <EmptyState
+          icon={Wallet}
           title="Aucune facture n'a encore été émise."
           description="Les factures, les paiements et les reçus apparaîtront ici."
         />

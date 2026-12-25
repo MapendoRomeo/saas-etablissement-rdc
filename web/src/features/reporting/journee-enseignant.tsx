@@ -40,9 +40,11 @@ const APPELS: Record<
 function StatutAppel({ etat }: { etat: EtatAppel }) {
   const { mot, icone, ton } = APPELS[etat];
   return (
-    <Statut ton={ton} icone={icone}>
-      {mot}
-    </Statut>
+    <span className="flex">
+      <Statut ton={ton} icone={icone}>
+        {mot}
+      </Statut>
+    </span>
   );
 }
 
@@ -123,8 +125,15 @@ function BlocCours({
       ) : (
         <span className="flex flex-col gap-1">{cours}</span>
       )}
-      <p className="text-small">
-        {[seance.class.display_name, seance.room].filter(Boolean).join(" · ")}
+      <p className="text-small text-balance">
+        {seance.class.display_name}
+        {seance.room ? (
+          <>
+            {/* Dans un bloc étroit de la frise, la salle a sa propre ligne. */}
+            <span className="lg:sr-only"> · </span>
+            <span className="lg:block">{seance.room}</span>
+          </>
+        ) : null}
       </p>
       <span className="mt-auto inline-flex items-center gap-1.5 pt-2 text-caption font-semibold max-lg:absolute max-lg:top-4 max-lg:right-4 max-lg:pt-0">
         <Icone aria-hidden="true" strokeWidth={2} className="size-4 shrink-0" />

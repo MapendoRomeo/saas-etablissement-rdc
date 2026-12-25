@@ -185,7 +185,11 @@ export function SectionCharge({
                     {
                       cle: "class",
                       titre: "Classe",
-                      rendu: (cours) => cours.class.display_name,
+                      rendu: (cours) => (
+                        <span className="max-md:pl-12">
+                          {cours.class.display_name}
+                        </span>
+                      ),
                     },
                     {
                       cle: "start_date",

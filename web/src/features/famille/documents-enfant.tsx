@@ -48,6 +48,7 @@ export function DocumentsDeLEnfant({ eleveId }: { eleveId: string }) {
       estVide={(page) => partages(page).length === 0}
       vide={
         <EmptyState
+          icon={FileText}
           title="Aucun document partagé."
           description="Les attestations et courriers que l'école vous adresse apparaîtront ici."
         />

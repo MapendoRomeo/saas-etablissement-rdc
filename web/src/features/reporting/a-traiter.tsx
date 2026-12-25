@@ -59,9 +59,11 @@ const ICONES: Record<string, LucideIcon> = {
   invoices_overdue: CalendarClock,
 };
 
-/** Des cases aussi grandes que leur nombre le permet. */
+/** Des cases aussi grandes que leur nombre le permet : peu, elles se partagent la largeur. */
 function tailleCases(total: number): string {
-  if (total <= 8) return "gap-2 *:size-11 *:rounded-md";
+  if (total <= 12) {
+    return "gap-1.5 md:gap-2 *:h-12 *:w-auto *:min-w-4 *:flex-1 *:rounded-md";
+  }
   if (total <= 24) return "gap-1.5 *:size-7 *:rounded-sm";
   return "gap-1 *:size-4.5";
 }
@@ -147,6 +149,8 @@ export function ATraiter({
       ? undefined
       : visibles.find(({ code }) => code === "attendance_missing");
   const lignes = visibles.filter((action) => action !== appels);
+  // Seule, la tuile prend toute la largeur.
+  const cote = appels !== undefined && lignes.length > 0;
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4">
@@ -175,13 +179,13 @@ export function ATraiter({
         <ul
           // La hauteur en trop de la tuile va sous la dernière ligne.
           style={
-            appels
+            cote
               ? { gridTemplateRows: `repeat(${lignes.length}, auto) 1fr` }
               : undefined
           }
           className={cn(
             "grid grid-cols-1 gap-x-10",
-            appels && "lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]",
+            cote && "lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]",
           )}
         >
           {appels ? (
@@ -200,9 +204,11 @@ export function ATraiter({
               href={lienSur(action.href)}
               valeur={
                 action.priority === "high" ? (
-                  <Statut ton="warning" icone={CalendarClock}>
-                    Aujourd&apos;hui
-                  </Statut>
+                  <span className="flex">
+                    <Statut ton="warning" icone={CalendarClock}>
+                      Aujourd&apos;hui
+                    </Statut>
+                  </span>
                 ) : undefined
               }
             />

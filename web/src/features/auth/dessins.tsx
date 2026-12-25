@@ -42,8 +42,9 @@ const TEINTES: Record<Teinte, { fond: string; voile: string; trait: string }> = 
   },
 };
 
-/** Ombre à plat : la même forme, décalée. */
-const OMBRE = "fill-encre-sarcelle/12";
+/** Ombre à plat : la même forme, décalée. Le voile reste sombre dans les deux
+ * thèmes ; une encre, elle, éclairerait la couverture en mode sombre. */
+const OMBRE = "fill-voile/30";
 
 const arrondi = (valeur: number) => Math.round(valeur * 10) / 10;
 
@@ -290,10 +291,11 @@ export function DessinBureau({ className }: { className?: string }) {
         <Cahier x={284} y={-176} l={422} h={392} teinte="ciel" etiquette={196} />
         <Cahier x={284} y={838} l={422} h={392} teinte="menthe" etiquette={52} />
         <Cahier x={846} y={64} l={296} h={384} teinte="lilas" />
-        <Craie x={846} y={490} fond="fill-sur-bouton" />
+        <Craie x={846} y={490} fond="fill-fond" />
         <Craie x={846} y={552} l={150} fond="fill-beurre" voile="fill-encre-beurre/15" />
         <Craie x={846} y={614} l={204} fond="fill-rose" voile="fill-encre-rose/15" />
-        <Cahier x={846} y={694} l={296} h={384} teinte="beurre" />
+        {/* Étiquette basse : plus haut, son blanc mange le coin de la feuille au téléphone. */}
+        <Cahier x={846} y={694} l={296} h={384} teinte="beurre" etiquette={212} />
 
         <rect x={294} y={263} width={422} height={542} rx={10} className={OMBRE} />
         <rect x={284} y={250} width={422} height={542} rx={10} className="fill-fond" />
@@ -349,7 +351,7 @@ export function DessinPageArrachee({ className }: { className?: string }) {
       </defs>
       <g transform="rotate(-9 500 500)">
         <Cahier x={60} y={-250} l={300} h={390} teinte="beurre" />
-        <Craie x={420} y={76} fond="fill-sur-bouton" />
+        <Craie x={420} y={76} fond="fill-fond" />
         <Craie x={640} y={76} l={150} fond="fill-lilas" voile="fill-encre-lilas/15" />
         <Cahier x={640} y={870} l={300} h={390} teinte="lilas" etiquette={40} />
 
@@ -407,7 +409,7 @@ export function DessinMineCassee({ className }: { className?: string }) {
         <Cahier x={-60} y={250} l={290} h={390} teinte="lilas" />
         <Cahier x={-60} y={680} l={290} h={390} teinte="menthe" />
         <Cahier x={790} y={330} l={290} h={390} teinte="beurre" />
-        <Craie x={790} y={250} fond="fill-sur-bouton" />
+        <Craie x={790} y={250} fond="fill-fond" />
         <rect x={278} y={213} width={478} height={700} rx={10} className={OMBRE} />
         <rect x={268} y={200} width={478} height={700} rx={10} className="fill-fond" />
         <Seyes x={268} y={200} l={478} h={700} marge={72} />

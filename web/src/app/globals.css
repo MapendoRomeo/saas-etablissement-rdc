@@ -540,6 +540,8 @@
     background: var(--toile);
     /* Une ancre ne doit pas glisser sous la barre d'outils collante. */
     scroll-padding-top: calc(var(--hauteur-barre-outils) + 16px);
+    /* Ni un champ atteint au clavier sous une barre d'actions flottante. */
+    scroll-padding-bottom: 96px;
   }
 
   h1,

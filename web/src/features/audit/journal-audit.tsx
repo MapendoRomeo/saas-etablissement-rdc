@@ -289,8 +289,9 @@ function LigneJournal({
           <Resultat resultat={evenement.result} />
         </span>
       </div>
+      {/* Référence pour le support : visible sur la ligne que l'on regarde. */}
       {evenement.request_id ? (
-        <code className="hidden max-w-36 truncate font-mono text-micro text-texte-3 xl:block">
+        <code className="hidden max-w-36 truncate font-mono text-micro text-texte-3 opacity-0 transition-opacity group-focus-within/entree:opacity-100 group-hover/entree:opacity-100 xl:block">
           {evenement.request_id}
         </code>
       ) : null}
@@ -705,8 +706,12 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
       ) : null}
 
       <section aria-label="Filtres" className="flex flex-col gap-4">
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))]">
-          <FormField id="audit-action" label="Action">
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))]">
+          <FormField
+            id="audit-action"
+            label="Action"
+            className="col-span-2 md:col-span-1"
+          >
             {(controlProps) => (
               <SelecteurRecherche<ChoixCode>
                 {...controlProps}
@@ -721,7 +726,11 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
               />
             )}
           </FormField>
-          <FormField id="audit-resultat" label="Résultat">
+          <FormField
+            id="audit-resultat"
+            label="Résultat"
+            className="col-span-2 md:col-span-1"
+          >
             {(controlProps) => (
               <Select value={resultat} onValueChange={setResultat}>
                 <SelectTrigger
@@ -758,49 +767,60 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
             />
           </FormField>
         </div>
-        <details className="group/precis">
-          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-small font-semibold text-action md:min-h-8">
-            <ChevronRight
-              aria-hidden="true"
-              className="size-4 transition-transform duration-200 ease-out group-open/precis:rotate-90"
-            />
-            Chercher une personne ou un objet précis
-          </summary>
-          <div className="grid gap-4 pt-3 md:grid-cols-3">
-            <FormField id="audit-acteur" label="Acteur (identifiant)">
-              <Input
-                value={acteur}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="UUID de l'acteur"
-                onChange={(evenement) => setActeur(evenement.target.value)}
+        {/* Repliée, la recherche précise partage la ligne des boutons. */}
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <details className="group/precis grow basis-full md:basis-auto md:open:basis-full">
+            <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-small font-semibold text-action md:min-h-8">
+              <ChevronRight
+                aria-hidden="true"
+                className="size-4 transition-transform duration-200 ease-out group-open/precis:rotate-90"
               />
-            </FormField>
-            <FormField id="audit-type-ressource" label="Type de ressource">
-              {(controlProps) => (
-                <SelecteurRecherche<ChoixCode>
-                  {...controlProps}
-                  options={TYPES_RESSOURCE_AUDIT}
-                  cleDe={(choix) => choix.code}
-                  libelleDe={(choix) => choix.libelle}
-                  valeur={typeRessource}
-                  surChangement={setTypeRessource}
-                  invite="Tous les types"
-                  aucun="Aucun type de ce nom."
+              Chercher une personne ou un objet précis
+            </summary>
+            <div className="grid gap-4 pt-3 md:grid-cols-3">
+              <FormField id="audit-acteur" label="Acteur (identifiant)">
+                <Input
+                  value={acteur}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="UUID de l'acteur"
+                  onChange={(evenement) => setActeur(evenement.target.value)}
                 />
-              )}
-            </FormField>
-            <FormField id="audit-ressource" label="Ressource (identifiant)">
-              <Input
-                value={ressourceId}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="UUID de la ressource"
-                onChange={(evenement) => setRessourceId(evenement.target.value)}
-              />
-            </FormField>
+              </FormField>
+              <FormField id="audit-type-ressource" label="Type de ressource">
+                {(controlProps) => (
+                  <SelecteurRecherche<ChoixCode>
+                    {...controlProps}
+                    options={TYPES_RESSOURCE_AUDIT}
+                    cleDe={(choix) => choix.code}
+                    libelleDe={(choix) => choix.libelle}
+                    valeur={typeRessource}
+                    surChangement={setTypeRessource}
+                    invite="Tous les types"
+                    aucun="Aucun type de ce nom."
+                  />
+                )}
+              </FormField>
+              <FormField id="audit-ressource" label="Ressource (identifiant)">
+                <Input
+                  value={ressourceId}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="UUID de la ressource"
+                  onChange={(evenement) => setRessourceId(evenement.target.value)}
+                />
+              </FormField>
+            </div>
+          </details>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" onClick={appliquerFiltres}>
+              Appliquer les filtres
+            </Button>
+            <Button type="button" variant="ghost" onClick={reinitialiserFiltres}>
+              Réinitialiser
+            </Button>
           </div>
-        </details>
+        </div>
 
         {cible ? (
           <div className="flex flex-wrap items-center gap-2 self-start rounded-lg bg-selection py-1.5 pr-1.5 pl-4 text-small text-texte-1">
@@ -823,15 +843,6 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
             {erreurFiltres}
           </p>
         ) : null}
-
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" onClick={appliquerFiltres}>
-            Appliquer les filtres
-          </Button>
-          <Button type="button" variant="ghost" onClick={reinitialiserFiltres}>
-            Réinitialiser
-          </Button>
-        </div>
       </section>
 
       {etat.phase === "chargement" ? (

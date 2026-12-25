@@ -221,14 +221,17 @@ function colonnes(avecRetires: boolean): readonly Colonne<Cours>[] {
     {
       cle: "teacher",
       titre: "Enseignant",
-      rendu: (c) =>
-        avecRetires && !c.active ? (
-          <span className="text-texte-3">Retiré de la classe</span>
-        ) : (
-          (c.teacher?.display_name ?? (
-            <span className="font-medium text-alerte">À affecter</span>
-          ))
-        ),
+      rendu: (c) => (
+        <span className="max-md:pl-12">
+          {avecRetires && !c.active ? (
+            <span className="text-texte-3">Retiré de la classe</span>
+          ) : (
+            (c.teacher?.display_name ?? (
+              <span className="font-medium text-alerte">À affecter</span>
+            ))
+          )}
+        </span>
+      ),
     },
     {
       cle: "weekly_hours",

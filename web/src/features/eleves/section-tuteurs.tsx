@@ -74,7 +74,12 @@ export function SectionTuteurs({ eleve }: { eleve: Eleve }) {
       titre="Tuteurs"
       actions={
         modifiable ? (
-          <Button variant="ghost" size="sm" onClick={() => setAjout(true)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-my-1"
+            onClick={() => setAjout(true)}
+          >
             Ajouter un tuteur
           </Button>
         ) : null

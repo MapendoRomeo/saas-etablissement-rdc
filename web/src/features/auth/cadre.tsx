@@ -48,7 +48,7 @@ export function EnteteEtape({
           </p>
         ) : null}
       </div>
-      {children ? <p className="text-body text-texte-2">{children}</p> : null}
+      {children ? <p className="text-body text-balance text-texte-2">{children}</p> : null}
     </header>
   );
 }

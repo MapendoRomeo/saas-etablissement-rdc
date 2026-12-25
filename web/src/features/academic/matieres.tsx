@@ -241,7 +241,7 @@ function ListeMatieres({
                     cle: "code",
                     titre: "Code",
                     rendu: (matiere) => (
-                      <span className="font-mono text-caption">
+                      <span className="font-mono text-caption max-md:pl-12">
                         {matiere.code}
                       </span>
                     ),

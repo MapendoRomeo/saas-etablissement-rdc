@@ -5,6 +5,7 @@ export const PAGES_EXISTANTES: readonly string[] = [
   "/administration/utilisateurs",
   "/administration/utilisateurs/[id]",
   "/administration/utilisateurs/inviter",
+  "/compte",
   "/compte/fiches-de-paie",
   "/compte/fiches-de-paie/[id]",
   "/compte/sessions",

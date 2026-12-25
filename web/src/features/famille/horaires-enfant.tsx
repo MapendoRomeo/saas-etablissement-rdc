@@ -8,6 +8,7 @@
  */
 
 import * as React from "react";
+import { CalendarDays } from "lucide-react";
 import { APLATS, aplatMatiere } from "@/components/patterns/aplats";
 import { BandeJours } from "@/components/patterns/bande-jours";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -188,6 +189,7 @@ export function HorairesDeLEnfant({ eleveId }: { eleveId: string }) {
       estVide={({ entries }) => entries.length === 0}
       vide={
         <EmptyState
+          icon={CalendarDays}
           title="L'emploi du temps n'est pas encore publié."
           description="Il apparaîtra ici dès que l'école l'aura publié pour la classe."
         />

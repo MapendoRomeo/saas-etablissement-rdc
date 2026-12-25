@@ -283,7 +283,9 @@ function Contenu({ feuille }: { feuille: Feuille }) {
       <EntetePage
         titre={feuille.class.display_name}
         contexte={[
-          jourLong(feuille.date),
+          <span key="jour" className="first-letter:uppercase">
+            {jourLong(feuille.date)}
+          </span>,
           nommerSeance(feuille),
           // En saisie, le bilan est dans la barre basse.
           saisissable
@@ -432,6 +434,8 @@ function Contenu({ feuille }: { feuille: Feuille }) {
 
       {saisissable && feuille.records.length > 0 ? (
         <BarreActions
+          // Au téléphone, le registre se resserre au lieu de sortir de la barre.
+          className="*:min-w-0"
           resume={
             <span className="flex w-86 max-w-full flex-col gap-1.5">
               <RegistreClasse

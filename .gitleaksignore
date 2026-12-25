@@ -1,0 +1,3 @@
+# Faux positifs vérifiés un par un : une empreinte par ligne, jamais un motif.
+# Mot de passe inventé d'un compte créé puis détruit par le test de réinitialisation.
+c00fca39414e14009fd7b600862f1b5275ca8451:backend/crates/socle/src/alertes_compte_tests.rs:generic-api-key:169

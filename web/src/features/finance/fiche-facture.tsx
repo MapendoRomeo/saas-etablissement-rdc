@@ -39,7 +39,12 @@ import {
 } from "@/components/ui/dialog";
 import { telecharger } from "@/lib/api/client";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
-import { formatDate, formatDecimal, formatMontant } from "@/lib/format";
+import {
+  aujourdhui,
+  formatDate,
+  formatDecimal,
+  formatMontant,
+} from "@/lib/format";
 import { pageExiste } from "@/lib/navigation/plan";
 import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -245,6 +250,12 @@ function ResteAPayer({ facture }: { facture: FactureDetaillee }) {
   const id = React.useId();
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const annulee = facture.status === "void";
+  // L'échéance dépassée est déjà dite par « en retard » : ici, la suivante.
+  const prochaine = facture.installments.find(
+    (echeance) =>
+      echeance.due_date >= aujourdhui() &&
+      echeance.paid_minor < echeance.amount_minor,
+  )?.due_date;
   return (
     <section
       aria-labelledby={id}
@@ -273,7 +284,7 @@ function ResteAPayer({ facture }: { facture: FactureDetaillee }) {
               <span>Total : {montant(facture.total_minor)}</span>
             </p>
           </div>
-          {facture.overdue || facture.next_due_date ? (
+          {facture.overdue || prochaine ? (
             <div className="flex flex-wrap gap-2">
               {facture.overdue ? (
                 <span className={CAPSULE}>
@@ -281,9 +292,9 @@ function ResteAPayer({ facture }: { facture: FactureDetaillee }) {
                   {montant(facture.overdue_minor)} en retard
                 </span>
               ) : null}
-              {facture.next_due_date ? (
+              {prochaine ? (
                 <span className={CAPSULE}>
-                  Prochaine échéance le {formatDate(facture.next_due_date)}
+                  Prochaine échéance le {formatDate(prochaine)}
                 </span>
               ) : null}
             </div>

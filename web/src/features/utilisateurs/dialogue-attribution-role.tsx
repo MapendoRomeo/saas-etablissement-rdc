@@ -116,7 +116,7 @@ export function DialogueAttributionRole({
           <DialogTitle>Attribuer un rôle</DialogTitle>
           <DialogDescription>
             Choisissez le rôle et la portée attribués à{" "}
-            <span className="font-medium text-neutral-950">
+            <span className="font-medium text-texte-1">
               {utilisateur.email}
             </span>
             . L&apos;attribution prend effet immédiatement, sans attendre
@@ -364,7 +364,7 @@ function FormulaireAttribution({
 
   if (etatCatalogue.phase === "chargement") {
     return (
-      <p role="status" className="text-small text-neutral-700">
+      <p role="status" className="text-small text-texte-2">
         Chargement des rôles disponibles…
       </p>
     );
@@ -376,17 +376,17 @@ function FormulaireAttribution({
         <div
           role="alert"
           data-slot="acces-refuse"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
+          className="flex items-start gap-3 rounded-md bg-danger-fond px-4 py-4"
         >
           <CircleAlert
             aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
+            className="mt-0.5 size-5 shrink-0 text-danger"
           />
           <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
+            <p className="text-small font-semibold text-texte-1">
               Accès non autorisé
             </p>
-            <p className="text-small text-neutral-700">
+            <p className="text-small text-texte-2">
               Vous n&apos;avez pas la permission requise pour attribuer des
               rôles dans cet établissement.
             </p>
@@ -457,12 +457,12 @@ function FormulaireAttribution({
       {roleChoisi ? (
         <section
           aria-labelledby="attribution-portee-titre"
-          className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+          className="flex flex-col gap-4 rounded-xl bg-structure p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2
               id="attribution-portee-titre"
-              className="text-body font-semibold text-neutral-950"
+              className="text-headline font-semibold text-texte-1"
             >
               Portée de l&apos;attribution
             </h2>
@@ -470,11 +470,11 @@ function FormulaireAttribution({
               Portée du rôle : {decrirePortee(roleChoisi.scopesRole)}
             </StatusBadge>
           </div>
-          <p className="text-caption text-neutral-700">
+          <p className="text-caption text-texte-2">
             {roleChoisi.description}
           </p>
           {roleChoisi.secondaryOnly ? (
-            <p className="text-caption text-warning-600">
+            <p className="text-caption text-alerte">
               Rôle réservé au secondaire : l&apos;attribution est refusée tant
               que l&apos;établissement n&apos;a pas de niveau secondaire
               activé.
@@ -483,7 +483,7 @@ function FormulaireAttribution({
 
           {roleChoisi.scopesRole.length > 0 ? (
             <fieldset className="flex flex-col gap-2">
-              <legend className="text-small font-medium text-neutral-700">
+              <legend className="text-small font-medium text-texte-2">
                 Cibles couvertes (dans la limite de la portée du rôle)
               </legend>
               <ul className="flex flex-col gap-2">
@@ -501,7 +501,7 @@ function FormulaireAttribution({
                       />
                       <label
                         htmlFor={idCase}
-                        className="text-small font-medium text-neutral-950"
+                        className="text-small font-medium text-texte-1"
                       >
                         {libellePortee(portee)}
                       </label>
@@ -512,7 +512,7 @@ function FormulaireAttribution({
               {erreurs.scopes ? (
                 <p
                   role="alert"
-                  className="flex items-start gap-1 text-caption text-danger-600"
+                  className="flex items-start gap-1 text-caption text-danger"
                 >
                   <CircleAlert
                     aria-hidden="true"
@@ -621,25 +621,25 @@ function FormulaireAttribution({
             </>
           )}
 
-          <dl className="flex flex-col gap-1 text-caption text-neutral-700">
+          <dl className="flex flex-col gap-1 text-caption text-texte-2">
             <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Bénéficiaire :</dt>
+              <dt className="font-medium text-texte-1">Bénéficiaire :</dt>
               <dd className="break-words">{utilisateur.email}</dd>
             </div>
             <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Rôle :</dt>
+              <dt className="font-medium text-texte-1">Rôle :</dt>
               <dd>
                 {roleChoisi.name} ({roleChoisi.code})
               </dd>
             </div>
             <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">
+              <dt className="font-medium text-texte-1">
                 Portée attribuée :
               </dt>
               <dd>{porteeAnnoncee}</dd>
             </div>
           </dl>
-          <p className="text-caption text-neutral-700">
+          <p className="text-caption text-texte-2">
             Effet immédiat : le membre accède aux nouveaux droits sans attendre
             l&apos;expiration de son jeton. L&apos;attribution est enregistrée
             dans le journal d&apos;audit avec l&apos;auteur, le rôle et la
@@ -651,7 +651,7 @@ function FormulaireAttribution({
       {erreurs.general ? (
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-danger-600 bg-danger-bg px-3 py-2 text-small text-danger-600"
+          className="flex items-start gap-2 rounded-md bg-danger-fond px-3 py-2 text-small text-danger"
         >
           <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <span>{erreurs.general}</span>

@@ -263,6 +263,7 @@ function ClasseOuverte({
                     if (champ) champs.current.set(poste.cle, champ);
                     else champs.current.delete(poste.cle);
                   }}
+                  className="col-span-2 min-w-0 md:col-span-1"
                   aria-label={
                     poste.genre === "homeroom"
                       ? `Titulaire de ${classe.class.display_name}`
@@ -294,7 +295,7 @@ function ClasseOuverte({
                   disabled={enCours}
                 />
               ) : (
-                <span className="text-small">
+                <span className="col-span-2 text-small md:col-span-1">
                   {pourvu ? (
                     poste.enPlace?.enseignant.display_name
                   ) : (
@@ -460,8 +461,8 @@ function Vue({
   const ouvrir = (id: string) => remplacerParametres({ classe: id });
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-8">
-      <div className="lg:hidden">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-8">
+      <div className="min-w-0 lg:hidden">
         <Select value={ouverte.class.id} onValueChange={ouvrir}>
           <SelectTrigger aria-label="Classe">
             <SelectValue />

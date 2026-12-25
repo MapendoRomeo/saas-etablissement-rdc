@@ -9,6 +9,7 @@
 import * as React from "react";
 import { useDefinirEntete } from "@/components/shell/entete-contexte";
 import { pluriel } from "@/features/reporting/affichage";
+import { Precisions } from "@/features/reporting/chiffres-accueil";
 import type { DonneesAccueil } from "@/features/reporting/types";
 import { formatTime } from "@/lib/format";
 
@@ -80,8 +81,11 @@ export function Salutation({
   // L'API donne le prénom d'abord.
   const prenom = accueil?.user_name?.trim().split(/\s+/)[0];
   const soir = accueil && formatTime(accueil.generated_at) >= "18:00";
-  const attente = accueil ? attenteDuJour(accueil) : null;
-  const precisions = contexte.filter(Boolean);
+  // Un nombre reste avec son mot : « 4 appels » ne se coupe pas.
+  const attente = accueil
+    ? (attenteDuJour(accueil)?.replace(/(\d) /g, "$1\u00a0") ?? null)
+    : null;
+  const precisions = contexte.filter((texte): texte is string => Boolean(texte));
   return (
     <header className="flex flex-wrap items-start justify-between gap-x-8 gap-y-5">
       <div className="flex min-w-0 flex-1 basis-80 flex-col gap-3">
@@ -99,9 +103,9 @@ export function Salutation({
             </>
           ) : null}
         </p>
-        <p className="min-h-5 text-small text-texte-2">
-          {precisions.join(" · ")}
-        </p>
+        <div className="min-h-5 text-small text-texte-2">
+          <Precisions elements={precisions} />
+        </div>
       </div>
       {actions ? <div className="shrink-0 md:pt-1">{actions}</div> : null}
     </header>

@@ -27,6 +27,7 @@ import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import {
+  dUnTenant,
   decaler,
   jourLong,
   pluriel,
@@ -96,7 +97,7 @@ function LigneClasse({
   return (
     <li
       className={cn(
-        "relative -mx-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 rounded-lg px-3 py-3.5 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_10rem] md:gap-x-8",
+        "relative -mx-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 rounded-lg px-3 py-3.5 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_10rem] md:gap-x-8 xl:grid-cols-[minmax(0,20rem)_minmax(0,1fr)_10rem]",
         href && "transition-colors hover:bg-survol",
       )}
     >
@@ -239,7 +240,7 @@ export function AppelsDuJour() {
                 >
                   {jourLong(date)}
                   {attendus > 0
-                    ? ` · ${pluriel(faits.length, "appel validé", "appels validés")} sur ${attendus}`
+                    ? ` · ${dUnTenant(`${pluriel(faits.length, "appel validé", "appels validés")} sur ${attendus}`)}`
                     : ""}
                   {lecture.isFetching ? " · mise à jour…" : ""}
                 </p>

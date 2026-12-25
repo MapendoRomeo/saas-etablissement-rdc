@@ -22,10 +22,15 @@ export function BarreActions({
       data-coque="actions"
       className={cn(
         "sticky bottom-3 z-20 flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-eleve py-3 pr-3 pl-5 shadow-menu",
+        // Sans état à dire, la barre se réduit à ses boutons.
+        !resume && "min-h-0 w-fit self-end p-2",
         className,
       )}
     >
-      <p role="status" className="text-small font-medium text-texte-1 tabular">
+      <p
+        role="status"
+        className="text-small font-medium text-texte-1 tabular empty:sr-only"
+      >
         {resume}
       </p>
       <div className="ml-auto flex flex-wrap items-center gap-2">{children}</div>

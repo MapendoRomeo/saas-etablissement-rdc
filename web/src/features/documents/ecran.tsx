@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Plus } from "lucide-react";
+import { FileText, Plus } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { TableauListe, useListe } from "@/components/patterns/liste";
@@ -103,13 +103,13 @@ export function EcranDocuments() {
         cle={(courant) => courant.id}
         vide={
           <EmptyState
+            icon={FileText}
             title="Aucun document pour l'instant."
             description={
               equipe
                 ? "Déposez un règlement, une pièce d'un élève ou d'un employé."
                 : "Les documents partagés par l'établissement apparaîtront ici."
             }
-            action={ajouter}
           />
         }
         actions={(courant) => <ActionsDocument document={courant} />}

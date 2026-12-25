@@ -106,7 +106,7 @@ export function BlocSeance({
   );
 }
 
-/** Garde « Salle 4 » d'un seul tenant dans une colonne étroite. */
+/** Garde « Salle 4 » ou « gestion A » d'un seul tenant dans une colonne étroite. */
 function insecable(texte: string): string {
   return texte.replace(/ (\S{1,3})$/, "\u00a0$1");
 }
@@ -123,7 +123,7 @@ export function CoursAffiche({
   const { titre, details } = lignesDuCours(cours, angle);
   return (
     <BlocSeance
-      titre={titre}
+      titre={insecable(titre)}
       details={details.map(insecable)}
       // La matière garde sa couleur, même quand la classe est en titre.
       aplat={aplatMatiere(cours.subject.name)}

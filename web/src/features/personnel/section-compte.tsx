@@ -118,7 +118,7 @@ export function SectionCompte({ employe }: { employe: Employe }) {
       {modifiable && account ? (
         <Button
           variant="danger"
-          className="-ml-3.5 self-start"
+          className="-ml-4.5 self-start"
           onClick={() => setDetachement(true)}
         >
           Détacher le compte

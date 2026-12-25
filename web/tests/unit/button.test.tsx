@@ -32,7 +32,7 @@ describe("Button", () => {
     );
 
     expect(screen.getByRole("button", { name: "Annuler" })).toHaveClass(
-      "border-bordure-champ",
+      "bg-survol",
       "h-8",
     );
     expect(screen.getByRole("button", { name: "Supprimer" })).toHaveClass(

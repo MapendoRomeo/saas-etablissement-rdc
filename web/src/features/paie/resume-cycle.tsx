@@ -68,15 +68,9 @@ export function MontantsCycle({ cycle }: { cycle: Cycle }) {
     <ul className="flex flex-wrap gap-x-12 gap-y-5">
       {totaux.map((total) => (
         <li key={total.currency} className="flex min-w-0 flex-col gap-0.5">
-          {/* Lu d'une traite : l'unité, plus petite, serait annoncée à part. */}
-          <span aria-hidden="true">
-            <GrandChiffre>
-              {texteMontant(total.net_minor, total.currency)}
-            </GrandChiffre>
-          </span>
-          <span className="sr-only">
+          <GrandChiffre>
             {texteMontant(total.net_minor, total.currency)}
-          </span>
+          </GrandChiffre>
           <span className="text-small font-medium">
             {employes(total.employee_count)}
           </span>

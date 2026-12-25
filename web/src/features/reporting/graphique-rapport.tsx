@@ -21,7 +21,7 @@ const TEINTES: Partial<Record<Aplat, string>> = {
 };
 
 /** Au-delà, les valeurs se chevaucheraient : seule celle du point choisi reste. */
-const VALEURS_VISIBLES = 9;
+const VALEURS_VISIBLES = 10;
 
 export function GraphiqueRapport({
   dessin,
@@ -39,12 +39,13 @@ export function GraphiqueRapport({
     Math.min(1, Math.max(0, (valeur ?? 0) / sommet));
   const texte = (valeur: number | null) =>
     valeur === null ? "—" : format(valeur);
+  const plusHaut = valeurs.indexOf(Math.max(...valeurs.map((v) => v ?? 0)));
   // À l'encre : le point choisi, sinon le dernier, ou le plus grand à comparer.
   const repere =
     choisi ??
     (forme === "colonnes"
       ? points.length - 1
-      : valeurs.indexOf(Math.max(...valeurs.map((v) => v ?? 0))));
+      : plusHaut));
   const point = choisi === null ? null : points[choisi];
   const teinte = TEINTES[aplat] ?? "bg-toile";
   const nombreux = points.length > VALEURS_VISIBLES;
@@ -99,6 +100,9 @@ export function GraphiqueRapport({
             {points.map((element, rang) => {
               const [nombre] = decouperChiffre(texte(element.valeurs.valeur));
               const actif = rang === repere;
+              // Le sommet garde sa valeur s'il ne touche pas celle du repère.
+              const lisible =
+                actif || (rang === plusHaut && Math.abs(rang - repere) > 1);
               return (
                 <div
                   key={`${element.libelle}-${rang}`}
@@ -111,9 +115,9 @@ export function GraphiqueRapport({
                       className={cn(
                         "text-caption whitespace-nowrap tabular",
                         actif ? "font-semibold text-texte-1" : "text-texte-2",
-                        nombreux && !actif && "invisible",
-                        // Au téléphone, seule la valeur du repère a la place.
-                        !actif && "max-md:invisible",
+                        nombreux && !lisible && "invisible",
+                        // Au téléphone, deux valeurs au plus ont la place.
+                        !lisible && "max-md:invisible",
                       )}
                     >
                       {nombre}

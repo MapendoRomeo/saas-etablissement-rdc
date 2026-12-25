@@ -68,7 +68,9 @@ export function DocumentsLies({
         lecture={lecture}
         titreErreur="Les documents n'ont pas pu être chargés."
         estVide={({ items }) => items.length === 0}
-        vide={<EmptyState title="Aucun document pour l'instant." />}
+        vide={
+          <EmptyState icon={FileText} title="Aucun document pour l'instant." />
+        }
       >
         {({ items }) => (
           <ListeGroupee titre={titre} titreMasque>

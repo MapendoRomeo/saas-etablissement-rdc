@@ -59,6 +59,10 @@ export function pluriel(nombre: number, singulier: string, plusieurs: string) {
   return `${nombre} ${nombre > 1 ? plusieurs : singulier}`;
 }
 
+/** D'un seul tenant : le nombre ne se sépare pas de son mot en fin de ligne. */
+export const dUnTenant = (texte: string): string =>
+  texte.replaceAll(" ", "\u00a0");
+
 /** « 24 présents · 2 absents, dont 1 justifié · 1 retard ». */
 export function resumer(
   { present, absent, justified, late }: Pick<

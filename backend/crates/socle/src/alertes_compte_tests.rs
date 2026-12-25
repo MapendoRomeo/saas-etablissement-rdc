@@ -166,7 +166,8 @@ async fn un_mot_de_passe_reinitialise_est_signale_dans_chaque_etablissement_acti
         .chars()
         .take_while(char::is_ascii_hexdigit)
         .collect();
-    let corps = json!({ "token": jeton, "password": "NouveauMotDePasse2026" });
+    let nouveau = "NouveauMotDePasse2026";
+    let corps = json!({ "token": jeton, "password": nouveau });
     poster(&banc, "/api/v1/auth/reset-password", corps, CHROME).await;
 
     let recues = banc.notifications(&compte, SECURITE).await;
