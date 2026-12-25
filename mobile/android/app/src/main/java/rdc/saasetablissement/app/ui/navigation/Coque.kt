@@ -68,6 +68,9 @@ import rdc.saasetablissement.app.ui.composants.Page
 import rdc.saasetablissement.app.ui.composants.Squelette
 import rdc.saasetablissement.app.ui.composants.Ton
 import rdc.saasetablissement.app.ui.composants.ecranLarge
+import rdc.saasetablissement.app.ui.direction.EcranEvaluationsCours
+import rdc.saasetablissement.app.ui.direction.EcranNotesClasse
+import rdc.saasetablissement.app.ui.direction.EcranNotesEvaluation
 import rdc.saasetablissement.app.ui.document.EcranDocument
 import rdc.saasetablissement.app.ui.eleves.EcranEleves
 import rdc.saasetablissement.app.ui.enseignant.EcranAppel
@@ -78,8 +81,11 @@ import rdc.saasetablissement.app.ui.enseignant.EcranEvaluations
 import rdc.saasetablissement.app.ui.enseignant.EcranMaJournee
 import rdc.saasetablissement.app.ui.enseignant.EcranPresences
 import rdc.saasetablissement.app.ui.enseignant.EcranSaisieNotes
+import rdc.saasetablissement.app.ui.justificatifs.EcranJustificatifs
 import rdc.saasetablissement.app.ui.modele
 import rdc.saasetablissement.app.ui.notifications.EcranNotifications
+import rdc.saasetablissement.app.ui.notifications.EcranPreferences
+import rdc.saasetablissement.app.ui.paie.EcranFichesDePaie
 import rdc.saasetablissement.app.ui.parent.EcranAbsencesEnfant
 import rdc.saasetablissement.app.ui.parent.EcranAccueilFamille
 import rdc.saasetablissement.app.ui.parent.EcranBulletinsEnfant
@@ -338,15 +344,32 @@ private fun Destinations(
                 route.nom,
                 peutAppeler = "attendance.create" in profil.permissions && profil.souscrit("attendance"),
                 emploiDuTemps = profil.souscrit("timetable"),
+                // L'enseignant a son onglet Notes, où il les saisit.
+                notes = espace != Espace.Enseignant && profil.consulteNotes,
                 onRetour = retour,
                 ouvrir = ouvrir,
             )
+        }
+        composable<Route.NotesClasse> {
+            val route = it.toRoute<Route.NotesClasse>()
+            EcranNotesClasse(route.id, route.classe, retour, ouvrir)
+        }
+        composable<Route.EvaluationsCours> { EcranEvaluationsCours(it.toRoute(), retour, ouvrir) }
+        composable<Route.NotesEvaluation> {
+            val route = it.toRoute<Route.NotesEvaluation>()
+            EcranNotesEvaluation(route.id, route.titre, retour)
         }
         composable<Route.EmploiDuTempsClasse> {
             val route = it.toRoute<Route.EmploiDuTempsClasse>()
             EcranEmploiDuTempsClasse(route.id, route.nom, retour)
         }
-        composable<Route.Presences> { EcranPresences("attendance.create" in profil.permissions, ouvrir) }
+        composable<Route.Presences> {
+            EcranPresences("attendance.create" in profil.permissions, profil.traiteJustificatifs, ouvrir)
+        }
+        composable<Route.Justificatifs> {
+            val pieces = "document.read" in profil.permissions && profil.souscrit("documents")
+            EcranJustificatifs(pieces, retour, ouvrir)
+        }
         composable<Route.Appel> {
             val route = it.toRoute<Route.Appel>()
             EcranAppel(
@@ -396,15 +419,24 @@ private fun Destinations(
         }
         composable<Route.Notifications> {
             val racine = Onglet.Notifications in ongletsDe(espace, profil.permissions, profil.modules)
-            // Les liens connus mènent à l'espace famille, absent des autres espaces.
             EcranNotifications(
-                ouvrirLien = ouvrir.takeIf { espace == Espace.Parent },
+                accessible = { route ->
+                    when (route) {
+                        Route.FichesDePaie -> profil.litSesFichesDePaie
+                        Route.Justificatifs -> profil.traiteJustificatifs
+                        // Les autres liens mènent à l'espace famille, absent des autres espaces.
+                        else -> espace == Espace.Parent
+                    }
+                },
+                ouvrir = ouvrir,
                 onChange = modele::compterNonLues,
                 onRetour = retour.takeUnless { racine },
             )
         }
         composable<Route.Profil> { EcranProfil(profil, espace, espaces, false, ouvrir) }
         composable<Route.Plus> { EcranProfil(profil, espace, espaces, true, ouvrir) }
+        composable<Route.FichesDePaie> { EcranFichesDePaie(retour, ouvrir) }
+        composable<Route.Preferences> { EcranPreferences(retour) }
         composable<Route.Synchronisation> { EcranSynchronisation(profil, retour) }
         composable<Route.Appareils> { EcranAppareils(retour) }
         composable<Route.Etablissements> { EcranEtablissements(profil, retour) }

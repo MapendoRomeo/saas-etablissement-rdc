@@ -68,6 +68,10 @@ fun ongletsDe(espace: Espace, permissions: Set<String>, modules: Set<String>? = 
     }
 }
 
+/** Un rôle propre à l'école peut traiter les justificatifs sans avoir d'onglet Présences : son profil y mène. */
+fun justificatifsDepuisLeProfil(profil: ProfilSession): Boolean = profil.traiteJustificatifs &&
+    espacesDe(profil).none { Onglet.Presences in ongletsDe(it, profil.permissions, profil.modules) }
+
 /** L'espace mémorisé reste actif tant que le compte y a droit. */
 fun espaceActif(espaces: List<Espace>, memorise: String?): Espace =
     espaces.firstOrNull { it.name == memorise } ?: espaces.first()

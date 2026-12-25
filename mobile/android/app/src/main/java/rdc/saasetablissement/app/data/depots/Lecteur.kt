@@ -64,6 +64,29 @@ class Lecteur(
         emit(etat)
     }.flowOn(io)
 
+    /**
+     * Lecture sans copie locale, pour ce qui ne doit pas rester sur l'appareil : un salaire,
+     * le motif d'une absence. Hors ligne, il n'y a donc rien à montrer.
+     */
+    inline fun <reified T> enLigne(
+        chemin: String,
+        parametres: Map<String, String?> = emptyMap(),
+    ): Flow<EtatLecture<T>> = enLigne(serializer<T>(), chemin, parametres)
+
+    fun <T> enLigne(
+        serialiseur: KSerializer<T>,
+        chemin: String,
+        parametres: Map<String, String?>,
+    ): Flow<EtatLecture<T>> = flow {
+        emit(EtatLecture(enCours = true))
+        val etat = try {
+            EtatLecture(api.lire(serialiseur, chemin, parametres))
+        } catch (erreur: ErreurApi) {
+            EtatLecture(erreur = erreur)
+        }
+        emit(etat)
+    }.flowOn(io)
+
     /** Copie locale seule, sans appel réseau. */
     suspend inline fun <reified T> copie(
         chemin: String,

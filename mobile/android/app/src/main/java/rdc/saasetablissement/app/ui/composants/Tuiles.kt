@@ -46,8 +46,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import java.math.BigDecimal
 import java.util.Locale
 import rdc.saasetablissement.app.R
+import rdc.saasetablissement.app.domain.formats.Formats
 import rdc.saasetablissement.app.ui.theme.Aplat
 import rdc.saasetablissement.app.ui.theme.Capsule
 import rdc.saasetablissement.app.ui.theme.Espace
@@ -187,6 +189,18 @@ fun GrandChiffre(
         color = couleur,
         modifier = modifier,
     )
+}
+
+/** Note d'un élève à droite de sa ligne, ou la raison de son absence : [sinon] quand rien n'est saisi. */
+@Composable
+fun NoteObtenue(note: BigDecimal?, maximum: BigDecimal, absent: Boolean, sinon: String) = when {
+    absent -> Statut("Absent", Ton.Alerte)
+    note != null -> GrandChiffre(
+        Formats.note(note, maximum),
+        style = MaterialTheme.typography.titleLarge,
+        couleur = Theme.palette.texte1,
+    )
+    else -> Statut(sinon, Ton.Neutre)
 }
 
 /** Sépare « 33 815,43 USD » en nombre et unité ; laisse intact tout autre texte. */

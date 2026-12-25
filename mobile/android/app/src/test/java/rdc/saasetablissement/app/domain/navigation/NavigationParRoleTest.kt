@@ -83,6 +83,30 @@ class NavigationParRoleTest {
     }
 
     @Test
+    fun `les ecrans du personnel suivent le dossier, le droit et l'abonnement`() {
+        val employe = profil.copy(employeId = "p1")
+        assertTrue("sans permission particulière", employe.litSesFichesDePaie)
+        assertFalse("un parent n'a pas de fiche de paie", profil.litSesFichesDePaie)
+        assertFalse(employe.copy(modules = setOf("school")).litSesFichesDePaie)
+
+        val traitant = profil.copy(permissions = setOf("attendance.justify"))
+        assertTrue(traitant.traiteJustificatifs)
+        assertFalse(profil.copy(permissions = setOf("attendance.read")).traiteJustificatifs)
+        assertFalse(traitant.copy(modules = setOf("school")).traiteJustificatifs)
+
+        // Un rôle propre à l'école, sans onglet Présences, passe par son profil.
+        assertTrue(justificatifsDepuisLeProfil(traitant))
+        assertFalse(justificatifsDepuisLeProfil(profil))
+        val directeur = traitant.copy(roles = listOf("DIRECTEUR"), permissions = setOf("attendance.justify", "attendance.read"))
+        assertFalse(justificatifsDepuisLeProfil(directeur))
+
+        val direction = profil.copy(permissions = setOf("exam.read", "grade.read"))
+        assertTrue(direction.consulteNotes)
+        assertFalse(direction.copy(permissions = setOf("grade.read")).consulteNotes)
+        assertFalse(direction.copy(modules = setOf("school")).consulteNotes)
+    }
+
+    @Test
     fun `l'espace memorise n'est repris que s'il reste ouvert au compte`() {
         val espaces = listOf(Espace.Enseignant, Espace.Parent)
         assertEquals(Espace.Parent, espaceActif(espaces, "Parent"))

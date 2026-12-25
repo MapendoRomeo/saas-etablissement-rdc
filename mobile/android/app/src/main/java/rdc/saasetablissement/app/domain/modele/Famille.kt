@@ -105,9 +105,50 @@ data class Facture(
     @SerialName("balance_minor") val solde: Long = 0,
     val status: String = "",
     @SerialName("overdue") val enRetard: Boolean = false,
+    @SerialName("next_due_date") val prochaineEcheance: String? = null,
+    /** Échéances en vigueur : celles accordées à la famille s'il y en a, sinon celles des frais. */
+    @SerialName("installments") val echeances: List<Echeance> = emptyList(),
+    /** Dates de paiement accordées à cette seule famille ; nul si aucune. */
+    @SerialName("payment_plan") val echeancier: Echeancier? = null,
 ) {
     /** Des avoirs couvrent tout : personne n'a payé, « Payée » serait faux. */
     val soldeeParAvoir: Boolean get() = status == "paid" && avoir > 0 && avoir >= total
+}
+
+@Serializable
+data class Echeance(
+    @SerialName("label") val libelle: String = "",
+    @SerialName("due_date") val date: String? = null,
+    @SerialName("amount_minor") val montant: Long,
+    @SerialName("paid_minor") val couvert: Long = 0,
+    @SerialName("overdue") val enRetard: Boolean = false,
+) {
+    val reste: Long get() = (montant - couvert).coerceAtLeast(0)
+}
+
+@Serializable
+data class Echeancier(
+    @SerialName("reason") val motif: String? = null,
+    @SerialName("granted_at") val accordeA: String? = null,
+)
+
+/** Remise demandée pour un enfant (`GET /finance/discounts`) ; une famille ne reçoit que les décisions. */
+@Serializable
+data class Remise(
+    val id: String,
+    @SerialName("year") val annee: RefNommee? = null,
+    /** Nul : la remise porte sur tous les frais de l'année. */
+    @SerialName("fee") val frais: RefNommee? = null,
+    @SerialName("percentage") val pourcentage: BigDecimal? = null,
+    @SerialName("amount_minor") val montant: Long? = null,
+    @SerialName("currency") val devise: String? = null,
+    @SerialName("reason") val motif: String = "",
+    val status: String,
+    @SerialName("decided_at") val decideeA: String? = null,
+    /** Mot de l'école, écrit pour la famille. */
+    @SerialName("decision_note") val reponse: String? = null,
+) {
+    val accordee: Boolean get() = status == "approved"
 }
 
 @Serializable
@@ -136,6 +177,14 @@ data class DocumentPartage(
 ) {
     val nom: String get() = listOf(titre, nomFichier).firstOrNull { !it.isNullOrBlank() } ?: "Document"
 }
+
+/** Demande d'un lien signé pour un seul PDF, désigné par son chemin dans l'API (`POST /downloads`). */
+@Serializable
+data class DemandeLien(@SerialName("path") val chemin: String)
+
+/** Adresse, relative à l'API, qui vaut autorisation pendant quelques minutes. */
+@Serializable
+data class LienSigne(val url: String)
 
 /** Adresse de lecture de courte durée : elle porte sa propre autorisation, le jeton de session n'y va jamais. */
 @Serializable

@@ -221,6 +221,8 @@ fun <T : Any> ListeLecture(
     modifier: Modifier = Modifier,
     estVide: (T) -> Boolean = { false },
     vide: @Composable () -> Unit = {},
+    /** Pour un écran sans copie locale : pourquoi il demande une connexion. */
+    horsLigne: String? = null,
     contenu: LazyListScope.(T) -> Unit,
 ) {
     PullToRefreshBox(
@@ -238,7 +240,11 @@ fun <T : Any> ListeLecture(
                     if (estVide(valeur)) item(key = "vide") { vide() } else contenu(valeur)
                 }
                 etat.erreur != null && !etat.enCours -> item(key = "erreur") {
-                    EtatErreur(etat.erreur.enMessage(), onActualiser)
+                    val message = etat.erreur.enMessage()
+                    EtatErreur(
+                        if (message.horsLigne && horsLigne != null) message.copy(texte = horsLigne) else message,
+                        onActualiser,
+                    )
                 }
                 else -> item(key = "squelette") { Squelette() }
             }

@@ -46,6 +46,7 @@ import rdc.saasetablissement.app.domain.modele.Etablissement
 import rdc.saasetablissement.app.domain.modele.ProfilSession
 import rdc.saasetablissement.app.domain.modele.StatutSaisie
 import rdc.saasetablissement.app.domain.navigation.Espace as EspaceNavigation
+import rdc.saasetablissement.app.domain.navigation.justificatifsDepuisLeProfil
 import rdc.saasetablissement.app.ui.LocalConteneur
 import rdc.saasetablissement.app.ui.composants.Bandeau
 import rdc.saasetablissement.app.ui.composants.Confirmation
@@ -134,7 +135,8 @@ fun EcranProfil(
                 }
             }
 
-            if (complet || saisit) {
+            val justificatifs = justificatifsDepuisLeProfil(profil)
+            if (saisit || justificatifs || profil.litSesFichesDePaie) {
                 TitreSection("Activité")
                 Groupe {
                     if (saisit) {
@@ -149,15 +151,40 @@ fun EcranProfil(
                             onClick = { ouvrir(Route.Synchronisation) },
                         )
                     }
-                    if (complet) {
+                    if (justificatifs) {
                         if (saisit) Separateur()
                         Ligne(
-                            "Notifications",
-                            icone = R.drawable.ic_notifications,
-                            onClick = { ouvrir(Route.Notifications) },
+                            "Justificatifs d'absence",
+                            icone = R.drawable.ic_presences,
+                            onClick = { ouvrir(Route.Justificatifs) },
+                        )
+                    }
+                    if (profil.litSesFichesDePaie) {
+                        if (saisit || justificatifs) Separateur()
+                        Ligne(
+                            "Mes fiches de paie",
+                            icone = R.drawable.ic_paiements,
+                            onClick = { ouvrir(Route.FichesDePaie) },
                         )
                     }
                 }
+            }
+
+            TitreSection("Notifications")
+            Groupe {
+                if (complet) {
+                    Ligne(
+                        "Notifications reçues",
+                        icone = R.drawable.ic_notifications,
+                        onClick = { ouvrir(Route.Notifications) },
+                    )
+                    Separateur()
+                }
+                Ligne(
+                    "Choisir ce que je reçois",
+                    icone = R.drawable.ic_reglages,
+                    onClick = { ouvrir(Route.Preferences) },
+                )
             }
 
             TitreSection("Sécurité")

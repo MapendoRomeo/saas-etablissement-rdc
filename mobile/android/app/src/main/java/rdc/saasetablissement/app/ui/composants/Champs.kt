@@ -41,6 +41,8 @@ fun Champ(
     remplissage: ContentType? = null,
     actif: Boolean = true,
     secret: Boolean = false,
+    /** Au-delà d'une, le champ accueille un texte rédigé et grandit avec lui. */
+    lignes: Int = 1,
 ) {
     var visible by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth()) {
@@ -50,7 +52,8 @@ fun Champ(
             onValueChange = onChange,
             enabled = actif,
             isError = erreur != null,
-            singleLine = true,
+            singleLine = lignes == 1,
+            minLines = lignes,
             shape = MaterialTheme.shapes.small,
             supportingText = (erreur ?: aide)?.let { { Text(it) } },
             visualTransformation = if (secret && !visible) {
@@ -68,10 +71,10 @@ fun Champ(
                 null
             },
             keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
+                capitalization = if (lignes > 1) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+                autoCorrectEnabled = lignes > 1,
                 keyboardType = if (secret) KeyboardType.Password else clavier,
-                imeAction = action,
+                imeAction = if (lignes > 1) ImeAction.Default else action,
             ),
             keyboardActions = KeyboardActions(onDone = { onAction() }, onGo = { onAction() }),
             modifier = Modifier

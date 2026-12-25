@@ -50,6 +50,7 @@ import rdc.saasetablissement.app.domain.modele.HistoriquePresences
 import rdc.saasetablissement.app.domain.modele.NotePubliee
 import rdc.saasetablissement.app.domain.modele.NotesMatiere
 import rdc.saasetablissement.app.domain.modele.ProfilSession
+import rdc.saasetablissement.app.domain.modele.Remise
 import rdc.saasetablissement.app.domain.modele.StatutPresence
 import rdc.saasetablissement.app.domain.modele.TotalDevise
 import rdc.saasetablissement.app.ui.LocalConteneur
@@ -62,6 +63,7 @@ import rdc.saasetablissement.app.ui.composants.GrandChiffre
 import rdc.saasetablissement.app.ui.composants.Initiales
 import rdc.saasetablissement.app.ui.composants.Ligne
 import rdc.saasetablissement.app.ui.composants.ListeLecture
+import rdc.saasetablissement.app.ui.composants.NoteObtenue
 import rdc.saasetablissement.app.ui.composants.Page
 import rdc.saasetablissement.app.ui.composants.RETRAIT_PASTILLE
 import rdc.saasetablissement.app.ui.composants.Separateur
@@ -71,7 +73,6 @@ import rdc.saasetablissement.app.ui.composants.SurAplat
 import rdc.saasetablissement.app.ui.composants.TitreSection
 import rdc.saasetablissement.app.ui.composants.Ton
 import rdc.saasetablissement.app.ui.composants.Tuile
-import rdc.saasetablissement.app.ui.composants.Valeur
 import rdc.saasetablissement.app.ui.composants.etablissementOuvert
 import rdc.saasetablissement.app.ui.composants.lecture
 import rdc.saasetablissement.app.ui.composants.partFaite
@@ -554,17 +555,7 @@ private fun LigneNotePubliee(note: NotePubliee) = Ligne(
         note.categorie?.takeIf(String::isNotBlank),
         note.commentaire?.takeIf(String::isNotBlank),
     ).joinToString(" · "),
-    fin = {
-        when {
-            note.absent -> Statut("Absent", Ton.Alerte)
-            note.note != null -> GrandChiffre(
-                Formats.note(note.note, note.maximum),
-                style = MaterialTheme.typography.titleLarge,
-                couleur = Theme.palette.texte1,
-            )
-            else -> Statut("Non notée", Ton.Neutre)
-        }
-    },
+    fin = { NoteObtenue(note.note, note.maximum, note.absent, sinon = "Non notée") },
 )
 
 @Composable
@@ -678,10 +669,15 @@ fun EcranPaiements(ouvrir: (Route) -> Unit) {
         } else {
             val id = choisi.eleve.id
             val finances = lecture("finances/$id") { it.financesEnfant(id) }
+            val remises = lecture("remises/$id") { it.remisesEnfant(id) }
+            val actualiser = {
+                finances.actualiser()
+                remises.actualiser()
+            }
             Column(Modifier.padding(marges)) {
                 SelecteurEnfant(enfants.etat.valeur.orEmpty(), choisi)
-                ListeLecture(finances.etat, finances.actualiser, PaddingValues()) { contenu ->
-                    lignesFinances(contenu, ouvrir)
+                ListeLecture(finances.etat, actualiser, PaddingValues()) { contenu ->
+                    lignesFinances(contenu, remises.etat, ouvrir)
                 }
             }
         }
@@ -690,6 +686,7 @@ fun EcranPaiements(ouvrir: (Route) -> Unit) {
 
 private fun androidx.compose.foundation.lazy.LazyListScope.lignesFinances(
     finances: FinancesEnfant,
+    remises: EtatLecture<List<Remise>>,
     ouvrir: (Route) -> Unit,
 ) {
     if (finances.totaux.isEmpty()) {
@@ -707,13 +704,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.lignesFinances(
             Ligne(
                 titre = facture.numero ?: "Facture",
                 detail = detailFacture(facture),
-                fin = { Valeur(Formats.montant(facture.total, facture.devise)) },
+                valeur = Formats.montant(facture.total, facture.devise),
                 onClick = {
                     ouvrir(Route.Document(TypeDocument.Facture, facture.id, facture.numero ?: "Facture"))
                 },
             )
+            EcheancierAccorde(facture)
         }
     }
+    lignesRemises(remises)
     if (finances.paiements.isNotEmpty()) {
         item(key = "titre-paiements") { TitreSection("Paiements et reçus") }
         itemsIndexed(finances.paiements, key = { _, paiement -> "paiement-${paiement.id}" }) { index, paiement ->
@@ -726,7 +725,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.lignesFinances(
                         ?: Formats.lireDate(paiement.payeA)?.let(Formats::dateCourte),
                     paiement.moyen?.takeIf(String::isNotBlank),
                 ).joinToString(" · "),
-                fin = { Valeur(Formats.montant(paiement.montant, paiement.devise)) },
+                valeur = Formats.montant(paiement.montant, paiement.devise),
                 onClick = recu?.let {
                     { ouvrir(Route.Document(TypeDocument.Recu, it, paiement.recuNumero ?: "Reçu")) }
                 },
@@ -791,7 +790,8 @@ internal fun detailFacture(facture: Facture): String {
         deduction("Avoir déduit", facture.avoir),
         listOfNotNull(
             etatFacture(facture),
-            Formats.lireDate(facture.echeance)?.let { "échéance ${Formats.dateCourte(it)}" },
+            // Une facture payable en plusieurs fois annonce la prochaine date, pas la dernière.
+            Formats.lireDate(facture.prochaineEcheance ?: facture.echeance)?.let { "échéance ${Formats.dateCourte(it)}" },
         ).joinToString(" · "),
     ).joinToString("\n")
 }

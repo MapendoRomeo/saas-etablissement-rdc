@@ -93,6 +93,12 @@ app/src/main/java/rdc/saasetablissement/app/
   perdue ; tout effacer ferait perdre un appel à chaque coupure malheureuse.
 - Verrouillage facultatif par biométrie ou code du téléphone après une minute en
   arrière-plan. Il protège l'écran, sans remplacer ni prolonger la session.
+- Bulletins, reçus, factures et fiches de paie se téléchargent par un lien signé de quelques
+  minutes (`POST /downloads`), que le serveur revérifie et trace à l'usage. Le jeton de session
+  n'y est pas joint, et une adresse étrangère à l'API n'est jamais suivie. Face à un serveur
+  plus ancien, sans cette route, l'application garde le téléchargement direct.
+- Les fiches de paie, les motifs d'absence et les réglages de notification se lisent en ligne
+  seulement : rien n'en est écrit sur l'appareil (`Lecteur.enLigne`).
 - Un document partagé par l'école se lit à une adresse signée de courte durée, sans que le
   jeton de session y soit envoyé, et en `https` seulement (sauf si l'API est elle-même en
   clair, en développement). Sa copie est supprimée à la fermeture de l'écran, et au
@@ -107,6 +113,7 @@ app/src/main/java/rdc/saasetablissement/app/
 | Consultation | Dernière réponse connue de chaque écran, avec sa date |
 | Appel et notes | Enregistrés sur le téléphone, envoyés au retour du réseau |
 | Finances | Lecture seule, même en ligne : aucune écriture n'existe dans l'application |
+| Fiches de paie, justificatifs, réglages de notification | En ligne seulement ; l'écran le dit |
 
 À l'ouverture, l'application télécharge la journée de l'enseignant, les listes de
 ses classes et ses trente dernières évaluations encore ouvertes.
@@ -128,6 +135,10 @@ pourquoi, et les conflits avec les deux valeurs ; rien n'est tranché sans l'uti
 | Surveillance | Présences · Classes · Notifications · Profil |
 | Direction | Présences · Classes · Élèves · Notifications · Plus |
 | Autre rôle | Notifications · Profil |
+
+Hors des onglets : « Plus » ou « Profil » mène à ses fiches de paie (tout membre du personnel)
+et au choix des notifications ; « Présences » aux justificatifs à traiter
+(`attendance.justify`) ; une classe à ses notes, en lecture, pour la direction.
 
 Un onglet sans permission disparaît. Un compte qui cumule des rôles choisit son
 espace dans « Plus » ou « Profil ». À partir de 600 dp, un rail remplace la barre.
@@ -152,5 +163,6 @@ Pour l'activer :
 - L'appel porte sur la journée (`session_type = daily`) ; les appels par demi-journée
   ou par cours se font sur le web.
 - Les évaluations se créent sur le web ; le mobile en saisit les notes.
-- Hors MVP mobile : justificatifs, encaissement, tableau de bord de direction.
+- Un parent ne dépose pas de justificatif : l'API le réserve à qui les traite (`attendance.justify`).
+- Hors MVP mobile : encaissement, tableau de bord de direction.
 - Aucun test instrumenté : les écrans sont vérifiés sur la JVM.

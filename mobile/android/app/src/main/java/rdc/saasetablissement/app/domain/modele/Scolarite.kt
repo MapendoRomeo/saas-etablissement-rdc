@@ -61,6 +61,7 @@ data class MesProfils(
     @SerialName("teacher_id") val enseignantId: String? = null,
     @SerialName("guardian_id") val tuteurId: String? = null,
     @SerialName("student_id") val eleveId: String? = null,
+    @SerialName("employee_id") val employeId: String? = null,
 )
 
 // --- Classes et élèves ---
@@ -191,7 +192,49 @@ data class EvenementPresence(
     val note: String? = null,
 )
 
+/**
+ * Demande de justification d'une absence. Le motif peut toucher à la santé ou à la
+ * famille : il se lit en ligne et n'est jamais gardé sur l'appareil.
+ */
+@Serializable
+data class Justificatif(
+    val id: String,
+    @SerialName("student") val eleve: RefEleve,
+    @SerialName("class") val classe: RefClasse,
+    @SerialName("start_date") val debut: String,
+    @SerialName("end_date") val fin: String,
+    @SerialName("reason") val motif: String,
+    @SerialName("document_id") val pieceId: String? = null,
+    @Serializable(SerialiseurLibelle::class)
+    @SerialName("submitted_by") val auteur: String? = null,
+    @SerialName("created_at") val creeA: String? = null,
+    /** Absences déjà relevées à ces dates, qu'une acceptation justifierait. */
+    @SerialName("unjustified_count") val absencesARegler: Int = 0,
+)
+
+@Serializable
+data class DecisionJustificatif(
+    @SerialName("status") val decision: String,
+    val note: String? = null,
+)
+
+/** Ce que la décision a changé ; une feuille verrouillée garde son absence. */
+@Serializable
+data class EffetDecision(
+    @SerialName("justified_records") val justifiees: Int = 0,
+    @SerialName("locked_records") val verrouillees: Int = 0,
+)
+
 // --- Évaluations et notes ---
+
+/** Matière enseignée dans une classe, point d'entrée de la consultation des notes. */
+@Serializable
+data class CoursDeClasse(
+    @SerialName("class_subject_id") val id: String,
+    @SerialName("subject") val matiere: RefNommee,
+    @Serializable(SerialiseurLibelle::class)
+    @SerialName("teacher") val enseignant: String? = null,
+)
 
 @Serializable
 data class PeriodeRef(
@@ -256,3 +299,50 @@ data class NotificationRecue(
 
 @Serializable
 data class CompteNonLues(@SerialName("unread") val nonLues: Int = 0)
+
+/** Canal de réception, sous son nom dans l'API. */
+enum class CanalNotification(val code: String, val libelle: String) {
+    Application("in_app", "Application"),
+    Courriel("email", "E-mail"),
+    Telephone("push", "Téléphone"),
+}
+
+@Serializable
+data class PreferencesNotifications(
+    @SerialName("items") val types: List<PreferenceType> = emptyList(),
+    val categories: List<CategorieNotification> = emptyList(),
+    /** Canaux en service ; un canal absent ou faux ne se règle pas. */
+    @SerialName("channels") val canaux: Map<String, Boolean> = emptyMap(),
+    /** Téléphones que le serveur sait joindre ; nul s'il ne le précise pas. */
+    @SerialName("push_platforms") val telephones: List<String>? = null,
+) {
+    /** Rien n'est promis sur un téléphone Android si seuls les iPhone sont servis. */
+    val enService: List<CanalNotification>
+        get() = CanalNotification.entries.filter { canal ->
+            canaux[canal.code] == true &&
+                (canal != CanalNotification.Telephone || telephones == null || "android" in telephones)
+        }
+
+    fun avec(type: PreferenceType) = copy(types = types.map { if (it.type == type.type) type else it })
+}
+
+@Serializable
+data class CategorieNotification(val code: String, @SerialName("label") val libelle: String)
+
+@Serializable
+data class PreferenceType(
+    @SerialName("notification_type") val type: String,
+    @SerialName("label") val libelle: String,
+    val description: String? = null,
+    @SerialName("category") val categorie: String,
+    @SerialName("locked_channels") val imposes: List<String> = emptyList(),
+    @SerialName("in_app") val application: Boolean = true,
+    @SerialName("email") val courriel: Boolean = false,
+    @SerialName("push") val telephone: Boolean = false,
+) {
+    fun recoit(canal: CanalNotification): Boolean = when (canal) {
+        CanalNotification.Application -> application
+        CanalNotification.Courriel -> courriel
+        CanalNotification.Telephone -> telephone
+    }
+}

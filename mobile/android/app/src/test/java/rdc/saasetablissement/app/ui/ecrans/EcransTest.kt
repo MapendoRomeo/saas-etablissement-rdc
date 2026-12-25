@@ -2,16 +2,22 @@ package rdc.saasetablissement.app.ui.ecrans
 
 import android.app.Application
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -19,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
@@ -26,6 +33,7 @@ import androidx.work.WorkManager
 import java.io.File
 import java.time.Instant
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -99,6 +107,23 @@ class EcransTest {
         attendre(texte)
         regle.onAllNodes(hasText(texte, substring = true) and hasClickAction()).onFirst().performClick()
         regle.waitForIdle()
+    }
+
+    /** Pour un élément d'une page défilante, qui peut commencer hors de l'écran. */
+    private fun toucherPlusBas(texte: String) {
+        attendre(texte)
+        regle.onAllNodes(hasText(texte, substring = true) and hasClickAction()).onFirst().performScrollTo().performClick()
+        regle.waitForIdle()
+    }
+
+    /** Une liste ne compose que ce qui est à l'écran : elle défile jusqu'au texte cherché. */
+    private fun defilerVers(texte: String) {
+        regle.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(texte, substring = true))
+        regle.waitForIdle()
+    }
+
+    private fun attendreImage(description: String) = regle.waitUntil(15_000) {
+        regle.onAllNodes(hasContentDescription(description)).fetchSemanticsNodes().isNotEmpty()
     }
 
     private fun retour() {
@@ -222,6 +247,16 @@ class EcransTest {
         attendre("Remise déjà comprise : 150,00")
         attendre("Avoir déduit : 200,00")
         controler("parent-paiements")
+        defilerVers("Échéance 2")
+        attendre("Échéancier accordé")
+        attendre("En retard depuis le 10/10/2026")
+        controler("parent-echeancier")
+        defilerVers("sur tous les frais")
+        attendre("25\u00A0% sur Minerval")
+        attendre("Accordée le 25 septembre 2026")
+        attendre("Refusée le 1er octobre 2026")
+        assertTrue("une demande en attente ne se montre pas", regle.onAllNodesWithText("Bourse demandée", substring = true).fetchSemanticsNodes().isEmpty())
+        controler("parent-remises")
 
         toucher("Notifications")
         attendre("Réunion des parents")
@@ -235,6 +270,131 @@ class EcransTest {
         toucher("Profil")
         attendre("Se déconnecter")
         controler("parent-profil")
+        regle.onNodeWithText("Mes fiches de paie").assertDoesNotExist()
+        toucherPlusBas("Choisir ce que je reçois")
+        attendre("Absence d'un élève")
+        controler("parent-preferences")
+    }
+
+    @Test
+    fun `la direction traite un justificatif et consulte les notes d'une classe`() {
+        connecter("DIRECTEUR")
+        attendre("1 à traiter")
+        attendre("1re Électronique A")
+        controler("direction-presences")
+        toucher("Justificatifs d'absence")
+        attendre("12/10/2026 au 14/10/2026")
+        controler("direction-justificatifs")
+        toucher("ILUNGA MUTOMBO Marie")
+        attendre("Certificat médical de trois jours")
+        controler("direction-justificatif")
+        toucherPlusBas("Refuser")
+        attendre("Indiquez pourquoi le justificatif est refusé")
+        controler("direction-refus-sans-raison")
+        assertTrue("un refus sans raison ne part pas", serveur.ecritures.isEmpty())
+        toucherPlusBas("Voir la pièce jointe")
+        attendreImage("Pièce du justificatif")
+        retour()
+        toucherPlusBas("Accepter le justificatif")
+        attendre("2\u00A0absences justifiées")
+        attendre("Aucun justificatif à traiter")
+        controler("direction-justificatif-traite")
+        assertEquals("""POST /attendance/justifications/j1/review {"status":"accepted"}""", serveur.ecritures.single())
+        retour()
+        attendre("Aucun à traiter")
+
+        toucher("Classes")
+        toucher("1re Électronique A")
+        toucher("Notes")
+        attendre("Aucun enseignant")
+        controler("direction-notes-matieres")
+        toucher("Mathématiques")
+        attendre("1re période")
+        controler("direction-notes-evaluations")
+        toucher("Interrogation 2")
+        attendre("pas encore publiées")
+        attendre("Manquante")
+        controler("direction-notes")
+        regle.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+    }
+
+    @Test
+    fun `le personnel lit ses fiches de paie en ligne et choisit ses notifications`() {
+        connecter("ENSEIGNANT")
+        toucher("Plus")
+        attendre("Mes fiches de paie")
+        controler("personnel-plus")
+        toucherPlusBas("Mes fiches de paie")
+        attendre("Septembre 2026")
+        attendre("1\u00A0250\u00A0000\u00A0CDF")
+        attendre("En attente de versement")
+        controler("personnel-fiches-de-paie")
+        assertEquals("fiche de paie gardée sur l'appareil", 0, copiesDe("payroll"))
+        assertTrue("les autres lectures le sont", copiesDe("timetable") > 0)
+        toucher("Septembre 2026")
+        attendre("Accès refusé")
+        assertEquals("""POST /downloads {"path":"/api/v1/payroll/payslips/fp2/pdf"}""", serveur.ecritures.single())
+        retour()
+
+        retour()
+        serveur.enLigne = false
+        toucherPlusBas("Mes fiches de paie")
+        attendre("Vos fiches de paie ne sont pas gardées sur ce téléphone")
+        controler("personnel-fiches-hors-ligne")
+        retour()
+        serveur.enLigne = true
+
+        toucherPlusBas("Choisir ce que je reçois")
+        attendre("Toujours")
+        controler("personnel-preferences")
+        toucher("E-mail")
+        val absence = hasText("Absence d'un élève", substring = true) and isToggleable()
+        regle.onNode(absence).assertIsOn().performClick()
+        regle.waitUntil(15_000) { serveur.ecritures.size == 2 }
+        assertEquals(
+            """PUT /notifications/preferences {"items":[{"notification_type":"attendance.absence","email":false}]}""",
+            serveur.ecritures.last(),
+        )
+        regle.waitForIdle()
+        regle.onNode(absence).assertIsOff()
+    }
+
+    /** Réponses gardées dans la base locale pour les adresses contenant [morceau]. */
+    private fun copiesDe(morceau: String): Int =
+        SQLiteDatabase.openDatabase(contexte.getDatabasePath("saas-etablissement.db").path, null, SQLiteDatabase.OPEN_READONLY).use { base ->
+            base.rawQuery("SELECT count(*) FROM documents WHERE cle LIKE ?", arrayOf("%$morceau%")).use {
+                it.moveToFirst()
+                it.getInt(0)
+            }
+        }
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-night-xhdpi")
+    fun `les ecrans du personnel tiennent en sombre et en grand texte`() {
+        RuntimeEnvironment.setFontScale(2f)
+        connecter("DIRECTEUR")
+        attendre("1 à traiter")
+        controler("sombre-grand-texte-presences")
+        toucher("Justificatifs d'absence")
+        toucher("ILUNGA MUTOMBO Marie")
+        attendre("Certificat médical de trois jours")
+        controler("sombre-grand-texte-justificatif")
+        regle.onAllNodes(hasText("Accepter le justificatif") and hasClickAction()).onFirst().performScrollTo()
+        controler("sombre-grand-texte-decision")
+        retour()
+        retour()
+
+        toucher("Plus")
+        toucherPlusBas("Mes fiches de paie")
+        attendre("Septembre 2026")
+        controler("sombre-grand-texte-fiches")
+        // Le montant passe sous le mois au lieu de l'écraser : le mois tient sur une ligne ou deux.
+        val mois = regle.onNodeWithText("Septembre 2026", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("le mois garde sa largeur : $mois", mois.width > contexte.resources.displayMetrics.widthPixels / 2)
+        retour()
+        toucherPlusBas("Choisir ce que je reçois")
+        attendre("Absence d'un élève")
+        controler("sombre-grand-texte-preferences")
     }
 
     @Test
@@ -255,9 +415,7 @@ class EcransTest {
         controler("parent-documents")
 
         toucher("Photo de classe")
-        regle.waitUntil(15_000) {
-            regle.onAllNodes(hasContentDescription("Photo de classe")).fetchSemanticsNodes().isNotEmpty()
-        }
+        attendreImage("Photo de classe")
         controler("parent-document-image")
         assertNull("jeton envoyé au stockage", serveur.lecturesStockage.single().headers["Authorization"])
         assertTrue("la visionneuse lit une copie", copies().isNotEmpty())
@@ -269,6 +427,20 @@ class EcransTest {
         controler("parent-document-autre")
         retour()
         regle.waitUntil(15_000) { copies().isEmpty() }
+    }
+
+    @Test
+    fun `un PDF s'ouvre par son lien signe et un droit retire entre-temps s'explique`() {
+        connecter("PARENT")
+        toucher("Paiements")
+        attendre("FAC-2026-00031")
+        defilerVers("REC-2026-00020")
+        toucher("REC-2026-00020")
+        attendre("Accès refusé")
+        controler("parent-document-refuse")
+        assertEquals("""POST /downloads {"path":"/api/v1/finance/receipts/r1/pdf"}""", serveur.ecritures.single())
+        assertNull("jeton de session joint au lien", serveur.lecturesSignees.single().headers["Authorization"])
+        assertTrue("rien n'est écrit sur l'appareil", copies().isEmpty())
     }
 
     private fun copies(): List<File> = conteneur.dossierDocuments.walk().filter(File::isFile).toList()
@@ -283,6 +455,8 @@ class EcransTest {
         toucher("Paiements")
         attendre("FAC-2026-00031")
         controler("sombre-parent-paiements")
+        defilerVers("sur tous les frais")
+        controler("sombre-parent-remises")
     }
 
     @Test
@@ -310,6 +484,10 @@ class EcransTest {
         toucher("Paiements")
         attendre("Solde à payer")
         controler("grand-texte-parent-paiements")
+        defilerVers("Échéance 2")
+        controler("grand-texte-parent-echeancier")
+        defilerVers("sur tous les frais")
+        controler("grand-texte-parent-remises")
     }
 
     @Test

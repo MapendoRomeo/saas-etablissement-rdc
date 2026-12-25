@@ -15,6 +15,7 @@ internal fun cahierDe(destination: NavDestination?, espace: Espace): Aplat {
     val sur = { routes: List<KClass<out Route>> -> routes.any { destination?.hasRoute(it) == true } }
     return when {
         sur(COMPTE) -> Aplat.Sarcelle
+        sur(PAIE) -> Aplat.Rose
         famille -> Aplat.Peche
         sur(CLASSES) -> Aplat.Menthe
         sur(NOTES) -> Aplat.Lilas
@@ -25,11 +26,15 @@ internal fun cahierDe(destination: NavDestination?, espace: Espace): Aplat {
 
 private val COMPTE = listOf(
     Route.Notifications::class, Route.Profil::class, Route.Plus::class, Route.Synchronisation::class,
-    Route.Appareils::class, Route.Etablissements::class, Route.Licences::class,
+    Route.Appareils::class, Route.Etablissements::class, Route.Licences::class, Route.Preferences::class,
 )
+private val PAIE = listOf(Route.FichesDePaie::class)
 private val CLASSES = listOf(
     Route.Classes::class, Route.Classe::class, Route.EmploiDuTempsClasse::class,
-    Route.Presences::class, Route.Appel::class,
+    Route.Presences::class, Route.Appel::class, Route.Justificatifs::class,
 )
-private val NOTES = listOf(Route.Notes::class, Route.SaisieNotes::class)
+private val NOTES = listOf(
+    Route.Notes::class, Route.SaisieNotes::class, Route.NotesClasse::class,
+    Route.EvaluationsCours::class, Route.NotesEvaluation::class,
+)
 private val ELEVES = listOf(Route.Eleves::class)

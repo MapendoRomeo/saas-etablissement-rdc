@@ -30,6 +30,9 @@ class ApiAuthentifiee(
     /** Sans session : l'adresse signée se suffit à elle-même. */
     suspend fun fichierSigne(adresse: String): FichierRecu = client.fichierSigne(adresse)
 
+    /** Même chose à un lien signé par notre API, relatif à sa racine. */
+    suspend fun octetsSignes(chemin: String): ByteArray = client.octets(RequeteApi(HttpMethod.Get, chemin))
+
     suspend fun <T> lire(
         serialiseur: KSerializer<T>,
         chemin: String,

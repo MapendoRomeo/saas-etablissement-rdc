@@ -214,6 +214,7 @@ fun EcranClasse(
     nom: String,
     peutAppeler: Boolean,
     emploiDuTemps: Boolean,
+    notes: Boolean,
     onRetour: () -> Unit,
     ouvrir: (Route) -> Unit,
 ) {
@@ -245,6 +246,17 @@ fun EcranClasse(
                         icone = R.drawable.ic_calendrier,
                         aplat = Aplat.Menthe,
                         onClick = { ouvrir(Route.EmploiDuTempsClasse(id, nom)) },
+                    )
+                }
+            }
+            if (notes) {
+                item(key = "notes") {
+                    if (emploiDuTemps) Separateur(RETRAIT_PASTILLE)
+                    Ligne(
+                        "Notes",
+                        icone = R.drawable.ic_notes,
+                        aplat = Aplat.Lilas,
+                        onClick = { ouvrir(Route.NotesClasse(id, nom)) },
                     )
                 }
             }

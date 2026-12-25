@@ -27,6 +27,7 @@ data class ProfilSession(
     val enseignantId: String? = null,
     val tuteurId: String? = null,
     val eleveId: String? = null,
+    val employeId: String? = null,
     val annee: String? = null,
     /** Faux tant que `GET /me` n'a pas répondu une première fois : les droits sont inconnus. */
     val droitsConnus: Boolean = false,
@@ -36,6 +37,14 @@ data class ProfilSession(
 
     /** Un abonnement encore inconnu ne masque rien : le serveur tranche à chaque appel. */
     fun souscrit(module: String): Boolean = modules?.contains(module) ?: true
+
+    /** Chacun lit ses propres fiches, sans permission particulière. */
+    val litSesFichesDePaie: Boolean get() = employeId != null && souscrit("payroll")
+
+    val traiteJustificatifs: Boolean get() = "attendance.justify" in permissions && souscrit("attendance")
+
+    val consulteNotes: Boolean
+        get() = "exam.read" in permissions && "grade.read" in permissions && souscrit("assessment")
 
     fun memeContexte(autre: ProfilSession?): Boolean =
         autre != null && utilisateurId == autre.utilisateurId && etablissement.id == autre.etablissement.id

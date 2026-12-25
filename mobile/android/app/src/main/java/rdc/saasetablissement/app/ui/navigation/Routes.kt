@@ -31,6 +31,13 @@ sealed interface Route {
 
     @Serializable data class SaisieNotes(val evaluationId: String, val titre: String) : Route
 
+    /** Notes en consultation : matières d'une classe, évaluations d'une matière, note de chaque élève. */
+    @Serializable data class NotesClasse(val id: String, val classe: String) : Route
+    @Serializable data class EvaluationsCours(val id: String, val matiere: String, val classe: String) : Route
+    @Serializable data class NotesEvaluation(val id: String, val titre: String) : Route
+
+    @Serializable data object Justificatifs : Route
+
     // Sans nom quand une notification ouvre l'écran : il est alors relu dans la liste des enfants.
     @Serializable data class Enfant(val id: String, val nom: String = "") : Route
     @Serializable data class NotesEnfant(val id: String, val nom: String = "") : Route
@@ -44,6 +51,8 @@ sealed interface Route {
         constructor(type: TypeDocument, id: String, titre: String) : this(type.name, id, titre)
     }
 
+    @Serializable data object FichesDePaie : Route
+    @Serializable data object Preferences : Route
     @Serializable data object Synchronisation : Route
     @Serializable data object Appareils : Route
     @Serializable data object Etablissements : Route
@@ -51,7 +60,7 @@ sealed interface Route {
 }
 
 /** [Partage] : fichier déposé par l'école, de type variable ; les autres sont des PDF du serveur. */
-enum class TypeDocument { Bulletin, Recu, Facture, Partage }
+enum class TypeDocument { Bulletin, Recu, Facture, FichePaie, Partage }
 
 val Onglet.route: Route
     get() = when (this) {

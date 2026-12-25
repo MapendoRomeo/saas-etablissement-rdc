@@ -259,6 +259,7 @@ fun EcranDocument(type: TypeDocument, id: String, titre: String, onRetour: () ->
                 TypeDocument.Bulletin -> SourceDocument.Officiel(DocumentPdf.Bulletin(id))
                 TypeDocument.Recu -> SourceDocument.Officiel(DocumentPdf.Recu(id))
                 TypeDocument.Facture -> SourceDocument.Officiel(DocumentPdf.Facture(id))
+                TypeDocument.FichePaie -> SourceDocument.Officiel(DocumentPdf.FichePaie(id))
                 TypeDocument.Partage -> SourceDocument.Partage(id, titre)
             },
             scolarite = conteneur.scolarite,

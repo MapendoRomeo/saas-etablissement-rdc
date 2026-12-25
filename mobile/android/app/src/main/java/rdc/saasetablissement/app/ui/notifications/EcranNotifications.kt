@@ -42,7 +42,9 @@ import rdc.saasetablissement.app.ui.theme.Espace
 
 @Composable
 fun EcranNotifications(
-    ouvrirLien: ((Route) -> Unit)?,
+    /** L'écran que désigne le lien existe pour ce compte, dans l'espace ouvert. */
+    accessible: (Route) -> Boolean,
+    ouvrir: (Route) -> Unit,
     onChange: () -> Unit,
     onRetour: (() -> Unit)? = null,
 ) {
@@ -93,7 +95,7 @@ fun EcranNotifications(
                 itemsIndexed(groupe, key = { _, notification -> notification.id }) { index, notification ->
                     if (index > 0) Separateur(RETRAIT_PASTILLE)
                     val nonLue = nonLues.any { it.id == notification.id }
-                    val destination = if (ouvrirLien != null) destinationDe(notification) else null
+                    val destination = destinationDe(notification)?.takeIf { accessible(it.route) }
                     val (icone, aplat) = rubriqueDe(notification.type)
                     Ligne(
                         titre = notification.titre,
@@ -121,7 +123,7 @@ fun EcranNotifications(
                                 destination?.let {
                                     // L'écran Paiements suit l'enfant choisi : celui de la facture, pas le précédent.
                                     it.eleveId?.let { eleve -> conteneur.enfantChoisi.value = eleve }
-                                    ouvrirLien?.invoke(it.route)
+                                    ouvrir(it.route)
                                 }
                             }
                         } else {
@@ -152,6 +154,7 @@ private fun rubriqueDe(type: String): Pair<Int, Aplat> = when (type.substringBef
     "reportcard" -> R.drawable.ic_bulletin to Aplat.Lilas
     "evaluation", "mark" -> R.drawable.ic_notes to Aplat.Lilas
     "document" -> R.drawable.ic_document to Aplat.Brume
+    "payroll" -> R.drawable.ic_document to Aplat.Rose
     else -> R.drawable.ic_notifications to Aplat.Sarcelle
 }
 

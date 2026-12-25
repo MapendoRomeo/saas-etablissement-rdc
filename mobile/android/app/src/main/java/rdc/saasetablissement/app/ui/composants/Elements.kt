@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -103,6 +104,7 @@ val RETRAIT_PASTILLE = 68.dp
 /**
  * Ligne de liste : titre, détail, valeur ou statut à droite, chevron si elle ouvre un écran.
  * En tête, une icône, posée sur la couleur de sa rubrique si [aplat] est donné, ou [debut].
+ * [valeur], un montant, se lit à droite ; sous le texte quand celui-ci est agrandi, qu'elle écraserait.
  */
 @Composable
 fun Ligne(
@@ -112,6 +114,7 @@ fun Ligne(
     @DrawableRes icone: Int? = null,
     aplat: Aplat? = null,
     debut: (@Composable () -> Unit)? = null,
+    valeur: String? = null,
     fin: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     chevron: Boolean = onClick != null,
@@ -119,6 +122,7 @@ fun Ligne(
     danger: Boolean = false,
     tonDetail: Ton = Ton.Neutre,
 ) {
+    val grandTexte = LocalDensity.current.fontScale > 1.3f
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -149,7 +153,9 @@ fun Ligne(
             if (!detail.isNullOrBlank()) {
                 Text(detail, style = MaterialTheme.typography.bodyMedium, color = tonDetail.couleur)
             }
+            if (valeur != null && grandTexte) Valeur(valeur)
         }
+        if (valeur != null && !grandTexte) Valeur(valeur)
         if (fin != null) fin()
         if (chevron) {
             Icon(

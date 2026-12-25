@@ -48,6 +48,20 @@ class LiensInternesTest {
     }
 
     @Test
+    fun `les liens du personnel menent a leur ecran`() {
+        assertEquals(
+            Destination(Route.FichesDePaie),
+            destination("/compte/fiches-de-paie", "payroll.payslip_available"),
+        )
+        assertEquals(
+            Destination(Route.Justificatifs),
+            destination("/scolarite/presences?onglet=justificatifs&status=pending", "attendance.justification_submitted"),
+        )
+        assertNull(destination("/scolarite/presences", "attendance.justification_submitted"))
+        assertNull(destination("/compte/sessions", "account.security"))
+    }
+
+    @Test
     fun `un lien inconnu, externe ou mal forme n'ouvre rien`() {
         listOf(null, "", "/", "/finances/depenses", "/personnel/paie/$id", "https://exemple.invalid/famille")
             .forEach { assertNull(it, destination(it, "invoice.issued", id)) }

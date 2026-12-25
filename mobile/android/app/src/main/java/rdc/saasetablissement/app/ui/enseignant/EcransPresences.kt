@@ -88,6 +88,7 @@ import rdc.saasetablissement.app.ui.composants.lecture
 import rdc.saasetablissement.app.ui.composants.partFaite
 import rdc.saasetablissement.app.ui.modele
 import rdc.saasetablissement.app.ui.navigation.Route
+import rdc.saasetablissement.app.ui.theme.Aplat
 import rdc.saasetablissement.app.ui.theme.Capsule
 import rdc.saasetablissement.app.ui.theme.Espace
 import rdc.saasetablissement.app.ui.theme.SaasEtablissementTheme
@@ -95,7 +96,7 @@ import rdc.saasetablissement.app.ui.theme.Theme
 
 /** Classes du jour et état de leur appel ; on peut revenir sur un jour passé. */
 @Composable
-fun EcranPresences(peutSaisir: Boolean, ouvrir: (Route) -> Unit) {
+fun EcranPresences(peutSaisir: Boolean, traiteJustificatifs: Boolean, ouvrir: (Route) -> Unit) {
     val conteneur = LocalConteneur.current
     val aujourdhui = Formats.aujourdhui(conteneur.horloge.maintenant())
     var jour by rememberSaveable { mutableStateOf(aujourdhui.toString()) }
@@ -107,6 +108,7 @@ fun EcranPresences(peutSaisir: Boolean, ouvrir: (Route) -> Unit) {
 
     Page(titre = "Présences", contexte = etablissementOuvert()) { marges ->
         Column(Modifier.padding(marges)) {
+            if (traiteJustificatifs) LigneJustificatifs { ouvrir(Route.Justificatifs) }
             ChoixJour(date, aujourdhui) { jour = it.toString() }
             ListeLecture(
                 etat = journee.etat,
@@ -134,6 +136,26 @@ fun EcranPresences(peutSaisir: Boolean, ouvrir: (Route) -> Unit) {
             }
         }
     }
+}
+
+/** Demandes des familles qui attendent une décision ; le nombre manque tant que le serveur ne l'a pas donné. */
+@Composable
+private fun LigneJustificatifs(onClick: () -> Unit) {
+    // Seul le total compte ici : inutile de rapatrier les motifs.
+    val nombre = lecture("justificatifs") { it.justificatifsATraiter(limite = 1) }.etat.valeur?.total
+    Ligne(
+        "Justificatifs d'absence",
+        detail = when (nombre) {
+            null -> null
+            0 -> "Aucun à traiter"
+            else -> "$nombre à traiter"
+        },
+        tonDetail = if (nombre == null || nombre == 0) Ton.Neutre else Ton.Alerte,
+        icone = R.drawable.ic_document,
+        aplat = Aplat.Menthe,
+        onClick = onClick,
+        modifier = Modifier.padding(bottom = Espace.s),
+    )
 }
 
 @Composable

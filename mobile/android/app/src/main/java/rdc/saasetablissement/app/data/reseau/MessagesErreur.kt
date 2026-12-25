@@ -143,6 +143,14 @@ private val MESSAGES: Map<String, Pair<String, String>> = mapOf(
         ("Envoi déjà traité" to "Cet envoi a déjà été traité avec une autre valeur. Saisissez-la à nouveau."),
     "UNKNOWN_MUTATION" to
         ("Saisie non reconnue" to "Le serveur ne reconnaît pas cette saisie. Mettez l'application à jour."),
+    "JUSTIFICATION_ALREADY_REVIEWED" to
+        ("Déjà traité" to "Une autre personne a déjà décidé de ce justificatif."),
+    "NOTIFICATION_MANDATORY" to
+        ("Réglage imposé" to "Cette information est obligatoire : elle ne se désactive pas."),
+    "PAYSLIP_INTEGRITY" to
+        ("Fiche non délivrée" to "Cette fiche ne correspond plus à l'original. Prévenez l'administration de l'école."),
+    "DOWNLOAD_LINK_EXPIRED" to
+        ("Lien expiré" to "Le document n'a pas pu être téléchargé à temps. Réessayez."),
     // Documents partagés. Le code DOCUMENT_LINK_REFUSED vient de l'application : le stockage refuse l'adresse.
     "DOCUMENT_LINK_REFUSED" to
         ("Document indisponible" to "Le lien de téléchargement n'est plus valable. Réessayez pour en obtenir un nouveau."),

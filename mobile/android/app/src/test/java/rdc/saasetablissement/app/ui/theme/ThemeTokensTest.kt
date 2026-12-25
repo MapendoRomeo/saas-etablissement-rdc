@@ -49,6 +49,7 @@ class ThemeTokensTest {
                 palette.succes to palette.succesFond,
                 palette.alerte to palette.alerteFond,
                 palette.danger to palette.dangerFond,
+                palette.danger to palette.structure,
                 palette.info to palette.infoFond,
             )
             paires.forEach { (texte, fond) -> exiger(4.5f, texte, fond) }
