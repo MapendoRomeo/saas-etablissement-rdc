@@ -83,7 +83,7 @@ Quatre tailles au plus par écran. Montants et numéros avec la classe `tabular`
 
 - Rayons : 8 (`sm`), 12 (`md`, champs), 18 (`lg`, listes et menus), 24 (`xl`, tuiles), 30 (`feuille`). Boutons, filtres, onglets et statuts en capsule. Intérieur = extérieur − marge.
 - Rythme : 4, 8, 12, 16, 24, 32. Entre deux sections, 32.
-- Hauteurs : 40 px pour un bouton ou un champ, 44 px au doigt (Apple, WCAG 2.5.5), 52 px pour une ligne de tableau.
+- Hauteurs : 40 px pour un bouton, 44 px pour un champ ; au doigt, 44 et 48 px (Apple, WCAG 2.5.5). 52 px pour une ligne de tableau.
 - Ombre réservée à ce qui flotte : menu, dialogue, feuille modale. `shadow-posee`, presque invisible, pour la seule pastille choisie.
 
 ## 6. Mouvement

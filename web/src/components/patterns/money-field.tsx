@@ -27,8 +27,10 @@ export function MoneyField({
   equivalent,
   className,
   id,
+  "aria-describedby": description,
   ...props
 }: MoneyFieldProps) {
+  const idDevise = React.useId();
   return (
     <div className="flex flex-col gap-1">
       <div className="relative">
@@ -40,9 +42,13 @@ export function MoneyField({
           // Le franc congolais n'a pas de centimes.
           placeholder={currency === "CDF" ? "0" : "0,00"}
           className={cn("pr-14 text-right tabular", className)}
+          aria-describedby={[idDevise, description].filter(Boolean).join(" ")}
           {...props}
         />
-        <span className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-small font-medium text-texte-2">
+        <span
+          id={idDevise}
+          className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-small font-medium text-texte-2"
+        >
           {currency}
         </span>
       </div>

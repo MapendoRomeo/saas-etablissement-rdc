@@ -94,7 +94,7 @@ export function ChoixSegmente({
         <label
           key={segment.valeur}
           className={cn(
-            "relative inline-flex h-10 min-w-11 cursor-pointer items-center justify-center rounded-full px-3.5 text-small font-medium text-texte-2 select-none hover:text-texte-1 has-checked:font-semibold has-focus-visible:outline-3 has-focus-visible:outline-offset-1 has-focus-visible:outline-action md:h-8 pointer-coarse:h-10",
+            "relative inline-flex h-11 min-w-11 cursor-pointer items-center justify-center rounded-full px-3.5 text-small font-medium text-texte-2 select-none hover:text-texte-1 has-checked:font-semibold has-focus-visible:outline-3 has-focus-visible:outline-offset-1 has-focus-visible:outline-action md:h-8 pointer-coarse:h-11",
             etats ? TONS[segment.ton ?? "neutral"] : TEXTE_POSE,
             desactive &&
               "cursor-default not-has-checked:text-texte-3 hover:not-has-checked:text-texte-3",

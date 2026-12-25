@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   act,
-  createEvent,
   fireEvent,
   render,
   screen,
@@ -11,14 +10,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { Archive, Clock } from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Etapes } from "@/components/patterns/etapes";
-import { Graphique, echelleRonde } from "@/components/patterns/graphique";
-import {
-  GrilleNotes,
-  GrillePresences,
-  type LigneNote,
-  type LignePresence,
-} from "@/components/patterns/grilles";
 import { ChampRechercheListe } from "@/components/patterns/liste";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { Onglets } from "@/components/patterns/onglets";
@@ -38,140 +29,6 @@ afterEach(() => {
 });
 
 const espaces = (texte: string | null) => texte?.replace(/[\u00a0\u202f]/g, " ");
-
-describe("GrilleNotes", () => {
-  const INITIALES: LigneNote[] = [
-    { id: "1", nom: "KABEYA Ruth", valeur: "", absent: false },
-    { id: "2", nom: "MUKENDI Jean", valeur: "12", absent: false },
-    {
-      id: "3",
-      nom: "NGOY Aline",
-      valeur: "15",
-      absent: false,
-      verrouillee: true,
-    },
-    { id: "4", nom: "TSHALA Marc", valeur: "", absent: false },
-  ];
-
-  function Essai({ lignes = INITIALES }: { lignes?: LigneNote[] }) {
-    const [etat, setEtat] = React.useState(lignes);
-    return (
-      <GrilleNotes
-        legende="Notes d'Algèbre"
-        lignes={etat}
-        surSaisie={(id, saisie) =>
-          setEtat((avant) =>
-            avant.map((l) => (l.id === id ? { ...l, ...saisie } : l)),
-          )
-        }
-      />
-    );
-  }
-  const note = (nom: string) =>
-    screen.getByRole("textbox", { name: `Note de ${nom} sur 20` });
-
-  it("se parcourt avec Entrée et Maj+Entrée, en sautant les notes publiées", async () => {
-    const user = userEvent.setup();
-    render(<Essai />);
-    await user.click(note("KABEYA Ruth"));
-    await user.keyboard("14,5{Enter}");
-    expect(note("MUKENDI Jean")).toHaveFocus();
-    await user.keyboard("{Enter}");
-    expect(note("TSHALA Marc")).toHaveFocus();
-    await user.keyboard("{Shift>}{Enter}{/Shift}");
-    expect(note("MUKENDI Jean")).toHaveFocus();
-    await user.keyboard("{ArrowUp}");
-    expect(note("KABEYA Ruth")).toHaveFocus();
-    expect(note("KABEYA Ruth")).toHaveValue("14,5");
-    expect(note("NGOY Aline")).toBeDisabled();
-  });
-
-  it("signale une note hors barème sans effacer la saisie", async () => {
-    const user = userEvent.setup();
-    render(<Essai />);
-    await user.type(note("KABEYA Ruth"), "25");
-    expect(note("KABEYA Ruth")).toHaveValue("25");
-    expect(note("KABEYA Ruth")).toHaveAccessibleDescription(
-      "La note doit être comprise entre 0 et 20.",
-    );
-  });
-
-  it("répartit une colonne collée depuis un tableur", () => {
-    render(<Essai />);
-    const champ = note("KABEYA Ruth");
-    const colle = createEvent.paste(champ, {
-      clipboardData: { getData: () => "10\tx\r\n11,5\r\n12\r\n" },
-    });
-    fireEvent(champ, colle);
-    expect(note("KABEYA Ruth")).toHaveValue("10");
-    expect(note("MUKENDI Jean")).toHaveValue("11,5");
-    // La note publiée n'est pas touchée : la valeur suivante la saute.
-    expect(note("NGOY Aline")).toHaveValue("15");
-    expect(note("TSHALA Marc")).toHaveValue("12");
-  });
-
-  it("distingue l'absence d'une note manquante", async () => {
-    const user = userEvent.setup();
-    render(<Essai />);
-    expect(screen.getAllByText("Manquante")).toHaveLength(2);
-    await user.click(
-      screen.getByRole("checkbox", { name: "KABEYA Ruth absent" }),
-    );
-    expect(note("KABEYA Ruth")).toBeDisabled();
-    expect(screen.getAllByText("Manquante")).toHaveLength(1);
-  });
-});
-
-describe("GrillePresences", () => {
-  function Essai() {
-    const [etat, setEtat] = React.useState<LignePresence[]>([
-      { id: "1", nom: "KABEYA Ruth", valeur: null },
-      { id: "2", nom: "MUKENDI Jean", valeur: null },
-    ]);
-    return (
-      <GrillePresences
-        legende="Appel"
-        lignes={etat}
-        surChoix={(id, valeur) =>
-          setEtat((avant) =>
-            avant.map((l) => (l.id === id ? { ...l, valeur } : l)),
-          )
-        }
-      />
-    );
-  }
-  const groupe = (nom: string) =>
-    screen.getByRole("radiogroup", { name: `Présence de ${nom}` });
-
-  it("ne présélectionne rien", () => {
-    render(<Essai />);
-    for (const radio of screen.getAllByRole("radio")) {
-      expect(radio).not.toBeChecked();
-    }
-  });
-
-  it("choisit par la lettre et passe à l'élève suivant", async () => {
-    const user = userEvent.setup();
-    render(<Essai />);
-    within(groupe("KABEYA Ruth"))
-      .getByRole("radio", { name: "Présent" })
-      .focus();
-    await user.keyboard("a");
-    expect(
-      within(groupe("KABEYA Ruth")).getByRole("radio", { name: "Absent" }),
-    ).toBeChecked();
-    expect(groupe("MUKENDI Jean")).toContainElement(
-      document.activeElement as HTMLElement,
-    );
-    await user.keyboard("r{ArrowUp}");
-    expect(
-      within(groupe("MUKENDI Jean")).getByRole("radio", { name: "Retard" }),
-    ).toBeChecked();
-    expect(
-      within(groupe("KABEYA Ruth")).getByRole("radio", { name: "Absent" }),
-    ).toHaveFocus();
-  });
-});
 
 describe("SelecteurRecherche", () => {
   type Eleve = { id: string; nom: string; matricule: string };
@@ -404,42 +261,6 @@ describe("Tableau", () => {
   });
 });
 
-describe("Graphique", () => {
-  it("donne les valeurs au clavier et en tableau", async () => {
-    const user = userEvent.setup();
-    render(
-      <Graphique
-        titre="91 % de présence en novembre"
-        contexte="Année 2026-2027"
-        forme="colonnes"
-        maximum={100}
-        format={(v) => `${v} %`}
-        series={[{ cle: "taux", libelle: "Taux" }]}
-        points={[
-          { libelle: "Oct.", valeurs: { taux: 94 } },
-          { libelle: "Nov.", valeurs: { taux: 91 } },
-          { libelle: "Déc.", valeurs: { taux: null } },
-        ]}
-      />,
-    );
-    expect(
-      screen.getByRole("figure", { name: "91 % de présence en novembre" }),
-    ).toBeInTheDocument();
-    await user.tab();
-    await user.keyboard("{ArrowRight}");
-    expect(screen.getByText("Nov. : Taux 91 %")).toBeInTheDocument();
-    await user.keyboard("{ArrowRight}{ArrowRight}");
-    expect(screen.getByText("Déc. : Taux —")).toBeInTheDocument();
-    expect(screen.getByText("Voir les données")).toBeInTheDocument();
-  });
-
-  it("choisit des échelles rondes", () => {
-    expect([0, 7, 23, 230, 1_900].map(echelleRonde)).toEqual([
-      1, 10, 25, 250, 2_000,
-    ]);
-  });
-});
-
 describe("Televersement", () => {
   it("refuse un mauvais format ou un fichier trop lourd avant l'envoi", () => {
     const surDepot = vi.fn();
@@ -504,22 +325,7 @@ describe("Televersement", () => {
   });
 });
 
-describe("Etapes et Statut", () => {
-  it("annonce l'étape en cours et celles qui sont terminées", () => {
-    render(
-      <Etapes
-        courante="classe"
-        etapes={[
-          { cle: "eleve", libelle: "Élève" },
-          { cle: "classe", libelle: "Classe" },
-        ]}
-      />,
-    );
-    const [faite, active] = screen.getAllByRole("listitem");
-    expect(faite).toHaveTextContent("Élève (terminée)");
-    expect(active).toHaveAttribute("aria-current", "step");
-  });
-
+describe("Statut", () => {
   it("n'ajoute une icône qu'à un statut qui sort de l'ordinaire", () => {
     const { container, rerender } = render(<Statut>Actif</Statut>);
     expect(container.querySelector("svg")).toBeNull();

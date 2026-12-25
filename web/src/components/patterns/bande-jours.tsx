@@ -46,7 +46,7 @@ export function BandeJours({
           key={jour.cle}
           className={cn(
             "relative flex min-h-14 min-w-12 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-texte-2 transition-colors select-none hover:bg-survol",
-            "has-checked:bg-encre has-checked:text-sur-encre has-focus-visible:outline-3 has-focus-visible:-outline-offset-3 has-focus-visible:outline-action",
+            "has-checked:bg-encre has-checked:text-sur-encre has-focus-visible:outline-3 has-focus-visible:-outline-offset-3 has-focus-visible:outline-action has-checked:has-focus-visible:outline-sur-encre",
             jour.desactive && "cursor-default opacity-45 hover:bg-transparent",
           )}
         >

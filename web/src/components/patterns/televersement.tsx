@@ -237,6 +237,16 @@ export function Televersement({
           })}
         </ul>
       ) : null}
+      <p role="status" className="sr-only">
+        {fichiers
+          .filter(({ etat }) => etat === "pret" || etat === "refuse")
+          .map(({ nom, etat, motif }) =>
+            etat === "pret"
+              ? `${nom} : prêt.`
+              : `${nom} : ${motif ?? "fichier refusé."}`,
+          )
+          .join(" ")}
+      </p>
     </div>
   );
 }

@@ -10,6 +10,7 @@ import { useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { ErrorState } from "@/components/patterns/error-state";
+import { RelectureEchouee } from "@/components/patterns/etat-lecture";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import {
   Tableau,
@@ -182,6 +183,7 @@ export function MenuFiltre({
   surChangement: (valeur: string | null) => void;
 }) {
   const choisie = filtre.options.find((option) => option.valeur === valeur);
+  const declencheur = React.useRef<HTMLButtonElement>(null);
   return (
     <div className="relative inline-flex max-w-full">
       <Select
@@ -189,6 +191,7 @@ export function MenuFiltre({
         onValueChange={(v) => surChangement(v === TOUS ? null : v)}
       >
         <SelectTrigger
+          ref={declencheur}
           aria-label={filtre.libelle}
           className={cn(
             "w-auto max-w-full gap-1.5 rounded-full border-transparent bg-survol pr-3.5 pl-4 hover:border-transparent hover:bg-selection md:h-10",
@@ -216,7 +219,11 @@ export function MenuFiltre({
         <button
           type="button"
           aria-label={`Retirer le filtre ${filtre.libelle}`}
-          onClick={() => surChangement(null)}
+          onClick={() => {
+            surChangement(null);
+            // La croix disparaît : le focus revient au filtre.
+            declencheur.current?.focus();
+          }}
           className="group/retirer absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-full text-sur-encre"
         >
           <span className="inline-flex size-6 items-center justify-center rounded-full bg-sur-encre/15 transition-colors group-hover/retirer:bg-sur-encre/30">
@@ -310,6 +317,7 @@ export function TableauListe<T>({
         </div>
       ) : null}
 
+      <RelectureEchouee lecture={lecture} />
       {lecture.error && !lecture.data ? (
         <ErrorState
           title="La liste n'a pas pu être chargée."

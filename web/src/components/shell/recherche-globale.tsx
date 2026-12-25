@@ -21,7 +21,13 @@ const DELAI_MS = 250;
 const MINIMUM = 2;
 
 type Resultat = { href: string; titre: string; detail?: string };
-type Groupe = { titre: string; resultats: Resultat[] };
+type Groupe = {
+  titre: string;
+  resultats: Resultat[];
+  attente?: boolean;
+  /** Présent si la lecture a échoué : la relance. */
+  relancer?: () => void;
+};
 
 type EleveTrouve = {
   id: string;
@@ -48,8 +54,9 @@ function normaliser(texte: string): string {
 function useSource<T>(
   options: { chemin: string; ecran: string; permission: string },
   q: string,
+  versResultat: (element: T) => Resultat,
   parametres?: ParametresApi,
-): readonly T[] {
+): Omit<Groupe, "titre"> {
   const { peut } = usePermissions();
   const ouverte =
     q.length >= MINIMUM && peut(options.permission) && pageExiste(options.ecran);
@@ -57,7 +64,12 @@ function useSource<T>(
     parametres: { page_size: 5, ...parametres, q },
     garderPrecedent: true,
   });
-  return ouverte ? (lecture.data?.items.slice(0, 5) ?? []) : [];
+  if (!ouverte) return { resultats: [] };
+  return {
+    resultats: (lecture.data?.items ?? []).slice(0, 5).map(versResultat),
+    attente: lecture.isPending || lecture.isPlaceholderData,
+    relancer: lecture.isError ? () => void lecture.refetch() : undefined,
+  };
 }
 
 function useGroupes(texte: string, q: string): Groupe[] {
@@ -80,6 +92,13 @@ function useGroupes(texte: string, q: string): Groupe[] {
   const eleves = useSource<EleveTrouve>(
     { chemin: "/students", ecran: "/eleves/[id]", permission: "student.read" },
     q,
+    (eleve) => ({
+      href: `/eleves/${eleve.id}`,
+      titre: eleve.display_name,
+      detail: [eleve.matricule, eleve.class?.display_name]
+        .filter(Boolean)
+        .join(" · "),
+    }),
   );
   const classes = useSource<ClasseTrouvee>(
     {
@@ -88,6 +107,14 @@ function useGroupes(texte: string, q: string): Groupe[] {
       permission: "academic.class.read",
     },
     q,
+    (classe) => ({
+      href: `/scolarite/classes/${classe.id}`,
+      titre: classe.display_name,
+      detail:
+        classe.student_count === undefined
+          ? undefined
+          : `${classe.student_count} élève${classe.student_count > 1 ? "s" : ""}`,
+    }),
   );
   const factures = useSource<FactureTrouvee>(
     {
@@ -96,39 +123,36 @@ function useGroupes(texte: string, q: string): Groupe[] {
       permission: "invoice.read",
     },
     q,
+    (facture) => ({
+      href: `/finances/factures/${facture.id}`,
+      titre: facture.number ?? "Brouillon",
+      detail: facture.student.display_name,
+    }),
   );
   return [
-    {
-      titre: "Élèves",
-      resultats: eleves.map((eleve) => ({
-        href: `/eleves/${eleve.id}`,
-        titre: eleve.display_name,
-        detail: [eleve.matricule, eleve.class?.display_name]
-          .filter(Boolean)
-          .join(" · "),
-      })),
-    },
-    {
-      titre: "Classes",
-      resultats: classes.map((classe) => ({
-        href: `/scolarite/classes/${classe.id}`,
-        titre: classe.display_name,
-        detail:
-          classe.student_count === undefined
-            ? undefined
-            : `${classe.student_count} élève${classe.student_count > 1 ? "s" : ""}`,
-      })),
-    },
-    {
-      titre: "Factures",
-      resultats: factures.map((facture) => ({
-        href: `/finances/factures/${facture.id}`,
-        titre: facture.number ?? "Brouillon",
-        detail: facture.student.display_name,
-      })),
-    },
+    { titre: "Élèves", ...eleves },
+    { titre: "Classes", ...classes },
+    { titre: "Factures", ...factures },
     { titre: "Écrans", resultats: ecrans },
-  ].filter((groupe) => groupe.resultats.length > 0);
+  ];
+}
+
+/** Ce que la recherche a à dire : en cours, incomplète, vide, ou un nombre. */
+function etatRecherche(
+  groupes: readonly Groupe[],
+  { nombre, q, attente }: { nombre: number; q: string; attente: boolean },
+): string {
+  if (attente) return "Recherche en cours…";
+  const echecs = groupes
+    .filter(({ relancer }) => relancer)
+    .map(({ titre }) => titre.toLowerCase());
+  if (echecs.length > 0) {
+    return `La recherche n'a pas abouti pour : ${echecs.join(", ")}.`;
+  }
+  if (nombre === 0) {
+    return `Aucun résultat pour « ${q} ». Vérifiez l'orthographe.`;
+  }
+  return `${nombre} résultat${nombre > 1 ? "s" : ""}`;
 }
 
 function Panneau({ surFermeture }: { surFermeture: () => void }) {
@@ -142,8 +166,13 @@ function Panneau({ surFermeture }: { surFermeture: () => void }) {
     return () => clearTimeout(minuterie);
   }, [texte]);
 
-  const groupes = useGroupes(texte, q);
+  const sources = useGroupes(texte, q);
+  const groupes = sources.filter(({ resultats }) => resultats.length > 0);
   const resultats = groupes.flatMap((groupe) => groupe.resultats);
+  const attente =
+    sources.some((source) => source.attente) ||
+    (texte.trim() !== q && texte.trim().length >= MINIMUM);
+  const incomplete = !attente && sources.some(({ relancer }) => relancer);
   // Les flèches parcourent les groupes à la suite.
   const rangs = new Map(resultats.map((resultat, rang) => [resultat, rang]));
   const actif = Math.min(position, resultats.length - 1);
@@ -238,18 +267,28 @@ function Panneau({ surFermeture }: { surFermeture: () => void }) {
             </div>
           ))}
         </div>
-        <p
-          role="status"
+        <div
           className={
-            resultats.length === 0 && q === texte.trim()
-              ? "px-3 py-6 text-center text-small text-texte-2"
+            resultats.length === 0 || incomplete
+              ? "flex flex-wrap items-center justify-center gap-x-2 px-3 py-6 text-small text-texte-2"
               : "sr-only"
           }
         >
-          {resultats.length === 0
-            ? `Aucun résultat pour « ${q} ». Vérifiez l'orthographe.`
-            : `${resultats.length} résultat${resultats.length > 1 ? "s" : ""}`}
-        </p>
+          <p role="status">
+            {etatRecherche(sources, { nombre: resultats.length, q, attente })}
+          </p>
+          {incomplete ? (
+            <button
+              type="button"
+              onClick={() =>
+                sources.forEach(({ relancer }) => relancer?.())
+              }
+              className="min-h-11 rounded-md font-semibold text-action underline underline-offset-3"
+            >
+              Réessayer
+            </button>
+          ) : null}
+        </div>
       </div>
     </>
   );

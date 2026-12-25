@@ -23,7 +23,13 @@ test("la paie passe par trois personnes : préparer, approuver, verser", async (
   await comptable.getByRole("button", { name: "Préparer un cycle" }).first().click();
   const preparation = comptable.getByRole("dialog", { name: "Préparer un cycle de paie" });
   await preparation.getByRole("combobox", { name: "Mois à payer" }).click();
-  await comptable.getByRole("option").first().click();
+  // Le mois en cours : un salaire ne se verse pas avant le début de sa période.
+  const mois = new Intl.DateTimeFormat("fr-FR", {
+    month: "long",
+    year: "numeric",
+    timeZone: "Africa/Kinshasa",
+  }).format(new Date());
+  await comptable.getByRole("option", { name: new RegExp(mois, "i") }).click();
   await preparation.getByRole("button", { name: "Préparer le cycle" }).click();
   await expect(comptable).toHaveURL(/\/personnel\/paie\/[0-9a-f-]{36}/);
   const cycle = new URL(comptable.url()).pathname;

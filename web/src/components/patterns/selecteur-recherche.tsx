@@ -199,7 +199,13 @@ export function SelecteurRecherche<T>({
               type="button"
               aria-label="Effacer le choix"
               onMouseDown={(evenement) => evenement.preventDefault()}
-              onClick={() => surChangement(null)}
+              onClick={(evenement) => {
+                surChangement(null);
+                // La croix disparaît : le focus revient au champ.
+                evenement.currentTarget.parentElement
+                  ?.querySelector("input")
+                  ?.focus();
+              }}
               className="absolute inset-y-0 right-8 inline-flex w-9 items-center justify-center rounded-full text-texte-3 hover:text-texte-1"
             >
               <X aria-hidden="true" className="size-4" />

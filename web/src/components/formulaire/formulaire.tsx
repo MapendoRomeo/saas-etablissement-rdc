@@ -168,6 +168,16 @@ export function Formulaire<
             message,
           });
         }
+        // Chaque refus est écrit sous son champ et dans le résumé : un titre
+        // général n'ajouterait rien.
+        const toutPlace =
+          autres.length === 0 &&
+          (erreur.code === "VALIDATION_ERROR" ||
+            Object.values(champs).includes(erreur.message));
+        if (toutPlace && Object.keys(champs).length > 0) {
+          setRefus((n) => n + 1);
+          return;
+        }
         setEchec({
           message: erreur.message,
           details: autres,

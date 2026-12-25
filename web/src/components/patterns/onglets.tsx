@@ -68,7 +68,7 @@ export function Onglets({
           <TabsPrimitive.Trigger
             key={onglet.cle}
             value={onglet.cle}
-            className="group/onglet relative inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-4 text-small font-semibold text-texte-2 transition-colors duration-200 hover:text-texte-1 focus-visible:-outline-offset-3 data-[state=active]:text-sur-encre md:min-h-9 pointer-coarse:min-h-11"
+            className="group/onglet relative inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-4 text-small font-semibold text-texte-2 transition-colors duration-200 hover:text-texte-1 focus-visible:-outline-offset-3 data-[state=active]:text-sur-encre data-[state=active]:focus-visible:outline-sur-encre md:min-h-9 pointer-coarse:min-h-11"
           >
             {onglet.libelle}
             {onglet.nombre !== undefined ? (

@@ -9,6 +9,12 @@
 | Hors portée | Applications natives Android/iOS (voir `ux-design.md` § 14 et `architecture.md` § 12.2–12.3), contenu du bulletin `RDC-REF-V1` (`report-card-design-proposal.md`), choix de fonctionnalités |
 | Documents sources | [`ux-design.md`](ux-design.md) (validé Phase 11), [`architecture.md`](../architecture/architecture.md) § 12.1 et § 16, [`prd.md`](../requirements/prd.md) (NFR), [`stories/01-foundation.md`](../planning/stories/01-foundation.md) (US-19-01…05) |
 
+> **Révision du 25 décembre 2026.** L'apparence a été refaite. Pour les couleurs,
+> la typographie, les hauteurs, les rayons, le mouvement et les états,
+> [`direction-artistique.md`](direction-artistique.md) et
+> [`design-system-states.md`](design-system-states.md) font foi ; les valeurs
+> visuelles des § B.2, B.3 et B.10 ci-dessous décrivent la première version.
+
 > **Règle de dérivation.** Ce guide **ne définit aucune fonctionnalité nouvelle**.
 > Il traduit en décisions techniques directement exploitables ce qui est déjà
 > validé dans l'UX (tokens § 9, composants § 9.6, patterns § 10, états § 11,

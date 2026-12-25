@@ -58,7 +58,9 @@ export function FormField({
 }: FormFieldProps) {
   const errorId = error ? `${id}-error` : undefined;
   const helpId = help && !error ? `${id}-help` : undefined;
-  const describedBy = [errorId, helpId].filter(Boolean).join(" ") || undefined;
+  const counterId = counter ? `${id}-counter` : undefined;
+  const describedBy =
+    [errorId, helpId, counterId].filter(Boolean).join(" ") || undefined;
 
   const controlProps: FieldControlProps = {
     id,
@@ -129,7 +131,9 @@ export function FormField({
             ) : null}
           </div>
           {counter ? (
-            <span className="text-caption text-texte-2">{counter}</span>
+            <span id={counterId} className="text-caption text-texte-2">
+              {counter}
+            </span>
           ) : null}
         </div>
       ) : null}
