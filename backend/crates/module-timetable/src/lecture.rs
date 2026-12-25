@@ -17,9 +17,9 @@ use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 
 use crate::commun::{
     Annee, Classe, Cours, CoursDeClasse, Creneau, ELABORATION, LECTURE, Periode, Version, annee,
-    aujourd_hui, classe_geree, classe_lisible, classes_des_eleves, cours_de_la_classe,
-    cours_de_la_version, grille, heures_de_cours, periode, periodes, reference, requete_cours,
-    version, version_en_vigueur,
+    aujourd_hui, avec_libelles, classe_geree, classe_lisible, classes_des_eleves,
+    cours_de_la_classe, cours_de_la_version, grille, heures_de_cours, periode, periodes, reference,
+    requete_seances, version, version_en_vigueur,
 };
 use crate::conflits::{self, Calendrier, Conflit};
 use crate::publication::{anomalies, json_anomalies};
@@ -368,7 +368,7 @@ async fn cours_publies_de_l_enseignant(
 ) -> Result<Vec<Cours>, ErreurApi> {
     let jour = aujourd_hui(op).await?;
     let tenant_id = op.acteur.tenant_id();
-    Ok(sqlx::query_as(requete_cours!(
+    let seances = sqlx::query_as(requete_seances!(
         "t.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $4))
          AND t.academic_year_id = $2 AND e.teacher_id = $3"
     ))
@@ -377,7 +377,8 @@ async fn cours_publies_de_l_enseignant(
     .bind(enseignant)
     .bind(jour)
     .fetch_all(&mut **op)
-    .await?)
+    .await?;
+    Ok(avec_libelles(op, tenant_id, seances).await?)
 }
 
 /// Profil enseignant : identifiant, nom, compte rattaché.
@@ -453,7 +454,7 @@ pub async fn salle(
         .ok_or_else(|| ErreurApi::introuvable("Salle introuvable."))?;
     let annee = annee(&mut op, filtre.year_id).await?;
     let jour = aujourd_hui(&mut op).await?;
-    let cours: Vec<Cours> = sqlx::query_as(requete_cours!(
+    let seances = sqlx::query_as(requete_seances!(
         "t.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $4))
          AND t.academic_year_id = $2 AND e.room_id = $3"
     ))
@@ -463,6 +464,7 @@ pub async fn salle(
     .bind(jour)
     .fetch_all(&mut *op)
     .await?;
+    let cours = avec_libelles(&mut op, acteur.tenant_id(), seances).await?;
     let mut corps = vue_semaine(&mut op, &annee, &cours).await?;
     corps["room"] = json!({ "id": id, "name": nom });
     op.valider().await?;
@@ -625,7 +627,7 @@ pub async fn vue_d_ensemble(
     let peut_elaborer = gestion.complet || !gestion.classes_visibles().is_empty();
     let cours: Vec<Cours> = if peut_elaborer || lecture.complet {
         // Les grilles d'une période close appartiennent au passé.
-        sqlx::query_as(requete_cours!(
+        let seances = sqlx::query_as(requete_seances!(
             "t.academic_year_id = $2 AND t.status IN ('published', 'draft')
              AND (pe.id IS NULL OR pe.status IN ('planned', 'open')
                   OR t.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $3)))"
@@ -634,7 +636,8 @@ pub async fn vue_d_ensemble(
         .bind(annee.id)
         .bind(jour)
         .fetch_all(&mut *op)
-        .await?
+        .await?;
+        avec_libelles(&mut op, tenant_id, seances).await?
     } else {
         Vec::new()
     };

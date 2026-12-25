@@ -21,9 +21,9 @@ use uuid::Uuid;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 
 use crate::commun::{
-    Classe, Cours, ELABORATION, Periode, Version, classe_modifiable, cours_de_la_classe,
-    cours_de_la_version, grille, periode_modifiable, reference, requete_cours, verrouiller_classe,
-    version, version_suivie,
+    Classe, Cours, ELABORATION, Periode, Version, avec_libelles, classe_modifiable,
+    cours_de_la_classe, cours_de_la_version, grille, periode_modifiable, reference,
+    requete_seances, verrouiller_classe, version, version_suivie,
 };
 use crate::conflits::{self, Calendrier, Conflit, Portee};
 use crate::lecture::vue_classe;
@@ -559,7 +559,7 @@ pub async fn options(
     };
     // Cours des autres classes au même moment ; les versions publiées d'abord,
     // pour que le motif bloquant l'emporte sur un simple brouillon.
-    let mut ailleurs: Vec<Cours> = sqlx::query_as(requete_cours!(
+    let ailleurs = sqlx::query_as(requete_seances!(
         "t.academic_year_id = $2 AND t.class_id <> $3 AND t.status IN ('published', 'draft')
          AND s.day_of_week = $4 AND s.start_time < $6 AND s.end_time > $5"
     ))
@@ -571,6 +571,7 @@ pub async fn options(
     .bind(creneau.end_time)
     .fetch_all(&mut *op)
     .await?;
+    let mut ailleurs = avec_libelles(&mut op, tenant_id, ailleurs).await?;
     let calendrier = Calendrier::charger(&mut op, tenant_id, &[classe.academic_year_id]).await?;
     let planifiee = Portee {
         annee: classe.academic_year_id,

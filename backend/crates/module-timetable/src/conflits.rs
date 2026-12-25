@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::commun::{Cours, heure, nom_jour, reference, requete_cours};
+use crate::commun::{Cours, avec_libelles, heure, nom_jour, reference, requete_seances};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Ressource {
@@ -362,7 +362,7 @@ pub async fn du_brouillon(
     };
     let enseignants: BTreeSet<Uuid> = brouillon.iter().map(|c| c.teacher_id).collect();
     let salles: BTreeSet<Uuid> = brouillon.iter().filter_map(|c| c.room_id).collect();
-    let autres: Vec<Cours> = sqlx::query_as(requete_cours!(
+    let autres = sqlx::query_as(requete_seances!(
         "t.academic_year_id = $2 AND t.class_id <> $3 AND t.status IN ('published', 'draft')
          AND (CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
                    ELSE e.teacher_id END = ANY($4) OR e.room_id = ANY($5))"
@@ -374,6 +374,7 @@ pub async fn du_brouillon(
     .bind(salles.into_iter().collect::<Vec<_>>())
     .fetch_all(&mut *conn)
     .await?;
+    let autres = avec_libelles(conn, tenant_id, autres).await?;
     let calendrier = Calendrier::charger(conn, tenant_id, &[premier.academic_year_id]).await?;
 
     let classe = premier.class_id;
@@ -416,7 +417,7 @@ pub async fn du_creneau(
     tenant_id: Uuid,
     creneau: Uuid,
 ) -> Result<Vec<Conflit>, sqlx::Error> {
-    let liste: Vec<Cours> = sqlx::query_as(requete_cours!(
+    let liste = sqlx::query_as(requete_seances!(
         "t.status = 'published'
          AND s.day_of_week = (SELECT day_of_week FROM time_slots
                                WHERE tenant_id = $1 AND id = $2)
@@ -434,6 +435,7 @@ pub async fn du_creneau(
     .bind(creneau)
     .fetch_all(&mut *conn)
     .await?;
+    let liste = avec_libelles(conn, tenant_id, liste).await?;
     let annees: BTreeSet<Uuid> = liste.iter().map(|c| c.academic_year_id).collect();
     let annees: Vec<Uuid> = annees.into_iter().collect();
     let calendrier = Calendrier::charger(conn, tenant_id, &annees).await?;

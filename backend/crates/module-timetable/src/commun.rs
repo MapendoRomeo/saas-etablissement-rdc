@@ -1,6 +1,8 @@
 //! Références, périmètre et chargement des cours planifiés, partagés par les
 //! écrans de lecture, d'édition et de publication.
 
+use std::collections::{BTreeSet, HashMap};
+
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use kernel::texte::{nom_affiche, normaliser};
 use rust_decimal::Decimal;
@@ -384,7 +386,7 @@ pub async fn aujourd_hui(op: &mut Operation<'_>) -> Result<NaiveDate, ErreurApi>
 }
 
 /// Cours planifié, avec les libellés utiles à l'affichage et aux conflits.
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone)]
 pub struct Cours {
     pub id: Uuid,
     pub timetable_id: Uuid,
@@ -454,65 +456,164 @@ impl Cours {
     }
 }
 
-/// Requête des cours planifiés, complétée par un filtre littéral sur `t`
+/// Séance choisie par [`requete_seances`] ; [`avec_libelles`] en fait un [`Cours`].
+#[derive(Debug, sqlx::FromRow)]
+pub struct Seance {
+    id: Uuid,
+    timetable_id: Uuid,
+    timetable_status: String,
+    academic_year_id: Uuid,
+    period_id: Option<Uuid>,
+    period_name: Option<String>,
+    class_id: Uuid,
+    class_subject_id: Uuid,
+    /// Enseignant de l'affectation active.
+    assigned_id: Option<Uuid>,
+    teacher_id: Uuid,
+    room_id: Option<Uuid>,
+    slot_id: Uuid,
+    slot_label: String,
+    slot_active: bool,
+    day_of_week: i16,
+    start_time: NaiveTime,
+    end_time: NaiveTime,
+}
+
+/// Requête des séances planifiées, complétée par un filtre littéral sur `t`
 /// (emploi du temps), `e` (séance), `s` (créneau), `a` (affectation active) et
 /// `pe` (période). `$1` est l'établissement. L'enseignant est celui de
 /// l'affectation active pour un brouillon, celui enregistré à la publication
 /// sinon.
-///
-/// Les séances se choisissent d'abord, les noms s'y joignent ensuite : PostgreSQL
-/// estime une école d'après la moyenne de toutes, et comparait sinon chaque
-/// enseignant à chaque séance d'une grande école.
-macro_rules! requete_cours {
+macro_rules! requete_seances {
     ($filtre:literal) => {
         concat!(
-            "WITH cours AS MATERIALIZED (
-                 SELECT e.id, e.tenant_id, e.timetable_id, e.class_subject_id, e.room_id,
-                        t.status, t.academic_year_id, t.academic_period_id, t.class_id,
-                        pe.name AS period_name, a.teacher_id AS assigned_id,
-                        CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
-                             ELSE e.teacher_id END AS teacher_id,
-                        s.id AS slot_id, s.label, s.active AS slot_active, s.day_of_week,
-                        s.start_time, s.end_time
-                 FROM timetables t
-                 JOIN timetable_entries e ON e.tenant_id = t.tenant_id AND e.timetable_id = t.id
-                 JOIN time_slots s ON s.tenant_id = e.tenant_id AND s.id = e.time_slot_id
-                 LEFT JOIN teaching_assignments a
-                   ON a.tenant_id = e.tenant_id AND a.class_subject_id = e.class_subject_id
-                  AND a.status = 'active'
-                 LEFT JOIN academic_periods pe
-                   ON pe.tenant_id = t.tenant_id AND pe.id = t.academic_period_id
-                 WHERE t.tenant_id = $1 AND ",
-            $filtre,
-            ")
-             SELECT co.id, co.timetable_id, co.status AS timetable_status, co.academic_year_id,
-                    co.academic_period_id AS period_id, co.period_name, co.class_id,
-                    c.display_name AS class_name, y.education_level_id,
-                    co.class_subject_id, cs.active AS course_active,
-                    m.id AS subject_id, m.name AS subject_name,
-                    pr.id AS teacher_id, p.last_name, p.middle_name, p.first_name,
-                    coalesce(pa.status = 'active', false) AS assigned,
-                    coalesce(co.assigned_id = pr.id, false) AS teacher_current,
-                    co.room_id, r.name AS room_name, r.active AS room_active,
-                    co.slot_id, co.label AS slot_label, co.slot_active,
-                    co.day_of_week, co.start_time, co.end_time
-             FROM cours co
-             JOIN classes c ON c.tenant_id = co.tenant_id AND c.id = co.class_id
-             JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
-             JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
-             JOIN class_subjects cs ON cs.tenant_id = co.tenant_id AND cs.id = co.class_subject_id
-             JOIN subject_offerings o
-               ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
-             JOIN subjects m ON m.tenant_id = o.tenant_id AND m.id = o.subject_id
-             LEFT JOIN teachers pa ON pa.tenant_id = co.tenant_id AND pa.id = co.assigned_id
-             JOIN teachers pr ON pr.tenant_id = co.tenant_id AND pr.id = co.teacher_id
-             JOIN persons p ON p.tenant_id = pr.tenant_id AND p.id = pr.person_id
-             LEFT JOIN rooms r ON r.tenant_id = co.tenant_id AND r.id = co.room_id
-             ORDER BY co.day_of_week, co.start_time, c.display_name"
+            "SELECT e.id, e.timetable_id, t.status AS timetable_status, t.academic_year_id,
+                    t.academic_period_id AS period_id, pe.name AS period_name, t.class_id,
+                    e.class_subject_id, a.teacher_id AS assigned_id,
+                    CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
+                         ELSE e.teacher_id END AS teacher_id,
+                    e.room_id, s.id AS slot_id, s.label AS slot_label, s.active AS slot_active,
+                    s.day_of_week, s.start_time, s.end_time
+             FROM timetables t
+             JOIN timetable_entries e ON e.tenant_id = t.tenant_id AND e.timetable_id = t.id
+             JOIN time_slots s ON s.tenant_id = e.tenant_id AND s.id = e.time_slot_id
+             LEFT JOIN teaching_assignments a
+               ON a.tenant_id = e.tenant_id AND a.class_subject_id = e.class_subject_id
+              AND a.status = 'active'
+             LEFT JOIN academic_periods pe
+               ON pe.tenant_id = t.tenant_id AND pe.id = t.academic_period_id
+             WHERE t.tenant_id = $1 AND ",
+            $filtre
         )
     };
 }
-pub(crate) use requete_cours;
+pub(crate) use requete_seances;
+
+/// Complète des séances par les noms à afficher, chacun lu une fois. Joints à la
+/// requête des séances, ils la rendaient très lente dans une grande école :
+/// PostgreSQL prévoit la taille d'une école moyenne, et relisait neuf tables pour
+/// chacune de ses milliers de séances.
+pub async fn avec_libelles(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    mut seances: Vec<Seance>,
+) -> Result<Vec<Cours>, sqlx::Error> {
+    if seances.is_empty() {
+        return Ok(Vec::new());
+    }
+    let distincts = |ids: &mut dyn Iterator<Item = Uuid>| -> Vec<Uuid> {
+        ids.collect::<BTreeSet<_>>().into_iter().collect()
+    };
+    let classes: Vec<(Uuid, String, Uuid)> = sqlx::query_as(
+        "SELECT c.id, c.display_name, y.education_level_id
+         FROM classes c
+         JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
+         JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
+         WHERE c.tenant_id = $1 AND c.id = ANY($2)
+         ORDER BY c.display_name",
+    )
+    .bind(tenant_id)
+    .bind(distincts(&mut seances.iter().map(|s| s.class_id)))
+    .fetch_all(&mut *conn)
+    .await?;
+    let matieres: Vec<(Uuid, bool, Uuid, String)> = sqlx::query_as(
+        "SELECT cs.id, cs.active, m.id, m.name
+         FROM class_subjects cs
+         JOIN subject_offerings o ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
+         JOIN subjects m ON m.tenant_id = o.tenant_id AND m.id = o.subject_id
+         WHERE cs.tenant_id = $1 AND cs.id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(distincts(&mut seances.iter().map(|s| s.class_subject_id)))
+    .fetch_all(&mut *conn)
+    .await?;
+    let enseignants: Vec<(Uuid, bool, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT t.id, t.status = 'active', p.last_name, p.middle_name, p.first_name
+         FROM teachers t
+         JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id
+         WHERE t.tenant_id = $1 AND t.id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(distincts(&mut seances.iter().flat_map(|s| {
+        [Some(s.teacher_id), s.assigned_id].into_iter().flatten()
+    })))
+    .fetch_all(&mut *conn)
+    .await?;
+    let salles: Vec<(Uuid, String, bool)> =
+        sqlx::query_as("SELECT id, name, active FROM rooms WHERE tenant_id = $1 AND id = ANY($2)")
+            .bind(tenant_id)
+            .bind(distincts(&mut seances.iter().filter_map(|s| s.room_id)))
+            .fetch_all(&mut *conn)
+            .await?;
+
+    let rangs: HashMap<Uuid, usize> = classes.iter().map(|c| c.0).zip(0..).collect();
+    let matieres: HashMap<Uuid, _> = matieres.into_iter().map(|m| (m.0, m)).collect();
+    let enseignants: HashMap<Uuid, _> = enseignants.into_iter().map(|e| (e.0, e)).collect();
+    let salles: HashMap<Uuid, _> = salles.into_iter().map(|s| (s.0, s)).collect();
+    seances.sort_by_key(|s| (s.day_of_week, s.start_time, rangs.get(&s.class_id).copied()));
+    Ok(seances
+        .into_iter()
+        .filter_map(|s| {
+            let (_, class_name, education_level_id) = &classes[*rangs.get(&s.class_id)?];
+            let (_, course_active, subject_id, subject_name) = matieres.get(&s.class_subject_id)?;
+            let (_, _, last_name, middle_name, first_name) = enseignants.get(&s.teacher_id)?;
+            let salle = s.room_id.and_then(|id| salles.get(&id));
+            Some(Cours {
+                id: s.id,
+                timetable_id: s.timetable_id,
+                timetable_status: s.timetable_status,
+                academic_year_id: s.academic_year_id,
+                period_id: s.period_id,
+                period_name: s.period_name,
+                class_id: s.class_id,
+                class_name: class_name.clone(),
+                education_level_id: *education_level_id,
+                class_subject_id: s.class_subject_id,
+                course_active: *course_active,
+                subject_id: *subject_id,
+                subject_name: subject_name.clone(),
+                teacher_id: s.teacher_id,
+                last_name: last_name.clone(),
+                middle_name: middle_name.clone(),
+                first_name: first_name.clone(),
+                assigned: s
+                    .assigned_id
+                    .and_then(|id| enseignants.get(&id))
+                    .is_some_and(|(_, en_activite, ..)| *en_activite),
+                teacher_current: s.assigned_id == Some(s.teacher_id),
+                room_id: s.room_id,
+                room_name: salle.map(|(_, nom, _)| nom.clone()),
+                room_active: salle.map(|(.., ouverte)| *ouverte),
+                slot_id: s.slot_id,
+                slot_label: s.slot_label,
+                slot_active: s.slot_active,
+                day_of_week: s.day_of_week,
+                start_time: s.start_time,
+                end_time: s.end_time,
+            })
+        })
+        .collect())
+}
 
 /// Cours d'une version d'emploi du temps.
 pub async fn cours_de_la_version(
@@ -520,11 +621,12 @@ pub async fn cours_de_la_version(
     tenant_id: Uuid,
     version: Uuid,
 ) -> Result<Vec<Cours>, sqlx::Error> {
-    sqlx::query_as(requete_cours!("t.id = $2"))
+    let seances = sqlx::query_as(requete_seances!("t.id = $2"))
         .bind(tenant_id)
         .bind(version)
-        .fetch_all(conn)
-        .await
+        .fetch_all(&mut *conn)
+        .await?;
+    avec_libelles(conn, tenant_id, seances).await
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
