@@ -106,9 +106,11 @@ async fn charger(
                   WHERE e.tenant_id = cs.tenant_id AND e.class_subject_id = cs.id)
                     AS evaluation_count,
                 (SELECT count(*) FROM timetable_entries te
-                  JOIN timetables tt ON tt.tenant_id = te.tenant_id AND tt.id = te.timetable_id
                   WHERE te.tenant_id = cs.tenant_id AND te.class_subject_id = cs.id
-                    AND tt.status = 'published') AS planned_slots
+                    AND te.timetable_id IN (
+                        SELECT e.timetable_id FROM tenant_courant() c,
+                               emplois_en_vigueur($1, (now() AT TIME ZONE c.timezone)::date) e))
+                    AS planned_slots
          FROM class_subjects cs
          JOIN subject_offerings o
            ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id

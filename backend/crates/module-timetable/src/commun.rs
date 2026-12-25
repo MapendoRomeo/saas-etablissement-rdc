@@ -1,7 +1,7 @@
 //! Références, périmètre et chargement des cours planifiés, partagés par les
 //! écrans de lecture, d'édition et de publication.
 
-use chrono::{DateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use kernel::texte::{nom_affiche, normaliser};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -174,6 +174,93 @@ pub async fn classe_geree(
     }
 }
 
+/// Période à laquelle se limite un emploi du temps ; sans elle, il vaut pour
+/// toute l'année.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Periode {
+    pub id: Uuid,
+    pub parent_period_id: Option<Uuid>,
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub status: String,
+}
+
+impl Periode {
+    pub fn json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "start_date": self.start_date,
+            "end_date": self.end_date,
+        })
+    }
+
+    pub fn close(&self) -> bool {
+        matches!(self.status.as_str(), "closed" | "locked")
+    }
+}
+
+/// Périodes de l'année d'une classe, dans l'ordre du calendrier.
+pub async fn periodes(op: &mut Operation<'_>, annee: Uuid) -> Result<Vec<Periode>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_as(
+        "SELECT id, parent_period_id, name, start_date, end_date, status
+         FROM academic_periods WHERE tenant_id = $1 AND academic_year_id = $2
+         ORDER BY start_date, parent_period_id NULLS FIRST, sequence",
+    )
+    .bind(tenant_id)
+    .bind(annee)
+    .fetch_all(&mut **op)
+    .await?)
+}
+
+/// Période de l'année de la classe ; `None` désigne toute l'année. Une période
+/// d'une autre année ou d'une autre école est introuvable.
+pub async fn periode(
+    op: &mut Operation<'_>,
+    classe: &Classe,
+    id: Option<Uuid>,
+) -> Result<Option<Periode>, ErreurApi> {
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    periodes(op, classe.academic_year_id)
+        .await?
+        .into_iter()
+        .find(|periode| periode.id == id)
+        .map(Some)
+        .ok_or_else(|| ErreurApi::introuvable("Période introuvable."))
+}
+
+/// Période dont l'emploi du temps peut encore changer. Le verrou partagé
+/// empêche qu'elle soit clôturée pendant l'écriture.
+pub async fn periode_modifiable(
+    op: &mut Operation<'_>,
+    classe: &Classe,
+    id: Option<Uuid>,
+) -> Result<Option<Periode>, ErreurApi> {
+    if id.is_some() {
+        let tenant_id = op.acteur.tenant_id();
+        sqlx::query("SELECT 1 FROM academic_periods WHERE tenant_id = $1 AND id = $2 FOR SHARE")
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut **op)
+            .await?;
+    }
+    let periode = periode(op, classe, id).await?;
+    match &periode {
+        Some(p) if p.close() => Err(ErreurApi::conflit(
+            "PERIOD_CLOSED",
+            format!(
+                "« {} » est clôturée : son emploi du temps n'est plus modifiable.",
+                p.name
+            ),
+        )),
+        _ => Ok(periode),
+    }
+}
+
 /// Classes où des élèves ont une inscription active.
 pub async fn classes_des_eleves(
     op: &mut Operation<'_>,
@@ -218,6 +305,7 @@ async fn verrouiller(op: &mut Operation<'_>, cle: String) -> Result<(), ErreurAp
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Version {
     pub id: Uuid,
+    pub academic_period_id: Option<Uuid>,
     pub revision: i32,
     pub status: String,
     pub published_at: Option<DateTime<Utc>>,
@@ -225,22 +313,74 @@ pub struct Version {
     pub version: i64,
 }
 
-/// Version publiée ou brouillon de la classe : au plus une de chaque.
+/// Version publiée ou brouillon de la classe pour une période, à défaut pour
+/// toute l'année : au plus une de chaque.
 pub async fn version(
     op: &mut Operation<'_>,
     classe: Uuid,
+    periode: Option<Uuid>,
     statut: &str,
 ) -> Result<Option<Version>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     Ok(sqlx::query_as(
-        "SELECT id, revision, status, published_at, updated_at, version
-         FROM timetables WHERE tenant_id = $1 AND class_id = $2 AND status = $3",
+        "SELECT id, academic_period_id, revision, status, published_at, updated_at, version
+         FROM timetables
+         WHERE tenant_id = $1 AND class_id = $2 AND status = $3
+           AND academic_period_id IS NOT DISTINCT FROM $4",
     )
     .bind(tenant_id)
     .bind(classe)
     .bind(statut)
+    .bind(periode)
     .fetch_optional(&mut **op)
     .await?)
+}
+
+/// Version publiée qu'une classe suit pendant une période où elle n'a pas la
+/// sienne : celle du semestre qui la contient, à défaut celle de l'année.
+pub async fn version_suivie(
+    op: &mut Operation<'_>,
+    classe: Uuid,
+    periode: Option<&Periode>,
+) -> Result<Option<Version>, ErreurApi> {
+    let Some(periode) = periode else {
+        return Ok(None);
+    };
+    if periode.parent_period_id.is_some()
+        && let Some(parente) = version(op, classe, periode.parent_period_id, "published").await?
+    {
+        return Ok(Some(parente));
+    }
+    version(op, classe, None, "published").await
+}
+
+/// Version de la classe en vigueur aujourd'hui.
+pub async fn version_en_vigueur(
+    op: &mut Operation<'_>,
+    classe: Uuid,
+) -> Result<Option<Version>, ErreurApi> {
+    let jour = aujourd_hui(op).await?;
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_as(
+        "SELECT id, academic_period_id, revision, status, published_at, updated_at, version
+         FROM timetables
+         WHERE tenant_id = $1 AND class_id = $2
+           AND id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $3))",
+    )
+    .bind(tenant_id)
+    .bind(classe)
+    .bind(jour)
+    .fetch_optional(&mut **op)
+    .await?)
+}
+
+/// Date du jour dans le fuseau de l'établissement.
+pub async fn aujourd_hui(op: &mut Operation<'_>) -> Result<NaiveDate, ErreurApi> {
+    Ok(
+        sqlx::query_scalar("SELECT (now() AT TIME ZONE timezone)::date FROM tenant_courant()")
+            .fetch_one(&mut **op)
+            .await?,
+    )
 }
 
 /// Cours planifié, avec les libellés utiles à l'affichage et aux conflits.
@@ -250,6 +390,8 @@ pub struct Cours {
     pub timetable_id: Uuid,
     pub timetable_status: String,
     pub academic_year_id: Uuid,
+    pub period_id: Option<Uuid>,
+    pub period_name: Option<String>,
     pub class_id: Uuid,
     pub class_name: String,
     pub education_level_id: Uuid,
@@ -319,7 +461,7 @@ macro_rules! requete_cours {
     ($filtre:literal) => {
         concat!(
             "SELECT e.id, e.timetable_id, t.status AS timetable_status, t.academic_year_id,
-                    t.class_id, c.display_name AS class_name, y.education_level_id,
+                    t.academic_period_id AS period_id, pe.name AS period_name, t.class_id, c.display_name AS class_name, y.education_level_id,
                     e.class_subject_id, cs.active AS course_active,
                     m.id AS subject_id, m.name AS subject_name,
                     pr.id AS teacher_id, p.last_name, p.middle_name, p.first_name,
@@ -347,6 +489,8 @@ macro_rules! requete_cours {
                        ELSE e.teacher_id END
              JOIN persons p ON p.tenant_id = pr.tenant_id AND p.id = pr.person_id
              LEFT JOIN rooms r ON r.tenant_id = e.tenant_id AND r.id = e.room_id
+             LEFT JOIN academic_periods pe
+               ON pe.tenant_id = t.tenant_id AND pe.id = t.academic_period_id
              WHERE t.tenant_id = $1 AND ",
             $filtre,
             " ORDER BY s.day_of_week, s.start_time, c.display_name"

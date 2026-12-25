@@ -17,6 +17,13 @@ import { EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   cleLecture,
   useEcriture,
   useInvalider,
@@ -35,17 +42,26 @@ import { FeuilleImprimee } from "./impression";
 import { DialoguePublication } from "./publication";
 import { coursParCreneau } from "./semaine";
 import { Signalements, compter } from "./signalements";
-import type { CoursPlanifie, Creneau, VueClasse } from "./types";
+import type { CoursPlanifie, Creneau, Grille, VueClasse } from "./types";
 import { Versions } from "./versions";
 import { Volumes } from "./volumes";
 
 export const LIEN_PAGE = "/scolarite/emploi-du-temps";
 const PARENT = { href: `${LIEN_PAGE}?vue=classe`, libelle: "Emploi du temps" };
-const BROUILLON = { status: "draft" } as const;
+/** Dans l'adresse : l'emploi du temps de toute l'année, pas celui du moment. */
+const ANNEE = "annee";
 /** La grille rendue par une écriture est à jour : ne pas la relire aussitôt. */
 const FRAICHEUR_BROUILLON = 30_000;
 
 const cheminClasse = (id: string) => `/timetable/classes/${id}`;
+/** Sans période dans l'adresse, le serveur rend celui en vigueur aujourd'hui. */
+const parametresPubliee = (periode: string | null) => ({
+  period_id: periode === ANNEE ? "year" : (periode ?? undefined),
+});
+const parametresBrouillon = (periode: string | undefined) => ({
+  status: "draft",
+  period_id: periode,
+});
 
 function etatVersion(vue: VueClasse): string | null {
   if (vue.status === "published" && vue.published_at) {
@@ -125,7 +141,7 @@ function SansCreneaux() {
 }
 
 /** Écritures du brouillon : la réponse remplace la grille sans relecture. */
-function useBrouillon(classe: string) {
+function useBrouillon(classe: string, periode: string | null) {
   const client = useQueryClient();
   const invalider = useInvalider();
   const chemin = cheminClasse(classe);
@@ -134,13 +150,22 @@ function useBrouillon(classe: string) {
       // Une lecture partie avant l'écriture effacerait le cours en arrivant.
       await client.cancelQueries({ queryKey: cleLecture(chemin) });
       const enBrouillon = vue.status === "draft";
-      if (enBrouillon) client.setQueryData(cleLecture(chemin, BROUILLON), vue);
-      client.setQueryData<VueClasse>(cleLecture(chemin), (avant) =>
-        enBrouillon ? avant && { ...avant, draft: vue.draft } : vue,
+      if (enBrouillon) {
+        client.setQueryData(
+          cleLecture(chemin, parametresBrouillon(vue.period?.id)),
+          vue,
+        );
+      }
+      client.setQueryData<VueClasse>(
+        cleLecture(chemin, parametresPubliee(periode)),
+        (avant) =>
+          enBrouillon
+            ? avant && { ...avant, draft: vue.draft, grids: vue.grids }
+            : vue,
       );
       void invalider("/timetable/overview");
     },
-    [client, chemin, invalider],
+    [client, chemin, periode, invalider],
   );
   const relire = React.useCallback(
     () => invalider(chemin, "/timetable/overview"),
@@ -267,6 +292,7 @@ function Elaboration({
       />
       <DialoguePublication
         classe={vue.class}
+        periode={vue.period}
         ouvert={recapitulatif}
         surFermeture={() => setRecapitulatif(false)}
         surPublication={(publiee) => {
@@ -278,22 +304,176 @@ function Elaboration({
   );
 }
 
+/** « Semestre 2 » tel qu'on le nomme dans une phrase ou une liste. */
+const nomDe = (grille: Grille) => grille.period?.name ?? "Toute l'année";
+
+function etatDe(grille: Grille): string | null {
+  if (grille.in_force) return "en vigueur";
+  if (grille.draft) return "brouillon";
+  return grille.published ? "publié" : null;
+}
+
+/** L'année ou l'une de ses périodes, et celui qui s'applique aujourd'hui. */
+function ChoixPeriode({
+  grilles,
+  valeur,
+  surChangement,
+}: {
+  grilles: readonly Grille[];
+  valeur: string;
+  surChangement: (valeur: string) => void;
+}) {
+  const enVigueur = grilles.find((grille) => grille.in_force);
+  const choisie = grilles.find((g) => (g.period?.id ?? ANNEE) === valeur);
+  const parPeriode = grilles.some((g) => g.period !== null && g.published);
+  return (
+    <>
+      <Select value={valeur} onValueChange={surChangement}>
+        <SelectTrigger
+          aria-label="Période"
+          className="w-full rounded-full md:w-auto md:max-w-full"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {grilles.map((grille) => (
+            <SelectItem
+              key={grille.period?.id ?? ANNEE}
+              value={grille.period?.id ?? ANNEE}
+            >
+              {[nomDe(grille), etatDe(grille)].filter(Boolean).join(" · ")}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {parPeriode && enVigueur ? (
+        <p className="text-small text-texte-2">
+          Aujourd&apos;hui :{" "}
+          <span className="font-semibold text-texte-1">{nomDe(enVigueur)}</span>
+        </p>
+      ) : null}
+      {choisie?.closed && choisie.published ? (
+        <p className="text-small text-texte-2">
+          Période clôturée, non modifiable.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/** Une période sans emploi du temps à elle : lequel elle suit, et comment en changer. */
+function SansGrillePropre({
+  vue,
+  surCopie,
+  surRelecture,
+  surElaboration,
+}: {
+  vue: VueClasse & { period: NonNullable<VueClasse["period"]> };
+  surCopie: (vue: VueClasse) => void;
+  /** Quelqu'un d'autre vient d'ouvrir un brouillon pour cette période. */
+  surRelecture: () => void;
+  surElaboration: () => void;
+}) {
+  const { period: periode, grids: grilles = [] } = vue;
+  const grille = grilles.find((g) => g.period?.id === periode.id);
+  const parente = grilles.find((g) => g.period?.id === grille?.parent_id);
+  const copier = useEcriture<void, VueClasse>({
+    chemin: `${cheminClasse(vue.class.id)}/draft`,
+    corps: () => ({ period_id: periode.id }),
+    apresSucces: surCopie,
+  });
+  const suivi =
+    grille?.follows === "parent" ? parente?.period?.name : "l'année";
+  if (!grille?.follows) {
+    return (
+      <EmptyState
+        title={`${periode.name} n'a pas encore d'emploi du temps.`}
+        description={vue.editable ? undefined : "Cette période est clôturée."}
+        action={
+          vue.editable ? (
+            <Button onClick={surElaboration}>
+              Établir l&apos;emploi du temps
+            </Button>
+          ) : undefined
+        }
+      />
+    );
+  }
+  return (
+    <>
+      {copier.error ? (
+        <AlerteErreur
+          titre={copier.error.message}
+          requestId={copier.error.requestId}
+          action={
+            copier.error.statut === 409 ? (
+              <Button variant="secondary" onClick={surRelecture}>
+                Recharger
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+      <EmptyState
+        title={`${periode.name} suit l'emploi du temps de ${suivi}.`}
+        description={
+          vue.editable
+            ? `Donnez-lui le sien si les cours changent du ${formatDate(periode.start_date)} au ${formatDate(periode.end_date)}.`
+            : "Cette période est clôturée."
+        }
+        action={
+          vue.editable ? (
+            <span className="flex flex-wrap justify-center gap-2">
+              <Button
+                loading={copier.isPending}
+                loadingText="Copie…"
+                onClick={() => copier.mutate()}
+              >
+                Partir d&apos;une copie
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={copier.isPending}
+                onClick={surElaboration}
+              >
+                Partir de zéro
+              </Button>
+            </span>
+          ) : undefined
+        }
+      />
+    </>
+  );
+}
+
 export function VueDeClasse({
   id,
+  periode,
+  surPeriode,
   edition,
   surEdition,
   selecteur,
 }: {
   id: string;
+  /** Période demandée, `annee`, ou `null` : celui en vigueur aujourd'hui. */
+  periode: string | null;
+  surPeriode: (periode: string) => void;
   edition: boolean;
   surEdition: (active: boolean) => void;
   /** Choix de la vue et de la classe, sous l'en-tête. */
   selecteur: React.ReactNode;
 }) {
-  const publiee = useLecture<VueClasse>(cheminClasse(id));
+  const publiee = useLecture<VueClasse>(cheminClasse(id), {
+    parametres: parametresPubliee(periode),
+    // Le choix de la période reste en place pendant qu'elle se charge.
+    garderPrecedent: true,
+  });
   const brouillon = useLecture<VueClasse>(
     edition && publiee.data?.draft ? cheminClasse(id) : null,
-    { parametres: BROUILLON, fraicheur: FRAICHEUR_BROUILLON },
+    {
+      parametres: parametresBrouillon(publiee.data?.period?.id),
+      fraicheur: FRAICHEUR_BROUILLON,
+    },
   );
   const [archive, setArchive] = React.useState<number | null>(null);
   const ancienne = useLecture<VueClasse>(
@@ -307,10 +487,10 @@ export function VueDeClasse({
     surEdition(true);
   };
   const [abandon, setAbandon] = React.useState(false);
-  const { adopter, relire } = useBrouillon(id);
+  const { adopter, relire } = useBrouillon(id, periode);
   const abandonner = useEcriture<void, VueClasse>({
     methode: "DELETE",
-    chemin: `${cheminClasse(id)}/draft`,
+    chemin: `${cheminClasse(id)}/draft${publiee.data?.period ? `?period_id=${publiee.data.period.id}` : ""}`,
     corps: () => undefined,
     succes: "Brouillon abandonné.",
     apresSucces: (vue) => {
@@ -321,19 +501,26 @@ export function VueDeClasse({
   });
 
   const base = publiee.data;
-  const gerable = Boolean(base?.courses && base.editable);
+  // La période choisie n'est pas encore lue : `base` est celle d'avant, à ne
+  // plus montrer ni modifier.
+  const enAttente = publiee.isPlaceholderData;
+  const gerable = Boolean(base?.courses && base.editable) && !enAttente;
   const enEdition = edition && gerable;
   const lecture =
     archive !== null
       ? ancienne
       : enEdition && base?.draft
         ? brouillon
-        : publiee;
+        : enAttente
+          ? { ...publiee, data: undefined }
+          : publiee;
   const vue = lecture.data;
   const titre = base?.class.display_name ?? "Emploi du temps";
   const mention = vue
     ? [
         vue.academic_year.name,
+        // Réservé à qui l'élabore : une famille lit simplement l'actuel.
+        vue.grids ? (vue.period?.name ?? null) : null,
         vue.revision ? `Version ${vue.revision}` : null,
         etatVersion(vue),
       ]
@@ -348,7 +535,11 @@ export function VueDeClasse({
           archive !== null
             ? mention
             : enEdition
-              ? [base?.academic_year.name, "Modification en cours"]
+              ? [
+                  base?.academic_year.name,
+                  base?.period?.name,
+                  "Modification en cours",
+                ]
               : mention
         }
         actions={
@@ -392,7 +583,23 @@ export function VueDeClasse({
           </>
         }
       />
-      {selecteur}
+      {base?.grids && base.grids.length > 1 ? (
+        <div className="sans-impression flex flex-wrap items-center gap-x-4 gap-y-3">
+          {selecteur}
+          <ChoixPeriode
+            grilles={base.grids}
+            valeur={periode ?? base.period?.id ?? ANNEE}
+            surChangement={(choisie) => {
+              setArchive(null);
+              // Chaque période a son brouillon : on le reprend par son bouton.
+              surEdition(false);
+              surPeriode(choisie);
+            }}
+          />
+        </div>
+      ) : (
+        selecteur
+      )}
       {archive !== null ? (
         <Alerte
           titre={`Vous consultez la version ${archive}.`}
@@ -423,6 +630,25 @@ export function VueDeClasse({
                   void adopter(suivante);
                   surEdition(false);
                 }}
+              />
+            );
+          }
+          const { period } = donnees;
+          if (
+            donnees.entries.length === 0 &&
+            period &&
+            donnees.grids &&
+            !donnees.draft
+          ) {
+            return (
+              <SansGrillePropre
+                vue={{ ...donnees, period }}
+                surCopie={(copie) => {
+                  void adopter(copie);
+                  elaborer();
+                }}
+                surRelecture={() => void relire()}
+                surElaboration={elaborer}
               />
             );
           }
@@ -484,6 +710,7 @@ export function VueDeClasse({
           surChoix={(version) => {
             setVersions(false);
             setArchive(version.status === "archived" ? version.revision : null);
+            surPeriode(version.period?.id ?? ANNEE);
             surEdition(version.status === "draft");
           }}
         />

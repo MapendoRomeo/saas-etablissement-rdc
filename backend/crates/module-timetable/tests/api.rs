@@ -13,5 +13,7 @@ mod consultation;
 mod elaboration;
 #[path = "api/mesure.rs"]
 mod mesure;
+#[path = "api/periodes.rs"]
+mod periodes;
 #[path = "api/publication.rs"]
 mod publication;

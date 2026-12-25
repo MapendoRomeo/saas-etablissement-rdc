@@ -716,8 +716,12 @@ pub async fn affecter_cours(
     let ancien_planifie: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM timetable_entries te
            JOIN timetables tt ON tt.tenant_id = te.tenant_id AND tt.id = te.timetable_id
+           LEFT JOIN academic_periods pe
+             ON pe.tenant_id = tt.tenant_id AND pe.id = tt.academic_period_id
           WHERE te.tenant_id = $1 AND te.class_subject_id = $2 AND te.teacher_id <> $3
-            AND tt.status IN ('draft', 'published'))",
+            AND tt.status IN ('draft', 'published')
+            -- La grille d'une période close dit vrai : il y enseignait.
+            AND (pe.id IS NULL OR pe.status IN ('planned', 'open')))",
     )
     .bind(acteur.tenant_id())
     .bind(cours)

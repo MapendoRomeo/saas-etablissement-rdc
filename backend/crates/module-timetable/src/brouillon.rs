@@ -3,11 +3,15 @@
 //! Toute modification porte sur un brouillon. S'il n'y en a pas, il est créé en
 //! copiant la version publiée, qui reste visible telle quelle jusqu'à la
 //! publication suivante.
+//!
+//! Un emploi du temps vaut pour toute l'année ou, avec `period_id`, pour une de
+//! ses périodes : la classe suit alors le sien pendant cette période.
 
 use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use kernel::texte::normaliser;
 use serde::Deserialize;
@@ -17,10 +21,11 @@ use uuid::Uuid;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 
 use crate::commun::{
-    Classe, Cours, ELABORATION, Version, classe_modifiable, cours_de_la_classe,
-    cours_de_la_version, grille, reference, requete_cours, verrouiller_classe, version,
+    Classe, Cours, ELABORATION, Periode, Version, classe_modifiable, cours_de_la_classe,
+    cours_de_la_version, grille, periode_modifiable, reference, requete_cours, verrouiller_classe,
+    version, version_suivie,
 };
-use crate::conflits::{self, Conflit};
+use crate::conflits::{self, Calendrier, Conflit, Portee};
 use crate::lecture::vue_classe;
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +36,8 @@ pub struct Saisie {
     /// Créneau d'où vient un cours déplacé ; l'occupant éventuel du créneau
     /// d'arrivée prend sa place.
     from_slot_id: Option<Uuid>,
+    /// Période planifiée ; absente, toute l'année.
+    period_id: Option<Uuid>,
     /// Version du brouillon affiché, pour refuser une grille périmée.
     version: Option<i64>,
 }
@@ -38,6 +45,8 @@ pub struct Saisie {
 #[derive(Debug, Deserialize)]
 pub struct FiltreVersion {
     pub version: Option<i64>,
+    /// Période de l'emploi du temps ; absente, toute l'année.
+    pub period_id: Option<Uuid>,
 }
 
 pub fn refus_conflit(conflits: &[&Conflit]) -> ErreurApi {
@@ -47,55 +56,80 @@ pub fn refus_conflit(conflits: &[&Conflit]) -> ErreurApi {
     }))
 }
 
-/// Brouillon de la classe, créé au besoin à partir de la version publiée. Les
-/// enseignants sont ceux des affectations actives, pas ceux d'hier.
+/// Nom de la période dans le journal ; `null` pour toute l'année.
+fn periode_auditee(periode: Option<&Periode>) -> Value {
+    json!(periode.map(|p| &p.name))
+}
+
+/// Brouillon de la classe pour une période ou toute l'année, créé au besoin à
+/// partir de la version publiée correspondante.
 async fn preparer_brouillon(
     op: &mut Operation<'_>,
     classe: &Classe,
+    periode: Option<&Periode>,
     attendue: Option<i64>,
 ) -> Result<Version, ErreurApi> {
-    let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
-    if let Some(brouillon) = version(op, classe.id, "draft").await? {
+    let tenant_id = op.acteur.tenant_id();
+    let id_periode = periode.map(|p| p.id);
+    if let Some(brouillon) = version(op, classe.id, id_periode, "draft").await? {
         if attendue.is_some_and(|attendue| attendue != brouillon.version) {
             return Err(ErreurApi::version_perimee());
         }
         return Ok(sqlx::query_as(
             "UPDATE timetables SET version = version + 1, updated_at = now()
              WHERE tenant_id = $1 AND id = $2
-             RETURNING id, revision, status, published_at, updated_at, version",
+             RETURNING id, academic_period_id, revision, status, published_at, updated_at,
+                       version",
         )
         .bind(tenant_id)
         .bind(brouillon.id)
         .fetch_one(&mut **op)
         .await?);
     }
+    let publiee = version(op, classe.id, id_periode, "published").await?;
+    ouvrir_brouillon(op, classe, id_periode, publiee.as_ref()).await
+}
+
+/// Ouvre un brouillon, avec les cours de `modele` s'il y en a un. Les
+/// enseignants sont ceux des affectations actives, pas ceux d'hier.
+async fn ouvrir_brouillon(
+    op: &mut Operation<'_>,
+    classe: &Classe,
+    periode: Option<Uuid>,
+    modele: Option<&Version>,
+) -> Result<Version, ErreurApi> {
+    let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
     let brouillon: Version = sqlx::query_as(
-        "INSERT INTO timetables (id, tenant_id, academic_year_id, class_id, revision, created_by)
-         SELECT $1, $2, $3, $4, coalesce(max(revision), 0) + 1, $5
+        "INSERT INTO timetables
+             (id, tenant_id, academic_year_id, class_id, academic_period_id, revision, created_by)
+         SELECT $1, $2, $3, $4, $6, coalesce(max(revision), 0) + 1, $5
          FROM timetables WHERE tenant_id = $2 AND class_id = $4
-         RETURNING id, revision, status, published_at, updated_at, version",
+         RETURNING id, academic_period_id, revision, status, published_at, updated_at, version",
     )
     .bind(Uuid::now_v7())
     .bind(tenant_id)
     .bind(classe.academic_year_id)
     .bind(classe.id)
     .bind(user_id)
+    .bind(periode)
     .fetch_one(&mut **op)
     .await?;
+    let Some(modele) = modele else {
+        return Ok(brouillon);
+    };
     sqlx::query(
         "INSERT INTO timetable_entries
              (id, tenant_id, timetable_id, class_subject_id, teacher_id, room_id, time_slot_id)
          SELECT gen_random_uuid(), e.tenant_id, $3, e.class_subject_id,
                 coalesce(a.teacher_id, e.teacher_id), e.room_id, e.time_slot_id
-         FROM timetables t
-         JOIN timetable_entries e ON e.tenant_id = t.tenant_id AND e.timetable_id = t.id
+         FROM timetable_entries e
          LEFT JOIN teaching_assignments a
            ON a.tenant_id = e.tenant_id AND a.class_subject_id = e.class_subject_id
           AND a.status = 'active'
-         WHERE t.tenant_id = $1 AND t.class_id = $2 AND t.status = 'published'",
+         WHERE e.tenant_id = $1 AND e.timetable_id = $2",
     )
     .bind(tenant_id)
-    .bind(classe.id)
+    .bind(modele.id)
     .bind(brouillon.id)
     .execute(&mut **op)
     .await?;
@@ -188,6 +222,7 @@ pub async fn planifier(
     let tenant_id = acteur.tenant_id();
     let mut op = acteur.ouvrir(&etat, ELABORATION).await?;
     let classe = classe_modifiable(&mut op, id, ELABORATION).await?;
+    let periode = periode_modifiable(&mut op, &classe, saisie.period_id).await?;
     verrouiller_classe(&mut op, id).await?;
     let horaire = grille(&mut op, tenant_id, &[classe.education_level_id], &[]).await?;
     if !horaire.iter().any(|creneau| creneau.id == saisie.slot_id) {
@@ -200,7 +235,7 @@ pub async fn planifier(
         controler_salle(&mut op, salle).await?;
     }
 
-    let brouillon = preparer_brouillon(&mut op, &classe, saisie.version).await?;
+    let brouillon = preparer_brouillon(&mut op, &classe, periode.as_ref(), saisie.version).await?;
     let avant = cours_de_la_version(&mut op, tenant_id, brouillon.id).await?;
     let occupant = avant.iter().find(|c| c.slot_id == saisie.slot_id);
     let origine = match saisie
@@ -260,6 +295,7 @@ pub async fn planifier(
     let decrire = |cours: &[Cours], ids: &[Uuid]| -> Value {
         json!({
             "class": classe.reference(),
+            "period": periode_auditee(periode.as_ref()),
             "revision": brouillon.revision,
             "entries": cours.iter().filter(|c| ids.contains(&c.id)).map(Cours::json)
                 .collect::<Vec<_>>(),
@@ -274,7 +310,7 @@ pub async fn planifier(
         Some(&decrire(&apres, &posees)),
     )
     .await?;
-    let vue = vue_classe(&mut op, &classe, Some(&brouillon), true).await?;
+    let vue = vue_classe(&mut op, &classe, periode.as_ref(), Some(&brouillon), true).await?;
     op.valider().await?;
     Ok(Json(vue).into_response())
 }
@@ -289,8 +325,8 @@ pub async fn retirer(
     let tenant_id = acteur.tenant_id();
     let introuvable = || ErreurApi::introuvable("Cours planifié introuvable.");
     let mut op = acteur.ouvrir(&etat, ELABORATION).await?;
-    let entree: Option<(Uuid, Uuid, String)> = sqlx::query_as(
-        "SELECT t.class_id, e.time_slot_id, t.status
+    let entree: Option<(Uuid, Option<Uuid>, Uuid, String)> = sqlx::query_as(
+        "SELECT t.class_id, t.academic_period_id, e.time_slot_id, t.status
          FROM timetable_entries e
          JOIN timetables t ON t.tenant_id = e.tenant_id AND t.id = e.timetable_id
          WHERE e.tenant_id = $1 AND e.id = $2",
@@ -299,7 +335,7 @@ pub async fn retirer(
     .bind(id)
     .fetch_optional(&mut *op)
     .await?;
-    let (classe, creneau, statut) = entree.ok_or_else(introuvable)?;
+    let (classe, periode, creneau, statut) = entree.ok_or_else(introuvable)?;
     let classe = classe_modifiable(&mut op, classe, ELABORATION)
         .await
         .map_err(|err| {
@@ -309,6 +345,8 @@ pub async fn retirer(
                 err
             }
         })?;
+    let periode = periode_modifiable(&mut op, &classe, periode).await?;
+    let id_periode = periode.as_ref().map(|p| p.id);
     verrouiller_classe(&mut op, classe.id).await?;
     match statut.as_str() {
         "archived" => {
@@ -317,7 +355,11 @@ pub async fn retirer(
                 "Cette version est archivée : elle n'est plus modifiable.",
             ));
         }
-        "published" if version(&mut op, classe.id, "draft").await?.is_some() => {
+        "published"
+            if version(&mut op, classe.id, id_periode, "draft")
+                .await?
+                .is_some() =>
+        {
             return Err(ErreurApi::conflit(
                 "DRAFT_EXISTS",
                 "Un brouillon de cet emploi du temps existe déjà : modifiez-le.",
@@ -325,7 +367,7 @@ pub async fn retirer(
         }
         _ => {}
     }
-    let brouillon = preparer_brouillon(&mut op, &classe, filtre.version).await?;
+    let brouillon = preparer_brouillon(&mut op, &classe, periode.as_ref(), filtre.version).await?;
     let retire = cours_de_la_version(&mut op, tenant_id, brouillon.id)
         .await?
         .into_iter()
@@ -341,12 +383,15 @@ pub async fn retirer(
         "timetable_entry",
         Some(retire.id),
         Some(&json!({
-            "class": classe.reference(), "revision": brouillon.revision, "entry": retire.json(),
+            "class": classe.reference(),
+            "period": periode_auditee(periode.as_ref()),
+            "revision": brouillon.revision,
+            "entry": retire.json(),
         })),
         None,
     )
     .await?;
-    let vue = vue_classe(&mut op, &classe, Some(&brouillon), true).await?;
+    let vue = vue_classe(&mut op, &classe, periode.as_ref(), Some(&brouillon), true).await?;
     op.valider().await?;
     Ok(Json(vue).into_response())
 }
@@ -362,8 +407,9 @@ pub async fn abandonner(
     let tenant_id = acteur.tenant_id();
     let mut op = acteur.ouvrir(&etat, ELABORATION).await?;
     let classe = classe_modifiable(&mut op, id, ELABORATION).await?;
+    let periode = periode_modifiable(&mut op, &classe, filtre.period_id).await?;
     verrouiller_classe(&mut op, id).await?;
-    let brouillon = version(&mut op, id, "draft")
+    let brouillon = version(&mut op, id, filtre.period_id, "draft")
         .await?
         .ok_or_else(|| ErreurApi::introuvable("Cette classe n'a pas de brouillon."))?;
     if filtre
@@ -384,21 +430,93 @@ pub async fn abandonner(
         Some(brouillon.id),
         Some(&json!({
             "class": classe.reference(),
+            "period": periode_auditee(periode.as_ref()),
             "revision": brouillon.revision,
             "entries": cours.iter().map(Cours::json).collect::<Vec<_>>(),
         })),
         None,
     )
     .await?;
-    let publiee = version(&mut op, id, "published").await?;
-    let vue = vue_classe(&mut op, &classe, publiee.as_ref(), true).await?;
+    let publiee = version(&mut op, id, filtre.period_id, "published").await?;
+    let vue = vue_classe(&mut op, &classe, periode.as_ref(), publiee.as_ref(), true).await?;
     op.valider().await?;
     Ok(Json(vue).into_response())
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Copie {
+    period_id: Uuid,
+}
+
+/// Ouvre le brouillon d'une période avec les cours que la classe y suit déjà :
+/// la grille de son semestre, à défaut celle de l'année.
+pub async fn copier(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(id): Path<Uuid>,
+    Corps(copie): Corps<Copie>,
+) -> Resultat {
+    let tenant_id = acteur.tenant_id();
+    let mut op = acteur.ouvrir(&etat, ELABORATION).await?;
+    let classe = classe_modifiable(&mut op, id, ELABORATION).await?;
+    let periode = periode_modifiable(&mut op, &classe, Some(copie.period_id)).await?;
+    verrouiller_classe(&mut op, id).await?;
+    let nom = periode.as_ref().map_or("", |p| p.name.as_str());
+    for (statut, code, message) in [
+        (
+            "draft",
+            "DRAFT_EXISTS",
+            format!("Un brouillon existe déjà pour « {nom} » : modifiez-le."),
+        ),
+        (
+            "published",
+            "TIMETABLE_EXISTS",
+            format!("« {nom} » a déjà son emploi du temps : modifiez-le."),
+        ),
+    ] {
+        if version(&mut op, id, Some(copie.period_id), statut)
+            .await?
+            .is_some()
+        {
+            return Err(ErreurApi::conflit(code, message));
+        }
+    }
+    let modele = version_suivie(&mut op, id, periode.as_ref())
+        .await?
+        .ok_or_else(|| {
+            ErreurApi::regle(
+                "NOTHING_TO_COPY",
+                "Aucun emploi du temps de l'année n'est publié pour cette classe : il n'y a rien \
+                 à copier.",
+            )
+        })?;
+    let brouillon =
+        ouvrir_brouillon(&mut op, &classe, Some(copie.period_id), Some(&modele)).await?;
+    let cours = cours_de_la_version(&mut op, tenant_id, brouillon.id).await?;
+    op.auditer(
+        "timetable.entry_saved",
+        "timetable",
+        Some(brouillon.id),
+        None,
+        Some(&json!({
+            "class": classe.reference(),
+            "period": periode_auditee(periode.as_ref()),
+            "revision": brouillon.revision,
+            "copied_revision": modele.revision,
+            "entries": cours.iter().map(Cours::json).collect::<Vec<_>>(),
+        })),
+    )
+    .await?;
+    let vue = vue_classe(&mut op, &classe, periode.as_ref(), Some(&brouillon), true).await?;
+    op.valider().await?;
+    Ok((StatusCode::CREATED, Json(vue)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
 pub struct FiltreOptions {
     slot_id: Uuid,
+    /// Période planifiée ; absente, toute l'année.
+    period_id: Option<Uuid>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -423,6 +541,7 @@ pub async fn options(
     let tenant_id = acteur.tenant_id();
     let mut op = acteur.ouvrir(&etat, ELABORATION).await?;
     let classe = classe_modifiable(&mut op, id, ELABORATION).await?;
+    periode_modifiable(&mut op, &classe, filtre.period_id).await?;
     let creneau = grille(&mut op, tenant_id, &[classe.education_level_id], &[])
         .await?
         .into_iter()
@@ -430,9 +549,9 @@ pub async fn options(
         .ok_or_else(|| {
             ErreurApi::introuvable("Créneau introuvable dans l'horaire de la classe.")
         })?;
-    let base = match version(&mut op, id, "draft").await? {
+    let base = match version(&mut op, id, filtre.period_id, "draft").await? {
         Some(brouillon) => Some(brouillon),
-        None => version(&mut op, id, "published").await?,
+        None => version(&mut op, id, filtre.period_id, "published").await?,
     };
     let planifies = match &base {
         Some(base) => cours_de_la_version(&mut op, tenant_id, base.id).await?,
@@ -452,6 +571,13 @@ pub async fn options(
     .bind(creneau.end_time)
     .fetch_all(&mut *op)
     .await?;
+    let calendrier = Calendrier::charger(&mut op, tenant_id, &[classe.academic_year_id]).await?;
+    let planifiee = Portee {
+        annee: classe.academic_year_id,
+        classe: id,
+        periode: filtre.period_id,
+    };
+    ailleurs.retain(|c| calendrier.meme_jour(planifiee, Portee::du_cours(c), c.day_of_week));
     ailleurs.sort_by_key(|c| c.timetable_status != "published");
     let mut enseignants: HashMap<Uuid, &Cours> = HashMap::new();
     let mut salles_prises: HashMap<Uuid, &Cours> = HashMap::new();

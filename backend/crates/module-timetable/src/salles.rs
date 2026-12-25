@@ -34,7 +34,8 @@ struct Salle {
     room_type: String,
     active: bool,
     version: i64,
-    /// Séances publiées de l'année active dans cette salle.
+    /// Séances de la semaine dans cette salle, d'après les emplois du temps en
+    /// vigueur de l'année active.
     planned_sessions: i64,
 }
 
@@ -76,7 +77,10 @@ async fn charger(
              JOIN timetables t ON t.tenant_id = e.tenant_id AND t.id = e.timetable_id
              JOIN academic_years y ON y.tenant_id = t.tenant_id AND y.id = t.academic_year_id
              WHERE e.tenant_id = $1 AND e.room_id IS NOT NULL
-               AND t.status = 'published' AND y.status = 'active'
+               AND y.status = 'active'
+               AND t.id IN (SELECT v.timetable_id
+                            FROM tenant_courant() k,
+                                 emplois_en_vigueur($1, (now() AT TIME ZONE k.timezone)::date) v)
              GROUP BY e.room_id) u ON u.room_id = r.id
          WHERE r.tenant_id = $1 AND ($2::uuid IS NULL OR r.id = $2)
            AND ($3::boolean IS NULL OR r.active = $3)

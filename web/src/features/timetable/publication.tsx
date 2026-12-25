@@ -7,6 +7,7 @@ import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { ListeDefinitions } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
+import { formatDate } from "@/lib/format";
 import {
   Dialog,
   DialogContent,
@@ -20,6 +21,7 @@ import { formatPlage, ecartHeures, nomJour } from "./semaine";
 import { Signalements, compter } from "./signalements";
 import type {
   CoursPlanifie,
+  PeriodeHoraire,
   Recapitulatif,
   Reference,
   VueClasse,
@@ -89,12 +91,14 @@ function Contenu({ recap }: { recap: Recapitulatif }) {
             libelle: "Version actuelle",
             valeur: recap.published
               ? `Version ${recap.published.revision}, conservée dans l'historique`
-              : "Aucune : première publication",
+              : recap.followed
+                ? `Version ${recap.followed.revision}, gardée le reste de l'année`
+                : "Aucune : première publication",
           },
           {
             libelle: "Changements",
             valeur:
-              recap.published === null ? (
+              recap.published === null && recap.followed === null ? (
                 "Tout l'emploi du temps"
               ) : changements.length === 0 ? (
                 "Aucun"
@@ -135,21 +139,25 @@ function Contenu({ recap }: { recap: Recapitulatif }) {
 /** Récapitulatif, puis publication : ce qui change, pour qui, et les écarts. */
 export function DialoguePublication({
   classe,
+  periode,
   ouvert,
   surFermeture,
   surPublication,
 }: {
   classe: Reference;
+  periode: PeriodeHoraire | null;
   ouvert: boolean;
   surFermeture: () => void;
   surPublication: (vue: VueClasse) => void;
 }) {
   const chemin = `/timetable/classes/${classe.id}`;
   const recap = useLecture<Recapitulatif>(ouvert ? `${chemin}/review` : null, {
+    parametres: { period_id: periode?.id },
     fraicheur: 0,
   });
   const publier = useEcriture<number, VueClasse>({
-    chemin: (version) => `${chemin}/publish?version=${version}`,
+    chemin: (version) =>
+      `${chemin}/publish?version=${version}${periode ? `&period_id=${periode.id}` : ""}`,
     corps: () => undefined,
     apresSucces: (vue) => {
       const prevenus = vue.notified ?? { teachers: 0, families: 0 };
@@ -181,10 +189,12 @@ export function DialoguePublication({
         <DialogHeader>
           <DialogTitle>
             Publier l&apos;emploi du temps de {classe.display_name}
+            {periode ? `, ${periode.name}` : ""}
           </DialogTitle>
           <DialogDescription>
-            La version publiée devient visible des enseignants et des familles de
-            la classe.
+            {periode
+              ? `Enseignants et familles de la classe suivront cette version du ${formatDate(periode.start_date)} au ${formatDate(periode.end_date)}.`
+              : "La version publiée devient visible des enseignants et des familles de la classe."}
           </DialogDescription>
         </DialogHeader>
         {publier.error ? (

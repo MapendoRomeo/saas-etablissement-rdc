@@ -14,7 +14,12 @@ function Etat({ classe }: { classe: ClasseSuivie }) {
     return <Statut>Publié, brouillon en cours</Statut>;
   }
   if (classe.published) {
-    return <Statut>Publié le {formatDate(classe.published.published_at)}</Statut>;
+    const { period_name: periode, published_at: date } = classe.published;
+    return (
+      <Statut>
+        {periode ? `${periode}, publié` : "Publié"} le {formatDate(date)}
+      </Statut>
+    );
   }
   return <Statut>{classe.draft ? "Brouillon" : "À établir"}</Statut>;
 }

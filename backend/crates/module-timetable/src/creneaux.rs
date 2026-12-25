@@ -62,9 +62,12 @@ pub(crate) async fn charger(
                         JOIN timetables t ON t.tenant_id = e.tenant_id AND t.id = e.timetable_id
                         JOIN academic_years y
                           ON y.tenant_id = t.tenant_id AND y.id = t.academic_year_id
+                        LEFT JOIN academic_periods p
+                          ON p.tenant_id = t.tenant_id AND p.id = t.academic_period_id
                         WHERE e.tenant_id = s.tenant_id AND e.time_slot_id = s.id
                           AND t.status <> 'archived'
-                          AND y.status IN ('planned', 'active')) AS planned
+                          AND y.status IN ('planned', 'active')
+                          AND (p.id IS NULL OR p.status IN ('planned', 'open'))) AS planned
          FROM time_slots s
          WHERE s.tenant_id = $1 AND ($2::uuid IS NULL OR s.id = $2)
          ORDER BY s.education_level_id NULLS FIRST, s.day_of_week, s.start_time, s.end_time",
@@ -475,8 +478,8 @@ pub async fn modifier(
     Ok(Json(apres).into_response())
 }
 
-/// Le créneau figure dans une version archivée, une année close ou un appel
-/// déjà fait.
+/// Le créneau figure dans une version archivée, une année ou une période close,
+/// ou un appel déjà fait.
 async fn lie_au_passe(op: &mut Operation<'_>, id: Uuid) -> Result<bool, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     Ok(sqlx::query_scalar(
@@ -484,8 +487,11 @@ async fn lie_au_passe(op: &mut Operation<'_>, id: Uuid) -> Result<bool, ErreurAp
                         JOIN timetables t ON t.tenant_id = e.tenant_id AND t.id = e.timetable_id
                         JOIN academic_years y
                           ON y.tenant_id = t.tenant_id AND y.id = t.academic_year_id
+                        LEFT JOIN academic_periods p
+                          ON p.tenant_id = t.tenant_id AND p.id = t.academic_period_id
                         WHERE e.tenant_id = $1 AND e.time_slot_id = $2
-                          AND (t.status = 'archived' OR y.status IN ('closed', 'archived')))
+                          AND (t.status = 'archived' OR y.status IN ('closed', 'archived')
+                               OR p.status IN ('closed', 'locked')))
              OR EXISTS (SELECT 1 FROM attendance_sessions
                          WHERE tenant_id = $1 AND time_slot_id = $2)",
     )
@@ -534,7 +540,10 @@ async fn remplacer_creneau(
          WHERE e.tenant_id = $1 AND e.time_slot_id = $2
            AND t.tenant_id = e.tenant_id AND t.id = e.timetable_id AND t.status <> 'archived'
            AND y.tenant_id = t.tenant_id AND y.id = t.academic_year_id
-           AND y.status IN ('planned', 'active')",
+           AND y.status IN ('planned', 'active')
+           AND NOT EXISTS (SELECT 1 FROM academic_periods p
+                            WHERE p.tenant_id = t.tenant_id AND p.id = t.academic_period_id
+                              AND p.status IN ('closed', 'locked'))",
     )
     .bind(tenant_id)
     .bind(ancien)

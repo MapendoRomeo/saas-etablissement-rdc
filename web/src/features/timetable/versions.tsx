@@ -11,7 +11,7 @@ import type { Reference, VersionPassee } from "./types";
 
 const STATUTS: Record<VersionPassee["status"], string> = {
   draft: "Brouillon",
-  published: "En vigueur",
+  published: "Publiée",
   archived: "Archivée",
 };
 
@@ -59,7 +59,13 @@ export function Versions({
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-small">
                     <span className="font-medium">
-                      Version {version.revision} · {STATUTS[version.status]}
+                      {[
+                        `Version ${version.revision}`,
+                        version.period?.name,
+                        STATUTS[version.status],
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
                     <span className="text-caption text-texte-2">
                       {version.published_at

@@ -105,9 +105,29 @@ export type VueSemaine = {
   entries: CoursPlanifie[];
 };
 
+/** Période d'un emploi du temps ; `null` : il vaut pour toute l'année. */
+export type PeriodeHoraire = ReferenceNommee & {
+  start_date: string;
+  end_date: string;
+};
+
+/** Où en est l'emploi du temps de l'année ou d'une période, pour une classe. */
+export type Grille = {
+  period: PeriodeHoraire | null;
+  parent_id: string | null;
+  closed: boolean;
+  published: boolean;
+  draft: boolean;
+  /** En vigueur aujourd'hui. */
+  in_force: boolean;
+  /** Sans le sien, une période suit celui de son semestre ou de l'année. */
+  follows: "parent" | "year" | null;
+};
+
 export type VueClasse = VueSemaine & {
   class: Reference;
   academic_year: ReferenceNommee;
+  period: PeriodeHoraire | null;
   revision: number | null;
   version: number | null;
   /** Champs réservés à ceux qui élaborent l'emploi du temps. */
@@ -117,6 +137,8 @@ export type VueClasse = VueSemaine & {
   courses?: VolumeCours[];
   conflicts?: Conflit[];
   issues?: Anomalie[];
+  /** L'année, puis chacune de ses périodes. */
+  grids?: Grille[];
   /** Personnes prévenues, dans la réponse d'une publication. */
   notified?: { teachers: number; families: number };
 };
@@ -132,10 +154,15 @@ export type VueRessource = VueSemaine & {
 
 export type ClasseSuivie = Reference & {
   level: string;
-  published: { revision: number; published_at: string } | null;
+  published: {
+    revision: number;
+    published_at: string;
+    period_name: string | null;
+  } | null;
   draft: {
     revision: number;
     updated_at: string;
+    period_name: string | null;
     conflict_count: number;
   } | null;
   expected_hours: string | null;
@@ -170,9 +197,12 @@ export type OptionsCase = {
 
 export type Recapitulatif = {
   class: Reference;
+  period: PeriodeHoraire | null;
   revision: number;
   version: number;
   published: { revision: number; published_at: string } | null;
+  /** Celui que la classe suit encore pendant cette période. */
+  followed: { revision: number; published_at: string } | null;
   ready: boolean;
   entry_count: number;
   conflicts: Conflit[];
@@ -188,6 +218,7 @@ export type Recapitulatif = {
 
 export type VersionPassee = {
   revision: number;
+  period: ReferenceNommee | null;
   status: "draft" | "published" | "archived";
   published_at: string | null;
   published_by: { user_id: string; label: string | null } | null;

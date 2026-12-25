@@ -14,9 +14,9 @@ use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 
 use crate::brouillon::{FiltreVersion, refus_conflit};
 use crate::commun::{
-    Classe, Cours, CoursDeClasse, Creneau, ELABORATION, PUBLICATION, Version, classe_modifiable,
-    cours_de_la_classe, cours_de_la_version, grille, verrouiller_annee, verrouiller_classe,
-    version,
+    Classe, Cours, CoursDeClasse, Creneau, ELABORATION, PUBLICATION, Periode, Version,
+    classe_modifiable, cours_de_la_classe, cours_de_la_version, grille, periode_modifiable,
+    verrouiller_annee, verrouiller_classe, version, version_suivie,
 };
 use crate::conflits::{self, Conflit};
 use crate::lecture::vue_classe;
@@ -118,7 +118,7 @@ pub fn anomalies(cours: &[Cours], creneaux: &[Creneau], classe: &Classe) -> Vec<
     trouvees.into_iter().map(|(_, anomalie)| anomalie).collect()
 }
 
-/// Écart entre la version en vigueur et le brouillon, créneau par créneau.
+/// Écart entre la version remplacée et le brouillon, créneau par créneau.
 #[derive(Debug, Default)]
 struct Changements {
     ajoutes: Vec<Cours>,
@@ -233,7 +233,11 @@ struct Controle {
     cours: Vec<Cours>,
     conflits: Vec<Conflit>,
     anomalies: Vec<Anomalie>,
+    /// Version que le brouillon remplacera, archivée à la publication.
     publiee: Option<Version>,
+    /// Pour la première grille d'une période : celle que la classe y suit
+    /// encore. Elle reste publiée pour le reste de l'année.
+    suivie: Option<Version>,
     changements: Changements,
 }
 
@@ -241,6 +245,7 @@ impl Controle {
     async fn de(
         op: &mut Operation<'_>,
         classe: &Classe,
+        periode: Option<&Periode>,
         brouillon: &Version,
     ) -> Result<Self, ErreurApi> {
         let tenant_id = op.acteur.tenant_id();
@@ -248,9 +253,13 @@ impl Controle {
         let utilises: Vec<Uuid> = cours.iter().map(|c| c.slot_id).collect();
         let creneaux = grille(op, tenant_id, &[classe.education_level_id], &utilises).await?;
         let conflits = conflits::du_brouillon(op, tenant_id, &cours).await?;
-        let publiee = version(op, classe.id, "published").await?;
-        let anciens = match &publiee {
-            Some(publiee) => cours_de_la_version(op, tenant_id, publiee.id).await?,
+        let publiee = version(op, classe.id, brouillon.academic_period_id, "published").await?;
+        let suivie = match &publiee {
+            Some(_) => None,
+            None => version_suivie(op, classe.id, periode).await?,
+        };
+        let anciens = match publiee.as_ref().or(suivie.as_ref()) {
+            Some(ancienne) => cours_de_la_version(op, tenant_id, ancienne.id).await?,
             None => Vec::new(),
         };
         Ok(Self {
@@ -259,6 +268,7 @@ impl Controle {
             cours,
             conflits,
             publiee,
+            suivie,
         })
     }
 
@@ -276,14 +286,16 @@ pub async fn verifier(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(filtre): Query<FiltreVersion>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
     let mut op = acteur.ouvrir(&etat, ELABORATION).await?;
     let classe = classe_modifiable(&mut op, id, ELABORATION).await?;
-    let brouillon = version(&mut op, id, "draft")
+    let periode = periode_modifiable(&mut op, &classe, filtre.period_id).await?;
+    let brouillon = version(&mut op, id, filtre.period_id, "draft")
         .await?
         .ok_or_else(sans_brouillon)?;
-    let controle = Controle::de(&mut op, &classe, &brouillon).await?;
+    let controle = Controle::de(&mut op, &classe, periode.as_ref(), &brouillon).await?;
     let programme = cours_de_la_classe(&mut op, tenant_id, id).await?;
     let prevenus = destinataires(
         &mut op,
@@ -294,13 +306,18 @@ pub async fn verifier(
     )
     .await?;
     op.valider().await?;
+    let resume = |version: Option<&Version>| {
+        json!(version.map(|v| json!({
+            "revision": v.revision, "published_at": v.published_at,
+        })))
+    };
     Ok(Json(json!({
         "class": classe.reference(),
+        "period": periode.as_ref().map(Periode::json),
         "revision": brouillon.revision,
         "version": brouillon.version,
-        "published": controle.publiee.as_ref().map(|v| json!({
-            "revision": v.revision, "published_at": v.published_at,
-        })),
+        "published": resume(controle.publiee.as_ref()),
+        "followed": resume(controle.suivie.as_ref()),
         "ready": !controle.cours.is_empty()
             && controle.bloquants().is_empty()
             && controle.anomalies.is_empty(),
@@ -327,9 +344,10 @@ pub async fn publier(
     let tenant_id = acteur.tenant_id();
     let mut op = acteur.ouvrir(&etat, PUBLICATION).await?;
     let classe = classe_modifiable(&mut op, id, PUBLICATION).await?;
+    let periode = periode_modifiable(&mut op, &classe, filtre.period_id).await?;
     verrouiller_annee(&mut op, classe.academic_year_id).await?;
     verrouiller_classe(&mut op, id).await?;
-    let brouillon = version(&mut op, id, "draft")
+    let brouillon = version(&mut op, id, filtre.period_id, "draft")
         .await?
         .ok_or_else(sans_brouillon)?;
     if filtre
@@ -339,7 +357,7 @@ pub async fn publier(
         return Err(ErreurApi::version_perimee());
     }
 
-    let controle = Controle::de(&mut op, &classe, &brouillon).await?;
+    let controle = Controle::de(&mut op, &classe, periode.as_ref(), &brouillon).await?;
     if controle.cours.is_empty() {
         return Err(ErreurApi::regle(
             "TIMETABLE_EMPTY",
@@ -374,17 +392,19 @@ pub async fn publier(
     .await?;
     sqlx::query(
         "UPDATE timetables SET status = 'archived', version = version + 1, updated_at = now()
-         WHERE tenant_id = $1 AND class_id = $2 AND status = 'published'",
+         WHERE tenant_id = $1 AND class_id = $2 AND status = 'published'
+           AND academic_period_id IS NOT DISTINCT FROM $3",
     )
     .bind(tenant_id)
     .bind(id)
+    .bind(brouillon.academic_period_id)
     .execute(&mut *op)
     .await?;
     let publiee: Version = sqlx::query_as(
         "UPDATE timetables SET status = 'published', published_at = now(), published_by = $3,
                 version = version + 1, updated_at = now()
          WHERE tenant_id = $1 AND id = $2
-         RETURNING id, revision, status, published_at, updated_at, version",
+         RETURNING id, academic_period_id, revision, status, published_at, updated_at, version",
     )
     .bind(tenant_id)
     .bind(brouillon.id)
@@ -403,14 +423,18 @@ pub async fn publier(
     let (enseignants, familles) = prevenir(
         &mut op,
         &classe,
+        periode.as_ref(),
         &publiee,
-        controle.publiee.is_none(),
+        controle.publiee.is_none() && controle.suivie.is_none(),
         &prevenus,
     )
     .await?;
     let resume = |version: &Version, seances: usize| {
         json!({
-            "class": classe.reference(), "revision": version.revision, "entry_count": seances,
+            "class": classe.reference(),
+            "period": periode.as_ref().map(|p| &p.name),
+            "revision": version.revision,
+            "entry_count": seances,
         })
     };
     let avant = controle.publiee.as_ref().map(|ancienne| {
@@ -430,7 +454,7 @@ pub async fn publier(
         Some(&apres),
     )
     .await?;
-    let mut vue = vue_classe(&mut op, &classe, Some(&publiee), true).await?;
+    let mut vue = vue_classe(&mut op, &classe, periode.as_ref(), Some(&publiee), true).await?;
     vue["notified"] = json!({ "teachers": enseignants, "families": familles });
     op.valider().await?;
     Ok(Json(vue).into_response())
@@ -441,11 +465,23 @@ pub async fn publier(
 async fn prevenir(
     op: &mut Operation<'_>,
     classe: &Classe,
+    periode: Option<&Periode>,
     publiee: &Version,
     premiere: bool,
     prevenus: &Destinataires,
 ) -> Result<(u64, u64), ErreurApi> {
-    let nom = &classe.display_name;
+    // Un changement qui ne vaut que pour une période se lit avec ses dates :
+    // il est souvent annoncé des semaines à l'avance.
+    let nom = &match periode {
+        None => classe.display_name.clone(),
+        Some(periode) => format!(
+            "{}, {} (du {} au {}),",
+            classe.display_name,
+            periode.name,
+            periode.start_date.format("%d/%m/%Y"),
+            periode.end_date.format("%d/%m/%Y")
+        ),
+    };
     let (titre, aux_enseignants, aux_familles) = if premiere {
         (
             "Emploi du temps publié",
@@ -457,7 +493,10 @@ async fn prevenir(
     } else {
         (
             "Emploi du temps modifié",
-            format!("Vos heures de cours changent dans la classe {nom}."),
+            match periode {
+                None => format!("Vos heures de cours changent dans la classe {nom}."),
+                Some(_) => format!("Vos heures de cours pour la classe {nom} changent."),
+            },
             format!("L'emploi du temps de la classe {nom} a été modifié."),
         )
     };

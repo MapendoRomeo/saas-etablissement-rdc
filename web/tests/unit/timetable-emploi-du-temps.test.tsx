@@ -7,6 +7,7 @@ import { EcranEmploiDuTemps } from "@/features/timetable/ecran-emploi-du-temps";
 import type {
   CoursPlanifie,
   Creneau,
+  Grille,
   OptionsCase,
   Recapitulatif,
   VueClasse,
@@ -89,6 +90,7 @@ function vue(partiel: Partial<VueClasse> = {}): VueClasse {
   return {
     class: CLASSE,
     academic_year: { id: "a-2026", name: "2026-2027" },
+    period: null,
     revision: 1,
     version: 3,
     status: "published",
@@ -122,7 +124,11 @@ const ensemble: VueEnsemble = {
     {
       ...CLASSE,
       level: "secondaire",
-      published: { revision: 1, published_at: "2026-12-20T09:00:00Z" },
+      published: {
+        revision: 1,
+        published_at: "2026-12-20T09:00:00Z",
+        period_name: null,
+      },
       draft: null,
       expected_hours: "30.0",
       planned_hours: "28",
@@ -137,6 +143,7 @@ const ensemble: VueEnsemble = {
       draft: {
         revision: 1,
         updated_at: "2026-12-24T07:42:00Z",
+        period_name: null,
         conflict_count: 1,
       },
       expected_hours: null,
@@ -186,6 +193,9 @@ function api(reponses: ReponsesApi = {}) {
 
 const grille = () =>
   screen.findByRole("grid", { name: "Emploi du temps de 1re Électronique A" });
+
+/** La grille en cours d'élaboration, parcourue au clavier. */
+const grilleAuClavier = grille;
 
 const gerer = { session: { permissions: GESTION } };
 
@@ -465,9 +475,11 @@ describe("élaboration", () => {
 describe("publication", () => {
   const recap: Recapitulatif = {
     class: CLASSE,
+    period: null,
     revision: 2,
     version: 5,
     published: { revision: 1, published_at: "2026-12-20T09:00:00Z" },
+    followed: null,
     ready: true,
     entry_count: 2,
     conflicts: [],
@@ -569,5 +581,280 @@ describe("publication", () => {
       within(dialogue).getByRole("button", { name: "Revenir au brouillon" }),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("emploi du temps d'une période", () => {
+  const SEMESTRE_1 = {
+    id: "p-1",
+    name: "Semestre 1",
+    start_date: "2026-09-07",
+    end_date: "2027-01-30",
+  };
+  const SEMESTRE_2 = {
+    id: "p-2",
+    name: "Semestre 2",
+    start_date: "2027-02-01",
+    end_date: "2027-07-02",
+  };
+  const grille = (partiel: Partial<Grille>): Grille => ({
+    period: null,
+    parent_id: null,
+    closed: false,
+    published: false,
+    draft: false,
+    in_force: false,
+    follows: null,
+    ...partiel,
+  });
+  const deLAnnee: Grille[] = [
+    grille({ published: true, in_force: true }),
+    grille({ period: SEMESTRE_1, follows: "year" }),
+    grille({ period: SEMESTRE_2, follows: "year" }),
+  ];
+  const avecSecond: Grille[] = [
+    ...deLAnnee.slice(0, 2),
+    grille({ period: SEMESTRE_2, draft: true }),
+  ];
+  /** L'année a son emploi du temps ; le second semestre n'a pas le sien. */
+  const semestreVide = vue({
+    period: SEMESTRE_2,
+    status: null,
+    revision: null,
+    version: null,
+    published_at: null,
+    published: null,
+    entries: [],
+    grids: deLAnnee,
+  });
+  const reponses: ReponsesApi = {
+    "GET /timetable/classes/c-1": ({ recherche }) => ({
+      corps:
+        recherche.get("status") === "draft"
+          ? brouillon({ period: SEMESTRE_2, grids: avecSecond })
+          : recherche.get("period_id") === "p-2"
+            ? semestreVide
+            : vue({ grids: deLAnnee }),
+    }),
+    "POST /timetable/classes/c-1/draft": {
+      statut: 201,
+      corps: brouillon({ period: SEMESTRE_2, grids: avecSecond }),
+    },
+  };
+  const appelsVers = (
+    appels: ReturnType<typeof simulerApi>,
+    methode: string,
+    fin: string,
+  ) =>
+    appels.mock.calls
+      .map(([appel]) => appel)
+      .filter((a) => a.methode === methode && a.chemin.endsWith(fin));
+
+  it("ouvre celui en vigueur, sans rien demander de plus", async () => {
+    const appels = api(reponses);
+    rendreEcran(<EcranEmploiDuTemps />, { url: URL_CLASSE, ...gerer });
+    await screen.findByRole("table", {
+      name: "Emploi du temps de 1re Électronique A",
+    });
+    const [lecture] = appelsVers(appels, "GET", "/classes/c-1");
+    expect(lecture?.recherche.has("period_id")).toBe(false);
+    expect(screen.getByRole("combobox", { name: "Période" })).toHaveTextContent(
+      "Toute l'année · en vigueur",
+    );
+    expect(screen.getByRole("button", { name: "Modifier" })).toBeInTheDocument();
+    // Tant qu'aucune période n'a le sien, il n'y a rien à distinguer.
+    expect(screen.queryByText(/^Aujourd'hui/)).not.toBeInTheDocument();
+  });
+
+  it("donne au second semestre une copie de l'année, puis la publie", async () => {
+    const user = userEvent.setup();
+    const appels = api({
+      ...reponses,
+      "GET /timetable/classes/c-1/review": {
+        corps: {
+          class: CLASSE,
+          period: SEMESTRE_2,
+          revision: 2,
+          version: 5,
+          published: null,
+          followed: { revision: 1, published_at: "2026-12-20T09:00:00Z" },
+          ready: true,
+          entry_count: 1,
+          conflicts: [],
+          issues: [],
+          courses: volumes,
+          changes: { added: [], removed: [], modified: [] },
+          recipients: { teachers: 0, families: 0 },
+        } satisfies Recapitulatif,
+      },
+      "POST /timetable/classes/c-1/publish": {
+        corps: vue({ period: SEMESTRE_2, revision: 2, grids: deLAnnee }),
+      },
+    });
+    rendreEcran(<EcranEmploiDuTemps />, { url: URL_CLASSE, ...gerer });
+    await user.click(await screen.findByRole("combobox", { name: "Période" }));
+    await user.click(await screen.findByRole("option", { name: "Semestre 2" }));
+    expect(window.location.search).toContain("periode=p-2");
+    expect(
+      await screen.findByText("Semestre 2 suit l'emploi du temps de l'année."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Partir d'une copie" }));
+
+    await grilleAuClavier();
+    expect(window.location.search).toContain("mode=brouillon");
+    expect(appelsVers(appels, "POST", "/draft")[0]?.corps).toEqual({
+      period_id: "p-2",
+    });
+    await user.click(screen.getByRole("button", { name: "Vérifier et publier" }));
+    const dialogue = await screen.findByRole("dialog", {
+      name: "Publier l'emploi du temps de 1re Électronique A, Semestre 2",
+    });
+    expect(dialogue).toHaveTextContent("du 01/02/2027 au 02/07/2027");
+    expect(
+      await within(dialogue).findByText("Version 1, gardée le reste de l'année"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Publier l'emploi du temps" }),
+    );
+    await waitFor(() =>
+      expect(appelsVers(appels, "POST", "/publish")).toHaveLength(1),
+    );
+    const [publication] = appelsVers(appels, "POST", "/publish");
+    expect(publication?.recherche.get("period_id")).toBe("p-2");
+    expect(appelsVers(appels, "GET", "/review")[0]?.recherche.get("period_id")).toBe(
+      "p-2",
+    );
+  });
+
+  it("montre aussitôt la période choisie, sans laisser modifier l'ancienne", async () => {
+    const user = userEvent.setup();
+    let repondre = () => {};
+    const lente = new Response(
+      new ReadableStream({
+        start(flux) {
+          repondre = () => {
+            flux.enqueue(new TextEncoder().encode(JSON.stringify(semestreVide)));
+            flux.close();
+          };
+        },
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    );
+    api({
+      "GET /timetable/classes/c-1": ({ recherche }) =>
+        recherche.get("period_id") === "p-2"
+          ? lente
+          : { corps: vue({ grids: deLAnnee }) },
+    });
+    rendreEcran(<EcranEmploiDuTemps />, { url: URL_CLASSE, ...gerer });
+    await user.click(await screen.findByRole("combobox", { name: "Période" }));
+    await user.click(await screen.findByRole("option", { name: "Semestre 2" }));
+
+    expect(screen.getByRole("combobox", { name: "Période" })).toHaveTextContent(
+      "Semestre 2",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Modifier" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", {
+        name: "Emploi du temps de 1re Électronique A",
+      }),
+    ).not.toBeInTheDocument();
+    repondre();
+    expect(
+      await screen.findByText("Semestre 2 suit l'emploi du temps de l'année."),
+    ).toBeInTheDocument();
+  });
+
+  it("place un cours dans la période ouverte, options comprises", async () => {
+    const user = userEvent.setup();
+    const appels = api({
+      ...reponses,
+      "PUT /timetable/classes/c-1/entries": {
+        corps: brouillon({
+          period: SEMESTRE_2,
+          grids: avecSecond,
+          entries: [cours("e-2", "m1")],
+        }),
+      },
+    });
+    rendreEcran(<EcranEmploiDuTemps />, {
+      url: `${URL_CLASSE}&periode=p-2`,
+      ...gerer,
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Partir de zéro" }),
+    );
+    await user.click(
+      within(await grilleAuClavier()).getByRole("button", {
+        name: "Mardi, 08:00 – 08:50 : libre",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog");
+    await user.click(
+      await within(feuille).findByRole("radio", { name: "Mathématiques" }),
+    );
+    await user.click(
+      within(feuille).getByRole("button", { name: "Placer le cours" }),
+    );
+    await waitFor(() =>
+      expect(appelsVers(appels, "PUT", "/entries")[0]?.corps).toMatchObject({
+        slot_id: "m1",
+        period_id: "p-2",
+      }),
+    );
+    expect(
+      appelsVers(appels, "GET", "/options")[0]?.recherche.get("period_id"),
+    ).toBe("p-2");
+  });
+
+  it("dit lequel s'applique aujourd'hui et laisse une période close en l'état", async () => {
+    const grilles = [
+      grille({ published: true }),
+      grille({
+        period: SEMESTRE_1,
+        published: true,
+        in_force: true,
+        closed: true,
+      }),
+      grille({ period: SEMESTRE_2, published: true }),
+    ];
+    api({
+      "GET /timetable/classes/c-1": {
+        corps: vue({ period: SEMESTRE_1, editable: false, grids: grilles }),
+      },
+    });
+    rendreEcran(<EcranEmploiDuTemps />, { url: URL_CLASSE, ...gerer });
+    expect(
+      await screen.findByRole("combobox", { name: "Période" }),
+    ).toHaveTextContent("Semestre 1 · en vigueur");
+    expect(screen.getByText(/^Aujourd'hui/)).toHaveTextContent(
+      "Aujourd'hui : Semestre 1",
+    );
+    // Encore en vigueur mais figée : dire pourquoi « Modifier » n'est pas là.
+    expect(
+      screen.getByText("Période clôturée, non modifiable."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Modifier" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("montre à un lecteur celui en vigueur, sans parler de période", async () => {
+    const lecteur = vue({ period: SEMESTRE_1 });
+    delete lecteur.courses;
+    api({ "GET /timetable/classes/c-1": { corps: lecteur } });
+    rendreEcran(<EcranEmploiDuTemps />, {
+      url: URL_CLASSE,
+      session: { permissions: ["timetable.read"] },
+    });
+    await screen.findByRole("table", {
+      name: "Emploi du temps de 1re Électronique A",
+    });
+    expect(
+      screen.queryByRole("combobox", { name: "Période" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Semestre 1/)).not.toBeInTheDocument();
   });
 });

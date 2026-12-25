@@ -129,6 +129,8 @@ function Contenu({ ensemble }: { ensemble: VueEnsemble }) {
       <VueDeClasse
         key={id}
         id={id}
+        periode={recherche.get("periode")}
+        surPeriode={(periode) => remplacerParametres({ periode })}
         edition={edition}
         surEdition={(active) =>
           remplacerParametres({ mode: active ? "brouillon" : null })

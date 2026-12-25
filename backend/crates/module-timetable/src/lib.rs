@@ -58,7 +58,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/timetable/classes/{id}/draft",
-            delete(brouillon::abandonner),
+            post(brouillon::copier).delete(brouillon::abandonner),
         )
         .route(
             "/api/v1/timetable/classes/{id}/review",

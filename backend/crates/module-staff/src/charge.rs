@@ -110,9 +110,9 @@ async fn charge(
                 s.name AS subject_name, a.start_date, a.status,
                 coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours) AS weekly_hours,
                 (SELECT count(*) FROM timetable_entries te
-                   JOIN timetables tt ON tt.tenant_id = te.tenant_id AND tt.id = te.timetable_id
                   WHERE te.tenant_id = a.tenant_id AND te.class_subject_id = k.id
-                    AND te.teacher_id = a.teacher_id AND tt.status = 'published')
+                    AND te.teacher_id = a.teacher_id
+                    AND te.timetable_id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $4)))
                     AS scheduled_slots
          FROM teaching_assignments a
          JOIN class_subjects k ON k.tenant_id = a.tenant_id AND k.id = a.class_subject_id
@@ -130,6 +130,7 @@ async fn charge(
     .bind(tenant_id)
     .bind(id)
     .bind(annee.id)
+    .bind(jour)
     .fetch_all(&mut **op)
     .await?;
     let titulariats: Vec<Titulariat> = sqlx::query_as(
@@ -154,7 +155,7 @@ async fn charge(
              JOIN time_slots ts ON ts.tenant_id = te.tenant_id AND ts.id = te.time_slot_id
              JOIN classes c ON c.tenant_id = tt.tenant_id AND c.id = tt.class_id
              WHERE te.tenant_id = $1 AND te.teacher_id = $2 AND tt.academic_year_id = $3
-               AND tt.status = 'published'
+               AND tt.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $4))
          )
          SELECT a.day_of_week, greatest(a.start_time, b.start_time) AS start_time,
                 least(a.end_time, b.end_time) AS end_time,
@@ -167,6 +168,7 @@ async fn charge(
     .bind(tenant_id)
     .bind(id)
     .bind(annee.id)
+    .bind(jour)
     .fetch_all(&mut **op)
     .await?;
 

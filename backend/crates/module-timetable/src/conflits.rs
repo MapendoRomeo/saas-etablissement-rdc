@@ -7,10 +7,13 @@
 //! cours et k conflits, au lieu de n² en comparant toutes les paires. Les
 //! intervalles étant des heures réelles, deux niveaux aux horaires différents
 //! se comparent sans cas particulier.
+//!
+//! Deux cours de la même heure ne se gênent que si leurs emplois du temps
+//! peuvent être en vigueur le même jour : le [`Calendrier`] de l'année le dit.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::NaiveTime;
+use chrono::{Datelike, Days, NaiveDate, NaiveTime};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -57,6 +60,139 @@ pub fn chevauchements(mut occupations: Vec<Occupation>) -> Vec<(Ressource, usize
     paires
 }
 
+/// Ce que couvre un emploi du temps : une classe, pour une période ou, sans
+/// elle, pour toute l'année.
+#[derive(Debug, Clone, Copy)]
+pub struct Portee {
+    pub annee: Uuid,
+    pub classe: Uuid,
+    pub periode: Option<Uuid>,
+}
+
+impl Portee {
+    pub fn du_cours(cours: &Cours) -> Self {
+        Self {
+            annee: cours.academic_year_id,
+            classe: cours.class_id,
+            periode: cours.period_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PeriodeDatee {
+    parente: Option<Uuid>,
+    debut: NaiveDate,
+    fin: NaiveDate,
+    /// Close et finie : on ne s'y dispute plus personne. Une période close pour
+    /// les bulletins garde ses cours jusqu'à son dernier jour.
+    close: bool,
+    /// Classes qui ont publié leur propre emploi du temps pour cette période.
+    classes: HashSet<Uuid>,
+}
+
+impl PeriodeDatee {
+    fn contient(&self, jour: NaiveDate) -> bool {
+        self.debut <= jour && jour <= self.fin
+    }
+}
+
+/// Dates des années et de leurs périodes. Même règle que la fonction SQL
+/// `emplois_en_vigueur`, étendue à un brouillon qu'on s'apprête à publier.
+#[derive(Debug, Default)]
+pub struct Calendrier {
+    annees: HashMap<Uuid, (NaiveDate, NaiveDate)>,
+    periodes: HashMap<Uuid, PeriodeDatee>,
+}
+
+type LigneCalendrier = (
+    Uuid,
+    NaiveDate,
+    NaiveDate,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<NaiveDate>,
+    Option<NaiveDate>,
+    Option<bool>,
+    Vec<Uuid>,
+);
+
+impl Calendrier {
+    pub async fn charger(
+        conn: &mut PgConnection,
+        tenant_id: Uuid,
+        annees: &[Uuid],
+    ) -> Result<Self, sqlx::Error> {
+        let lignes: Vec<LigneCalendrier> = sqlx::query_as(
+            "SELECT y.id, y.start_date, y.end_date, p.id, p.parent_period_id, p.start_date,
+                    p.end_date,
+                    p.status IN ('closed', 'locked')
+                        AND p.end_date < (SELECT (now() AT TIME ZONE timezone)::date
+                                          FROM tenant_courant()),
+                    array(SELECT t.class_id FROM timetables t
+                          WHERE t.tenant_id = p.tenant_id AND t.academic_year_id = y.id
+                            AND t.academic_period_id = p.id AND t.status = 'published')
+             FROM academic_years y
+             LEFT JOIN academic_periods p
+               ON p.tenant_id = y.tenant_id AND p.academic_year_id = y.id
+             WHERE y.tenant_id = $1 AND y.id = ANY($2)",
+        )
+        .bind(tenant_id)
+        .bind(annees)
+        .fetch_all(conn)
+        .await?;
+        let mut calendrier = Self::default();
+        for (annee, debut_annee, fin_annee, periode, parente, debut, fin, close, classes) in lignes
+        {
+            calendrier.annees.insert(annee, (debut_annee, fin_annee));
+            if let (Some(periode), Some(debut), Some(fin)) = (periode, debut, fin) {
+                calendrier.periodes.insert(
+                    periode,
+                    PeriodeDatee {
+                        parente,
+                        debut,
+                        fin,
+                        close: close == Some(true),
+                        classes: classes.into_iter().collect(),
+                    },
+                );
+            }
+        }
+        Ok(calendrier)
+    }
+
+    /// L'emploi du temps s'applique un jour de sa période où la classe n'en a
+    /// pas publié un autre pour une période plus courte.
+    fn en_vigueur(&self, portee: Portee, jour: NaiveDate) -> bool {
+        let dans_sa_periode = portee
+            .periode
+            .is_none_or(|id| self.periodes.get(&id).is_some_and(|p| p.contient(jour)));
+        dans_sa_periode
+            && !self.periodes.values().any(|p| {
+                (portee.periode.is_none() || p.parente == portee.periode)
+                    && p.classes.contains(&portee.classe)
+                    && p.contient(jour)
+            })
+    }
+
+    /// Les deux emplois du temps peuvent-ils être en vigueur un même `jour` de
+    /// la semaine ? Un dimanche entre deux semestres ne rapproche pas deux
+    /// cours du lundi.
+    pub fn meme_jour(&self, a: Portee, b: Portee, jour: i16) -> bool {
+        let Some((debut, fin)) = self.annees.get(&a.annee) else {
+            return true;
+        };
+        let ecart = (i64::from(jour) - i64::from(debut.weekday().number_from_monday()))
+            .rem_euclid(7)
+            .unsigned_abs();
+        (*debut + Days::new(ecart))
+            .iter_weeks()
+            .take_while(|date| date <= fin)
+            .filter(|date| !self.periodes.values().any(|p| p.close && p.contient(*date)))
+            .any(|date| self.en_vigueur(a, date) && self.en_vigueur(b, date))
+    }
+}
+
 /// Double réservation d'une ressource par `cours`, déjà prise par `autre`.
 #[derive(Debug, Clone)]
 pub struct Conflit {
@@ -78,7 +214,13 @@ impl Conflit {
     }
 
     pub fn message(&self) -> String {
-        let (autre, moment) = (&self.autre, self.autre.moment());
+        let autre = &self.autre;
+        // La période n'est citée que si l'un des deux emplois du temps en a une.
+        let moment = match (&self.cours.period_name, &autre.period_name) {
+            (None, None) => autre.moment(),
+            (_, Some(periode)) => format!("{}, {periode}", autre.moment()),
+            (Some(_), None) => format!("{}, grille de l'année", autre.moment()),
+        };
         let lieu = format!("{} ({})", autre.class_name, autre.subject_name);
         match (self.ressource, self.bloquant()) {
             (Ressource::Classe(_), _) => format!(
@@ -142,6 +284,9 @@ impl Conflit {
                 "start_time": heure(self.autre.start_time),
                 "end_time": heure(self.autre.end_time),
                 "timetable_status": self.autre.timetable_status,
+                "period": self.autre.period_id.map(|id| json!({
+                    "id": id, "name": self.autre.period_name,
+                })),
             },
         })
     }
@@ -158,9 +303,10 @@ fn occupation(ressource: Ressource, cours: &Cours, rang: usize) -> Occupation {
 }
 
 /// Conflits d'un ensemble de cours. Une version publiée et le brouillon qui la
-/// remplacera ne se gênent pas, ni deux années différentes. Quand un brouillon
-/// est en cause, c'est lui que `Conflit::cours` désigne.
-pub fn analyser(liste: &[Cours]) -> Vec<Conflit> {
+/// remplacera ne se gênent pas, ni deux années différentes, ni deux emplois du
+/// temps jamais en vigueur le même jour. Quand un brouillon est en cause, c'est
+/// lui que `Conflit::cours` désigne.
+pub fn analyser(liste: &[Cours], calendrier: &Calendrier) -> Vec<Conflit> {
     let mut occupations = Vec::with_capacity(liste.len() * 3);
     for (rang, cours) in liste.iter().enumerate() {
         occupations.push(occupation(Ressource::Classe(cours.class_id), cours, rang));
@@ -183,6 +329,11 @@ pub fn analyser(liste: &[Cours]) -> Vec<Conflit> {
                 // Dans une même classe, le conflit de classe dit déjà tout.
                 premier.class_id != second.class_id
                     && premier.academic_year_id == second.academic_year_id
+                    && calendrier.meme_jour(
+                        Portee::du_cours(premier),
+                        Portee::du_cours(second),
+                        premier.day_of_week,
+                    )
             };
             let (cours, autre) = if premier.timetable_status == "draft" {
                 (premier, second)
@@ -220,13 +371,14 @@ pub async fn du_brouillon(
     .bind(premier.class_id)
     .bind(enseignants.into_iter().collect::<Vec<_>>())
     .bind(salles.into_iter().collect::<Vec<_>>())
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
+    let calendrier = Calendrier::charger(conn, tenant_id, &[premier.academic_year_id]).await?;
 
     let classe = premier.class_id;
     let mut liste = brouillon.to_vec();
     liste.extend(autres);
-    let mut conflits: Vec<Conflit> = analyser(&liste)
+    let mut conflits: Vec<Conflit> = analyser(&liste, &calendrier)
         .into_iter()
         // Deux autres classes entre elles : ce n'est pas l'affaire de celle-ci.
         .filter(|c| c.cours.class_id == classe || c.autre.class_id == classe)
@@ -279,9 +431,12 @@ pub async fn du_creneau(
     ))
     .bind(tenant_id)
     .bind(creneau)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(analyser(&liste)
+    let annees: BTreeSet<Uuid> = liste.iter().map(|c| c.academic_year_id).collect();
+    let annees: Vec<Uuid> = annees.into_iter().collect();
+    let calendrier = Calendrier::charger(conn, tenant_id, &annees).await?;
+    Ok(analyser(&liste, &calendrier)
         .into_iter()
         .filter(|c| c.cours.slot_id == creneau || c.autre.slot_id == creneau)
         .collect())
@@ -307,6 +462,8 @@ mod tests {
             timetable_id: Uuid::from_u128(classe * 10 + u128::from(statut == "draft")),
             timetable_status: statut.to_string(),
             academic_year_id: Uuid::from_u128(1),
+            period_id: None,
+            period_name: None,
             class_id: Uuid::from_u128(classe),
             class_name: format!("Classe {classe}"),
             education_level_id: Uuid::from_u128(2),
@@ -339,7 +496,7 @@ mod tests {
             cours("draft", 1, 7, a(8, 0), a(8, 45)),
             cours("published", 2, 7, a(8, 30), a(9, 20)),
         ];
-        let conflits = analyser(&decales);
+        let conflits = analyser(&decales, &Calendrier::default());
         assert_eq!(conflits.len(), 1);
         assert!(conflits[0].bloquant());
         assert_eq!(
@@ -356,7 +513,7 @@ mod tests {
             cours("draft", 1, 7, a(8, 0), a(8, 50)),
             cours("published", 2, 7, a(8, 50), a(9, 40)),
         ];
-        assert!(analyser(&contigus).is_empty());
+        assert!(analyser(&contigus, &Calendrier::default()).is_empty());
     }
 
     #[test]
@@ -365,7 +522,104 @@ mod tests {
             cours("draft", 1, 7, a(8, 0), a(8, 50)),
             cours("published", 1, 7, a(8, 0), a(8, 50)),
         ];
-        assert!(analyser(&liste).is_empty());
+        assert!(analyser(&liste, &Calendrier::default()).is_empty());
+    }
+
+    /// Année du 7 septembre au 2 juillet, en deux semestres séparés d'un
+    /// dimanche ; le premier contient une période.
+    fn calendrier(propres: &[(u128, u128)]) -> Calendrier {
+        let date = |texte: &str| texte.parse::<NaiveDate>().expect("date");
+        let mut calendrier = Calendrier::default();
+        calendrier
+            .annees
+            .insert(Uuid::from_u128(1), (date("2026-09-07"), date("2027-07-02")));
+        for (id, parente, debut, fin) in [
+            (S1, None, "2026-09-07", "2027-01-30"),
+            (P1, Some(S1), "2026-09-07", "2026-11-07"),
+            (S2, None, "2027-02-01", "2027-07-02"),
+        ] {
+            calendrier.periodes.insert(
+                Uuid::from_u128(id),
+                PeriodeDatee {
+                    parente: parente.map(Uuid::from_u128),
+                    debut: date(debut),
+                    fin: date(fin),
+                    close: false,
+                    classes: propres
+                        .iter()
+                        .filter(|(_, periode)| *periode == id)
+                        .map(|(classe, _)| Uuid::from_u128(*classe))
+                        .collect(),
+                },
+            );
+        }
+        calendrier
+    }
+    const S1: u128 = 101;
+    const P1: u128 = 102;
+    const S2: u128 = 103;
+
+    #[test]
+    fn deux_emplois_du_temps_ne_se_genent_que_s_ils_ont_un_jour_commun() {
+        let portee = |classe: u128, periode: Option<u128>| Portee {
+            annee: Uuid::from_u128(1),
+            classe: Uuid::from_u128(classe),
+            periode: periode.map(Uuid::from_u128),
+        };
+        let genent = |propres: &[(u128, u128)], a: Option<u128>, b: Option<u128>| {
+            let calendrier = calendrier(propres);
+            let (a, b) = (portee(1, a), portee(2, b));
+            let lundi = calendrier.meme_jour(a, b, 1);
+            assert_eq!(lundi, calendrier.meme_jour(b, a, 1), "symétrique");
+            lundi
+        };
+        // Même période, ou année et période.
+        assert!(genent(&[], None, None));
+        assert!(genent(&[], Some(S2), Some(S2)));
+        assert!(genent(&[], None, Some(S2)));
+        // Un semestre et l'une de ses périodes.
+        assert!(genent(&[], Some(S1), Some(P1)));
+        // Deux périodes sans jour commun.
+        assert!(!genent(&[], Some(S1), Some(S2)));
+        assert!(!genent(&[], Some(P1), Some(S2)));
+        // La classe de l'emploi « année » a le sien pour cette période.
+        assert!(!genent(&[(1, S2)], None, Some(S2)));
+        assert!(genent(&[(1, S2)], None, Some(S1)));
+        // Celui d'une période ne remplace pas celui de tout son semestre.
+        assert!(genent(&[(1, P1)], None, Some(S1)));
+        assert!(!genent(&[(1, P1)], None, Some(P1)));
+        assert!(!genent(&[(1, P1)], Some(S1), Some(P1)));
+        // Les deux semestres couverts : il ne reste à l'année qu'un dimanche.
+        let couverte = calendrier(&[(1, S1), (1, S2)]);
+        let (annee, autre) = (portee(1, None), portee(2, None));
+        assert!(!couverte.meme_jour(annee, autre, 1));
+        assert!(couverte.meme_jour(annee, autre, 7));
+        // Un semestre clos ne bloque plus une grille de l'année.
+        let mut entamee = calendrier(&[(1, S2)]);
+        assert!(entamee.meme_jour(annee, autre, 1));
+        entamee
+            .periodes
+            .get_mut(&Uuid::from_u128(S1))
+            .expect("semestre")
+            .close = true;
+        assert!(!entamee.meme_jour(annee, autre, 1));
+    }
+
+    #[test]
+    fn un_conflit_entre_periodes_cite_la_grille_en_cause() {
+        let mut liste = [
+            cours("draft", 1, 7, a(8, 0), a(8, 50)),
+            cours("published", 2, 7, a(8, 0), a(8, 50)),
+        ];
+        liste[0].period_id = Some(Uuid::from_u128(S2));
+        liste[0].period_name = Some("Semestre 2".to_string());
+        let conflits = analyser(&liste, &calendrier(&[]));
+        assert_eq!(
+            conflits[0].message(),
+            "Kalala Grâce a déjà cours en Classe 2 (Français), lundi de 08:00 à 08:50, grille de \
+             l'année."
+        );
+        assert!(analyser(&liste, &calendrier(&[(2, S2)])).is_empty());
     }
 
     #[test]
@@ -374,7 +628,7 @@ mod tests {
             cours("draft", 1, 7, a(8, 0), a(8, 50)),
             cours("draft", 2, 7, a(8, 0), a(8, 50)),
         ];
-        let conflits = analyser(&liste);
+        let conflits = analyser(&liste, &Calendrier::default());
         assert_eq!(conflits.len(), 1);
         assert!(!conflits[0].bloquant());
         assert!(conflits[0].message().contains("brouillon"));
@@ -386,7 +640,7 @@ mod tests {
             cours("draft", 1, 7, a(8, 0), a(8, 50)),
             cours("draft", 1, 7, a(8, 30), a(9, 20)),
         ];
-        let conflits = analyser(&liste);
+        let conflits = analyser(&liste, &Calendrier::default());
         assert_eq!(conflits.len(), 1);
         assert!(matches!(conflits[0].ressource, Ressource::Classe(_)));
         assert!(conflits[0].bloquant());
@@ -400,7 +654,7 @@ mod tests {
             cours("published", 3, 7, a(9, 0), a(9, 50)),
             cours("published", 4, 7, a(12, 0), a(12, 50)),
         ];
-        assert_eq!(analyser(&liste).len(), 2);
+        assert_eq!(analyser(&liste, &Calendrier::default()).len(), 2);
     }
 
     /// Le balayage doit trouver exactement les paires de la comparaison

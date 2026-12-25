@@ -124,6 +124,7 @@ function AideSalle({ options }: { options: OptionsCase }) {
 
 function FormulaireCase({
   classe,
+  periode,
   creneau,
   options,
   version,
@@ -132,6 +133,8 @@ function FormulaireCase({
   surRelecture,
 }: {
   classe: string;
+  /** Absente pour l'emploi du temps de toute l'année. */
+  periode: string | undefined;
   creneau: Creneau;
   options: OptionsCase;
   version: number | null;
@@ -152,7 +155,12 @@ function FormulaireCase({
   const placer = useEcriture<z.output<typeof schema>, VueClasse>({
     methode: "PUT",
     chemin: `/timetable/classes/${classe}/entries`,
-    corps: (saisie) => ({ ...saisie, slot_id: creneau.id, version }),
+    corps: (saisie) => ({
+      ...saisie,
+      slot_id: creneau.id,
+      period_id: periode,
+      version,
+    }),
     apresSucces: surEnregistrement,
   });
   const sansEnseignant = options.courses.some((c) => c.teacher === null);
@@ -236,6 +244,7 @@ function FormulaireCase({
 
 function Deplacement({
   classe,
+  periode,
   cours,
   creneaux,
   planifies,
@@ -243,6 +252,7 @@ function Deplacement({
   surEnregistrement,
 }: {
   classe: string;
+  periode: string | undefined;
   cours: CoursPlanifie;
   creneaux: readonly Creneau[];
   planifies: ReadonlyMap<string, CoursPlanifie>;
@@ -259,6 +269,7 @@ function Deplacement({
       from_slot_id: cours.slot_id,
       class_subject_id: cours.class_subject_id,
       room_id: cours.room?.id ?? null,
+      period_id: periode,
       version,
     }),
     apresSucces: surEnregistrement,
@@ -334,9 +345,13 @@ export function EditionCase({
   retrait: { enCours: boolean; erreur: ErreurApi | null };
 }) {
   const classe = vue.class.id;
+  const periode = vue.period?.id;
   const options = useLecture<OptionsCase>(
     creneau ? `/timetable/classes/${classe}/options` : null,
-    { parametres: { slot_id: creneau?.id }, fraicheur: 0 },
+    {
+      parametres: { slot_id: creneau?.id, period_id: periode },
+      fraicheur: 0,
+    },
   );
   const version = vue.status === "draft" ? vue.version : null;
   const cours = creneau ? planifies.get(creneau.id) : undefined;
@@ -378,6 +393,7 @@ export function EditionCase({
                 <FormulaireCase
                   key={`${creneau.id}-${donnees.current?.id ?? "libre"}`}
                   classe={classe}
+                  periode={periode}
                   creneau={creneau}
                   options={donnees}
                   version={version}
@@ -389,6 +405,7 @@ export function EditionCase({
                   <>
                     <Deplacement
                       classe={classe}
+                      periode={periode}
                       cours={cours}
                       creneaux={vue.slots}
                       planifies={planifies}
