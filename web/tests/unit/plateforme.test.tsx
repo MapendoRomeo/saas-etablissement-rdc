@@ -131,17 +131,13 @@ describe("FormulaireProvisionnement", () => {
     );
 
     expect(
-      await screen.findByText("Établissement créé en configuration"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Une invitation expirant le/),
-    ).toBeInTheDocument();
+      await screen.findByRole("heading", { name: `${TENANT.name} est créé.` }),
+    ).toHaveFocus();
+    expect(screen.getByText(/L'invitation est partie à/)).toBeInTheDocument();
+    expect(screen.getByText("Il reste à l'ouvrir.")).toBeInTheDocument();
     expect(
       screen.queryByText(/jeton-brut-tres-secret/),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/Le lien d'activation n'est jamais affiché ici/),
-    ).toBeInTheDocument();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -183,8 +179,53 @@ describe("FormulaireProvisionnement", () => {
       }),
     );
 
-    const alerte = await screen.findByText(/mais l'e-mail n'a pas pu être envoyé/);
+    const alerte = await screen.findByText(/L'invitation n'a pas pu partir à/);
     expect(alerte.closest("[role='alert']")).not.toBeNull();
+  });
+
+  it("ouvre l'établissement juste après sa création, et dit pourquoi", async () => {
+    const fetchMock = installerFetch(
+      reponse(201, {
+        tenant: TENANT,
+        invitation: INVITATION,
+        invitation_email_sent: true,
+      }),
+      erreurApi(503, "SERVICE_UNAVAILABLE"),
+      reponse(200, {
+        tenant: {
+          ...TENANT,
+          status: "active",
+          created_at: "2026-12-25T10:00:00Z",
+          updated_at: "2026-12-25T10:05:00Z",
+          activated_at: "2026-12-25T10:05:00Z",
+          suspended_at: null,
+          archived_at: null,
+        },
+        previous_status: "configuration",
+        sessions_revoked: 0,
+      }),
+    );
+    const user = userEvent.setup();
+    render(<FormulaireProvisionnement />);
+    await remplirFormulaire(user);
+    await user.click(
+      screen.getByRole("button", {
+        name: "Créer l'établissement et inviter l'administrateur",
+      }),
+    );
+
+    expect(await screen.findByText(/mais pas se connecter/)).toBeInTheDocument();
+    const ouvrir = screen.getByRole("button", { name: "Ouvrir l'établissement" });
+    await user.click(ouvrir);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/momentanément indisponible/);
+    await user.click(ouvrir);
+    expect(await screen.findByText("L'établissement est ouvert.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ouvrir l'établissement" })).toBeNull();
+    const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(url).toBe(`/api/platform/tenants/${TENANT.id}/activate`);
+    expect(JSON.parse(String(init.body))).toEqual({
+      reason: "Ouverture à la création de l'établissement.",
+    });
   });
 
   it("bloque l'envoi sur une saisie invalide sans appeler l'API", async () => {

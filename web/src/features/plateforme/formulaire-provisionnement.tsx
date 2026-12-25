@@ -2,9 +2,7 @@
 
 import * as React from "react";
 import {
-  Building2,
   CircleAlert,
-  CircleCheck,
   Mail,
   UserPlus,
 } from "lucide-react";
@@ -24,8 +22,8 @@ import {
   type TenantProvisionne,
   type TypeEtablissement,
 } from "@/lib/api/plateforme";
-import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { EtablissementCree } from "@/features/plateforme/etablissement-cree";
 import { messageErreurProvisionnement } from "@/features/plateforme/messages-plateforme";
 
 /**
@@ -244,68 +242,7 @@ export function FormulaireProvisionnement() {
   }
 
   if (resultat) {
-    const { tenant, invitation, emailSent } = resultat;
-    return (
-      <section
-        role="status"
-        data-slot="etablissement-provisionne"
-        className="flex flex-col gap-4 rounded-lg bg-succes-fond px-4 py-4"
-      >
-        <div className="flex items-start gap-3">
-          <CircleCheck
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-succes"
-          />
-          <div className="flex flex-1 flex-col gap-2">
-            <p className="text-small font-semibold text-texte-1">
-              Établissement créé en configuration
-            </p>
-            <p className="text-small text-texte-1">
-              <span className="font-medium">{tenant.name}</span> (code{" "}
-              <code>{tenant.code}</code>, domaine{" "}
-              <span className="font-medium">{tenant.domain}</span>) est en état
-              « En configuration ».
-            </p>
-            {emailSent ? (
-              <p className="text-small text-texte-1">
-                Une invitation expirant le {formatDate(invitation.expires_at)} à{" "}
-                {formatTime(invitation.expires_at)} a été envoyée à{" "}
-                <span className="font-medium">{invitation.email}</span> pour le
-                rôle administrateur initial{" "}
-                <code>{invitation.role_code}</code>.
-              </p>
-            ) : (
-              <p
-                role="alert"
-                className="flex items-start gap-2 rounded-md bg-alerte-fond px-3 py-2 text-small text-alerte"
-              >
-                <CircleAlert
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0"
-                />
-                <span>
-                  L&apos;établissement et l&apos;invitation de{" "}
-                  {invitation.email} ont été enregistrés, mais l&apos;e-mail
-                  n&apos;a pas pu être envoyé. L&apos;administrateur initial
-                  devra recevoir un nouveau lien d&apos;activation.
-                </span>
-              </p>
-            )}
-            <p className="text-caption text-texte-2">
-              Le lien d&apos;activation n&apos;est jamais affiché ici : il est
-              transmis uniquement par e-mail. La création et l&apos;invitation
-              sont auditées.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="secondary" onClick={reinitialiser}>
-            <Building2 aria-hidden="true" className="size-4" />
-            Créer un autre établissement
-          </Button>
-        </div>
-      </section>
-    );
+    return <EtablissementCree {...resultat} surAutre={reinitialiser} />;
   }
 
   const typeChoisi = TYPES.find((option) => option.valeur === type) ?? null;

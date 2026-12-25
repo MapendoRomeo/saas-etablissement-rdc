@@ -9,7 +9,7 @@ import { BoutonEtape, CLASSES_BOUTON } from "@/features/auth/bouton-etape";
 import { EnteteEtape } from "@/features/auth/cadre";
 import { ChampMotDePasse } from "@/features/auth/champ-mot-de-passe";
 import { Issue, type IssueFinale } from "@/features/auth/issue";
-import { accepterInvitation } from "@/lib/api/iam";
+import { accepterInvitation, type ActivationReussie } from "@/lib/api/iam";
 import { PASSWORD_RULES_HELP, validatePassword } from "@/lib/password-policy";
 
 /**
@@ -46,8 +46,23 @@ const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   },
 };
 
-function issueSucces(motDePasseChoisi: boolean): IssueFinale {
-  if (!motDePasseChoisi) {
+function issueSucces({ password_set, tenant_active }: ActivationReussie): IssueFinale {
+  // La connexion serait refusée : inutile de la proposer.
+  if (!tenant_active) {
+    return {
+      ton: "info",
+      titre: password_set ? "Votre compte est prêt." : "Votre accès est prêt.",
+      description: [
+        "Votre établissement n'est pas encore ouvert. Vous pourrez vous connecter dès que la plateforme l'aura ouvert.",
+        password_set
+          ? null
+          : "Vous gardez votre mot de passe actuel : celui que vous venez de saisir n'a pas été retenu.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+  }
+  if (!password_set) {
     return {
       ton: "succes",
       titre: "Votre accès à cet établissement est activé.",
@@ -66,7 +81,7 @@ function issueSucces(motDePasseChoisi: boolean): IssueFinale {
 type Etat =
   | { phase: "saisie" }
   | { phase: "envoi" }
-  | { phase: "final"; issue: IssueFinale };
+  | { phase: "final"; issue: IssueFinale; connexionPlusTard?: boolean };
 
 export type ActivationFormProps = {
   /** Jeton d'invitation issu du lien reçu par l'invité (`?token=…`). */
@@ -123,7 +138,8 @@ export function ActivationForm({ token }: ActivationFormProps) {
         setMotDePasse("");
         setEtat({
           phase: "final",
-          issue: issueSucces(resultat.donnees.password_set),
+          issue: issueSucces(resultat.donnees),
+          connexionPlusTard: !resultat.donnees.tenant_active,
         });
         return;
       }
@@ -169,16 +185,16 @@ export function ActivationForm({ token }: ActivationFormProps) {
   }
 
   if (etat.phase === "final") {
-    const { ton } = etat.issue;
+    const seConnecter = etat.issue.ton !== "erreur" && !etat.connexionPlusTard;
     return (
       <Issue issue={etat.issue}>
         <Button
           asChild
-          variant={ton === "erreur" ? "secondary" : "primary"}
+          variant={seConnecter ? "primary" : "secondary"}
           className={CLASSES_BOUTON}
         >
           <Link href="/connexion">
-            {ton === "erreur" ? "Retour à la connexion" : "Se connecter"}
+            {seConnecter ? "Se connecter" : "Retour à la connexion"}
           </Link>
         </Button>
       </Issue>

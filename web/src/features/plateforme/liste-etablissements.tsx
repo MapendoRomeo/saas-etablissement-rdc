@@ -11,20 +11,29 @@ import {
 } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
+import { RelectureEchouee } from "@/components/patterns/etat-lecture";
 import { Initiales } from "@/components/patterns/initiales";
+import {
+  ChampRechercheListe,
+  MenuFiltre,
+  useListe,
+  type FiltreListe,
+} from "@/components/patterns/liste";
 import { EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut, type StatusTone } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  ROUTE_BFF_TENANTS,
   changerStatutTenant,
-  listerTenants,
   type EtablissementPlateforme,
+  type StatutTenant,
   type TransitionTenant,
 } from "@/lib/api/plateforme";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { Pagination } from "@/features/compte/pagination";
 import {
   libelleStatutTenant,
   messageErreurCycleVie,
@@ -34,20 +43,32 @@ import {
  * Liste des établissements et pilotage de leur cycle de vie (US-05-02,
  * FR-SAAS-004, FR-SAAS-005, UX-PLT-04).
  *
- * L'administrateur de plateforme consulte statut, domaine et dates de chaque
- * établissement puis applique une transition motivée (`activate`, `suspend`,
+ * L'administrateur de plateforme cherche un établissement par nom, code ou
+ * domaine, consulte statut, domaine et dates, puis applique une transition
+ * motivée (`activate`, `suspend`,
  * `reactivate`, `archive`) : le motif est obligatoire (5 à 500 caractères) et
  * chaque changement est audité. Une suspension ou un archivage indique le
  * nombre de sessions actives révoquées. L'archivage est un état terminal qui
  * interdit toute écriture sans supprimer les données.
  */
 
-type EtatEcran =
-  | "chargement"
-  | "pret"
-  | "expiree"
-  | "interdit"
-  | "indisponible";
+const STATUTS: readonly StatutTenant[] = [
+  "configuration",
+  "pending",
+  "active",
+  "past_due",
+  "suspended",
+  "archived",
+];
+
+const FILTRE_STATUT: FiltreListe = {
+  cle: "status",
+  libelle: "Statut",
+  options: STATUTS.map((valeur) => ({
+    valeur,
+    libelle: libelleStatutTenant(valeur),
+  })),
+};
 
 type ActionDisponible = {
   transition: TransitionTenant;
@@ -286,46 +307,30 @@ function LigneEtablissement({
 }
 
 export function ListeEtablissements() {
-  const [etat, setEtat] = React.useState<EtatEcran>("chargement");
-  const [tenants, setTenants] = React.useState<EtablissementPlateforme[]>([]);
-  const [erreurChargement, setErreurChargement] = React.useState<string | null>(
-    null,
+  const liste = useListe<EtablissementPlateforme>(ROUTE_BFF_TENANTS, {
+    filtres: ["status"],
+  });
+  const { lecture, modifier } = liste;
+  const [sessionPerdue, setSessionPerdue] = React.useState(false);
+  // Un changement d'état se voit sur sa ligne, avec son message, même si le
+  // filtre en cours ne la retiendrait plus.
+  const [modifies, setModifies] = React.useState<
+    Record<string, EtablissementPlateforme>
+  >({});
+  const chercher = React.useCallback(
+    (q: string) => modifier({ q: q || null }),
+    [modifier],
   );
-  const [rechargement, setRechargement] = React.useState(0);
-
-  React.useEffect(() => {
-    let actif = true;
-    (async () => {
-      const reponse = await listerTenants();
-      if (!actif) return;
-      if (reponse.ok) {
-        setTenants(reponse.tenants);
-        setEtat("pret");
-        return;
-      }
-      if (reponse.code === "SESSION_INVALID") {
-        setEtat("expiree");
-        return;
-      }
-      if (reponse.code === "FORBIDDEN") {
-        setEtat("interdit");
-        return;
-      }
-      setErreurChargement(messageErreurCycleVie(reponse.code));
-      setEtat("indisponible");
-    })();
-    return () => {
-      actif = false;
-    };
-  }, [rechargement]);
-
-  function mettreAJour(tenantMisAJour: EtablissementPlateforme) {
-    setTenants((courants) =>
-      courants.map((tenant) =>
-        tenant.id === tenantMisAJour.id ? tenantMisAJour : tenant,
-      ),
-    );
-  }
+  const total = lecture.data?.total ?? 0;
+  const tenants = (lecture.data?.items ?? []).map((tenant) => {
+    const modifie = modifies[tenant.id];
+    return modifie && modifie.updated_at >= tenant.updated_at
+      ? modifie
+      : tenant;
+  });
+  const aucunEncore =
+    lecture.data !== undefined && total === 0 && !liste.filtree;
+  const trouves = total > 1 ? "trouvés" : "trouvé";
 
   const creer = (
     <Button
@@ -336,10 +341,9 @@ export function ListeEtablissements() {
       Créer un établissement
     </Button>
   );
-  const nombre = etat === "pret" ? tenants.length : 0;
 
   function contenu() {
-    if (etat === "expiree") {
+    if (sessionPerdue || lecture.error?.code === "SESSION_INVALID") {
       return (
         <Alerte
           ton="danger"
@@ -355,7 +359,7 @@ export function ListeEtablissements() {
       );
     }
 
-    if (etat === "interdit") {
+    if (lecture.error?.code === "FORBIDDEN") {
       return (
         <Alerte ton="danger" titre="Accès non autorisé">
           Vous n&apos;avez pas la permission de plateforme requise pour consulter
@@ -364,7 +368,7 @@ export function ListeEtablissements() {
       );
     }
 
-    if (etat === "indisponible") {
+    if (lecture.error && !lecture.data) {
       return (
         <Alerte
           ton="danger"
@@ -373,24 +377,18 @@ export function ListeEtablissements() {
             <Button
               type="button"
               variant="secondary"
-              onClick={() => {
-                setEtat("chargement");
-                setErreurChargement(null);
-                setRechargement((valeur) => valeur + 1);
-              }}
+              onClick={() => void lecture.refetch()}
             >
               Réessayer
             </Button>
           }
         >
-          {erreurChargement}
+          {messageErreurCycleVie(lecture.error.code)}
         </Alerte>
       );
     }
 
-    if (etat === "chargement") return <SkeletonTable rows={4} columns={3} />;
-
-    if (tenants.length === 0) {
+    if (aucunEncore) {
       return (
         <EmptyState
           title="Aucun établissement n'est encore enregistré sur la plateforme."
@@ -400,15 +398,51 @@ export function ListeEtablissements() {
     }
 
     return (
-      <div className="flex flex-col">
-        {tenants.map((tenant) => (
-          <LigneEtablissement
-            key={tenant.id}
-            tenant={tenant}
-            onMiseAJour={mettreAJour}
-            onSessionExpiree={() => setEtat("expiree")}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <ChampRechercheListe
+            valeur={liste.q}
+            surChangement={chercher}
+            invite="Rechercher par nom, code ou domaine…"
           />
-        ))}
+          <MenuFiltre
+            filtre={FILTRE_STATUT}
+            valeur={liste.valeurs.status ?? ""}
+            surChangement={(status) => modifier({ status })}
+          />
+        </div>
+        <RelectureEchouee lecture={lecture} />
+        {!lecture.data ? (
+          <SkeletonTable rows={4} columns={3} />
+        ) : tenants.length === 0 ? (
+          <EmptyState
+            title="Aucun établissement ne correspond."
+            action={
+              <Button type="button" variant="secondary" onClick={liste.effacer}>
+                Effacer les filtres
+              </Button>
+            }
+          />
+        ) : (
+          <div className="flex flex-col">
+            {tenants.map((tenant) => (
+              <LigneEtablissement
+                key={tenant.id}
+                tenant={tenant}
+                onMiseAJour={(modifie) =>
+                  setModifies((avant) => ({ ...avant, [modifie.id]: modifie }))
+                }
+                onSessionExpiree={() => setSessionPerdue(true)}
+              />
+            ))}
+          </div>
+        )}
+        <Pagination
+          libelle="Pagination des établissements"
+          page={liste.page}
+          pages={Math.ceil(total / liste.parPage)}
+          surPage={(page) => modifier({ page: String(page) })}
+        />
       </div>
     );
   }
@@ -417,8 +451,12 @@ export function ListeEtablissements() {
     <>
       <EntetePage
         titre="Établissements de la plateforme"
-        precision={nombre > 0 ? `${nombre} au total` : undefined}
-        actions={nombre > 0 ? creer : null}
+        precision={
+          total > 0
+            ? `${total} ${liste.filtree ? trouves : "au total"}`
+            : undefined
+        }
+        actions={lecture.data && !aucunEncore ? creer : null}
       />
       {contenu()}
     </>

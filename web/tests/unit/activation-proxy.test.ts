@@ -40,6 +40,7 @@ describe("BFF — activation d'invitation", () => {
       role_code: "ENSEIGNANT",
       account_created: true,
       password_set: true,
+      tenant_active: true,
     });
     const fetchMock = vi
       .fn()

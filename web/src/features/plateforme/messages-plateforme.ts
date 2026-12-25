@@ -50,6 +50,8 @@ export function messageErreurCycleVie(code: string): string {
       return "Vous n'avez pas la permission de plateforme requise pour gérer le cycle de vie de cet établissement.";
     case "TENANT_NOT_FOUND":
       return "Cet établissement est introuvable.";
+    case "OWN_TENANT":
+      return "Votre session passe par cet établissement : vous ne pouvez pas le fermer.";
     case "TENANT_STATE_INVALID":
       return "Cet établissement ne peut pas passer à cet état depuis son état actuel.";
     case "VALIDATION_ERROR":
