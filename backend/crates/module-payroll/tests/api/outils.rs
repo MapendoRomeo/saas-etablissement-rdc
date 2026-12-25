@@ -11,6 +11,7 @@ pub const CYCLES: &str = "/api/v1/payroll/runs";
 pub const RUBRIQUES: &str = "/api/v1/payroll/components";
 pub const AVANCES: &str = "/api/v1/payroll/advances";
 pub const MES_FICHES: &str = "/api/v1/payroll/me/payslips";
+pub const VARIABLES: &str = "/api/v1/payroll/variables";
 
 pub struct Paie {
     pub banc: Banc,
@@ -238,6 +239,55 @@ impl Paie {
 
     pub fn mois(&self) -> Value {
         json!({ "period_start": self.debut, "period_end": self.fin })
+    }
+
+    /// « 2026-11 » : mois des absences et des heures.
+    pub fn mois_saisi(&self) -> String {
+        self.debut.format("%Y-%m").to_string()
+    }
+
+    /// Absence ou quantité du mois ; un autre `month` peut être donné.
+    pub async fn saisie(&self, mut corps: Value) -> (StatusCode, Value) {
+        if corps["month"].is_null() {
+            corps["month"] = json!(self.mois_saisi());
+        }
+        let cle = Uuid::now_v7().to_string();
+        self.saisie_par(&self.comptable, corps, &cle).await
+    }
+
+    pub async fn saisie_par(
+        &self,
+        compte: &Compte,
+        corps: Value,
+        cle: &str,
+    ) -> (StatusCode, Value) {
+        let entetes = [("Idempotency-Key", cle)];
+        self.banc
+            .appeler_avec("POST", VARIABLES, compte, Some(corps), &entetes)
+            .await
+    }
+
+    pub async fn saisir(&self, corps: Value) -> Value {
+        let (statut, corps) = self.saisie(corps).await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps
+    }
+
+    /// Comptable dont le rôle ne vaut que pour une classe.
+    pub async fn comptable_limitee(&self) -> Compte {
+        let compte = self.banc.compte("COMPTABLE").await;
+        sqlx::query(
+            "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), tenant_id, id, 'class', $3
+             FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = $2",
+        )
+        .bind(self.banc.tenant)
+        .bind(compte.membership_id)
+        .bind(self.banc.ecole().await.classe_a)
+        .execute(&self.banc.admin)
+        .await
+        .expect("portée");
+        compte
     }
 
     pub async fn cycle(&self) -> Uuid {

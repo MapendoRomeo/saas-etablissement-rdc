@@ -21,6 +21,7 @@ mod fiches;
 mod format;
 mod preparation;
 mod rubriques;
+mod variables;
 
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {
@@ -58,6 +59,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/payroll/advances/{id}/cancel",
             post(avances::annuler),
+        )
+        .route(
+            "/api/v1/payroll/variables",
+            get(variables::lister).post(variables::creer),
+        )
+        .route(
+            "/api/v1/payroll/variables/{id}",
+            put(variables::modifier).delete(variables::supprimer),
         )
         .route(
             "/api/v1/payroll/runs",

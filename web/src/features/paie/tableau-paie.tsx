@@ -25,6 +25,7 @@ import {
   MontantPaie,
   estDeduction,
   texteMontant,
+  texteQuantite,
   texteTaux,
 } from "@/features/paie/affichage";
 import { totauxOrdonnes } from "@/features/paie/resume-cycle";
@@ -37,7 +38,7 @@ import type {
   TotalDevise,
 } from "@/features/paie/types";
 import { useLecture, type PageApi } from "@/lib/api/requetes";
-import type { Currency } from "@/lib/format";
+import { formatDecimal, type Currency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const PAR_PAGE = 100;
@@ -68,7 +69,7 @@ function sommeDe(ligne: LignePaie, kind: NatureLigne, label: string) {
   return lignes.reduce((somme, { amount_minor }) => somme + (amount_minor ?? 0), 0);
 }
 
-/** Colonnes d'une devise : base, gains, brut, retenues, avances, net. */
+/** Colonnes d'une devise : base, absences, gains, brut, retenues, avances, net. */
 export function colonnesDuLivre(
   cycle: Pick<CycleDetail, "breakdown">,
   total: TotalDevise,
@@ -88,7 +89,7 @@ export function colonnesDuLivre(
       }));
   const regle = total.already_settled_minor !== 0;
   return [
-    ...colonnes(["base", "earning"]),
+    ...colonnes(["base", "absence", "earning"]),
     {
       cle: "brut",
       titre: "Brut",
@@ -368,6 +369,21 @@ export function DetailRubriques({
                     />
                   </>
                 ) : null}
+              </span>
+            ) : null}
+            {ligne.quantity ? (
+              <span className="text-caption text-texte-2">
+                {ligne.kind === "absence" ? (
+                  texteQuantite(ligne.quantity, "jour")
+                ) : (
+                  <>
+                    {formatDecimal(ligne.quantity)} ×{" "}
+                    <MontantPaie
+                      valeur={ligne.base_amount_minor}
+                      devise={devise}
+                    />
+                  </>
+                )}
               </span>
             ) : null}
             {ligne.kind === "employer_contribution" ? (

@@ -30,6 +30,7 @@ const RETENUE: Rubrique = {
   default_percentage: "5",
   default_amount_minor: null,
   currency: null,
+  unit_label: null,
   mandatory: false,
   sequence: 1,
   active: true,
@@ -101,6 +102,18 @@ describe("rubriques de paie", () => {
     ).toBe(formatMontant(3_000, "USD"));
     expect(texteCalcul({ ...base, calculation_type: "fixed" })).toBe(
       "Montant fixe, à préciser",
+    );
+    const heure = {
+      ...base,
+      calculation_type: "per_unit",
+      devise: "USD",
+      unite: "heure",
+    } as const;
+    expect(texteCalcul({ ...heure, montant: 500 })).toBe(
+      `${formatMontant(500, "USD")} par heure`,
+    );
+    expect(texteCalcul({ ...heure, masque: true })).toBe(
+      "Prix par heure, masqué",
     );
   });
 

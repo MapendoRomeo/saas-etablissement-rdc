@@ -63,8 +63,9 @@ export function MontantsCycle({ cycle }: { cycle: Cycle }) {
         />
         <p className="max-w-texte text-small">
           Le calcul reprend les contrats en vigueur, les révisions de salaire,
-          les rubriques et les avances approuvées. Il se refait autant de fois
-          que nécessaire jusqu&apos;à l&apos;approbation.
+          les rubriques, les absences et heures du mois et les avances
+          approuvées. Il se refait autant de fois que nécessaire jusqu&apos;à
+          l&apos;approbation.
         </p>
       </div>
     );
@@ -107,6 +108,10 @@ function Reperes({ cycle }: { cycle: Cycle }) {
     taux && {
       libelle: `Taux figé du ${formatDate(taux.effective_at)}`,
       valeur: `1 ${taux.from_currency} = ${formatDecimal(taux.rate, 4)} ${taux.to_currency}`,
+    },
+    cycle.working_days !== null && {
+      libelle: "Jours de travail",
+      valeur: formatDecimal(cycle.working_days),
     },
     { libelle: "Employés payés", valeur: cycle.employee_count },
     {

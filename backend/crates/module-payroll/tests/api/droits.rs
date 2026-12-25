@@ -307,21 +307,6 @@ async fn un_autre_etablissement_ne_voit_et_ne_touche_rien() {
     assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-/// Limite le rôle d'un compte à une classe, comme l'écran des utilisateurs.
-async fn limiter(paie: &Paie, compte: &Compte, classe: Uuid) {
-    sqlx::query(
-        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
-         SELECT gen_random_uuid(), tenant_id, id, 'class', $3
-         FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = $2",
-    )
-    .bind(paie.banc.tenant)
-    .bind(compte.membership_id)
-    .bind(classe)
-    .execute(&paie.banc.admin)
-    .await
-    .expect("portée");
-}
-
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_role_limite_a_une_classe_n_ouvre_pas_la_paie() {
@@ -333,8 +318,7 @@ async fn un_role_limite_a_une_classe_n_ouvre_pas_la_paie() {
         .fetch_one(&paie.banc.admin)
         .await
         .expect("fiche");
-    let limitee = paie.banc.compte("COMPTABLE").await;
-    limiter(&paie, &limitee, paie.banc.ecole().await.classe_a).await;
+    let limitee = paie.comptable_limitee().await;
     for chemin in [
         CYCLES.to_string(),
         format!("{CYCLES}/{verse}"),

@@ -9,12 +9,17 @@
 //!    du contrat ; une embauche, un départ ou une révision en cours de mois se
 //!    proratise d'elle-même. Le jour calendaire est retenu parce qu'il ne
 //!    suppose ni calendrier de travail ni nombre légal de jours ouvrables.
-//! 2. **Gains** : montant fixe, versé en entier, ou pourcentage du salaire de
-//!    base dû. Brut = base + gains.
-//! 3. **Retenues** : montant fixe, pourcentage du salaire de base ou du brut.
-//! 4. **Avances** : de la plus ancienne à la plus récente, dans la limite de ce
+//! 2. **Absences non payées** : salaire mensuel × jours ÷ jours de travail du
+//!    mois, que l'école saisit ; jamais plus que le salaire de base dû. Un jour
+//!    vaut donc autant pour qui arrive en cours de mois. Elles diminuent le
+//!    brut : aucune cotisation ne porte sur un salaire qui n'est pas dû.
+//! 3. **Gains** : montant fixe, versé en entier, pourcentage du salaire de base
+//!    dû, ou prix d'une unité × quantité du mois. Brut = base − absences + gains.
+//! 4. **Retenues** : montant fixe, pourcentage du salaire de base ou du brut,
+//!    prix d'une unité × quantité du mois.
+//! 5. **Avances** : de la plus ancienne à la plus récente, dans la limite de ce
 //!    qui reste après les retenues ; le surplus reste dû au cycle suivant.
-//! 5. **Contributions patronales** : informatives, jamais déduites du net.
+//! 6. **Contributions patronales** : informatives, jamais déduites du net.
 //!
 //! Tout montant est un entier en unité mineure, arrondi une seule fois par
 //! rubrique, au plus proche. Un pourcentage s'applique à l'assiette arrondie
@@ -26,20 +31,26 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 use uuid::Uuid;
 
-use crate::format::montant_lisible;
+use crate::format::{decimal_lisible, montant_lisible};
 
 /// Mois civil payé : le salaire d'un contrat est mensuel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Periode {
     pub debut: NaiveDate,
     pub fin: NaiveDate,
+    /// Saisis par l'école, exigés seulement pour retenir une absence.
+    pub jours_de_travail: Option<Decimal>,
 }
 
 impl Periode {
     /// `None` si les dates ne délimitent pas un mois civil entier.
     pub fn mois(debut: NaiveDate, fin: NaiveDate) -> Option<Self> {
         let suivant = debut.checked_add_months(Months::new(1))?;
-        (debut.day() == 1 && fin.succ_opt()? == suivant).then_some(Self { debut, fin })
+        (debut.day() == 1 && fin.succ_opt()? == suivant).then_some(Self {
+            debut,
+            fin,
+            jours_de_travail: None,
+        })
     }
 
     pub fn jours(&self) -> i64 {
@@ -91,10 +102,19 @@ pub enum Assiette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Valeur {
     Fixe(i64),
-    Pourcentage { taux: Decimal, assiette: Assiette },
+    Pourcentage {
+        taux: Decimal,
+        assiette: Assiette,
+    },
+    ParUnite {
+        prix: i64,
+        devise: Devise,
+        quantite: Decimal,
+    },
 }
 
-/// Rubrique rattachée à un contrat pour une durée donnée.
+/// Rubrique rattachée à un contrat pour une durée donnée, ou saisie à la
+/// quantité pour le mois.
 #[derive(Debug, Clone)]
 pub struct Rubrique {
     pub id: Uuid,
@@ -133,11 +153,16 @@ pub struct Employe {
     pub contrats: Vec<Contrat>,
     pub avances: Vec<Avance>,
     pub deja_regle: Option<Reglement>,
+    /// Jours non payés du mois, un élément par absence saisie.
+    pub absences: Vec<Decimal>,
+    /// Rubriques à l'unité saisies pour le mois.
+    pub quantites: Vec<Rubrique>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NatureLigne {
     Base,
+    Absence,
     Gain,
     Retenue,
     Avance,
@@ -149,6 +174,7 @@ impl NatureLigne {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Base => "base",
+            Self::Absence => "absence",
             Self::Gain => "earning",
             Self::Retenue => "deduction",
             Self::Avance => "advance",
@@ -164,7 +190,10 @@ pub struct Ligne {
     pub rubrique: Option<Uuid>,
     pub avance: Option<Uuid>,
     pub taux: Option<Decimal>,
+    /// Base d'un pourcentage, prix d'une unité, ou salaire mensuel d'une absence.
     pub assiette: Option<i64>,
+    /// Jours d'absence ou unités payées.
+    pub quantite: Option<Decimal>,
     pub montant: i64,
     pub note: Option<String>,
 }
@@ -214,6 +243,7 @@ pub enum Anomalie {
     GainSurBrut {
         libelle: String,
     },
+    JoursDeTravailManquants,
     NetNegatif {
         devise: Devise,
         brut: i64,
@@ -236,11 +266,11 @@ fn valeur_absolue_arrondie(numerateur: i128, denominateur: i128) -> Option<i64> 
     i64::try_from((2 * numerateur + denominateur) / (2 * denominateur)).ok()
 }
 
-/// `assiette × taux %`, arrondi une fois au plus proche.
-fn pourcentage(assiette: i64, taux: Decimal) -> Option<i64> {
-    Decimal::from(assiette)
-        .checked_mul(taux)?
-        .checked_div(Decimal::ONE_HUNDRED)?
+/// `montant × part ÷ tout`, arrondi une fois au plus proche.
+fn proportion(montant: i64, part: Decimal, tout: Decimal) -> Option<i64> {
+    Decimal::from(montant)
+        .checked_mul(part)?
+        .checked_div(tout)?
         .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
         .to_i64()
 }
@@ -303,6 +333,7 @@ pub fn calculer(
         avance: None,
         taux: None,
         assiette: None,
+        quantite: None,
         montant: base,
         note,
     }];
@@ -313,14 +344,22 @@ pub fn calculer(
         });
     }
 
-    let rubriques = rubriques_applicables(&contrats);
     let mut totaux = Totaux {
         brut: base,
         ..Totaux::default()
     };
+    let absence: Decimal = employe.absences.iter().sum();
+    if absence > Decimal::ZERO && !contrats.is_empty() {
+        let Some(travail) = periode.jours_de_travail else {
+            return Err(vec![Anomalie::JoursDeTravailManquants]);
+        };
+        let ligne = ligne_d_absence(&contrats, base, absence, travail).ok_or_else(hors_limite)?;
+        totaux.ajouter(&ligne).ok_or_else(hors_limite)?;
+        lignes.push(ligne);
+    }
     let mut anomalies = Vec::new();
-    for rubrique in rubriques {
-        match ligne_de_rubrique(rubrique, base, totaux.brut) {
+    for rubrique in rubriques_applicables(&contrats, &employe.quantites) {
+        match ligne_de_rubrique(rubrique, devise, base, totaux.brut) {
             Ok(ligne) => {
                 totaux.ajouter(&ligne).ok_or_else(hors_limite)?;
                 lignes.push(ligne);
@@ -387,6 +426,10 @@ struct Totaux {
 impl Totaux {
     fn ajouter(&mut self, ligne: &Ligne) -> Option<()> {
         let total = match ligne.nature {
+            NatureLigne::Absence => {
+                self.brut -= ligne.montant;
+                return Some(());
+            }
             NatureLigne::Retenue => &mut self.retenues,
             NatureLigne::Patronale => &mut self.patronal,
             _ => &mut self.brut,
@@ -481,11 +524,58 @@ fn salaire_de_base(
     Some((base, couverts, note))
 }
 
+/// Retenue des jours non payés. La note donne de quoi la refaire à la main.
+fn ligne_d_absence(
+    contrats: &[(&Contrat, NaiveDate, NaiveDate)],
+    base: i64,
+    jours: Decimal,
+    travail: Decimal,
+) -> Option<Ligne> {
+    // Salaire du contrat, ou moyenne des jours couverts si une révision ou un
+    // second contrat tombe dans le mois.
+    let (somme, couverts) = contrats
+        .iter()
+        .flat_map(|(contrat, debut, fin)| {
+            debut
+                .iter_days()
+                .take_while(move |jour| jour <= fin)
+                .map(move |jour| i128::from(contrat.salaire_au(jour)))
+        })
+        .fold((0, 0), |(somme, jours), salaire| {
+            (somme + salaire, jours + 1)
+        });
+    let mensuel = valeur_absolue_arrondie(somme, couverts)?;
+    let due = proportion(mensuel, jours, travail)?;
+    let devise = contrats.last()?.0.devise;
+    Some(Ligne {
+        nature: NatureLigne::Absence,
+        libelle: "Absences non payées".into(),
+        rubrique: None,
+        avance: None,
+        taux: None,
+        assiette: Some(mensuel),
+        quantite: Some(jours),
+        montant: due.min(base),
+        note: Some(format!(
+            "Sur {} jours de travail, salaire mensuel {}{}",
+            decimal_lisible(travail),
+            montant_lisible(mensuel, devise),
+            if due > base {
+                " ; limitée au salaire de base"
+            } else {
+                ""
+            }
+        )),
+    })
+}
+
 /// Rubriques en vigueur, une seule fois chacune : si une rubrique change de
 /// valeur dans le mois ou figure sur deux contrats successifs, la dernière
-/// valeur du mois s'applique. Ordre : gains, retenues, contributions.
+/// valeur du mois s'applique. Les quantités du mois s'y ajoutent, chacune à son
+/// prix. Ordre : gains, retenues, contributions.
 fn rubriques_applicables<'a>(
     contrats: &[(&'a Contrat, NaiveDate, NaiveDate)],
+    quantites: &'a [Rubrique],
 ) -> Vec<&'a Rubrique> {
     let mut retenues: Vec<(&Rubrique, (NaiveDate, NaiveDate))> = Vec::new();
     for (contrat, debut, fin) in contrats {
@@ -504,23 +594,39 @@ fn rubriques_applicables<'a>(
             }
         }
     }
-    retenues.sort_by(|(a, _), (b, _)| {
-        (a.nature, a.ordre, &a.libelle).cmp(&(b.nature, b.ordre, &b.libelle))
-    });
-    retenues.into_iter().map(|(rubrique, _)| rubrique).collect()
+    let mut rubriques: Vec<&Rubrique> = retenues
+        .into_iter()
+        .map(|(rubrique, _)| rubrique)
+        .chain(quantites)
+        .collect();
+    rubriques.sort_by(|a, b| (a.nature, a.ordre, &a.libelle).cmp(&(b.nature, b.ordre, &b.libelle)));
+    rubriques
 }
 
-fn ligne_de_rubrique(rubrique: &Rubrique, base: i64, brut: i64) -> Result<Ligne, Anomalie> {
+fn ligne_de_rubrique(
+    rubrique: &Rubrique,
+    devise: Devise,
+    base: i64,
+    brut: i64,
+) -> Result<Ligne, Anomalie> {
     let nature = match rubrique.nature {
         Nature::Gain => NatureLigne::Gain,
         Nature::Retenue => NatureLigne::Retenue,
         Nature::Patronale => NatureLigne::Patronale,
     };
     let libelle = rubrique.libelle.clone();
-    let (taux, assiette, montant) = match rubrique.valeur {
+    let (taux, assiette, quantite, montant) = match rubrique.valeur {
         None => return Err(Anomalie::RubriqueSansMontant { libelle }),
         Some(Valeur::Fixe(montant)) if montant < 0 => return Err(Anomalie::MontantHorsLimite),
-        Some(Valeur::Fixe(montant)) => (None, None, montant),
+        Some(Valeur::Fixe(montant)) => (None, None, None, montant),
+        Some(Valeur::ParUnite { devise: autre, .. }) if autre != devise => {
+            return Err(Anomalie::RubriqueSansMontant { libelle });
+        }
+        Some(Valeur::ParUnite { prix, quantite, .. }) => {
+            let montant =
+                proportion(prix, quantite, Decimal::ONE).ok_or(Anomalie::MontantHorsLimite)?;
+            (None, Some(prix), Some(quantite), montant)
+        }
         Some(Valeur::Pourcentage {
             assiette: Assiette::Brut,
             ..
@@ -530,8 +636,9 @@ fn ligne_de_rubrique(rubrique: &Rubrique, base: i64, brut: i64) -> Result<Ligne,
                 Assiette::SalaireBase => base,
                 Assiette::Brut => brut,
             };
-            let montant = pourcentage(assiette, taux).ok_or(Anomalie::MontantHorsLimite)?;
-            (Some(taux), Some(assiette), montant)
+            let montant = proportion(assiette, taux, Decimal::ONE_HUNDRED)
+                .ok_or(Anomalie::MontantHorsLimite)?;
+            (Some(taux), Some(assiette), None, montant)
         }
     };
     Ok(Ligne {
@@ -541,6 +648,7 @@ fn ligne_de_rubrique(rubrique: &Rubrique, base: i64, brut: i64) -> Result<Ligne,
         avance: None,
         taux,
         assiette,
+        quantite,
         montant,
         note: rubrique.motif.clone(),
     })
@@ -583,6 +691,7 @@ fn retenir_avances(
             avance: Some(avance.id),
             taux: None,
             assiette: None,
+            quantite: None,
             montant,
             note: Some(if reste == 0 {
                 format!("{} ; avance soldée", avance.motif)

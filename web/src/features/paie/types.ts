@@ -40,6 +40,8 @@ export type Cycle = {
   period_start: string;
   period_end: string;
   payment_date: string | null;
+  /** Saisis par l'école, pour retenir les absences non payées. */
+  working_days: string | null;
   status: StatutCycle;
   base_currency: Currency;
   exchange_rate: {
@@ -92,6 +94,7 @@ export type Constat = {
 
 export type NatureLigne =
   | "base"
+  | "absence"
   | "earning"
   | "deduction"
   | "advance"
@@ -145,6 +148,9 @@ export type LigneRubrique = {
   kind: NatureLigne;
   label: string;
   percentage: string | null;
+  /** Jours d'absence ou unités payées ; absente des fiches plus anciennes. */
+  quantity?: string | null;
+  /** Assiette d'un pourcentage, prix d'une unité. */
   base_amount_minor: Montant;
   amount_minor: Montant;
   note: string | null;
@@ -172,16 +178,20 @@ export type LignePaie = {
 
 export type NatureRubrique = "earning" | "deduction" | "employer_contribution";
 
+export type ModeCalcul = "percentage" | "fixed" | "per_unit";
+
 export type Rubrique = {
   id: string;
   code: string;
   name: string;
   kind: NatureRubrique;
-  calculation_type: "fixed" | "percentage";
+  calculation_type: ModeCalcul;
   base: "base_salary" | "gross";
   default_percentage: string | null;
   default_amount_minor: Montant;
   currency: Currency | null;
+  /** « heure », « jour » : seulement pour une rubrique à l'unité. */
+  unit_label: string | null;
   mandatory: boolean;
   sequence: number;
   active: boolean;
@@ -222,6 +232,27 @@ export type RubriqueContrat = {
   effective_to: string | null;
   current: boolean;
   used: boolean;
+};
+
+/** Absence non payée, ou unités d'une rubrique comptées pour un mois. */
+export type Variable = {
+  id: string;
+  employee: EmployeRef;
+  /** « 2026-12 » */
+  month: string;
+  kind: "absence" | "quantity";
+  component: { id: string; name: string; unit_label: string } | null;
+  quantity: string;
+  reason: string | null;
+  /** Reprise par une paie approuvée ou versée : elle ne change plus. */
+  locked: boolean;
+  version: number;
+};
+
+export type VariablesDuMois = {
+  items: Variable[];
+  /** Paie du mois, si elle est préparée. */
+  run: { id: string; status: StatutCycle } | null;
 };
 
 export type StatutAvance = "requested" | "approved" | "repaid" | "cancelled";

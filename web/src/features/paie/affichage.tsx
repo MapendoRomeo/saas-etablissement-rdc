@@ -118,9 +118,18 @@ export function texteTaux(taux: string): string {
   return `${formatDecimal(taux, 4)} %`;
 }
 
+/** « 2 jours », « 1,5 heure », « 6 heures de nuit » : pluriel dès deux. */
+export function texteQuantite(quantite: string, unite: string): string {
+  const [nom = "", ...suite] = unite.split(" ");
+  const accorde = Number(quantite) >= 2 && !/[sxz]$/.test(nom) ? `${nom}s` : nom;
+  return [formatDecimal(quantite), accorde, ...suite].join(" ");
+}
+
 /** Ce qui se soustrait du brut dans la lecture d'une paie. */
 export function estDeduction(nature: NatureLigne): boolean {
-  return nature === "deduction" || nature === "advance";
+  return (
+    nature === "absence" || nature === "deduction" || nature === "advance"
+  );
 }
 
 export function AvisMontantsMasques({ totaux = false }: { totaux?: boolean }) {

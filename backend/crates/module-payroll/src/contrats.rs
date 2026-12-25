@@ -16,11 +16,15 @@ use uuid::Uuid;
 use crate::commun::{
     Controle, Filtres, Identifiant, Identifiants, Montants, introuvable, taux_json,
 };
-use crate::rubriques::valeur_du_contrat;
+use crate::rubriques::{refuser_a_l_unite, valeur_du_contrat};
+use crate::variables::{dernier_jour, premier_jour};
 
 #[derive(Debug, Deserialize)]
 pub struct Recherche {
     q: Option<String>,
+    /// « 2027-01 » : ajoute qui est parti, mais avait un contrat ce mois-là. Sa
+    /// dernière paie a aussi des absences et des heures.
+    month: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -58,6 +62,7 @@ pub async fn employes(
         .as_deref()
         .map(normaliser)
         .filter(|q| !q.is_empty());
+    let mois = filtres.month.as_deref().map(premier_jour).transpose()?;
     let employes: Vec<EmployePaye> = sqlx::query_as(
         "SELECT e.id, e.employee_number, e.function_title, e.status,
                 p.last_name, p.middle_name, p.first_name,
@@ -84,7 +89,13 @@ pub async fn employes(
              WHERE r.tenant_id = c.tenant_id AND r.contract_id = c.id
                AND r.effective_date <= current_date
              ORDER BY r.effective_date DESC, r.created_at DESC LIMIT 1) s ON true
-         WHERE e.tenant_id = $1 AND e.status NOT IN ('terminated', 'archived')
+         WHERE e.tenant_id = $1
+           AND (e.status NOT IN ('terminated', 'archived')
+                OR EXISTS (SELECT 1 FROM contracts k
+                            WHERE k.tenant_id = e.tenant_id AND k.employee_id = e.id
+                              AND k.status IN ('active', 'suspended', 'ended', 'terminated')
+                              AND k.start_date <= $6
+                              AND (k.end_date IS NULL OR k.end_date >= $5)))
            AND ($2::text IS NULL OR strpos(p.search_name, $2) > 0
                 OR strpos(lower(e.employee_number), $2) > 0)
          ORDER BY p.search_name, e.employee_number
@@ -94,6 +105,8 @@ pub async fn employes(
     .bind(&recherche)
     .bind(pagination.limite())
     .bind(pagination.decalage())
+    .bind(mois)
+    .bind(mois.map(dernier_jour))
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
@@ -352,6 +365,7 @@ pub async fn rattacher(
     let Some((code, calcul, taux, montant, devise, _)) = catalogue else {
         return Err(introuvable());
     };
+    refuser_a_l_unite(&calcul)?;
     let (taux, montant) = valeur_du_contrat(
         &calcul,
         &contrat.devise,

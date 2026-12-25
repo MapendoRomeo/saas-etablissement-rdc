@@ -68,9 +68,11 @@ function precision({ code, amounts }: Constat): string | null {
 function LigneConstat({
   constat,
   surExclusion,
+  surJours,
 }: {
   constat: Constat;
   surExclusion?: (employe: EmployeRef) => void;
+  surJours?: () => void;
 }) {
   const bloquante = constat.severity === "blocking";
   const Icone = bloquante ? CircleAlert : TriangleAlert;
@@ -119,6 +121,11 @@ function LigneConstat({
               </Link>
             </Button>
           ) : null}
+          {constat.code === "WORKING_DAYS_REQUIRED" ? (
+            <Button variant="secondary" size="sm" onClick={surJours}>
+              Indiquer les jours de travail
+            </Button>
+          ) : null}
           {bloquante ? (
             <Button
               variant="secondary"
@@ -138,10 +145,13 @@ function LigneConstat({
 export function SectionConstats({
   constats,
   surExclusion,
+  surJours,
 }: {
   constats: readonly Constat[];
   /** Absent : le cycle n'est plus modifiable par cet utilisateur. */
   surExclusion?: (employe: EmployeRef) => void;
+  /** Demande les jours de travail du mois, qui manquent à une absence. */
+  surJours?: () => void;
 }) {
   const [tout, setTout] = React.useState(false);
   const bloquants = constats.filter(({ severity }) => severity === "blocking");
@@ -162,6 +172,7 @@ export function SectionConstats({
                 key={rang}
                 constat={constat}
                 surExclusion={surExclusion}
+                surJours={surJours}
               />
             ))}
           </ul>

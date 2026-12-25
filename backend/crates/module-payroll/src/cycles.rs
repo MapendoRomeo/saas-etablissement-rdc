@@ -20,6 +20,7 @@ use crate::commun::{
     ouvrir_avec_une, taux_json,
 };
 use crate::format::libelle_mois;
+use crate::variables;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Cycle {
@@ -30,6 +31,7 @@ pub(crate) struct Cycle {
     pub payment_date: Option<NaiveDate>,
     pub base_currency: String,
     pub exchange_rate_id: Option<Uuid>,
+    pub working_days: Option<Decimal>,
     pub status: String,
     pub total_gross_base_minor: i64,
     pub total_net_base_minor: i64,
@@ -61,12 +63,17 @@ pub(crate) struct Cycle {
 
 impl Cycle {
     pub fn periode(&self) -> Result<Periode, ErreurApi> {
-        Periode::mois(self.period_start, self.period_end).ok_or_else(|| {
-            ErreurApi::regle(
-                "PAYROLL_PERIOD_INVALID",
-                "Ce cycle ne couvre pas un mois civil entier : il ne peut pas être calculé.",
-            )
-        })
+        Periode::mois(self.period_start, self.period_end)
+            .map(|mois| Periode {
+                jours_de_travail: self.working_days,
+                ..mois
+            })
+            .ok_or_else(|| {
+                ErreurApi::regle(
+                    "PAYROLL_PERIOD_INVALID",
+                    "Ce cycle ne couvre pas un mois civil entier : il ne peut pas être calculé.",
+                )
+            })
     }
 
     pub fn anomalies(&self) -> usize {
@@ -102,6 +109,7 @@ impl Cycle {
             "period_start": self.period_start,
             "period_end": self.period_end,
             "payment_date": self.payment_date,
+            "working_days": taux_json(self.working_days),
             "status": self.status,
             "base_currency": self.base_currency,
             "exchange_rate": self.exchange_rate_id.map(|id| json!({
@@ -163,7 +171,7 @@ fn masquer(valeur: &mut Value) {
 }
 
 const SELECTION: &str = "SELECT r.id, r.period_label, r.period_start, r.period_end, r.payment_date,
-        r.base_currency, r.exchange_rate_id, r.status, r.total_gross_base_minor,
+        r.base_currency, r.exchange_rate_id, r.working_days, r.status, r.total_gross_base_minor,
         r.total_net_base_minor, r.corrects_run_id, r.correction_reason, r.cancel_reason,
         r.approval_exception_reason, r.calculation_checksum, r.findings, r.created_by,
         r.approved_by, r.paid_by, r.cancelled_by, r.created_at, r.calculated_at, r.approved_at,
@@ -290,7 +298,7 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
          JOIN payroll_items i ON i.tenant_id = d.tenant_id AND i.id = d.payroll_item_id
          WHERE i.tenant_id = $1 AND i.payroll_run_id = $2
          GROUP BY 1, 2, 3
-         ORDER BY array_position(ARRAY['base', 'earning', 'deduction', 'advance',
+         ORDER BY array_position(ARRAY['base', 'absence', 'earning', 'deduction', 'advance',
                                        'employer_contribution'], d.kind), min(d.sequence), 2, 3",
     )
     .bind(tenant_id)
@@ -444,6 +452,7 @@ pub struct Creation {
     period_start: NaiveDate,
     period_end: NaiveDate,
     payment_date: Option<NaiveDate>,
+    working_days: Option<Decimal>,
 }
 
 pub async fn creer(
@@ -454,11 +463,16 @@ pub async fn creer(
     let mut op = acteur.ouvrir_etablissement(&etat, "payroll.create").await?;
     let ecole = Etablissement::lire(&mut op).await?;
     let mut controle = Controle::default();
-    if Periode::mois(saisie.period_start, saisie.period_end).is_none() {
-        controle.refuser(
+    match Periode::mois(saisie.period_start, saisie.period_end) {
+        None => controle.refuser(
             "period_end",
             "Un cycle couvre un mois civil entier, du premier au dernier jour.",
-        );
+        ),
+        Some(mois) => {
+            if let Some(jours) = saisie.working_days {
+                controle.quantite("working_days", jours, mois.jours());
+            }
+        }
     }
     if ecole
         .jour
@@ -484,8 +498,8 @@ pub async fn creer(
     sqlx::query(
         "INSERT INTO payroll_runs
              (id, tenant_id, period_label, period_start, period_end, payment_date, base_currency,
-              created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+              created_by, working_days)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id)
     .bind(acteur.tenant_id())
@@ -495,6 +509,7 @@ pub async fn creer(
     .bind(saisie.payment_date)
     .bind(ecole.devise.code())
     .bind(acteur.user_id())
+    .bind(saisie.working_days)
     .execute(&mut *op)
     .await
     .map_err(|err| {
@@ -588,11 +603,17 @@ pub async fn corriger(
     .await?;
     let nouveau = Uuid::now_v7();
     let libelle = format!("{}, correctif {rang}", origine.period_label);
+    // Jours de travail de la dernière paie versée du mois : d'autres feraient
+    // bouger la retenue de chaque absence déjà réglée.
     sqlx::query(
         "INSERT INTO payroll_runs
              (id, tenant_id, period_label, period_start, period_end, base_currency,
-              corrects_run_id, correction_reason, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+              corrects_run_id, correction_reason, created_by, working_days)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+                 (SELECT r.working_days FROM payroll_runs r
+                   WHERE r.tenant_id = $2 AND r.status = 'paid'
+                     AND (r.id = $7 OR r.corrects_run_id = $7)
+                   ORDER BY r.paid_at DESC, r.created_at DESC LIMIT 1))",
     )
     .bind(nouveau)
     .bind(acteur.tenant_id())
@@ -679,6 +700,7 @@ pub async fn annuler(
     .bind(acteur.user_id())
     .execute(&mut *op)
     .await?;
+    variables::liberer(&mut op, &cycle).await?;
     op.auditer(
         "payroll.run_cancelled",
         "payroll_run",
@@ -750,6 +772,7 @@ pub async fn lignes(
                 coalesce((SELECT jsonb_agg(jsonb_build_object(
                               'kind', d.kind, 'label', d.label,
                               'percentage', trim_scale(d.percentage)::text,
+                              'quantity', trim_scale(d.quantity)::text,
                               'base_amount_minor', d.base_amount_minor,
                               'amount_minor', d.amount_minor, 'note', d.note)
                               ORDER BY d.sequence)

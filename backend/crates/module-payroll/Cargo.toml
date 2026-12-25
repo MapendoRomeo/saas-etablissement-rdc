@@ -11,6 +11,7 @@ chrono.workspace = true
 edition.workspace = true
 hex.workspace = true
 kernel.workspace = true
+module-document.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

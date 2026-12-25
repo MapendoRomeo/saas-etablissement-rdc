@@ -32,6 +32,7 @@ import {
 import { SectionConstats } from "@/features/paie/constats";
 import { DialogueApprobation, FeuilleVersement } from "@/features/paie/decisions";
 import { DialogueMotif } from "@/features/cash/motif";
+import { DialogueJours, RappelVariables } from "@/features/paie/reprise";
 import { ResumeCycle } from "@/features/paie/resume-cycle";
 import { LivreDePaie } from "@/features/paie/tableau-paie";
 import type { CycleDetail, EmployeRef, Exclusion } from "@/features/paie/types";
@@ -41,13 +42,14 @@ import { formatDate, formatDateHeure, formatDecimal } from "@/lib/format";
 const AIDE_MOTIF = "Il reste visible dans l'historique du cycle.";
 
 type Ouverture =
-  | { type: "approbation" | "versement" | "annulation" | "correction" }
+  | { type: "approbation" | "versement" | "annulation" | "correction" | "jours" }
   | { type: "exclusion"; employe: EmployeRef }
   | null;
 
 type SaisieCalcul = {
   version: number;
   exclusions?: { employee_id: string; reason: string }[];
+  working_days?: string;
 };
 
 /** Ce que le parcours ne dit pas ; tout, pour un cycle annulé qui n'en a plus. */
@@ -319,6 +321,12 @@ function FicheCycle({
       {cycle.amounts_visible ? null : (
         <AvisMontantsMasques totaux={cycle.totals_visible} />
       )}
+      {modifiable ? (
+        <RappelVariables
+          cycle={cycle}
+          surJours={() => setOuverture({ type: "jours" })}
+        />
+      ) : null}
 
       {cycle.status === "draft" ? null : (
         <>
@@ -329,6 +337,7 @@ function FicheCycle({
                 ? (employe) => setOuverture({ type: "exclusion", employe })
                 : undefined
             }
+            surJours={() => setOuverture({ type: "jours" })}
           />
           {cycle.employee_count > 0 ? <LivreDePaie cycle={cycle} /> : null}
         </>
@@ -375,6 +384,14 @@ function FicheCycle({
         </SectionPage>
       ) : null}
 
+      <DialogueJours
+        cycle={cycle}
+        ouvert={ouverture?.type === "jours"}
+        surFermeture={fermer}
+        surEnvoi={(working_days) =>
+          calculer.mutateAsync({ version: cycle.version, working_days })
+        }
+      />
       <DialogueApprobation
         cycle={cycle}
         ouvert={ouverture?.type === "approbation"}

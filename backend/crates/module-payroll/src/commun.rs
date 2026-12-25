@@ -161,6 +161,18 @@ impl Controle {
         }
     }
 
+    /// Nombre de jours ou d'unités, au centième.
+    pub fn quantite(&mut self, champ: &str, valeur: Decimal, maximum: i64) {
+        if valeur <= Decimal::ZERO || valeur > Decimal::from(maximum) {
+            self.refuser(
+                champ,
+                &format!("Indiquez un nombre supérieur à 0 et de {maximum} au plus."),
+            );
+        } else if valeur.normalize().scale() > 2 {
+            self.refuser(champ, "Deux décimales au plus.");
+        }
+    }
+
     pub fn conclure(self) -> Result<(), ErreurApi> {
         if self.0.is_empty() {
             Ok(())
@@ -228,7 +240,7 @@ impl Montants {
     }
 }
 
-/// Pourcentage sans zéros superflus : `"5"`, `"7.5"`.
+/// Décimal sans zéros superflus : `"5"`, `"7.5"`.
 pub fn taux_json(taux: Option<Decimal>) -> Value {
     taux.map_or(Value::Null, |taux| json!(taux.normalize().to_string()))
 }

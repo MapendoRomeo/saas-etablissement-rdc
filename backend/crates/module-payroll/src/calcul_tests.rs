@@ -68,6 +68,14 @@ fn sur_brut(taux: &str) -> Valeur {
     }
 }
 
+fn par_unite(prix: i64, quantite: &str) -> Valeur {
+    Valeur::ParUnite {
+        prix,
+        devise: Devise::Usd,
+        quantite: quantite.parse().expect("quantité"),
+    }
+}
+
 fn avance(demandee_le: &str, reste: i64) -> Avance {
     Avance {
         id: Uuid::now_v7(),
@@ -105,7 +113,10 @@ fn verifier_coherence(bulletin: &Bulletin) {
             .sum()
     };
     assert_eq!(somme(NatureLigne::Base), bulletin.base);
-    assert_eq!(bulletin.brut, bulletin.base + somme(NatureLigne::Gain));
+    assert_eq!(
+        bulletin.brut,
+        bulletin.base - somme(NatureLigne::Absence) + somme(NatureLigne::Gain)
+    );
     assert_eq!(bulletin.retenues, somme(NatureLigne::Retenue));
     assert_eq!(bulletin.avances, somme(NatureLigne::Avance));
     assert_eq!(bulletin.patronal, somme(NatureLigne::Patronale));
@@ -485,6 +496,205 @@ fn un_montant_hors_limite_ne_deborde_pas() {
     assert_eq!(payer(vec![paye.clone()]).base, i64::MAX);
     paye.rubriques = vec![rubrique("Prime", Nature::Gain, Valeur::Fixe(1))];
     assert_eq!(anomalies(vec![paye]), [Anomalie::MontantHorsLimite]);
+}
+
+/// Mois dont l'école a indiqué les jours de travail.
+fn decembre_travaille(jours: &str) -> Periode {
+    Periode {
+        jours_de_travail: Some(jours.parse().expect("jours")),
+        ..decembre()
+    }
+}
+
+/// Paie de décembre, 26 jours de travail, avec ces absences.
+fn absent(contrat: Contrat, jours: &[&str]) -> Bulletin {
+    let mut paye = employe(vec![contrat]);
+    paye.absences = jours
+        .iter()
+        .map(|jours| jours.parse().expect("jours"))
+        .collect();
+    let bulletin = calculer(decembre_travaille("26"), &paye, false).expect("bulletin");
+    verifier_coherence(&bulletin);
+    bulletin
+}
+
+fn ligne_absence(bulletin: &Bulletin) -> &Ligne {
+    bulletin
+        .lignes
+        .iter()
+        .find(|ligne| ligne.nature == NatureLigne::Absence)
+        .expect("ligne d'absence")
+}
+
+#[test]
+fn une_absence_non_payee_retient_sa_part_des_jours_de_travail() {
+    let bulletin = absent(permanent(40_000), &["2"]);
+    // 400,00 × 2 / 26 = 30,769… → 30,77.
+    let ligne = ligne_absence(&bulletin);
+    assert_eq!((ligne.montant, bulletin.net), (3_077, 36_923));
+    assert_eq!(
+        (ligne.quantite, ligne.assiette),
+        (Some(Decimal::TWO), Some(40_000))
+    );
+    assert_eq!(ligne.libelle, "Absences non payées");
+    assert_eq!(
+        ligne.note.as_deref(),
+        Some("Sur 26 jours de travail, salaire mensuel 400,00\u{a0}USD")
+    );
+    assert_eq!(bulletin.base, 40_000, "le salaire de base reste entier");
+    assert_eq!(
+        bulletin.lignes[1], *ligne,
+        "juste sous le salaire qu'elle diminue"
+    );
+}
+
+#[test]
+fn une_demi_journee_compte_pour_moitie_et_plusieurs_absences_s_arrondissent_une_fois() {
+    // 400,00 × 0,5 / 26 = 7,692… → 7,69.
+    assert_eq!(
+        ligne_absence(&absent(permanent(40_000), &["0.5"])).montant,
+        769
+    );
+    // Trois demi-journées : 23,08 en une ligne, pas trois fois 7,69 (23,07).
+    let bulletin = absent(permanent(40_000), &["0.5", "0.5", "0.5"]);
+    let ligne = ligne_absence(&bulletin);
+    assert_eq!((ligne.montant, ligne.quantite), (2_308, "1.5".parse().ok()));
+}
+
+#[test]
+fn une_absence_ne_retient_jamais_plus_que_le_salaire_de_base() {
+    assert_eq!(absent(permanent(40_000), &["26"]).net, 0, "mois entier");
+    let mut paye = permanent(40_000);
+    paye.rubriques = vec![rubrique("Prime", Nature::Gain, Valeur::Fixe(5_000))];
+    let bulletin = absent(paye, &["20", "11"]);
+    assert_eq!(ligne_absence(&bulletin).montant, 40_000);
+    assert_eq!((bulletin.brut, bulletin.net), (5_000, 5_000));
+    assert!(
+        ligne_absence(&bulletin)
+            .note
+            .as_ref()
+            .is_some_and(|note| note.ends_with(" ; limitée au salaire de base"))
+    );
+}
+
+#[test]
+fn une_absence_en_francs_n_a_pas_de_centimes() {
+    let mut francs = permanent(1_000_000);
+    francs.devise = Devise::Cdf;
+    // 1 000 000 × 1,5 / 26 = 57 692,307… → 57 692 francs.
+    let bulletin = absent(francs, &["1.5"]);
+    assert_eq!(
+        (ligne_absence(&bulletin).montant, bulletin.net),
+        (57_692, 942_308)
+    );
+}
+
+#[test]
+fn un_pourcentage_du_brut_suit_l_absence_et_celui_de_la_base_suit_le_salaire() {
+    let mut paye = permanent(40_000);
+    paye.rubriques = vec![
+        rubrique("Prime", Nature::Gain, sur_base("10")),
+        rubrique("Retenue sur brut", Nature::Retenue, sur_brut("5")),
+        rubrique("Contribution", Nature::Patronale, sur_brut("10")),
+    ];
+    let bulletin = absent(paye, &["2"]);
+    // 400,00 − 30,77 + 40,00 = 409,23 ; 5 % = 20,46 ; 10 % = 40,92.
+    assert_eq!(bulletin.brut, 40_923);
+    assert_eq!((bulletin.retenues, bulletin.patronal), (2_046, 4_092));
+    assert_eq!(bulletin.net, 38_877);
+}
+
+#[test]
+fn un_jour_d_absence_vaut_autant_pour_qui_arrive_en_cours_de_mois() {
+    // 620,00 × 15 / 31 = 300,00 dus ; un jour vaut toujours 620,00 / 26.
+    let embauche = contrat("2026-12-17", None, 62_000);
+    let bulletin = absent(embauche.clone(), &["1"]);
+    assert_eq!(bulletin.base, 30_000);
+    assert_eq!(ligne_absence(&bulletin).montant, 2_385);
+    assert_eq!(ligne_absence(&bulletin).assiette, Some(62_000));
+    // Treize jours vaudraient 310,00 : la retenue s'arrête à ce qui est dû.
+    assert_eq!(absent(embauche, &["13"]).net, 0);
+
+    // Révisé en cours de mois : le salaire moyen du mois, celui de la base.
+    let mut revise = permanent(40_000);
+    revise.revisions = vec![revision("2026-12-15", 45_000)];
+    assert_eq!(
+        ligne_absence(&absent(revise, &["1"])).assiette,
+        Some(42_742)
+    );
+}
+
+#[test]
+fn une_absence_sans_jours_de_travail_bloque_au_lieu_d_etre_devinee() {
+    let mut paye = employe(vec![permanent(40_000)]);
+    paye.absences = vec![Decimal::ONE];
+    assert_eq!(
+        calculer(decembre(), &paye, false).expect_err("anomalie"),
+        [Anomalie::JoursDeTravailManquants]
+    );
+    paye.absences.clear();
+    assert!(
+        calculer(decembre(), &paye, false).is_ok(),
+        "exigés seulement s'il y a une absence"
+    );
+}
+
+#[test]
+fn une_quantite_se_paie_au_prix_de_l_unite_et_entre_dans_le_brut() {
+    let mut paye = employe(vec![permanent(40_000)]);
+    paye.contrats[0].rubriques = vec![rubrique("Retenue sur brut", Nature::Retenue, sur_brut("5"))];
+    paye.quantites = vec![
+        Rubrique {
+            motif: Some("Examens".into()),
+            ..rubrique("Heures supplémentaires", Nature::Gain, par_unite(500, "6"))
+        },
+        rubrique("Retards", Nature::Retenue, par_unite(333, "1.5")),
+    ];
+    let bulletin = calculer(decembre(), &paye, false).expect("bulletin");
+    verifier_coherence(&bulletin);
+    assert_eq!(bulletin.brut, 40_000 + 3_000);
+    // 5 % de 430,00 = 21,50 ; 1,5 × 3,33 = 4,995 → 5,00.
+    assert_eq!(bulletin.retenues, 2_150 + 500);
+    let heures = &bulletin.lignes[1];
+    assert_eq!(
+        (heures.nature, heures.quantite, heures.assiette),
+        (NatureLigne::Gain, Some(Decimal::from(6)), Some(500))
+    );
+    assert_eq!(heures.note.as_deref(), Some("Examens"));
+}
+
+#[test]
+fn une_quantite_dans_une_autre_devise_que_le_contrat_bloque() {
+    let mut paye = employe(vec![permanent(40_000)]);
+    paye.quantites = vec![rubrique(
+        "Vacations",
+        Nature::Gain,
+        Valeur::ParUnite {
+            prix: 5_000,
+            devise: Devise::Cdf,
+            quantite: Decimal::TWO,
+        },
+    )];
+    assert_eq!(
+        calculer(decembre(), &paye, false).expect_err("anomalie"),
+        [Anomalie::RubriqueSansMontant {
+            libelle: "Vacations".into()
+        }]
+    );
+}
+
+#[test]
+fn une_absence_oubliee_devient_un_trop_percu_au_correctif() {
+    let mut paye = employe(vec![permanent(40_000)]);
+    paye.absences = vec![Decimal::TWO];
+    paye.deja_regle = Some(Reglement {
+        contrat: Uuid::now_v7(),
+        devise: Devise::Usd,
+        montant: 40_000,
+    });
+    let bulletin = calculer(decembre_travaille("26"), &paye, true).expect("bulletin");
+    verifier_coherence(&bulletin);
+    assert_eq!((bulletin.net, bulletin.trop_percu), (0, 3_077));
 }
 
 fn correctif(contrats: Vec<Contrat>, deja_regle: i64) -> Bulletin {

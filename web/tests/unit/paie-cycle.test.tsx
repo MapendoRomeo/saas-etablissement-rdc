@@ -35,6 +35,7 @@ function cycle(partiel: Partial<CycleDetail> = {}): CycleDetail {
     period_start: "2026-12-01",
     period_end: "2026-12-31",
     payment_date: null,
+    working_days: null,
     status: "calculated",
     base_currency: "USD",
     exchange_rate: null,
@@ -122,6 +123,7 @@ function ouvrir(detail: CycleDetail, reponses: ReponsesApi = {}) {
   const appels = simulerApi({
     "GET /payroll/runs/c-1": { corps: detail },
     "GET /payroll/runs/c-1/items": page([LIGNE]),
+    "GET /payroll/variables": { corps: { items: [], run: null } },
     ...reponses,
   });
   rendreEcran(<EcranCycle id="c-1" />, {
@@ -165,6 +167,7 @@ describe("liste des cycles", () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       "GET /payroll/runs": page([]),
+      "GET /payroll/variables": { corps: { items: [], run: null } },
       "POST /payroll/runs": { statut: 201, corps: cycle() },
     });
     rendreEcran(<EcranCycles />, {

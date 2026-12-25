@@ -6,6 +6,16 @@ use serde_json::{Value, json};
 
 use crate::outils::{MES_FICHES, Paie, uuid};
 
+const LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==";
+
+/// Images contenues dans un fichier PDF.
+fn images(pdf: &[u8]) -> usize {
+    let motif = b"/Subtype /Image";
+    pdf.windows(motif.len())
+        .filter(|fenetre| fenetre == motif)
+        .count()
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_employe_ne_consulte_que_ses_propres_fiches() {
@@ -79,6 +89,21 @@ async fn la_fiche_est_numerotee_figee_et_imprimable() {
     .execute(&paie.banc.admin)
     .await
     .expect("école");
+    sqlx::query(
+        "WITH logo AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'logo', 'image/png', decode($2, 'base64'), '-', 40,
+                     40, $3)
+             RETURNING id)
+         UPDATE schools SET logo_image_id = logo.id FROM logo WHERE tenant_id = $1",
+    )
+    .bind(paie.banc.tenant)
+    .bind(LOGO)
+    .bind(paie.banc.directeur.user_id)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("logo");
     let (employe, contrat) = paie.salarie("Kabila", 40_000).await;
     paie.salarie("Mbuyi", 60_000).await;
     paie.pourcentage(contrat, "PRIME", "earning", "10").await;
@@ -107,6 +132,7 @@ async fn la_fiche_est_numerotee_figee_et_imprimable() {
     assert_eq!(statut, StatusCode::OK);
     assert_eq!(entetes[header::CONTENT_TYPE], "application/pdf");
     assert!(octets.starts_with(b"%PDF-"));
+    assert_eq!(images(&octets), 1, "le logo du jour de l'émission");
     // Contrôle à l'œil : `PAIE_APERCU=<dossier>` y dépose la fiche.
     if let Some(dossier) = std::env::var_os("PAIE_APERCU") {
         std::fs::write(
@@ -116,7 +142,13 @@ async fn la_fiche_est_numerotee_figee_et_imprimable() {
         .expect("aperçu");
     }
 
-    // Un nom ou un salaire qui change ensuite ne réécrit pas la fiche émise.
+    // Un nom, un salaire ou un logo qui change ensuite ne réécrit pas la fiche
+    // émise.
+    sqlx::query("UPDATE schools SET logo_image_id = NULL WHERE tenant_id = $1")
+        .bind(paie.banc.tenant)
+        .execute(&paie.banc.admin)
+        .await
+        .expect("logo retiré");
     sqlx::query(
         "UPDATE persons SET last_name = 'Autre' FROM employees e
          WHERE e.person_id = persons.id AND e.id = $1",
@@ -182,4 +214,5 @@ async fn la_fiche_en_francs_montre_l_equivalent_et_le_taux() {
         .await;
     assert_eq!(statut, StatusCode::OK);
     assert!(octets.starts_with(b"%PDF-"));
+    assert_eq!(images(&octets), 0, "école sans logo");
 }

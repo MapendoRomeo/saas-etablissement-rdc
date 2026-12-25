@@ -2,6 +2,7 @@
 
 use chrono::{Datelike, NaiveDate};
 use kernel::Devise;
+use rust_decimal::Decimal;
 
 const MOIS: [&str; 12] = [
     "janvier",
@@ -42,6 +43,11 @@ pub fn montant_lisible(montant: i64, devise: Devise) -> String {
     }
 }
 
+/// « 26 », « 0,5 ».
+pub fn decimal_lisible(valeur: Decimal) -> String {
+    valeur.normalize().to_string().replace('.', ",")
+}
+
 /// « Décembre 2026 ».
 pub fn libelle_mois(jour: NaiveDate) -> String {
     let mois = MOIS[jour.month0() as usize];
@@ -70,6 +76,8 @@ mod tests {
         assert_eq!(montant_lisible(5, Devise::Usd), "0,05\u{a0}USD");
         assert_eq!(montant_lisible(-4_200, Devise::Usd), "−42,00\u{a0}USD");
         assert_eq!(montant_lisible(0, Devise::Cdf), "0\u{a0}CDF");
+        assert_eq!(decimal_lisible(Decimal::new(2600, 2)), "26");
+        assert_eq!(decimal_lisible(Decimal::new(50, 2)), "0,5");
     }
 
     #[test]

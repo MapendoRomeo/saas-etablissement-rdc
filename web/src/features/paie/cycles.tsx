@@ -11,6 +11,7 @@ import {
   ActionsFormulaire,
   ChampChoix,
   ChampDate,
+  ChampTexte,
   Formulaire,
   choixRequis,
   dateOptionnelle,
@@ -32,6 +33,12 @@ import {
   StatutDuCycle,
 } from "@/features/paie/affichage";
 import { ParcoursCycle } from "@/features/paie/parcours";
+import {
+  AIDE_JOURS_DE_TRAVAIL,
+  lireJours,
+  phraseReprise,
+  useVariables,
+} from "@/features/paie/reprise";
 import { MontantsCycle, libelleNet } from "@/features/paie/resume-cycle";
 import type { Cycle, CycleDetail, StatutCycle } from "@/features/paie/types";
 import { useEcriture } from "@/lib/api/requetes";
@@ -70,6 +77,7 @@ export function bornesDuMois(mois: string): {
 const schemaCycle = z.object({
   period_start: choixRequis("Choisissez le mois à payer."),
   payment_date: dateOptionnelle(),
+  working_days: z.string(),
 });
 
 function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
@@ -77,13 +85,21 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
   const [mois] = React.useState(() => moisProposes(aujourdhui()));
   const formulaire = useFormulaire({
     schema: schemaCycle,
-    valeurs: { period_start: mois[1]?.valeur ?? "", payment_date: "" },
+    valeurs: {
+      period_start: mois[1]?.valeur ?? "",
+      payment_date: "",
+      working_days: "",
+    },
   });
+  const variables = useVariables(formulaire.watch("period_start") || null);
+  const reprises = variables.data?.items ?? [];
+  const absences = reprises.some(({ kind }) => kind === "absence");
   const creer = useEcriture<z.output<typeof schemaCycle>, CycleDetail>({
     chemin: "/payroll/runs",
-    corps: ({ period_start, payment_date }) => ({
+    corps: ({ period_start, payment_date, working_days }) => ({
       ...bornesDuMois(period_start),
       payment_date,
+      working_days: absences ? lireJours(working_days) : null,
     }),
     invalide: ["/payroll/runs"],
     apresSucces: (cycle) => router.push(`/personnel/paie/${cycle.id}`),
@@ -91,7 +107,16 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
   return (
     <Formulaire
       formulaire={formulaire}
-      surEnvoi={creer.mutateAsync}
+      surEnvoi={async (saisie) => {
+        // Exigés seulement si une absence est saisie pour le mois choisi.
+        if (absences && lireJours(saisie.working_days) === null) {
+          formulaire.setError("working_days", {
+            message: "Indiquez un nombre de jours, de 1 à 31.",
+          });
+          return;
+        }
+        await creer.mutateAsync(saisie);
+      }}
       correspondances={{ period_end: "period_start" }}
     >
       <ChampChoix
@@ -100,6 +125,20 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
         aide="Un cycle couvre un mois civil entier. Une arrivée ou un départ en cours de mois est calculé au jour près."
         options={mois}
       />
+      {reprises.length > 0 ? (
+        <p role="status" className="text-small font-medium">
+          {phraseReprise(reprises)}.
+        </p>
+      ) : null}
+      {absences ? (
+        <ChampTexte
+          nom="working_days"
+          libelle="Jours de travail du mois"
+          aide={AIDE_JOURS_DE_TRAVAIL}
+          inputMode="decimal"
+          maxLength={5}
+        />
+      ) : null}
       <ChampDate nom="payment_date" libelle="Versement prévu le" facultatif />
       <p className="text-small text-texte-2">
         Trois personnes différentes interviennent : vous préparez ce cycle, une
@@ -177,7 +216,7 @@ export function EcranCycles() {
           // Sur un petit téléphone, le second bouton passe à la ligne.
           <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
             <Button asChild variant="secondary">
-              <Link href="/personnel/paie/rubriques">Rubriques et avances</Link>
+              <Link href="/personnel/paie/rubriques">Éléments de paie</Link>
             </Button>
             {preparer("primary")}
           </div>

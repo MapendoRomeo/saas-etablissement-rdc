@@ -5,12 +5,13 @@
 //! les rubriques et si aucune retenue n'a été appliquée.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use edition::{Bloc, Cadre, Cellule, Colonne, Document, Format, Marges, Style, Tableau};
+use edition::{Bloc, Cadre, Cellule, Colonne, Document, Format, Image, Marges, Style, Tableau};
 use kernel::Devise;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::format::{date_lisible, montant_lisible};
+use crate::format::{date_lisible, decimal_lisible, montant_lisible};
 
 #[derive(Deserialize)]
 struct Fiche {
@@ -71,6 +72,8 @@ struct Ligne {
     kind: String,
     label: String,
     percentage: Option<String>,
+    /// Absente des fiches émises avant la reprise des absences et des heures.
+    quantity: Option<Decimal>,
     base_amount_minor: Option<i64>,
     amount_minor: i64,
     note: Option<String>,
@@ -103,11 +106,23 @@ struct Versement {
 }
 
 impl Ligne {
-    fn intitule(&self) -> String {
-        match &self.note {
-            Some(note) => format!("{}\n{note}", self.label),
-            None => self.label.clone(),
+    /// « Absences non payées, 2 jours », « Heures supplémentaires, 6 × 5,00 USD ».
+    fn intitule(&self, devise: Devise) -> String {
+        let mut intitule = self.label.clone();
+        if let Some(quantite) = self.quantity {
+            let nombre = decimal_lisible(quantite);
+            intitule += &match self.base_amount_minor {
+                Some(prix) if self.kind != "absence" => {
+                    format!(", {nombre} × {}", montant_lisible(prix, devise))
+                }
+                _ if quantite >= Decimal::TWO => format!(", {nombre} jours"),
+                _ => format!(", {nombre} jour"),
+            };
         }
+        if let Some(note) = &self.note {
+            intitule += &format!("\n{note}");
+        }
+        intitule
     }
 
     fn taux(&self) -> String {
@@ -122,6 +137,7 @@ pub(crate) fn composer(
     instantane: &Value,
     empreinte: &str,
     emise_le: DateTime<Utc>,
+    logo: Option<Image>,
 ) -> Option<Vec<u8>> {
     let fiche = Fiche::deserialize(instantane).ok()?;
     let montant = |valeur: i64| montant_lisible(valeur, fiche.currency);
@@ -138,7 +154,7 @@ pub(crate) fn composer(
     doc.pied(format!("{reference} · empreinte {}", empreinte.get(..16)?));
     doc.rappel(&fiche.school.name, &reference);
 
-    entete(&mut doc, &fiche);
+    entete(&mut doc, &fiche, logo);
     identite(&mut doc, &fiche);
     rubriques(&mut doc, &fiche, &montant);
     net(&mut doc, &fiche, &montant);
@@ -147,7 +163,7 @@ pub(crate) fn composer(
     Some(doc.terminer())
 }
 
-fn entete(doc: &mut Document, fiche: &Fiche) {
+fn entete(doc: &mut Document, fiche: &Fiche, logo: Option<Image>) {
     let ecole = &fiche.school;
     let mut gauche = Bloc::nouveau(3.0).ligne(&ecole.name, Style::sous_titre());
     let adresse = [ecole.address.as_deref(), ecole.commune.as_deref()]
@@ -180,7 +196,8 @@ fn entete(doc: &mut Document, fiche: &Fiche) {
         .ligne("FICHE DE PAIE", Style::titre().droite())
         .ligne(&fiche.number, Style::corps().droite())
         .ligne(&fiche.run.period_label, Style::corps().gras().droite());
-    doc.colonnes(8.0, &[gauche, droite]);
+    let logo = logo.map(|logo| doc.ajouter_image(logo));
+    doc.colonnes_avec_logo(logo, 36.0, 8.0, vec![gauche, droite]);
     doc.espace(5.0);
     doc.filet(0.6);
     doc.espace(5.0);
@@ -238,18 +255,15 @@ fn rubriques(doc: &mut Document, fiche: &Fiche, montant: &impl Fn(i64) -> String
     .taille(9.0)
     .air(1.4, 1.3);
     for ligne in &fiche.lines {
-        let gain = matches!(ligne.kind.as_str(), "base" | "earning");
-        if !gain && !matches!(ligne.kind.as_str(), "deduction" | "advance") {
-            continue;
-        }
-        let valeur = montant(ligne.amount_minor);
-        let (a_payer, a_deduire) = if gain {
-            (valeur, String::new())
-        } else {
-            (String::new(), valeur)
+        let (a_payer, a_deduire) = match ligne.kind.as_str() {
+            "base" | "earning" => (montant(ligne.amount_minor), String::new()),
+            // En moins dans la colonne dont la somme est le brut.
+            "absence" => (montant(-ligne.amount_minor), String::new()),
+            "deduction" | "advance" => (String::new(), montant(ligne.amount_minor)),
+            _ => continue,
         };
         tableau.ligne([
-            ligne.intitule(),
+            ligne.intitule(fiche.currency),
             ligne.base_amount_minor.map_or_else(String::new, montant),
             ligne.taux(),
             a_payer,
@@ -370,7 +384,7 @@ fn contributions(doc: &mut Document, fiche: &Fiche, montant: &impl Fn(i64) -> St
     .taille(8.5);
     for ligne in patronales {
         tableau.ligne([
-            ligne.intitule(),
+            ligne.intitule(fiche.currency),
             ligne.base_amount_minor.map_or_else(String::new, montant),
             ligne.taux(),
             montant(ligne.amount_minor),
@@ -386,7 +400,11 @@ fn mentions(doc: &mut Document, fiche: &Fiche) {
         mentions.push(format!("Fiche corrective. Motif : {motif}"));
     }
     if !fiche.lines.iter().any(|ligne| ligne.kind == "deduction") {
-        mentions.push("Aucune retenue n'est appliquée sur cette fiche.".into());
+        mentions.push(if fiche.lines.iter().any(|ligne| ligne.kind == "absence") {
+            "Aucune autre retenue n'est appliquée sur cette fiche.".into()
+        } else {
+            "Aucune retenue n'est appliquée sur cette fiche.".into()
+        });
     }
     if let (Some(nom), Some(date)) = (&fiche.run.approved_by, fiche.run.approved_at) {
         mentions.push(format!(

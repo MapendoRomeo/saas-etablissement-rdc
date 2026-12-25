@@ -338,12 +338,15 @@ function RubriquesDuContrat({
   const catalogue = useLecture<{ items: Rubrique[] }>(
     ajout ? "/payroll/components" : null,
   );
+  // Une rubrique à l'unité se compte chaque mois, avec les absences et heures.
+  const rattachable = ({ active, calculation_type }: Rubrique) =>
+    active && calculation_type !== "per_unit";
   if (ajout) {
     return (
       <EtatLecture
         lecture={catalogue}
         titreErreur="Les rubriques n'ont pas pu être chargées."
-        estVide={({ items }) => items.every(({ active }) => !active)}
+        estVide={({ items }) => !items.some(rattachable)}
         vide={
           <EmptyState
             title="Aucune rubrique active."
@@ -360,7 +363,7 @@ function RubriquesDuContrat({
           <FormulaireRattachement
             contrat={contrat.id}
             devise={contrat.currency}
-            rubriques={items.filter(({ active }) => active)}
+            rubriques={items.filter(rattachable)}
             surFermeture={() => setAjout(false)}
           />
         )}

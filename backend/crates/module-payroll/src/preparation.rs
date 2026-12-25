@@ -1,9 +1,10 @@
-//! Préparation d'un cycle : lecture des contrats, révisions, rubriques et
-//! avances de la période, calcul pur (`calcul.rs`), puis enregistrement des
-//! lignes et des constats (US-14-03).
+//! Préparation d'un cycle : lecture des contrats, révisions, rubriques,
+//! absences, quantités et avances de la période, calcul pur (`calcul.rs`), puis
+//! enregistrement des lignes et des constats (US-14-02, US-14-03).
 //!
 //! Le calcul se rejoue à volonté jusqu'à l'approbation, qui le refait et
-//! compare les empreintes : un contrat modifié entre-temps se voit.
+//! compare les empreintes : un contrat ou une absence modifiés entre-temps se
+//! voient.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,7 +25,7 @@ use crate::calcul::{
     Anomalie, Assiette, Avance, Bulletin, Contrat, Employe, EtatContrat, Nature, NatureLigne,
     Reglement, Remarque, Revision, Rubrique, Valeur, calculer,
 };
-use crate::commun::{Controle, CorpsFacultatif, Identifiant, devise};
+use crate::commun::{Controle, CorpsFacultatif, Identifiant, devise, taux_json};
 use crate::cycles::{Cycle, representer, verrouiller};
 use crate::format::{date_lisible, libelle_mois};
 
@@ -116,6 +117,7 @@ async fn charger_dossiers(
     let employes: Vec<Uuid> = lignes.iter().map(|ligne| ligne.employee_id).collect();
     let mut avances = charger_avances(op, &employes, cycle).await?;
     let mut reglements = charger_reglements(op, racine).await?;
+    let mut variables = charger_variables(op, cycle).await?;
 
     let mut dossiers: Vec<Dossier> = Vec::new();
     for ligne in lignes {
@@ -123,6 +125,7 @@ async fn charger_dossiers(
             .last()
             .is_none_or(|dossier| dossier.id != ligne.employee_id)
         {
+            let (absences, quantites) = variables.remove(&ligne.employee_id).unwrap_or_default();
             dossiers.push(Dossier {
                 id: ligne.employee_id,
                 nom: nom_affiche(
@@ -136,6 +139,8 @@ async fn charger_dossiers(
                     contrats: Vec::new(),
                     avances: avances.remove(&ligne.employee_id).unwrap_or_default(),
                     deja_regle: reglements.remove(&ligne.employee_id),
+                    absences,
+                    quantites,
                 },
             });
         }
@@ -255,11 +260,7 @@ async fn charger_rubriques(
             .push(Rubrique {
                 id: ligne.component_id,
                 libelle: ligne.name,
-                nature: match ligne.kind.as_str() {
-                    "earning" => Nature::Gain,
-                    "deduction" => Nature::Retenue,
-                    _ => Nature::Patronale,
-                },
+                nature: nature(&ligne.kind),
                 valeur,
                 ordre: ligne.sequence,
                 effet_du: ligne.effective_from,
@@ -268,6 +269,75 @@ async fn charger_rubriques(
             });
     }
     Ok(par_contrat)
+}
+
+fn nature(code: &str) -> Nature {
+    match code {
+        "earning" => Nature::Gain,
+        "deduction" => Nature::Retenue,
+        _ => Nature::Patronale,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct LigneVariable {
+    employee_id: Uuid,
+    quantity: Decimal,
+    reason: Option<String>,
+    component_id: Option<Uuid>,
+    name: Option<String>,
+    kind: Option<String>,
+    sequence: Option<i32>,
+    currency: Option<String>,
+    unit_amount_minor: Option<i64>,
+}
+
+/// Jours d'absence et rubriques à l'unité saisis pour le mois. Une ligne déjà
+/// payée garde son prix : un correctif n'applique pas celui changé depuis.
+async fn charger_variables(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+) -> Result<HashMap<Uuid, (Vec<Decimal>, Vec<Rubrique>)>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let lignes: Vec<LigneVariable> = sqlx::query_as(
+        "SELECT v.employee_id, v.quantity, v.reason, v.component_id, s.name, s.kind, s.sequence,
+                s.currency, coalesce(v.unit_amount_minor, s.default_amount_minor)
+                    AS unit_amount_minor
+         FROM payroll_variables v
+         LEFT JOIN salary_components s ON s.tenant_id = v.tenant_id AND s.id = v.component_id
+         WHERE v.tenant_id = $1 AND v.month = $2
+         ORDER BY v.created_at, v.id",
+    )
+    .bind(tenant_id)
+    .bind(cycle.period_start)
+    .fetch_all(&mut **op)
+    .await?;
+    let mut par_employe: HashMap<Uuid, (Vec<Decimal>, Vec<Rubrique>)> = HashMap::new();
+    for ligne in lignes {
+        let (absences, quantites) = par_employe.entry(ligne.employee_id).or_default();
+        let Some(id) = ligne.component_id else {
+            absences.push(ligne.quantity);
+            continue;
+        };
+        quantites.push(Rubrique {
+            id,
+            libelle: ligne.name.unwrap_or_default(),
+            nature: nature(ligne.kind.as_deref().unwrap_or_default()),
+            valeur: match (ligne.unit_amount_minor, ligne.currency) {
+                (Some(prix), Some(code)) => Some(Valeur::ParUnite {
+                    prix,
+                    devise: devise(&code)?,
+                    quantite: ligne.quantity,
+                }),
+                _ => None,
+            },
+            ordre: ligne.sequence.unwrap_or(1),
+            effet_du: cycle.period_start,
+            effet_au: None,
+            motif: ligne.reason,
+        });
+    }
+    Ok(par_employe)
 }
 
 /// Employé, avance, motif, devise, retenue par cycle, date, reste disponible.
@@ -455,6 +525,7 @@ pub(crate) async fn preparer(
     if let Some(constat) = constat_general(&lignes, correctif, constats.is_empty()) {
         constats.insert(0, constat);
     }
+    constats.extend(variables_sans_paie(op, cycle, &dossiers).await?);
     let taux = taux.map(|fige| fige.id);
     let empreinte = empreinte(&lignes, &constats, taux)?;
     Ok(Calcul {
@@ -463,6 +534,54 @@ pub(crate) async fn preparer(
         taux,
         empreinte,
     })
+}
+
+/// Employés écartés, ou sans contrat ce mois-là, dont des absences ou des heures
+/// sont pourtant saisies : elles ne sont pas reprises. Celles qu'un cycle déjà
+/// versé a payées n'attendent plus rien d'un correctif.
+async fn variables_sans_paie(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+    dossiers: &[Dossier],
+) -> Result<Vec<Value>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let presents: Vec<Uuid> = dossiers.iter().map(|dossier| dossier.id).collect();
+    let lignes: Vec<(Uuid, String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT e.id, p.last_name, p.middle_name, p.first_name, e.employee_number
+         FROM employees e
+         JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+         WHERE e.tenant_id = $1 AND NOT (e.id = ANY($3))
+           AND EXISTS (SELECT 1 FROM payroll_variables v
+                        WHERE v.tenant_id = e.tenant_id AND v.employee_id = e.id AND v.month = $2
+                          AND v.payroll_run_id IS NULL)
+         ORDER BY p.search_name, e.employee_number",
+    )
+    .bind(tenant_id)
+    .bind(cycle.period_start)
+    .bind(&presents)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(lignes
+        .into_iter()
+        .map(|(id, nom, post_nom, prenom, matricule)| {
+            let dossier = Dossier {
+                id,
+                nom: nom_affiche(&nom, post_nom.as_deref(), &prenom),
+                matricule,
+                statut: String::new(),
+                employe: Employe::default(),
+            };
+            constat(
+                "VARIABLE_WITHOUT_PAY",
+                "warning",
+                Some(&dossier),
+                "Des absences ou des heures sont saisies pour cet employé, qui n'est pas dans ce \
+                 cycle : elles ne sont pas reprises."
+                    .into(),
+                Value::Null,
+            )
+        })
+        .collect())
 }
 
 fn taux_manquant() -> ErreurApi {
@@ -484,8 +603,8 @@ async fn charger_obligatoires(op: &mut Operation<'_>) -> Result<BTreeMap<String,
     Ok(lignes.into_iter().collect())
 }
 
-/// Identifiants et montants seulement : corriger un nom ou un libellé ne
-/// périme pas un calcul.
+/// Identifiants et montants : corriger un nom ou un libellé ne périme pas un
+/// calcul. Le motif d'une quantité compte, lui : la fiche l'imprime.
 fn empreinte(
     lignes: &[Ligne],
     constats: &[Value],
@@ -498,8 +617,14 @@ fn empreinte(
             json!([ligne.employe, b.contrat, b.devise, b.jours_couverts, b.base, b.brut,
                 b.retenues, b.avances, b.patronal, b.deja_regle, b.trop_percu, b.net,
                 ligne.net_reference,
-                b.lignes.iter().map(|l| json!([l.nature.code(), l.rubrique, l.avance, l.taux,
-                    l.assiette, l.montant])).collect::<Vec<_>>()])
+                b.lignes.iter().map(|l| {
+                    let mut ligne = vec![json!(l.nature.code()), json!(l.rubrique),
+                        json!(l.avance), json!(l.taux), json!(l.assiette), json!(l.montant)];
+                    // Ajoutée seulement si elle existe : un cycle calculé avant
+                    // les quantités garde son empreinte.
+                    ligne.extend(l.quantite.map(|quantite| json!([quantite.normalize(), l.note])));
+                    ligne
+                }).collect::<Vec<_>>()])
         }).collect::<Vec<_>>(),
         "findings": constats.iter()
             .map(|c| json!([c["code"], c["severity"], c["employee"]["id"]]))
@@ -575,6 +700,13 @@ fn constat_d_anomalie(dossier: &Dossier, anomalie: &Anomalie, cycle: &Cycle) -> 
             "COMPONENT_CIRCULAR",
             format!("Le gain « {libelle} » se calcule sur le brut, dont il fait partie."),
         ),
+        Anomalie::JoursDeTravailManquants => (
+            "WORKING_DAYS_REQUIRED",
+            format!(
+                "Absence non payée en {mois}, mais les jours de travail du mois ne sont pas \
+                 indiqués : la retenue ne peut pas être calculée."
+            ),
+        ),
         Anomalie::NetNegatif {
             devise,
             brut,
@@ -620,7 +752,8 @@ fn avertissements(
         )),
         "on_leave" => constats.push(avertir(
             "EMPLOYEE_ON_LEAVE",
-            "Employé en congé : son salaire est calculé en entier. Ajoutez une retenue si besoin."
+            "Employé en congé : son salaire est calculé en entier, sauf les absences non payées \
+             saisies pour ce mois."
                 .into(),
             Value::Null,
         )),
@@ -635,7 +768,8 @@ fn avertissements(
             ),
             Remarque::SalaireNul => avertir(
                 "ZERO_SALARY",
-                "La paie calculée est nulle : vérifiez le salaire du contrat.".into(),
+                "La paie calculée est nulle : vérifiez le salaire du contrat et les absences."
+                    .into(),
                 Value::Null,
             ),
             Remarque::AvancePlafonnee { motif } => avertir(
@@ -716,6 +850,8 @@ pub struct Saisie {
     version: Option<i64>,
     /// Remplace la liste des employés écartés ; absente, elle est conservée.
     exclusions: Option<Vec<Exclusion>>,
+    /// Jours de travail du mois ; absents, ceux du cycle sont conservés.
+    working_days: Option<Decimal>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -731,7 +867,7 @@ pub async fn calculer_cycle(
     CorpsFacultatif(saisie): CorpsFacultatif<Saisie>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "payroll.create").await?;
-    let cycle = verrouiller(&mut op, id).await?;
+    let mut cycle = verrouiller(&mut op, id).await?;
     if !matches!(cycle.status.as_str(), "draft" | "calculated") {
         return Err(ErreurApi::conflit(
             "PAYROLL_RUN_STATUS",
@@ -746,6 +882,18 @@ pub async fn calculer_cycle(
     }
     if let Some(exclusions) = &saisie.exclusions {
         remplacer_exclusions(&mut op, id, exclusions).await?;
+    }
+    if let Some(jours) = saisie.working_days {
+        let mut controle = Controle::default();
+        controle.quantite("working_days", jours, cycle.periode()?.jours());
+        controle.conclure()?;
+        sqlx::query("UPDATE payroll_runs SET working_days = $3 WHERE tenant_id = $1 AND id = $2")
+            .bind(acteur.tenant_id())
+            .bind(id)
+            .bind(jours)
+            .execute(&mut *op)
+            .await?;
+        cycle.working_days = Some(jours);
     }
     let calcul = preparer(&mut op, &cycle, false).await?;
     if let Some(taux) = calcul.taux {
@@ -777,6 +925,7 @@ pub async fn calculer_cycle(
             "blocking_count": calcul.constats.iter()
                 .filter(|constat| constat["severity"] == "blocking").count(),
             "exchange_rate_id": calcul.taux,
+            "working_days": taux_json(cycle.working_days),
             "exclusions": exclus.iter().map(|(employe, motif)| json!({
                 "employee_id": employe, "reason": motif,
             })).collect::<Vec<_>>(),
@@ -880,8 +1029,8 @@ async fn enregistrer(
             json!({
                 "payroll_item_id": id, "component_id": l.rubrique, "advance_id": l.avance,
                 "label": l.libelle, "kind": l.nature.code(), "percentage": l.taux,
-                "base_amount_minor": l.assiette, "amount_minor": l.montant, "note": l.note,
-                "sequence": rang + 1,
+                "quantity": l.quantite, "base_amount_minor": l.assiette,
+                "amount_minor": l.montant, "note": l.note, "sequence": rang + 1,
             })
         }));
     }
@@ -914,13 +1063,14 @@ async fn enregistrer(
     sqlx::query(
         "INSERT INTO payroll_item_details
              (id, tenant_id, payroll_item_id, component_id, advance_id, label, kind, percentage,
-              base_amount_minor, amount_minor, note, sequence)
+              quantity, base_amount_minor, amount_minor, note, sequence)
          SELECT gen_random_uuid(), $1, x.payroll_item_id, x.component_id, x.advance_id, x.label,
-                x.kind, x.percentage, x.base_amount_minor, x.amount_minor, x.note, x.sequence
+                x.kind, x.percentage, x.quantity, x.base_amount_minor, x.amount_minor, x.note,
+                x.sequence
          FROM jsonb_to_recordset($2) AS x(
               payroll_item_id uuid, component_id uuid, advance_id uuid, label text, kind text,
-              percentage numeric, base_amount_minor bigint, amount_minor bigint, note text,
-              sequence integer)",
+              percentage numeric, quantity numeric, base_amount_minor bigint, amount_minor bigint,
+              note text, sequence integer)",
     )
     .bind(tenant_id)
     .bind(Value::Array(details))

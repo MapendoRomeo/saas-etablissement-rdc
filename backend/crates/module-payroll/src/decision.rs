@@ -20,6 +20,7 @@ use crate::cycles::{Cycle, representer, verrouiller};
 use crate::fiches;
 use crate::format::libelle_mois;
 use crate::preparation::preparer;
+use crate::variables;
 
 #[derive(Debug, Deserialize)]
 pub struct Approbation {
@@ -60,12 +61,13 @@ pub async fn approuver(
     }
     let derogation = controler_beneficiaire(&mut op, id, saisie.exception_reason).await?;
     // Ce qui est approuvé doit être ce que donneraient les données d'aujourd'hui.
+    variables::verrouiller_prix(&mut op, &cycle).await?;
     let calcul = preparer(&mut op, &cycle, true).await?;
     if Some(&calcul.empreinte) != cycle.calculation_checksum.as_ref() {
         return Err(ErreurApi::conflit(
             "PAYROLL_OUTDATED",
-            "Un contrat, une rubrique ou une avance a changé depuis le calcul. Le cycle doit être \
-             recalculé avant d'être approuvé.",
+            "Un contrat, une rubrique, une absence, des heures ou une avance ont changé depuis le \
+             calcul. Le cycle doit être recalculé avant d'être approuvé.",
         ));
     }
     let lignes: i64 = sqlx::query_scalar(
@@ -93,6 +95,7 @@ pub async fn approuver(
     .bind(&derogation)
     .execute(&mut *op)
     .await?;
+    variables::figer(&mut op, &cycle).await?;
     op.auditer(
         "payroll.run_approved",
         "payroll_run",
@@ -339,18 +342,10 @@ async fn controler_versement(
     if mode.is_none() {
         controle.refuser("payment_method_id", "Choisissez un mode de paiement actif.");
     }
-    if let Some(piece) = saisie.document_id {
-        let presente: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM documents
-              WHERE tenant_id = $1 AND id = $2 AND status IN ('uploaded', 'available'))",
-        )
-        .bind(tenant_id)
-        .bind(piece)
-        .fetch_one(&mut **op)
-        .await?;
-        if !presente {
-            controle.refuser("document_id", "Cette pièce justificative est introuvable.");
-        }
+    if let Some(piece) = saisie.document_id
+        && !module_document::acces::est_lisible(op, piece).await?
+    {
+        controle.refuser("document_id", "Cette pièce justificative est introuvable.");
     }
     controle.conclure()?;
     Ok((mode.unwrap_or_default(), reference))

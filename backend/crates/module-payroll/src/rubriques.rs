@@ -3,6 +3,8 @@
 //! Les valeurs par défaut ne servent qu'aux nouveaux rattachements : chaque
 //! contrat garde les siennes, datées. Modifier le catalogue ne change donc
 //! jamais une paie passée ; `appliquer` fait évoluer les contrats à une date.
+//! Une rubrique à l'unité (heure, vacation) n'est sur aucun contrat : sa
+//! quantité se saisit chaque mois (`variables.rs`), qui fige son prix une fois payée.
 
 use axum::Json;
 use axum::extract::State;
@@ -30,6 +32,7 @@ struct Rubrique {
     default_percentage: Option<Decimal>,
     default_amount_minor: Option<i64>,
     currency: Option<String>,
+    unit_label: Option<String>,
     mandatory: bool,
     sequence: i32,
     active: bool,
@@ -50,6 +53,7 @@ impl Rubrique {
             "default_percentage": taux_json(self.default_percentage),
             "default_amount_minor": montants.json(self.default_amount_minor),
             "currency": self.currency,
+            "unit_label": self.unit_label,
             "mandatory": self.mandatory,
             "sequence": self.sequence,
             "active": self.active,
@@ -69,6 +73,7 @@ impl Rubrique {
             "base": self.base,
             "default_percentage": taux_json(self.default_percentage),
             "currency": self.currency,
+            "unit_label": self.unit_label,
             "mandatory": self.mandatory,
             "active": self.active,
             "version": self.version,
@@ -80,13 +85,16 @@ async fn charger(op: &mut Operation<'_>, id: Option<Uuid>) -> Result<Vec<Rubriqu
     let tenant_id = op.acteur.tenant_id();
     Ok(sqlx::query_as(
         "SELECT s.id, s.code, s.name, s.kind, s.calculation_type, s.base, s.default_percentage,
-                s.default_amount_minor, s.currency, s.mandatory, s.sequence, s.active, s.version,
+                s.default_amount_minor, s.currency, s.unit_label, s.mandatory, s.sequence,
+                s.active, s.version,
                 (SELECT count(DISTINCT k.contract_id) FROM contract_salary_components k
                    JOIN contracts c ON c.tenant_id = k.tenant_id AND c.id = k.contract_id
                   WHERE k.tenant_id = s.tenant_id AND k.component_id = s.id AND c.status = 'active'
                     AND (k.effective_to IS NULL OR k.effective_to >= current_date)) AS contract_count,
                 (EXISTS (SELECT 1 FROM contract_salary_components k
                           WHERE k.tenant_id = s.tenant_id AND k.component_id = s.id)
+                 OR EXISTS (SELECT 1 FROM payroll_variables v
+                             WHERE v.tenant_id = s.tenant_id AND v.component_id = s.id)
                  OR EXISTS (SELECT 1 FROM payroll_item_details d
                              WHERE d.tenant_id = s.tenant_id AND d.component_id = s.id)) AS used
          FROM salary_components s
@@ -123,6 +131,8 @@ pub struct Saisie {
     default_percentage: Option<Decimal>,
     default_amount_minor: Option<i64>,
     currency: Option<String>,
+    /// « heure », « jour » : rubrique à l'unité seulement.
+    unit_label: Option<String>,
     #[serde(default)]
     mandatory: bool,
     sequence: Option<i32>,
@@ -166,6 +176,23 @@ impl Saisie {
                 "Un gain se calcule sur le salaire de base : il fait lui-même partie du brut.",
             );
         }
+        if self.calculation_type == "per_unit" {
+            let unite = self.unit_label.as_deref().unwrap_or_default();
+            self.unit_label = Some(controle.texte(
+                "unit_label",
+                unite,
+                (1, 20),
+                "Indiquez l'unité comptée : heure, jour, vacation.",
+            ));
+            if self.mandatory {
+                controle.refuser(
+                    "mandatory",
+                    "Une rubrique à l'unité se saisit au mois : elle n'est sur aucun contrat.",
+                );
+            }
+        } else if self.unit_label.is_some() {
+            controle.refuser("unit_label", "Seule une rubrique à l'unité a une unité.");
+        }
         match self.calculation_type.as_str() {
             "percentage" => {
                 if self.default_amount_minor.is_some() || self.currency.is_some() {
@@ -197,9 +224,29 @@ impl Saisie {
                     self.currency = None;
                 }
             }
+            "per_unit" => {
+                if self.default_percentage.is_some() {
+                    controle.refuser(
+                        "default_percentage",
+                        "Une rubrique à l'unité n'a pas de pourcentage.",
+                    );
+                }
+                if base == "gross" {
+                    controle.refuser("base", "Un prix par unité n'a pas d'assiette.");
+                }
+                match self.default_amount_minor {
+                    Some(prix) => controle.montant("default_amount_minor", prix, 1),
+                    None => {
+                        controle.refuser("default_amount_minor", "Indiquez le prix d'une unité.")
+                    }
+                }
+                if !matches!(self.currency.as_deref(), Some("USD" | "CDF")) {
+                    controle.refuser("currency", "Choisissez la devise du montant.");
+                }
+            }
             _ => controle.refuser(
                 "calculation_type",
-                "Choisissez un montant fixe ou un pourcentage.",
+                "Choisissez un pourcentage, un montant fixe ou un prix par unité.",
             ),
         }
         if self.sequence.is_some_and(|rang| !(1..=999).contains(&rang)) {
@@ -227,8 +274,8 @@ pub async fn creer(
     sqlx::query(
         "INSERT INTO salary_components
              (id, tenant_id, code, name, kind, calculation_type, base, default_percentage,
-              default_amount_minor, currency, mandatory, sequence, active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+              default_amount_minor, currency, mandatory, sequence, active, unit_label)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(id)
     .bind(acteur.tenant_id())
@@ -243,6 +290,7 @@ pub async fn creer(
     .bind(saisie.mandatory)
     .bind(saisie.sequence.unwrap_or(1))
     .bind(saisie.active.unwrap_or(true))
+    .bind(&saisie.unit_label)
     .execute(&mut *op)
     .await
     .map_err(|err| ErreurApi::contrainte(err, CONTRAINTES))?;
@@ -275,21 +323,25 @@ pub async fn modifier(
     let version = saisie.version.ok_or_else(|| {
         ErreurApi::validation(vec!["version : valeur manquante ou invalide.".into()])
     })?;
+    // Des quantités sont saisies, parfois payées, dans cette devise et cette unité.
     let structure_changee = avant.kind != saisie.kind
         || avant.calculation_type != saisie.calculation_type
-        || Some(&avant.base) != saisie.base.as_ref();
+        || Some(&avant.base) != saisie.base.as_ref()
+        || (avant.calculation_type == "per_unit"
+            && (avant.currency != saisie.currency || avant.unit_label != saisie.unit_label));
     if avant.used && structure_changee {
         return Err(ErreurApi::conflit(
             "PAYROLL_COMPONENT_USED",
-            "Cette rubrique est déjà utilisée : sa nature et son mode de calcul ne changent plus. \
-             Désactivez-la et créez-en une nouvelle.",
+            "Cette rubrique est déjà utilisée : sa nature, son mode de calcul, et la devise et \
+             l'unité d'un prix par unité ne changent plus. Désactivez-la et créez-en une nouvelle.",
         ));
     }
     let modifiees = sqlx::query(
         "UPDATE salary_components
          SET code = $4, name = $5, kind = $6, calculation_type = $7, base = $8,
              default_percentage = $9, default_amount_minor = $10, currency = $11, mandatory = $12,
-             sequence = $13, active = $14, updated_at = now(), version = version + 1
+             sequence = $13, active = $14, unit_label = $15, updated_at = now(),
+             version = version + 1
          WHERE tenant_id = $1 AND id = $2 AND version = $3",
     )
     .bind(acteur.tenant_id())
@@ -306,6 +358,7 @@ pub async fn modifier(
     .bind(saisie.mandatory)
     .bind(saisie.sequence.unwrap_or(avant.sequence))
     .bind(saisie.active.unwrap_or(avant.active))
+    .bind(&saisie.unit_label)
     .execute(&mut *op)
     .await
     .map_err(|err| ErreurApi::contrainte(err, CONTRAINTES))?
@@ -357,6 +410,7 @@ pub async fn appliquer(
             "Cette rubrique est désactivée : réactivez-la avant de l'appliquer.",
         ));
     }
+    refuser_a_l_unite(&rubrique.calculation_type)?;
     let fixe = rubrique.calculation_type == "fixed";
     let mut controle = Controle::default();
     let (taux, montant, devise) = if fixe {
@@ -471,6 +525,20 @@ pub async fn appliquer(
         "effective_from": saisie.effective_from,
     }))
     .into_response())
+}
+
+/// Une rubrique à l'unité n'a pas de valeur mensuelle : sur un contrat, elle
+/// paierait une unité par mois sans que personne ne l'ait comptée.
+pub(crate) fn refuser_a_l_unite(calculation_type: &str) -> Result<(), ErreurApi> {
+    if calculation_type == "per_unit" {
+        return Err(regle_champ(
+            "PAYROLL_COMPONENT_PER_UNIT",
+            "component_id",
+            "Cette rubrique se paie à l'unité : saisissez sa quantité chaque mois, avec les \
+             absences et heures.",
+        ));
+    }
+    Ok(())
 }
 
 /// Montant fixe ou pourcentage retenu pour un contrat, à partir de la saisie

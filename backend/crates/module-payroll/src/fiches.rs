@@ -11,6 +11,7 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use edition::Image;
 use kernel::texte::nom_affiche;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -75,6 +76,7 @@ pub(crate) async fn emettre(
                 (SELECT jsonb_agg(jsonb_build_object(
                             'kind', d.kind, 'label', d.label,
                             'percentage', trim_scale(d.percentage)::text,
+                            'quantity', trim_scale(d.quantity)::text,
                             'base_amount_minor', d.base_amount_minor,
                             'amount_minor', d.amount_minor, 'note', d.note) ORDER BY d.sequence)
                    FROM payroll_item_details d
@@ -133,6 +135,7 @@ type Ecole = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<Uuid>,
 );
 
 /// Partie identique de toutes les fiches du cycle : école, période, taux,
@@ -145,14 +148,14 @@ async fn contexte_commun(
 ) -> Result<Map<String, Value>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let identite: Option<Ecole> = sqlx::query_as(
-        "SELECT name, legal_name, approval_number, address, commune, phone, email
+        "SELECT name, legal_name, approval_number, address, commune, phone, email, logo_image_id
          FROM schools WHERE tenant_id = $1",
     )
     .bind(tenant_id)
     .fetch_optional(&mut **op)
     .await?;
-    let (nom, raison, agrement, adresse, commune, telephone, courriel) =
-        identite.unwrap_or_else(|| (ecole.nom.clone(), None, None, None, None, None, None));
+    let (nom, raison, agrement, adresse, commune, telephone, courriel, logo) =
+        identite.unwrap_or_else(|| (ecole.nom.clone(), None, None, None, None, None, None, None));
     let taux: Option<(String, String, rust_decimal::Decimal, DateTime<Utc>)> = sqlx::query_as(
         "SELECT from_currency, to_currency, rate, effective_at FROM exchange_rates
          WHERE tenant_id = $1 AND id = $2",
@@ -175,7 +178,7 @@ async fn contexte_commun(
         "school".into(),
         json!({
             "name": nom, "legal_name": raison, "approval_number": agrement, "address": adresse,
-            "commune": commune, "phone": telephone, "email": courriel,
+            "commune": commune, "phone": telephone, "email": courriel, "logo_image_id": logo,
         }),
     );
     commun.insert(
@@ -336,6 +339,22 @@ async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
     })
 }
 
+/// Logo cité par la fiche ; `None` si elle a été émise sans.
+async fn logo(op: &mut Operation<'_>, fiche: &Fiche) -> Result<Option<Image>, ErreurApi> {
+    let cite = fiche.instantane["school"]["logo_image_id"].as_str();
+    let Some(id) = cite.and_then(|id| Uuid::parse_str(id).ok()) else {
+        return Ok(None);
+    };
+    let contenu: Vec<u8> =
+        sqlx::query_scalar("SELECT content FROM school_images WHERE tenant_id = $1 AND id = $2")
+            .bind(op.acteur.tenant_id())
+            .bind(id)
+            .fetch_one(&mut **op)
+            .await?;
+    let image = Image::lire(&contenu).map_err(|err| ErreurApi::interne(&err))?;
+    Ok(Some(image))
+}
+
 /// Chaque accès est tracé (US-14-06), sans montant.
 async fn auditer_acces(
     op: &mut Operation<'_>,
@@ -381,7 +400,8 @@ pub async fn pdf(
 ) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let fiche = charger(&mut op, id).await?;
-    let octets = fiche_pdf::composer(&fiche.instantane, &fiche.empreinte, fiche.emise_le)
+    let logo = logo(&mut op, &fiche).await?;
+    let octets = fiche_pdf::composer(&fiche.instantane, &fiche.empreinte, fiche.emise_le, logo)
         .ok_or_else(|| ErreurApi::interne(&"fiche de paie illisible"))?;
     auditer_acces(&mut op, &fiche, "pdf").await?;
     op.valider().await?;

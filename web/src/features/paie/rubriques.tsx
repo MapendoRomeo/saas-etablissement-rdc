@@ -36,7 +36,11 @@ import {
   texteMontant,
   texteTaux,
 } from "@/features/paie/affichage";
-import type { NatureRubrique, Rubrique } from "@/features/paie/types";
+import type {
+  ModeCalcul,
+  NatureRubrique,
+  Rubrique,
+} from "@/features/paie/types";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import {
   aujourdhui,
@@ -52,14 +56,15 @@ export const OPTIONS_DEVISE = [
   { valeur: "CDF", libelle: "Franc congolais (CDF)" },
 ] as const;
 
-/** « 5 % du brut », « 30,00 USD », ou la valeur à saisir par contrat. */
+/** « 5 % du brut », « 30,00 USD », « 5,00 USD par heure », ou à préciser. */
 export function texteCalcul(rubrique: {
   kind: NatureRubrique;
-  calculation_type: "fixed" | "percentage";
+  calculation_type: ModeCalcul;
   base: "base_salary" | "gross";
   taux: string | null;
   montant: number | null;
   devise: Currency | null;
+  unite?: string | null;
   masque?: boolean;
 }): string {
   const assiette = rubrique.base === "gross" ? "du brut" : "du salaire de base";
@@ -67,6 +72,11 @@ export function texteCalcul(rubrique: {
     return rubrique.taux
       ? `${texteTaux(rubrique.taux)} ${assiette}`
       : `Pourcentage ${assiette}, à préciser`;
+  }
+  if (rubrique.calculation_type === "per_unit") {
+    return rubrique.montant !== null && rubrique.devise
+      ? `${texteMontant(rubrique.montant, rubrique.devise)} par ${rubrique.unite}`
+      : `Prix par ${rubrique.unite}, masqué`;
   }
   if (rubrique.montant !== null && rubrique.devise) {
     return texteMontant(rubrique.montant, rubrique.devise);
@@ -98,12 +108,14 @@ const schemaRubrique = z
     calculation_type: choixRequis("Choisissez le mode de calcul."),
     base: z.string(),
     ...champsValeur,
+    unit_label: z.string().trim().max(20, "20 caractères au maximum."),
     mandatory: z.boolean(),
   })
   .superRefine((saisie, contexte) => {
+    const aLUnite = saisie.calculation_type === "per_unit";
     if (
-      saisie.calculation_type === "fixed" &&
-      saisie.amount.trim() !== "" &&
+      (aLUnite ||
+        (saisie.calculation_type === "fixed" && saisie.amount.trim() !== "")) &&
       !enUniteMineure(saisie.amount, saisie.currency)
     ) {
       contexte.addIssue({
@@ -112,23 +124,35 @@ const schemaRubrique = z
         message: "Indiquez un montant valide dans cette devise.",
       });
     }
+    if (aLUnite && saisie.unit_label === "") {
+      contexte.addIssue({
+        code: "custom",
+        path: ["unit_label"],
+        message: "Indiquez l'unité comptée : heure, jour, vacation.",
+      });
+    }
   });
 
 type SaisieRubrique = z.output<typeof schemaRubrique>;
 
 function corpsRubrique(saisie: SaisieRubrique, existante?: Rubrique) {
-  const fixe = saisie.calculation_type === "fixed";
-  const montant = fixe ? enUniteMineure(saisie.amount, saisie.currency) : null;
+  const enPourcentage = saisie.calculation_type === "percentage";
+  const aLUnite = saisie.calculation_type === "per_unit";
+  const montant = enPourcentage
+    ? null
+    : enUniteMineure(saisie.amount, saisie.currency);
   return {
     code: saisie.code,
     name: saisie.name,
     kind: saisie.kind,
     calculation_type: saisie.calculation_type,
-    base: fixe || saisie.kind === "earning" ? "base_salary" : saisie.base,
-    default_percentage: fixe ? null : saisie.percentage,
+    base:
+      enPourcentage && saisie.kind !== "earning" ? saisie.base : "base_salary",
+    default_percentage: enPourcentage ? saisie.percentage : null,
     default_amount_minor: montant,
     currency: montant ? saisie.currency : null,
-    mandatory: saisie.mandatory,
+    unit_label: aLUnite ? saisie.unit_label : null,
+    mandatory: saisie.mandatory && !aLUnite,
     sequence: existante?.sequence,
     active: existante?.active,
     version: existante?.version,
@@ -158,6 +182,7 @@ function FormulaireRubrique({
           : "",
       currency:
         rubrique?.currency ?? (tenant.base_currency as Currency) ?? "USD",
+      unit_label: rubrique?.unit_label ?? "",
       mandatory: rubrique?.mandatory ?? false,
     },
   });
@@ -172,6 +197,7 @@ function FormulaireRubrique({
     apresSucces: surFermeture,
   });
   const [nature, calcul] = formulaire.watch(["kind", "calculation_type"]);
+  const aLUnite = calcul === "per_unit";
   const figee = rubrique?.used ?? false;
   return (
     <Formulaire
@@ -212,9 +238,37 @@ function FormulaireRubrique({
         segments={[
           { valeur: "percentage", libelle: "Pourcentage" },
           { valeur: "fixed", libelle: "Montant fixe" },
+          { valeur: "per_unit", libelle: "À l'unité" },
         ]}
       />
-      {calcul === "fixed" ? (
+      {aLUnite ? (
+        <>
+          <ChampTexte
+            nom="unit_label"
+            libelle="Unité comptée"
+            desactive={figee}
+            aide={
+              figee
+                ? "Des quantités sont déjà saisies dans cette unité : elle ne change plus."
+                : "Au singulier : heure, jour, vacation. Le nombre se saisit chaque mois."
+            }
+            maxLength={20}
+          />
+          <RangeeChamps>
+            <ChampTexte
+              nom="amount"
+              libelle="Prix d'une unité"
+              inputMode="decimal"
+            />
+            <ChampChoix
+              nom="currency"
+              libelle="Devise"
+              desactive={figee}
+              options={OPTIONS_DEVISE}
+            />
+          </RangeeChamps>
+        </>
+      ) : calcul === "fixed" ? (
         <RangeeChamps>
           <ChampTexte
             nom="amount"
@@ -255,15 +309,18 @@ function FormulaireRubrique({
           />
         </>
       )}
-      <ChampCase
-        nom="mandatory"
-        libelle="Obligatoire sur chaque contrat"
-        aide="Le calcul signale les employés à qui elle manque."
-      />
+      {aLUnite ? null : (
+        <ChampCase
+          nom="mandatory"
+          libelle="Obligatoire sur chaque contrat"
+          aide="Le calcul signale les employés à qui elle manque."
+        />
+      )}
       {rubrique ? (
         <p className="text-small text-texte-2">
-          Les contrats gardent leur valeur actuelle. Pour la changer partout,
-          appliquez la rubrique à partir d&apos;une date.
+          {aLUnite
+            ? "Un nouveau prix vaut pour les paies qui ne sont pas encore approuvées."
+            : "Les contrats gardent leur valeur actuelle. Pour la changer partout, appliquez la rubrique à partir d'une date."}
         </p>
       ) : null}
       <ActionsFormulaire
@@ -476,6 +533,7 @@ export function OngletRubriques() {
                       taux: r.default_percentage,
                       montant: r.default_amount_minor,
                       devise: r.currency,
+                      unite: r.unit_label,
                       masque: !amounts_visible,
                     }),
                 },
@@ -513,7 +571,8 @@ export function OngletRubriques() {
                             surChoix: () =>
                               setEdition({ type: "modification", rubrique }),
                           },
-                          rubrique.active && {
+                          rubrique.active &&
+                            rubrique.calculation_type !== "per_unit" && {
                             libelle: "Appliquer aux contrats…",
                             icone: CalendarCheck,
                             surChoix: () =>
