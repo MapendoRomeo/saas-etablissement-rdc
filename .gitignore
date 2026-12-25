@@ -19,6 +19,7 @@ Thumbs.db
 .env.*
 !.env.example
 .demo-admin-password
+*.p8
 
 # Backend Rust
 backend/target/
@@ -61,3 +62,15 @@ mobile/**/node_modules/
 backups/
 backup-out/
 backup-manifests/
+
+# Terraform : extensions, état et plans (ils peuvent contenir des valeurs privées),
+# valeurs propres au propriétaire. Les .terraform.lock.hcl de staging et production
+# sont versionnés.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+*.tfvars
+*.tfvars.json
+infra/terraform/modules/**/.terraform.lock.hcl

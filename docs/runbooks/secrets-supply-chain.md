@@ -54,11 +54,13 @@ ni par les variables d'environnement des workflows.
 |---|---|---|---|
 | `APP_DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle applicatif `app_rw` (sans `SUPERUSER`/`BYPASSRLS`, non propriétaire — US-04-01) | **Obligatoire** pour `api` et `worker` |
 | `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle propriétaire (migrations, seed) | **Obligatoire** pour `worker` (job `migrate` exécuté depuis sa task definition) ; non injectée dans `api` |
-| `REDIS_URL` | secret (`secret`) | Chaîne de connexion ElastiCache Redis (si authentifiée) | Recommandé |
-| Accès S3 | rôle IAM de tâche | Privilégier un rôle IAM ECS avec politiques S3 ; sinon clés via Secrets Manager, jamais en clair | Recommandé |
+| `REDIS_URL` | en clair | Adresse d'ElastiCache dans le réseau privé. Elle ne contient aucun mot de passe : ElastiCache n'en propose pas sans TLS, que le client de l'API ne parle pas ([`infrastructure.md`](infrastructure.md) § 4) | Recommandé |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | secret (`secret`) | Clé d'un compte IAM limité à un compartiment, dans `saas/<environnement>/s3`. L'application signe elle-même ses adresses et ne sait pas utiliser le jeton d'un rôle de tâche ; à changer chaque année | **Obligatoire** pour `api` et `worker` |
 | `AUTH_JWT_SECRET` | secret (`secret`) | Secret HS256 de signature des jetons d'accès et tickets de sélection (US-02-04), **≥ 32 caractères aléatoires** ; **obligatoire** au démarrage de l'API (l'API refuse de démarrer s'il manque ou est trop court). Jamais dans le dépôt ni dans les journaux ; la valeur d'`.env.example` est factice et réservée au développement local. Rotation : mettre à jour le secret puis redéployer (les jetons émis avant rotation deviennent invalides — reconnexion) | **Obligatoire** pour `api` |
 | `AUTH_MFA_ENCRYPTION_KEY` | secret (`secret`) | Clé de chiffrement AES-256-GCM des secrets TOTP au repos (US-02-08), **≥ 32 caractères aléatoires** ; dérivée en clé 32 octets par SHA-256 à domaine séparé (`saas-etablissement:mfa-encryption:v1:`). **Facultative** : absente ou vide, les endpoints MFA répondent `503 MFA_UNAVAILABLE` et la connexion d'un rôle sensible sans MFA ne peut pas se terminer ; à fournir en staging/production (Secrets Manager / OIDC), jamais dans le dépôt (la valeur d'`.env.example` est factice, développement local uniquement) ni dans les journaux. **Rotation non outillée** : changer la clé rendrait les secrets TOTP existants illisibles — prévoir une migration/re-enrôlement avant rotation | Recommandée (requise pour le MFA) pour `api` |
-| Clés SMTP / fournisseurs | secret | Ajoutées par les stories de notifications — le port d'e-mail d'US-02-03 (`TransportEmail`) n'utilise aujourd'hui aucun secret réel (transport journal par défaut, dossier local `MAIL_OUTBOX_DIR` en développement uniquement) ; `WEB_PUBLIC_URL` (non secret) sera ajoutée en environnement de tâche `api` avec le fournisseur d'e-mail (QA-04, US-16-02) | À venir |
+| `FCM_CREDENTIALS` | secret (`secret`) | Contenu du fichier JSON du compte de service Firebase, dans `saas/<environnement>/fcm-credentials`. Va avec `FCM_PROJECT_ID`, écrit en clair dans `api` et `worker` | Facultative, `worker` **seulement** |
+| `APNS_PRIVATE_KEY` | secret (`secret`) | Contenu du fichier `.p8` d'Apple, dans `saas/<environnement>/apns-private-key`. Va avec `APNS_TOPIC`, écrit en clair dans `api` et `worker`, et avec `APNS_TEAM_ID` et `APNS_KEY_ID`, en clair dans `worker` | Facultative, `worker` **seulement** |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | secret (`secret`) | Compte d'envoi des e-mails, dans `saas/<environnement>/smtp`. `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS` et `WEB_PUBLIC_URL` sont en clair | Facultatif au démarrage ; sans lui, aucune invitation ni aucun mot de passe oublié ne part |
 
 Exemple de task definition (extrait) :
 
@@ -70,16 +72,13 @@ Exemple de task definition (extrait) :
     { "name": "APP_ENVIRONMENT", "value": "staging" },
     { "name": "API_BIND_ADDR", "value": "0.0.0.0:8080" },
     { "name": "S3_REGION", "value": "af-south-1" },
-    { "name": "S3_BUCKET", "value": "saas-staging" }
+    { "name": "S3_BUCKET", "value": "saas-staging" },
+    { "name": "REDIS_URL", "value": "redis://<adresse interne>:6379" }
   ],
   "secrets": [
     {
       "name": "APP_DATABASE_URL",
       "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/app-database-url-<suffixe>"
-    },
-    {
-      "name": "REDIS_URL",
-      "valueFrom": "arn:aws:secretsmanager:af-south-1:<compte>:secret:saas/staging/redis-url-<suffixe>"
     },
     {
       "name": "AUTH_JWT_SECRET",
@@ -96,10 +95,14 @@ Exemple de task definition (extrait) :
 La task definition `worker` reçoit **les deux** secrets de base de données :
 `APP_DATABASE_URL` (rôle `app_rw`, vérifié au démarrage du worker) et
 `DATABASE_URL` (rôle propriétaire, utilisé uniquement par la commande
-`/usr/local/bin/migrate` et le job `seed-demo`). Le provisionnement du mot de
+`/usr/local/bin/migrate` et `/usr/local/bin/compte-plateforme`). Le provisionnement du mot de
 passe de `app_rw` et sa rotation sont décrits dans
 [`multi-tenant-rls.md`](multi-tenant-rls.md) § 2.1.
 
+- **Notifications des téléphones** : un groupe de réglages incomplet, ou un secret vide,
+  empêche le worker de démarrer. Remplir le secret d'abord
+  ([`infrastructure.md`](infrastructure.md) § 3.4) ; obtenir et changer les clés :
+  [`notifications-push.md`](notifications-push.md) § 2, 3 et 7.
 - Le rôle d'exécution ECS (`executionRoleArn`) doit disposer de
   `secretsmanager:GetSecretValue` sur les ARN de secrets utilisés (et
   `kms:Decrypt` si chiffrés par une clé KMS gérée par le client), limité à

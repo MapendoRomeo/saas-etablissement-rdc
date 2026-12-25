@@ -60,6 +60,9 @@
 
 ## 4. Prérequis d'infrastructure (AWS staging)
 
+> Ces éléments sont décrits en Terraform, sans avoir encore été créés. Création,
+> variables à reporter et coût : [`infrastructure.md`](infrastructure.md).
+
 L'infrastructure AWS staging **n'est pas provisionnée dans ce dépôt à ce jour**
 (elle relève de l'IaC Terraform, architecture § 16.5) ; le workflow est
 prêt à s'exécuter dès qu'elle existe. Éléments attendus dans le compte AWS
