@@ -23,16 +23,14 @@
  */
 
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
   baseApi,
-  lireCookie,
   reponseErreurBff,
   reponseIndisponible,
   reponseJson,
   reponseSessionInvalideAvecPurge,
   relayerErreurApi,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 
 export const MESSAGE_AUDIT_INDISPONIBLE =
   "Le journal d'audit est momentanément indisponible.";
@@ -234,31 +232,29 @@ export async function relayerVersApiAudit(
   messageIndisponible: string,
   traiter: (texteApi: string, statusApi: number) => Response,
 ): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
-  if (!accessToken) {
-    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
-  }
-  let reponseApi: Response;
-  try {
-    reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      cache: "no-store",
-      signal: signalDelai(),
-    });
-  } catch {
-    return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
-  }
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
-  }
-  return traiter(texte, reponseApi.status);
+  return avecSession(request, messageIndisponible, async (accessToken) => {
+    let reponseApi: Response;
+    try {
+      reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        cache: "no-store",
+        signal: signalDelai(),
+      });
+    } catch {
+      return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
+    }
+    let texte: string;
+    try {
+      texte = await reponseApi.text();
+    } catch {
+      return reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
+    }
+    return traiter(texte, reponseApi.status);
+  });
 }
 
 /**

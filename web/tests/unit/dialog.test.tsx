@@ -62,7 +62,7 @@ describe("Dialog — primitive accessible", () => {
     expect(dialog).toHaveAccessibleDescription(
       "26 bulletins seront publiés pour la période sélectionnée.",
     );
-    expect(dialog).toHaveClass("max-w-dialog-md", "bg-surface", "shadow-elevation-2");
+    expect(dialog).toHaveClass("md:max-w-dialog-md", "bg-eleve", "shadow-dialogue");
 
     await user.click(screen.getByRole("button", { name: "Fermer" }));
     await waitFor(() => {
@@ -78,7 +78,7 @@ describe("Dialog — primitive accessible", () => {
       screen.getByRole("button", { name: "Ouvrir le dialogue" }),
     );
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveClass("max-w-dialog-lg");
+    expect(dialog).toHaveClass("md:max-w-dialog-lg");
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
@@ -94,7 +94,7 @@ describe("Dialog — primitive accessible", () => {
       screen.getByRole("button", { name: "Ouvrir le dialogue" }),
     );
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveClass("max-w-dialog-sm");
+    expect(dialog).toHaveClass("md:max-w-dialog-sm");
     expect(
       screen.queryByRole("button", { name: "Fermer" }),
     ).not.toBeInTheDocument();

@@ -13,104 +13,105 @@
  */
 
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
   baseApi,
-  lireCookie,
   reponseErreurBff,
   traiterReponseStepUp,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 
 const TAILLE_MAX_CORPS = 8_192;
 const DELAI_IMPLICITE_MS = 10_000;
+const MESSAGE_INDISPONIBLE =
+  "Le service de réauthentification est momentanément indisponible.";
 
 export async function POST(request: Request): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
-  if (!accessToken) {
-    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
-  }
-
-  let brut: string;
-  try {
-    brut = await request.text();
-  } catch {
-    return reponseErreurBff(400, "VALIDATION_ERROR", "La requête est illisible.");
-  }
-
-  if (brut.length > TAILLE_MAX_CORPS) {
-    return reponseErreurBff(
-      413,
-      "VALIDATION_ERROR",
-      "La requête est trop volumineuse.",
-    );
-  }
-
-  let corps: unknown;
-  try {
-    corps = JSON.parse(brut);
-  } catch {
-    return reponseErreurBff(
-      400,
-      "VALIDATION_ERROR",
-      "La requête n'est pas un document JSON valide.",
-    );
-  }
-
-  if (typeof corps !== "object" || corps === null || Array.isArray(corps)) {
-    return reponseErreurBff(
-      400,
-      "VALIDATION_ERROR",
-      "La requête n'est pas un document JSON valide.",
-    );
-  }
-
-  const source = corps as Record<string, unknown>;
-  const relais: Record<string, string> = {};
-  for (const cle of ["password", "code", "recovery_code", "action"]) {
-    if (typeof source[cle] === "string") {
-      relais[cle] = source[cle];
+  return avecSession(request, MESSAGE_INDISPONIBLE, async (accessToken) => {
+    let brut: string;
+    try {
+      brut = await request.text();
+    } catch {
+      return reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête est illisible.",
+      );
     }
-  }
 
-  let reponseApi: Response;
-  try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/step-up`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify(relais),
-      cache: "no-store",
-      signal,
-    });
-  } catch {
-    return reponseErreurBff(
-      503,
-      "SERVICE_UNAVAILABLE",
-      "Le service de vérification est momentanément indisponible.",
+    if (brut.length > TAILLE_MAX_CORPS) {
+      return reponseErreurBff(
+        413,
+        "VALIDATION_ERROR",
+        "La requête est trop volumineuse.",
+      );
+    }
+
+    let corps: unknown;
+    try {
+      corps = JSON.parse(brut);
+    } catch {
+      return reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête n'est pas un document JSON valide.",
+      );
+    }
+
+    if (typeof corps !== "object" || corps === null || Array.isArray(corps)) {
+      return reponseErreurBff(
+        400,
+        "VALIDATION_ERROR",
+        "La requête n'est pas un document JSON valide.",
+      );
+    }
+
+    const source = corps as Record<string, unknown>;
+    const relais: Record<string, string> = {};
+    for (const cle of ["password", "code", "recovery_code", "action"]) {
+      if (typeof source[cle] === "string") {
+        relais[cle] = source[cle];
+      }
+    }
+
+    let reponseApi: Response;
+    try {
+      const signal =
+        typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
+          : undefined;
+      reponseApi = await fetch(`${baseApi()}/api/v1/auth/step-up`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify(relais),
+        cache: "no-store",
+        signal,
+      });
+    } catch {
+      return reponseErreurBff(
+        503,
+        "SERVICE_UNAVAILABLE",
+        "Le service de vérification est momentanément indisponible.",
+      );
+    }
+
+    let texte: string;
+    try {
+      texte = await reponseApi.text();
+    } catch {
+      return reponseErreurBff(
+        502,
+        "INTERNAL_ERROR",
+        "Le service de vérification est momentanément indisponible.",
+      );
+    }
+
+    return traiterReponseStepUp(
+      texte,
+      reponseApi.status,
+      reponseApi.headers.get("Retry-After"),
     );
-  }
-
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(
-      502,
-      "INTERNAL_ERROR",
-      "Le service de vérification est momentanément indisponible.",
-    );
-  }
-
-  return traiterReponseStepUp(
-    texte,
-    reponseApi.status,
-    reponseApi.headers.get("Retry-After"),
-  );
+  });
 }

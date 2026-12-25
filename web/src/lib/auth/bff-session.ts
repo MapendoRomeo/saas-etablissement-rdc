@@ -7,17 +7,20 @@
  * le BFF les place dans des cookies `HttpOnly`, `SameSite=Lax` (`Secure` en
  * production) puis retire les jetons du corps JSON renvoyé au client. Le
  * jeton d'accès (`saas_access`) est envoyé à toutes les routes ; le jeton de
- * rafraîchissement (`saas_refresh`) est limité au chemin `/api/auth` afin de
- * réduire sa surface d'exposition. Chaque rafraîchissement fait tourner le
- * jeton de rafraîchissement : les nouveaux cookies remplacent les anciens, et
- * un refus de l'API purge les cookies de session.
+ * rafraîchissement (`saas_refresh`) est limité au chemin `/api`, c'est-à-dire
+ * aux seuls relais serveur : le relais métier `/api/v1` doit pouvoir
+ * prolonger une session dont l'accès (15 minutes) a expiré. Chaque
+ * rafraîchissement fait tourner le jeton : les nouveaux cookies remplacent les
+ * anciens, et un refus de l'API purge les cookies de session.
  */
 
 export const COOKIE_ACCES = "saas_access";
 export const COOKIE_REFRESH = "saas_refresh";
 export const COOKIE_STEP_UP = "saas_stepup";
 export const CHEMIN_COOKIE_ACCES = "/";
-export const CHEMIN_COOKIE_REFRESH = "/api/auth";
+export const CHEMIN_COOKIE_REFRESH = "/api";
+/** Chemin employé avant le relais `/api/v1` : encore effacé à la déconnexion. */
+export const ANCIEN_CHEMIN_COOKIE_REFRESH = "/api/auth";
 export const CHEMIN_COOKIE_STEP_UP = "/api";
 
 export const MESSAGE_SESSION_INVALIDE =
@@ -74,24 +77,29 @@ export function entetesAppareil(request: Request): Record<string, string> {
   return entetes;
 }
 
-/** Lit une valeur de cookie depuis l'en-tête `Cookie` de la requête. */
+/**
+ * Lit une valeur de cookie depuis l'en-tête `Cookie` de la requête. Si le nom
+ * apparaît deux fois, la dernière occurrence l'emporte : le navigateur envoie
+ * d'abord le cookie au chemin le plus long, donc un éventuel `saas_refresh`
+ * posé à l'ancien chemin `/api/auth`.
+ */
 export function lireCookie(request: Request, nom: string): string | undefined {
   const entete = request.headers.get("cookie");
   if (!entete) return undefined;
+  let trouve: string | undefined;
   for (const morceau of entete.split(";")) {
     const index = morceau.indexOf("=");
     if (index === -1) continue;
-    const cle = morceau.slice(0, index).trim();
-    if (cle !== nom) continue;
+    if (morceau.slice(0, index).trim() !== nom) continue;
     const valeur = morceau.slice(index + 1).trim();
-    if (!valeur) return undefined;
+    if (!valeur) continue;
     try {
-      return decodeURIComponent(valeur);
+      trouve = decodeURIComponent(valeur);
     } catch {
-      return valeur;
+      trouve = valeur;
     }
   }
-  return undefined;
+  return trouve;
 }
 
 function serialiserCookie(
@@ -151,6 +159,14 @@ export function cookiesEffacement(): string[] {
   return [
     serialiserCookie(COOKIE_ACCES, "", 0, CHEMIN_COOKIE_ACCES),
     serialiserCookie(COOKIE_REFRESH, "", 0, CHEMIN_COOKIE_REFRESH),
+  ];
+}
+
+/** Purge de déconnexion : couvre aussi l'ancien chemin du rafraîchissement. */
+export function cookiesDeconnexion(): string[] {
+  return [
+    ...cookiesEffacement(),
+    serialiserCookie(COOKIE_REFRESH, "", 0, ANCIEN_CHEMIN_COOKIE_REFRESH),
   ];
 }
 

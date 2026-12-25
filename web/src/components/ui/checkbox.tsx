@@ -2,12 +2,12 @@
 
 import * as React from "react";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
-import { Check, Minus } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * Case à cocher tokenisée (Radix Checkbox) — états coché, non coché,
- * indéterminé, désactivé, focus visible et erreur (`aria-invalid`).
+ * Case à cocher (Radix Checkbox) — coché, non coché, indéterminé, désactivé,
+ * focus visible et erreur (`aria-invalid`). La case se remplit aussitôt ; seul
+ * le signe se trace, en 160 ms.
  */
 export function Checkbox({
   className,
@@ -18,26 +18,41 @@ export function Checkbox({
       data-slot="checkbox"
       className={cn(
         [
-          "group size-5 shrink-0 rounded-sm border border-neutral-200 bg-surface text-surface transition-colors",
-          "hover:border-brand-700 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus",
-          "disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:opacity-50",
-          "data-[state=checked]:border-brand-700 data-[state=checked]:bg-brand-700",
-          "data-[state=indeterminate]:border-brand-700 data-[state=indeterminate]:bg-brand-700",
-          "aria-invalid:border-danger-600",
+          // Le pseudo-élément porte la cible à 44 px sans agrandir la case.
+          "group relative size-5.5 shrink-0 rounded-[7px] border-[1.5px] border-bordure-champ bg-fond text-sur-bouton after:absolute after:-inset-3",
+          "hover:border-action disabled:cursor-not-allowed disabled:opacity-50",
+          "data-[state=checked]:border-bouton data-[state=checked]:bg-bouton",
+          "data-[state=indeterminate]:border-bouton data-[state=indeterminate]:bg-bouton",
+          "aria-invalid:border-danger",
         ].join(" "),
         className,
       )}
       {...props}
     >
-      <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
-        <Check
+      <CheckboxPrimitive.Indicator className="flex items-center justify-center">
+        <svg
           aria-hidden="true"
-          className="size-4 group-data-[state=indeterminate]:hidden"
-        />
-        <Minus
-          aria-hidden="true"
-          className="hidden size-4 group-data-[state=indeterminate]:block"
-        />
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.25"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="size-4 [&>path]:animate-coche [&>path]:[animation-delay:0ms] [&>path]:[animation-duration:160ms]"
+        >
+          <path
+            d="M3.5 8.5l3 3 6-6.5"
+            pathLength="1"
+            strokeDasharray="1"
+            className="group-data-[state=indeterminate]:hidden"
+          />
+          <path
+            d="M4 8h8"
+            pathLength="1"
+            strokeDasharray="1"
+            className="hidden group-data-[state=indeterminate]:block"
+          />
+        </svg>
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   );

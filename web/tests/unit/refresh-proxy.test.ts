@@ -91,7 +91,7 @@ function verifierPurge(cookies: string[]) {
   expect(cookieAcces).toContain("Max-Age=0");
   expect(cookieAcces).toContain("HttpOnly");
   expect(cookieAcces).toContain("SameSite=Lax");
-  expect(cookieRafraichissement).toContain("Path=/api/auth;");
+  expect(cookieRafraichissement).toContain("Path=/api;");
   expect(cookieRafraichissement).toContain("Max-Age=0");
   expect(cookieRafraichissement).toContain("HttpOnly");
   expect(cookieRafraichissement).toContain("SameSite=Lax");
@@ -109,7 +109,7 @@ function verifierRotation(cookies: string[]) {
   expect(cookieAcces).toContain("Max-Age=900");
   expect(cookieAcces).toContain("HttpOnly");
   expect(cookieAcces).toContain("SameSite=Lax");
-  expect(cookieRafraichissement).toContain("Path=/api/auth;");
+  expect(cookieRafraichissement).toContain("Path=/api;");
   expect(cookieRafraichissement).toContain("Max-Age=2591000");
   expect(cookieRafraichissement).toContain("HttpOnly");
   expect(cookieRafraichissement).toContain("SameSite=Lax");

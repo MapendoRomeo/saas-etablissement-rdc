@@ -1,10 +1,17 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
+import { ArrowRight, Check, Loader2 } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
+import { aplatDe } from "@/components/patterns/aplats";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { ErrorState } from "@/components/patterns/error-state";
 import { Button } from "@/components/ui/button";
+import { CLASSES_BOUTON } from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { MiniCahier } from "@/features/auth/dessins";
+import { EnCours } from "@/features/auth/en-cours";
+import { Issue } from "@/features/auth/issue";
 import {
   chargerSession,
   deconnecter,
@@ -70,24 +77,6 @@ type PanneAction = {
   requestId?: string;
 };
 
-function BanniereErreur({ titre }: { titre: string }) {
-  return (
-    <div
-      role="alert"
-      data-slot="erreur-selection"
-      className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-danger-600"
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className="text-small font-semibold text-neutral-950">{titre}</p>
-      </div>
-    </div>
-  );
-}
-
 type CarteEtablissementProps = {
   appartenance: AppartenanceActive;
   courant?: boolean;
@@ -105,6 +94,7 @@ function CarteEtablissement({
   libelleAction,
   onChoisir,
 }: CarteEtablissementProps) {
+  const Signe = enCours ? Loader2 : courant ? Check : ArrowRight;
   return (
     <li>
       <button
@@ -115,31 +105,47 @@ function CarteEtablissement({
         disabled={courant || desactive || enCours}
         onClick={onChoisir}
         className={cn(
-          "flex w-full flex-col gap-1 rounded-md border px-4 py-4 text-left transition-colors",
-          "focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus",
-          "disabled:cursor-not-allowed disabled:opacity-60",
-          courant
-            ? "border-brand-700 bg-brand-50"
-            : "border-neutral-200 bg-surface hover:border-brand-600 hover:bg-neutral-50",
+          "group/ecole flex w-full items-center gap-4 rounded-lg p-3 text-left transition-colors",
+          courant ? "bg-selection" : "enabled:hover:bg-survol",
+          "disabled:cursor-not-allowed",
+          desactive && !enCours && !courant && "opacity-50",
         )}
       >
-        <span className="flex flex-wrap items-center gap-2">
-          <span className="text-body font-semibold text-neutral-950">
+        <MiniCahier teinte={aplatDe(appartenance.tenant_name)} />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-headline font-semibold break-words text-texte-1">
             {appartenance.tenant_name}
           </span>
           {courant ? (
-            <span className="rounded-sm border border-brand-700 bg-surface px-2 py-0.5 text-caption font-medium text-brand-700">
+            <span className="text-small font-semibold text-sur-selection">
               Établissement actuel
             </span>
           ) : null}
+          <span className="text-small text-texte-2">
+            {enCours ? "Ouverture en cours…" : libelleAction}
+          </span>
         </span>
-        <span className="text-small text-neutral-700">
-          {enCours ? "Ouverture en cours…" : libelleAction}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-flex size-10 shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-200 ease-out",
+            courant
+              ? "text-sur-selection"
+              : "bg-survol text-texte-1 group-enabled/ecole:group-hover/ecole:translate-x-0.5 group-enabled/ecole:group-hover/ecole:bg-bouton group-enabled/ecole:group-hover/ecole:text-sur-bouton",
+          )}
+        >
+          <Signe className={cn("size-5", enCours && "animate-spin")} />
         </span>
       </button>
     </li>
   );
 }
+
+const ENTETE = (
+  <EnteteEtape titre="Choisissez votre établissement">
+    Sélectionnez l&apos;établissement dans lequel vous souhaitez travailler.
+  </EnteteEtape>
+);
 
 export function EtablissementSelector() {
   // Le rendu initial est identique côté serveur et client ; la sélection
@@ -251,53 +257,38 @@ export function EtablissementSelector() {
 
   if (etat.phase === "initialisation") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement de votre espace…
-      </p>
+      <div className="flex flex-col gap-8">
+        {ENTETE}
+        <EnCours>Chargement de votre espace…</EnCours>
+      </div>
     );
   }
 
   if (etat.phase === "panne") {
     return (
-      <ErrorState
-        description="Le chargement de vos établissements n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void verifierSession();
-        }}
-      />
+      <div className="flex flex-col gap-8">
+        {ENTETE}
+        <ErrorState
+          description="Le chargement de vos établissements n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void verifierSession();
+          }}
+        />
+      </div>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="issue-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              {etat.issue.titre}
-            </p>
-            <p className="text-small text-neutral-700">
-              {etat.issue.description}
-            </p>
-          </div>
-        </div>
+      <Issue slot="issue-expiree" issue={{ ton: "erreur", ...etat.issue }}>
         <Button
-          type="button"
-          className="w-full"
+          className={CLASSES_BOUTON}
           onClick={() => naviguerVers("/connexion")}
         >
           Se reconnecter
         </Button>
-      </div>
+      </Issue>
     );
   }
 
@@ -314,12 +305,15 @@ export function EtablissementSelector() {
     etat.phase === "bascule" ? etat.session.tenant.tenant_id : null;
 
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-caption text-neutral-700">
-        Connecté en tant que <span className="font-medium">{email}</span>
+    <div className="flex flex-col gap-6">
+      {ENTETE}
+
+      <p className="text-small break-words text-texte-2">
+        Connecté en tant que{" "}
+        <span className="font-semibold text-texte-1">{email}</span>
       </p>
 
-      {alerte ? <BanniereErreur titre={alerte} /> : null}
+      {alerte ? <Alerte ton="danger" titre={alerte} /> : null}
 
       {panneAction ? (
         <ErrorState
@@ -333,7 +327,10 @@ export function EtablissementSelector() {
         />
       ) : null}
 
-      <ul className="flex flex-col gap-3" aria-label="Établissements accessibles">
+      <ul
+        className="-mx-3 flex flex-col gap-1"
+        aria-label="Établissements accessibles"
+      >
         {appartenances.map((appartenance) => {
           const courant = appartenance.tenant_id === courantId;
           const enCours = cibleEnCours === appartenance.tenant_id;
@@ -366,16 +363,14 @@ export function EtablissementSelector() {
       </ul>
 
       {etat.phase === "bascule" && appartenances.length <= 1 ? (
-        <p className="text-small text-neutral-700">
+        <p className="text-small text-texte-2">
           Vous n&apos;êtes rattaché qu&apos;à cet établissement.
         </p>
       ) : null}
 
-      <div className="flex flex-col gap-2 border-t border-neutral-200 pt-4">
+      <div>
         <Button
-          type="button"
           variant="secondary"
-          className="w-full"
           loading={enDeconnexion}
           loadingText="Déconnexion…"
           disabled={cibleEnCours !== null}

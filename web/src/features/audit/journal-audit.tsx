@@ -2,21 +2,24 @@
 
 import * as React from "react";
 import {
+  ArrowRight,
+  ChevronRight,
   CircleAlert,
-  CircleCheck,
   CircleSlash,
+  Cog,
   Download,
-  Eye,
-  ShieldCheck,
+  X,
 } from "lucide-react";
-import {
-  DataTable,
-  type DataTableColumnDef,
-} from "@/components/patterns/data-table";
+import { Alerte } from "@/components/patterns/alerte";
 import { DateField } from "@/components/patterns/date-field";
+import { EmptyState } from "@/components/patterns/empty-state";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
-import { StatusBadge } from "@/components/patterns/status-badge";
+import { Initiales } from "@/components/patterns/initiales";
+import { EntetePage, ListeDefinitions } from "@/components/patterns/page";
+import { SelecteurRecherche } from "@/components/patterns/selecteur-recherche";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -43,40 +46,49 @@ import {
   type PaginationAudit,
   type ResultatAudit,
 } from "@/lib/api/audit";
-import { formatDate, formatTime } from "@/lib/format";
-import { naviguerVers } from "@/lib/navigation";
+import { formatDate, formatLongDate, formatTime } from "@/lib/format";
 import { decrirePortee, estIdentifiantUuid, normaliserPortees } from "@/lib/roles/portee";
 import {
-  ACTIONS_AUDIT,
+  DOMAINES_AUDIT,
   RESULTATS_AUDIT,
   TYPES_RESSOURCE_AUDIT,
   libelleActionAudit,
+  libelleRessourceAudit,
   libelleResultatAudit,
 } from "@/features/audit/actions-audit";
 import {
   messageErreurAudit,
   messageExportAudit,
 } from "@/features/audit/messages-audit";
+import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
+import { jourProche } from "@/features/compte/moments";
+import { Pagination } from "@/features/compte/pagination";
+import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
 
 /**
  * Journal d'audit de l'établissement (US-03-07, US-18-03, FR-AUD-001..004,
  * UX-IAM-07).
  *
- * `DataTable` en lecture seule (append-only) : date, acteur, action, résultat,
- * cible, rôle/portée et `request_id`, avec filtres période, acteur, action,
- * ressource, résultat et cible (`?cible=<userId>` depuis la fiche utilisateur),
- * panneau de détail (résultat, IP, appareil, valeurs avant/après autorisées,
- * métadonnées JSON), pagination serveur et export CSV protégé (`audit.read`)
- * et audité (`audit.exported`). Les filtres ne portent jamais de données
- * sensibles. Une session invalide ramène à la connexion ; un manque de
- * permission et une panne sont expliqués sans message brut serveur. Limites
- * assumées : pas de permission `audit.export` dédiée, le résultat est dérivé
- * du code d'action côté API.
+ * Un journal, pas une table : les entrées sont rangées par jour et chacune dit
+ * quoi, par qui, sur quoi et à quelle heure. En lecture seule (append-only),
+ * avec filtres période, acteur, action, ressource, résultat et cible
+ * (`?cible=<userId>` depuis la fiche utilisateur), panneau de détail (résultat,
+ * IP, appareil, valeurs avant/après autorisées, métadonnées JSON), pagination
+ * serveur et export CSV protégé (`audit.read`) et audité (`audit.exported`).
+ * Les filtres ne portent jamais de données sensibles. Une session invalide
+ * ramène à la connexion ; un manque de permission et une panne sont expliqués
+ * sans message brut serveur. Limites assumées : pas de permission
+ * `audit.export` dédiée, le résultat est dérivé du code d'action côté API.
  */
 
-const TOUTES_ACTIONS = "__toutes__";
 const TOUS_RESULTATS = "__tous_resultats__";
-const TOUS_TYPES_RESSOURCE = "__tous_types__";
+
+type ChoixCode = { code: string; libelle: string; domaine?: string };
+
+/** Chercher « paie » donne les actions de la paie : le domaine compte aussi. */
+const CHOIX_ACTIONS: readonly ChoixCode[] = DOMAINES_AUDIT.flatMap((domaine) =>
+  domaine.actions.map((action) => ({ ...action, domaine: domaine.libelle })),
+);
 
 type Etat =
   | { phase: "chargement" }
@@ -156,68 +168,306 @@ function telechargerFichierCsv(contenu: string, nomFichier: string) {
   }
 }
 
-function Banniere({ banniere }: { banniere: BanniereExport }) {
-  const succes = banniere.tone === "succes";
-  return (
-    <div
-      role={succes ? "status" : "alert"}
-      data-slot={succes ? "export-audit-succes" : "export-audit-erreur"}
-      className={
-        succes
-          ? "flex items-start gap-3 rounded-md border border-success-600 bg-success-bg px-4 py-3"
-          : "flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-3"
-      }
-    >
-      {succes ? (
-        <ShieldCheck
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-success-600"
-        />
-      ) : (
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-      )}
-      <p className="text-small text-neutral-950">{banniere.texte}</p>
-    </div>
+/** « Succès » s'écrit simplement ; un refus ou un échec se voit. */
+function Resultat({ resultat }: { resultat: ResultatAudit }) {
+  const libelle = libelleResultatAudit(resultat);
+  if (resultat === "success") return <Statut>{libelle}</Statut>;
+  return resultat === "refused" ? (
+    <Statut ton="warning" icone={CircleSlash}>
+      {libelle}
+    </Statut>
+  ) : (
+    <Statut ton="danger" icone={CircleAlert}>
+      {libelle}
+    </Statut>
   );
 }
 
-function LigneDetail({
-  libelle,
-  children,
+/** La personne qui a agi, ou l'application elle-même. */
+function PastilleActeur({ evenement }: { evenement: EvenementAudit }) {
+  if (evenement.actor_email) {
+    return <Initiales nom={nomDepuisEmail(evenement.actor_email)} />;
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-brume text-encre-brume"
+    >
+      <Cog strokeWidth={1.75} className="size-4.5" />
+    </span>
+  );
+}
+
+/** Une adresse se lit ; d'un identifiant, la fin suffit à le reconnaître. */
+function Cible({ evenement }: { evenement: EvenementAudit }) {
+  const cible = cibleAudit(evenement);
+  if (cible && !estIdentifiantUuid(cible)) {
+    return <span className="break-all">{cible}</span>;
+  }
+  return (
+    <span title={cible ?? undefined}>
+      {libelleRessourceAudit(evenement.resource_type)}
+      {cible ? (
+        <span className="font-mono text-micro text-texte-3">
+          {" "}
+          …{cible.slice(-6)}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+type JourAudit = { cle: string; evenements: EvenementAudit[] };
+
+/** L'API trie du plus récent au plus ancien : un jour est une suite. */
+function regrouperParJour(evenements: readonly EvenementAudit[]): JourAudit[] {
+  const jours: JourAudit[] = [];
+  for (const evenement of evenements) {
+    const cle = formatDate(evenement.created_at);
+    const dernier = jours.at(-1);
+    if (dernier?.cle === cle) dernier.evenements.push(evenement);
+    else jours.push({ cle, evenements: [evenement] });
+  }
+  return jours;
+}
+
+const JOUR_SEMAINE = new Intl.DateTimeFormat("fr-FR", {
+  timeZone: "Africa/Kinshasa",
+  weekday: "long",
+});
+
+function TitreJour({ iso }: { iso: string }) {
+  const proche = jourProche(iso);
+  const semaine = JOUR_SEMAINE.format(new Date(iso));
+  const date = formatLongDate(iso);
+  return (
+    <h2 className="text-title font-semibold">
+      {proche ?? `${semaine.charAt(0).toUpperCase()}${semaine.slice(1)}`}{" "}
+      <span className="font-medium text-texte-3">
+        {proche ? `${semaine} ${date}` : date}
+      </span>
+    </h2>
+  );
+}
+
+function LigneJournal({
+  evenement,
+  surDetail,
 }: {
-  libelle: string;
-  children: React.ReactNode;
+  evenement: EvenementAudit;
+  surDetail: () => void;
+}) {
+  const roleEtPortee = resumeRolePortee(evenement);
+  return (
+    <li className="group/entree relative -mx-3 flex items-center gap-3.5 rounded-lg px-3 py-3 transition-colors not-last:after:absolute not-last:after:inset-x-3 not-last:after:bottom-0 not-last:after:border-b not-last:after:border-separateur hover:bg-structure">
+      <time
+        dateTime={evenement.created_at}
+        className="w-11 shrink-0 text-small text-texte-2 tabular"
+      >
+        {formatTime(evenement.created_at)}
+      </time>
+      <PastilleActeur evenement={evenement} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <p className="text-small font-semibold text-texte-1">
+          {libelleActionAudit(evenement.action)}
+        </p>
+        <p className="flex flex-wrap items-center gap-x-1.5 text-small text-texte-2">
+          <span className="sr-only">par </span>
+          <span className="break-all text-texte-1">
+            {acteurAudit(evenement)}
+          </span>
+          <ArrowRight aria-hidden="true" className="size-3.5 text-texte-3" />
+          <span className="sr-only">sur </span>
+          <Cible evenement={evenement} />
+        </p>
+        {roleEtPortee ? (
+          <p className="text-caption break-words text-texte-2">
+            {roleEtPortee}
+          </p>
+        ) : null}
+        <span className="text-small md:hidden">
+          <Resultat resultat={evenement.result} />
+        </span>
+      </div>
+      {evenement.request_id ? (
+        <code className="hidden max-w-36 truncate font-mono text-micro text-texte-3 xl:block">
+          {evenement.request_id}
+        </code>
+      ) : null}
+      <span className="hidden w-20 shrink-0 text-small md:block">
+        <Resultat resultat={evenement.result} />
+      </span>
+      {/* Le bouton couvre la ligne : on ouvre l'entrée d'où l'on clique. */}
+      <button
+        type="button"
+        aria-label="Détail"
+        onClick={surDetail}
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-texte-3 after:absolute after:inset-0 after:rounded-lg"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          className="size-4 transition-transform duration-200 ease-out group-hover/entree:translate-x-0.5"
+        />
+      </button>
+    </li>
+  );
+}
+
+function BlocDonnees({
+  titre,
+  donnees,
+  absence,
+}: {
+  titre: string;
+  donnees: Record<string, unknown> | null;
+  absence: string;
 }) {
   return (
-    <div className="flex flex-wrap gap-1">
-      <dt className="font-medium text-neutral-950">{libelle} :</dt>
-      <dd className="break-all text-neutral-700">{children}</dd>
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <h3 className="text-small font-semibold">{titre}</h3>
+      {donnees ? (
+        <pre className="max-h-48 overflow-auto rounded-md bg-structure p-3 font-mono text-micro break-all whitespace-pre-wrap text-texte-1">
+          {JSON.stringify(donnees, null, 2)}
+        </pre>
+      ) : (
+        <p className="text-small text-texte-2">{absence}</p>
+      )}
     </div>
   );
 }
 
-function BadgeResultat({ resultat }: { resultat: ResultatAudit }) {
-  if (resultat === "success") {
-    return (
-      <StatusBadge tone="success" icon={CircleCheck}>
-        {libelleResultatAudit(resultat)}
-      </StatusBadge>
-    );
-  }
-  if (resultat === "refused") {
-    return (
-      <StatusBadge tone="warning" icon={CircleSlash}>
-        {libelleResultatAudit(resultat)}
-      </StatusBadge>
-    );
-  }
+function DetailEvenement({
+  evenement,
+  surFermeture,
+}: {
+  evenement: EvenementAudit;
+  surFermeture: () => void;
+}) {
   return (
-    <StatusBadge tone="danger" icon={CircleAlert}>
-      {libelleResultatAudit(resultat)}
-    </StatusBadge>
+    <Dialog
+      open
+      onOpenChange={(ouvert) => {
+        if (!ouvert) surFermeture();
+      }}
+    >
+      <DialogContent size="md">
+        <DialogHeader>
+          <DialogTitle>Détail de l&apos;événement</DialogTitle>
+          <DialogDescription>
+            Entrée du journal d&apos;audit en lecture seule : elle ne peut être
+            ni modifiée ni supprimée.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center gap-3.5">
+          <PastilleActeur evenement={evenement} />
+          <div className="flex min-w-0 flex-col">
+            <p className="text-headline font-semibold">
+              {libelleActionAudit(evenement.action)}
+            </p>
+            <p className="text-small break-all text-texte-2">
+              {acteurAudit(evenement)}
+            </p>
+          </div>
+        </div>
+        <ListeDefinitions
+          elements={[
+            {
+              libelle: "Date",
+              valeur: `${formatLongDate(evenement.created_at)} à ${formatTime(evenement.created_at)}`,
+            },
+            {
+              libelle: "Résultat",
+              valeur: <Resultat resultat={evenement.result} />,
+            },
+            {
+              libelle: "Cible",
+              valeur: (
+                <span className="break-all">
+                  {cibleAudit(evenement) ?? "Aucune"}
+                </span>
+              ),
+            },
+            { libelle: "Rôle", valeur: roleAudit(evenement) ?? "Aucun" },
+            { libelle: "Portée", valeur: porteeAudit(evenement) ?? "Aucune" },
+            {
+              libelle: "Appareil",
+              valeur:
+                [evenement.device, evenement.ip_address]
+                  .filter(Boolean)
+                  .join(", ") || "Inconnu",
+            },
+          ]}
+        />
+        <div className="grid gap-4 md:grid-cols-2">
+          <BlocDonnees
+            titre="Valeurs avant"
+            donnees={evenement.before_data}
+            absence="Aucune valeur avant."
+          />
+          <BlocDonnees
+            titre="Valeurs après"
+            donnees={evenement.after_data}
+            absence="Aucune valeur après."
+          />
+        </div>
+        <p className="text-caption text-texte-2">
+          Valeurs avant/après autorisées : les données sensibles (secrets,
+          e-mails, téléphones, jetons) sont masquées à l&apos;écriture et ne
+          sont jamais restituées en clair.
+        </p>
+        <details className="group/technique">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-small font-semibold text-action md:min-h-8">
+            <ChevronRight
+              aria-hidden="true"
+              className="size-4 transition-transform duration-200 ease-out group-open/technique:rotate-90"
+            />
+            Pour le support technique
+          </summary>
+          <div className="flex flex-col gap-4 pt-2">
+            <ListeDefinitions
+              elements={[
+                {
+                  libelle: "Code de l'action",
+                  valeur: <code className="font-mono">{evenement.action}</code>,
+                },
+                {
+                  libelle: "Type de ressource",
+                  valeur: (
+                    <code className="font-mono">{evenement.resource_type}</code>
+                  ),
+                },
+                {
+                  libelle: "Identifiant de ressource",
+                  valeur: evenement.resource_id ? (
+                    <code className="font-mono break-all">
+                      {evenement.resource_id}
+                    </code>
+                  ) : null,
+                },
+                {
+                  libelle: "Référence de la requête",
+                  valeur: evenement.request_id ? (
+                    <code className="font-mono break-all">
+                      {evenement.request_id}
+                    </code>
+                  ) : null,
+                },
+              ]}
+            />
+            <BlocDonnees
+              titre="Métadonnées"
+              donnees={evenement.metadata}
+              absence="Aucune métadonnée."
+            />
+          </div>
+        </details>
+        <DialogFooter>
+          <Button type="button" variant="secondary" onClick={surFermeture}>
+            Fermer
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -235,11 +485,12 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
     ...(cibleValide ? { target_user_id: cibleValide } : {}),
   }));
   const [cible, setCible] = React.useState<string | null>(cibleValide);
-  const [action, setAction] = React.useState<string>(TOUTES_ACTIONS);
+  const [action, setAction] = React.useState<ChoixCode | null>(null);
   const [resultat, setResultat] = React.useState<string>(TOUS_RESULTATS);
   const [acteur, setActeur] = React.useState("");
-  const [typeRessource, setTypeRessource] =
-    React.useState<string>(TOUS_TYPES_RESSOURCE);
+  const [typeRessource, setTypeRessource] = React.useState<ChoixCode | null>(
+    null,
+  );
   const [ressourceId, setRessourceId] = React.useState("");
   const [du, setDu] = React.useState("");
   const [au, setAu] = React.useState("");
@@ -288,7 +539,6 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
   }, [charger, cibleValide]);
 
   function appliquerFiltres() {
-    const filtreAction = action === TOUTES_ACTIONS ? undefined : action;
     const filtreResultat =
       resultat === TOUS_RESULTATS ? undefined : (resultat as ResultatAudit);
     const acteurNettoye = acteur.trim();
@@ -318,11 +568,10 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
     void charger({
       page: 1,
       page_size: TAILLE_PAGE_AUDIT,
-      action: filtreAction,
+      action: action?.code,
       result: filtreResultat,
       actor_user_id: acteurNettoye || undefined,
-      resource_type:
-        typeRessource === TOUS_TYPES_RESSOURCE ? undefined : typeRessource,
+      resource_type: typeRessource?.code,
       resource_id: ressourceNettoyee || undefined,
       from: filtreDu,
       to: filtreAu,
@@ -331,10 +580,10 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
   }
 
   function reinitialiserFiltres() {
-    setAction(TOUTES_ACTIONS);
+    setAction(null);
     setResultat(TOUS_RESULTATS);
     setActeur("");
-    setTypeRessource(TOUS_TYPES_RESSOURCE);
+    setTypeRessource(null);
     setRessourceId("");
     setDu("");
     setAu("");
@@ -396,219 +645,80 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
     });
   }
 
-  if (etat.phase === "chargement") {
-    return (
-      <div className="flex flex-col gap-4">
-        {banniereExport ? <Banniere banniere={banniereExport} /> : null}
-        <p role="status" className="text-small text-neutral-700">
-          Chargement du journal d&apos;audit…
-        </p>
-      </div>
-    );
-  }
-
-  if (etat.phase === "panne") {
-    return (
-      <ErrorState
-        description="Le chargement du journal d'audit n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void charger(filtres);
-        }}
-      />
-    );
-  }
-
   if (etat.phase === "interdit") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="acces-refuse"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Accès non autorisé
-            </p>
-            <p className="text-small text-neutral-700">
-              Vous n&apos;avez pas la permission requise pour consulter le
-              journal d&apos;audit de cet établissement.
-            </p>
-          </div>
-        </div>
-        <div>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => naviguerVers("/espace")}
-          >
-            Retour à mon espace
-          </Button>
-        </div>
-      </div>
+      <>
+        <EntetePage titre="Journal d'audit" />
+        <AccesRefuse>
+          Vous n&apos;avez pas la permission requise pour consulter le journal
+          d&apos;audit de cet établissement.
+        </AccesRefuse>
+      </>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour consulter le journal d&apos;audit
-              de votre établissement.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <>
+        <EntetePage titre="Journal d'audit" />
+        <SessionExpiree>
+          Connectez-vous à nouveau pour consulter le journal d&apos;audit de
+          votre établissement.
+        </SessionExpiree>
+      </>
     );
   }
 
-  const { evenements, pagination } = etat;
-
-  const colonnes: DataTableColumnDef<EvenementAudit>[] = [
-    {
-      accessorKey: "created_at",
-      header: "Date",
-      cell: ({ row }) => (
-        <span className="text-small text-neutral-700">
-          le {formatDate(row.original.created_at)} à{" "}
-          {formatTime(row.original.created_at)}
-        </span>
-      ),
-    },
-    {
-      id: "acteur",
-      accessorFn: (ligne) => acteurAudit(ligne),
-      header: "Acteur",
-      cell: ({ row }) => (
-        <span className="text-small break-words text-neutral-950">
-          {acteurAudit(row.original)}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "action",
-      header: "Action",
-      cell: ({ row }) => (
-        <div className="flex flex-col gap-0.5">
-          <span className="text-small font-medium text-neutral-950">
-            {libelleActionAudit(row.original.action)}
-          </span>
-          <code className="text-caption text-neutral-700">
-            {row.original.action}
-          </code>
-        </div>
-      ),
-    },
-    {
-      id: "resultat",
-      accessorFn: (ligne) => libelleResultatAudit(ligne.result),
-      header: "Résultat",
-      cell: ({ row }) => <BadgeResultat resultat={row.original.result} />,
-    },
-    {
-      id: "cible",
-      accessorFn: (ligne) => cibleAudit(ligne) ?? "",
-      header: "Cible",
-      cell: ({ row }) => (
-        <span className="text-small break-all text-neutral-700">
-          {cibleAudit(row.original) ?? "—"}
-        </span>
-      ),
-    },
-    {
-      id: "role",
-      accessorFn: (ligne) => resumeRolePortee(ligne) ?? "",
-      header: "Rôle / portée",
-      cell: ({ row }) => (
-        <span className="text-small text-neutral-700">
-          {resumeRolePortee(row.original) ?? "—"}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "request_id",
-      header: "Request ID",
-      cell: ({ row }) =>
-        row.original.request_id ? (
-          <code className="text-caption break-all text-neutral-700">
-            {row.original.request_id}
-          </code>
-        ) : (
-          <span className="text-small text-neutral-700">—</span>
-        ),
-    },
-  ];
+  const pagination = etat.phase === "liste" ? etat.pagination : null;
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => naviguerVers("/espace")}
-        >
-          Retour à mon espace
-        </Button>
-      </div>
+    <>
+      <EntetePage
+        titre="Journal d'audit"
+        precision={
+          pagination
+            ? `${new Intl.NumberFormat("fr-FR").format(pagination.total)} ${pagination.total > 1 ? "entrées" : "entrée"}`
+            : undefined
+        }
+        contexte="Journal en lecture seule : aucune entrée ne peut être modifiée ni supprimée. Chaque export CSV est lui-même enregistré dans le journal."
+        actions={
+          <Button
+            type="button"
+            variant="secondary"
+            loading={exportEnCours}
+            loadingText="Export en cours…"
+            onClick={() => {
+              void exporter();
+            }}
+          >
+            <Download aria-hidden="true" className="size-4.5" />
+            Exporter en CSV
+          </Button>
+        }
+      />
 
-      {banniereExport ? <Banniere banniere={banniereExport} /> : null}
+      {banniereExport ? (
+        <Alerte
+          ton={banniereExport.tone === "succes" ? "succes" : "danger"}
+          titre={banniereExport.texte}
+        />
+      ) : null}
 
-      <section
-        aria-labelledby="filtres-audit-titre"
-        className="flex flex-col gap-3"
-      >
-        <h2
-          id="filtres-audit-titre"
-          className="text-body font-semibold text-neutral-950"
-        >
-          Filtres
-        </h2>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <section aria-label="Filtres" className="flex flex-col gap-4">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))]">
           <FormField id="audit-action" label="Action">
             {(controlProps) => (
-              <Select value={action} onValueChange={setAction}>
-                <SelectTrigger
-                  id={controlProps.id}
-                  aria-describedby={controlProps["aria-describedby"]}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={TOUTES_ACTIONS}>
-                    Toutes les actions
-                  </SelectItem>
-                  {ACTIONS_AUDIT.map((entree) => (
-                    <SelectItem key={entree.code} value={entree.code}>
-                      {entree.libelle}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SelecteurRecherche<ChoixCode>
+                {...controlProps}
+                options={CHOIX_ACTIONS}
+                cleDe={(choix) => choix.code}
+                libelleDe={(choix) => choix.libelle}
+                detailDe={(choix) => choix.domaine}
+                valeur={action}
+                surChangement={setAction}
+                invite="Toutes les actions"
+                aucun="Aucune action de ce nom."
+              />
             )}
           </FormField>
           <FormField id="audit-resultat" label="Résultat">
@@ -633,46 +743,6 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
               </Select>
             )}
           </FormField>
-          <FormField id="audit-type-ressource" label="Type de ressource">
-            {(controlProps) => (
-              <Select value={typeRessource} onValueChange={setTypeRessource}>
-                <SelectTrigger
-                  id={controlProps.id}
-                  aria-describedby={controlProps["aria-describedby"]}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={TOUS_TYPES_RESSOURCE}>
-                    Tous les types
-                  </SelectItem>
-                  {TYPES_RESSOURCE_AUDIT.map((entree) => (
-                    <SelectItem key={entree.code} value={entree.code}>
-                      {entree.libelle}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-          </FormField>
-          <FormField id="audit-acteur" label="Acteur (identifiant)">
-            <Input
-              value={acteur}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="UUID de l'acteur"
-              onChange={(evenement) => setActeur(evenement.target.value)}
-            />
-          </FormField>
-          <FormField id="audit-ressource" label="Ressource (identifiant)">
-            <Input
-              value={ressourceId}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="UUID de la ressource"
-              onChange={(evenement) => setRessourceId(evenement.target.value)}
-            />
-          </FormField>
           <FormField id="audit-du" label="Du">
             <DateField
               value={du}
@@ -688,28 +758,68 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
             />
           </FormField>
         </div>
+        <details className="group/precis">
+          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-small font-semibold text-action md:min-h-8">
+            <ChevronRight
+              aria-hidden="true"
+              className="size-4 transition-transform duration-200 ease-out group-open/precis:rotate-90"
+            />
+            Chercher une personne ou un objet précis
+          </summary>
+          <div className="grid gap-4 pt-3 md:grid-cols-3">
+            <FormField id="audit-acteur" label="Acteur (identifiant)">
+              <Input
+                value={acteur}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="UUID de l'acteur"
+                onChange={(evenement) => setActeur(evenement.target.value)}
+              />
+            </FormField>
+            <FormField id="audit-type-ressource" label="Type de ressource">
+              {(controlProps) => (
+                <SelecteurRecherche<ChoixCode>
+                  {...controlProps}
+                  options={TYPES_RESSOURCE_AUDIT}
+                  cleDe={(choix) => choix.code}
+                  libelleDe={(choix) => choix.libelle}
+                  valeur={typeRessource}
+                  surChangement={setTypeRessource}
+                  invite="Tous les types"
+                  aucun="Aucun type de ce nom."
+                />
+              )}
+            </FormField>
+            <FormField id="audit-ressource" label="Ressource (identifiant)">
+              <Input
+                value={ressourceId}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="UUID de la ressource"
+                onChange={(evenement) => setRessourceId(evenement.target.value)}
+              />
+            </FormField>
+          </div>
+        </details>
 
         {cible ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-caption text-neutral-700">
-              Membre ciblé :
-            </span>
-            <code className="rounded-sm bg-neutral-100 px-2 py-1 font-mono text-caption break-all text-neutral-950">
-              {cible}
-            </code>
+          <div className="flex flex-wrap items-center gap-2 self-start rounded-lg bg-selection py-1.5 pr-1.5 pl-4 text-small text-texte-1">
+            <span>Membre ciblé :</span>
+            <code className="font-mono text-caption break-all">{cible}</code>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               onClick={retirerCible}
             >
+              <X aria-hidden="true" className="size-4" />
               Retirer ce filtre
             </Button>
           </div>
         ) : null}
 
         {erreurFiltres ? (
-          <p role="alert" className="text-caption text-danger-600">
+          <p role="alert" className="text-small font-medium text-danger">
             {erreurFiltres}
           </p>
         ) : null}
@@ -718,247 +828,64 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
           <Button type="button" onClick={appliquerFiltres}>
             Appliquer les filtres
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={reinitialiserFiltres}
-          >
+          <Button type="button" variant="ghost" onClick={reinitialiserFiltres}>
             Réinitialiser
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            loading={exportEnCours}
-            loadingText="Export en cours…"
-            onClick={() => {
-              void exporter();
-            }}
-          >
-            <Download aria-hidden="true" className="size-4" />
-            Exporter en CSV
           </Button>
         </div>
       </section>
 
-      <section className="flex flex-col gap-3">
-        <p className="text-caption text-neutral-700">
-          Journal en lecture seule : aucune entrée ne peut être modifiée ni
-          supprimée. Chaque export CSV est lui-même enregistré dans le journal.
-        </p>
-        <DataTable
-          columns={colonnes}
-          data={evenements}
-          caption="Journal d'audit de l'établissement"
-          getRowId={(ligne) => ligne.id}
-          getRowLabel={(ligne) =>
-            `${libelleActionAudit(ligne.action)} — ${acteurAudit(ligne)}`
-          }
-          entityLabel="entrée"
-          totalCount={pagination.total}
-          pageSize={TAILLE_PAGE_AUDIT}
-          searchable={false}
-          emptyMessage="Aucun événement ne correspond aux filtres."
-          rowActions={(ligne) => (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setDetail(ligne)}
-            >
-              <Eye aria-hidden="true" className="size-4" />
-              Détail
-            </Button>
-          )}
-          renderMobileCard={(ligne) => (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <span className="text-small font-semibold text-neutral-950">
-                  {libelleActionAudit(ligne.action)}
-                </span>
-                <span className="text-caption text-neutral-700">
-                  le {formatDate(ligne.created_at)} à{" "}
-                  {formatTime(ligne.created_at)}
-                </span>
-              </div>
-              <BadgeResultat resultat={ligne.result} />
-              <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-                <div className="flex flex-wrap gap-1">
-                  <dt className="font-medium text-neutral-950">Acteur :</dt>
-                  <dd className="break-words">{acteurAudit(ligne)}</dd>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  <dt className="font-medium text-neutral-950">Cible :</dt>
-                  <dd className="break-all">{cibleAudit(ligne) ?? "—"}</dd>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  <dt className="font-medium text-neutral-950">
-                    Rôle / portée :
-                  </dt>
-                  <dd>{resumeRolePortee(ligne) ?? "—"}</dd>
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  <dt className="font-medium text-neutral-950">
-                    Request ID :
-                  </dt>
-                  <dd className="break-all">{ligne.request_id ?? "—"}</dd>
-                </div>
-              </dl>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="self-start"
-                onClick={() => setDetail(ligne)}
-              >
-                <Eye aria-hidden="true" className="size-4" />
-                Détail
-              </Button>
-            </div>
-          )}
-        />
+      {etat.phase === "chargement" ? (
+        <SkeletonTable rows={8} label="Chargement du journal d'audit…" />
+      ) : null}
 
-        {pagination.total_pages > 1 ? (
-          <nav
-            aria-label="Pagination du journal d'audit"
-            className="flex flex-wrap items-center gap-2"
-          >
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={pagination.page <= 1}
-              onClick={() => allerPage(pagination.page - 1)}
-            >
-              Précédent
-            </Button>
-            <span className="text-small text-neutral-700">
-              Page {pagination.page} sur {pagination.total_pages}
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={pagination.page >= pagination.total_pages}
-              onClick={() => allerPage(pagination.page + 1)}
-            >
-              Suivant
-            </Button>
-          </nav>
-        ) : null}
-      </section>
+      {etat.phase === "panne" ? (
+        <ErrorState
+          description="Le chargement du journal d'audit n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void charger(filtres);
+          }}
+        />
+      ) : null}
+
+      {etat.phase === "liste" && etat.evenements.length === 0 ? (
+        <EmptyState
+          title="Aucun événement ne correspond aux filtres."
+          description="Élargissez la période ou réinitialisez les filtres."
+        />
+      ) : null}
+
+      {etat.phase === "liste" && etat.evenements.length > 0 ? (
+        <div className="flex animate-page flex-col gap-9">
+          {regrouperParJour(etat.evenements).map((jour) => (
+            <section key={jour.cle} className="flex flex-col gap-2">
+              <TitreJour iso={jour.evenements[0]!.created_at} />
+              <ul className="flex flex-col">
+                {jour.evenements.map((evenement) => (
+                  <LigneJournal
+                    key={evenement.id}
+                    evenement={evenement}
+                    surDetail={() => setDetail(evenement)}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
+          <Pagination
+            libelle="Pagination du journal d'audit"
+            page={etat.pagination.page}
+            pages={etat.pagination.total_pages}
+            surPage={allerPage}
+          />
+        </div>
+      ) : null}
 
       {detail ? (
-        <Dialog
-          open
-          onOpenChange={(ouvert) => {
-            if (!ouvert) setDetail(null);
-          }}
-        >
-          <DialogContent size="md">
-            <DialogHeader>
-              <DialogTitle>Détail de l&apos;événement</DialogTitle>
-              <DialogDescription>
-                Entrée du journal d&apos;audit en lecture seule : elle ne peut
-                être ni modifiée ni supprimée.
-              </DialogDescription>
-            </DialogHeader>
-            <dl className="flex flex-col gap-2 text-small">
-              <LigneDetail libelle="Date">
-                le {formatDate(detail.created_at)} à{" "}
-                {formatTime(detail.created_at)}
-              </LigneDetail>
-              <LigneDetail libelle="Acteur">
-                {acteurAudit(detail)}
-              </LigneDetail>
-              <LigneDetail libelle="Action">
-                {libelleActionAudit(detail.action)}{" "}
-                <code className="text-caption text-neutral-700">
-                  ({detail.action})
-                </code>
-              </LigneDetail>
-              <LigneDetail libelle="Résultat">
-                <BadgeResultat resultat={detail.result} />
-              </LigneDetail>
-              <LigneDetail libelle="Type de ressource">
-                <code>{detail.resource_type}</code>
-              </LigneDetail>
-              <LigneDetail libelle="Identifiant de ressource">
-                {detail.resource_id ?? "—"}
-              </LigneDetail>
-              <LigneDetail libelle="Cible">
-                {cibleAudit(detail) ?? "—"}
-              </LigneDetail>
-              <LigneDetail libelle="Rôle">
-                {roleAudit(detail) ?? "—"}
-              </LigneDetail>
-              <LigneDetail libelle="Portée">
-                {porteeAudit(detail) ?? "—"}
-              </LigneDetail>
-              <LigneDetail libelle="Adresse IP">
-                {detail.ip_address ?? "—"}
-              </LigneDetail>
-              <LigneDetail libelle="Appareil">
-                {detail.device ?? "—"}
-              </LigneDetail>
-              <LigneDetail libelle="Request ID">
-                {detail.request_id ?? "—"}
-              </LigneDetail>
-            </dl>
-            <p className="text-caption text-neutral-700">
-              Valeurs avant/après autorisées : les données sensibles (secrets,
-              e-mails, téléphones, jetons) sont masquées à l&apos;écriture et ne
-              sont jamais restituées en clair.
-            </p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1">
-                <h3 className="text-small font-semibold text-neutral-950">
-                  Valeurs avant
-                </h3>
-                {detail.before_data ? (
-                  <pre className="max-h-48 overflow-auto rounded-sm border border-neutral-200 bg-neutral-50 p-3 font-mono text-caption break-all whitespace-pre-wrap text-neutral-950">
-                    {JSON.stringify(detail.before_data, null, 2)}
-                  </pre>
-                ) : (
-                  <p className="text-small text-neutral-700">
-                    Aucune valeur avant.
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-col gap-1">
-                <h3 className="text-small font-semibold text-neutral-950">
-                  Valeurs après
-                </h3>
-                {detail.after_data ? (
-                  <pre className="max-h-48 overflow-auto rounded-sm border border-neutral-200 bg-neutral-50 p-3 font-mono text-caption break-all whitespace-pre-wrap text-neutral-950">
-                    {JSON.stringify(detail.after_data, null, 2)}
-                  </pre>
-                ) : (
-                  <p className="text-small text-neutral-700">
-                    Aucune valeur après.
-                  </p>
-                )}
-              </div>
-            </div>
-            <div className="flex flex-col gap-1">
-              <h3 className="text-small font-semibold text-neutral-950">
-                Métadonnées
-              </h3>
-              <pre className="max-h-64 overflow-auto rounded-sm border border-neutral-200 bg-neutral-50 p-3 font-mono text-caption break-all whitespace-pre-wrap text-neutral-950">
-                {JSON.stringify(detail.metadata, null, 2)}
-              </pre>
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setDetail(null)}
-              >
-                Fermer
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <DetailEvenement
+          evenement={detail}
+          surFermeture={() => setDetail(null)}
+        />
       ) : null}
-    </div>
+    </>
   );
 }

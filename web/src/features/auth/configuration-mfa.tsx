@@ -1,12 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, Download, ShieldCheck } from "lucide-react";
+import { Download } from "lucide-react";
 import qrcode from "qrcode-generator";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
-import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { BoutonEtape, CLASSES_BOUTON } from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { ChampCode } from "@/features/auth/champ-code";
+import { EnCours } from "@/features/auth/en-cours";
+import { Issue } from "@/features/auth/issue";
 import {
   chargerEtatMfa,
   confirmerEnrolementMfa,
@@ -74,26 +78,12 @@ type Banniere = {
   description?: string;
 };
 
-function BanniereErreur({ titre, description }: Banniere) {
-  return (
-    <div
-      role="alert"
-      data-slot="erreur-configuration-mfa"
-      className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-danger-600"
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className="text-small font-semibold text-neutral-950">{titre}</p>
-        {description ? (
-          <p className="text-small text-neutral-700">{description}</p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
+const ENTETE = (
+  <EnteteEtape titre="Authentification multifacteur">
+    Renforcez la sécurité de votre compte avec une application
+    d&apos;authentification.
+  </EnteteEtape>
+);
 
 function genererSvgQr(uri: string): string {
   const qr = qrcode(0, "M");
@@ -305,97 +295,74 @@ export function ConfigurationMfa() {
 
   if (etat.phase === "initialisation") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement de la configuration…
-      </p>
+      <div className="flex flex-col gap-8">
+        {ENTETE}
+        <EnCours>Chargement de la configuration…</EnCours>
+      </div>
     );
   }
 
   if (etat.phase === "panne") {
     return (
-      <ErrorState
-        description="Le chargement de la configuration MFA n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void initialiser();
-        }}
-      />
+      <div className="flex flex-col gap-8">
+        {ENTETE}
+        <ErrorState
+          description="Le chargement de la configuration MFA n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void initialiser();
+          }}
+        />
+      </div>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="configuration-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              {etat.titre}
-            </p>
-            <p className="text-small text-neutral-700">{etat.description}</p>
-          </div>
-        </div>
+      <Issue
+        slot="configuration-expiree"
+        issue={{
+          ton: "erreur",
+          titre: etat.titre,
+          description: etat.description,
+        }}
+      >
         <Button
-          type="button"
-          className="w-full"
+          className={CLASSES_BOUTON}
           onClick={() => naviguerVers("/connexion")}
         >
           Se reconnecter
         </Button>
-      </div>
+      </Issue>
     );
   }
 
   if (etat.phase === "deja_active") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="status"
-          data-slot="mfa-deja-active"
-          className="flex items-start gap-3 rounded-md border border-success-600 bg-success-bg px-4 py-4"
-        >
-          <ShieldCheck
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-success-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              L&apos;authentification multifacteur est déjà active sur ce
-              compte.
-            </p>
-            <p className="text-small text-neutral-700">
-              Votre compte est protégé par un code de vérification à chaque
-              connexion.
-            </p>
-          </div>
-        </div>
+      <Issue
+        slot="mfa-deja-active"
+        issue={{
+          ton: "succes",
+          titre:
+            "L'authentification multifacteur est déjà active sur ce compte.",
+          description:
+            "Votre compte est protégé par un code de vérification à chaque connexion.",
+        }}
+      >
         <Button
-          type="button"
-          className="w-full"
+          className={CLASSES_BOUTON}
           onClick={() => naviguerVers("/espace")}
         >
           Retour à l&apos;espace
         </Button>
-      </div>
+      </Issue>
     );
   }
 
   if (etat.phase === "intro") {
     return (
-      <div className="flex flex-col gap-4">
-        {email ? (
-          <p className="text-small text-neutral-700">
-            Compte :{" "}
-            <span className="font-medium text-neutral-950">{email}</span>
-          </p>
-        ) : null}
+      <div className="flex flex-col gap-8">
+        {ENTETE}
 
         {panneAction ? (
           <ErrorState
@@ -408,18 +375,26 @@ export function ConfigurationMfa() {
           />
         ) : null}
 
-        <p className="text-small text-neutral-700">
-          Vous allez activer l&apos;authentification multifacteur : à chaque
-          connexion, un code à 6 chiffres généré par une application
-          d&apos;authentification sera demandé en plus de votre mot de passe.
-        </p>
-        <p className="text-small text-neutral-700">
-          Préparez une application compatible TOTP (par exemple Google
-          Authenticator ou Authy) avant de continuer.
-        </p>
-        <Button
-          type="button"
-          className="w-full"
+        <div className="flex flex-col gap-4 text-body text-texte-1">
+          {email ? (
+            <p className="text-small break-words text-texte-2">
+              Compte :{" "}
+              <span className="font-semibold text-texte-1">{email}</span>
+            </p>
+          ) : null}
+          <p>
+            Vous allez activer l&apos;authentification multifacteur : à chaque
+            connexion, un code à 6 chiffres généré par une application
+            d&apos;authentification sera demandé en plus de votre mot de passe.
+          </p>
+          <p>
+            Préparez une application compatible TOTP (par exemple Google
+            Authenticator ou Authy) avant de continuer.
+          </p>
+        </div>
+
+        <BoutonEtape
+          className="h-auto min-h-13 py-3 whitespace-normal md:h-auto md:min-h-13 pointer-coarse:h-auto pointer-coarse:min-h-13"
           loading={enEnvoi}
           loadingText="Préparation de l'enrôlement…"
           onClick={() => {
@@ -427,7 +402,7 @@ export function ConfigurationMfa() {
           }}
         >
           Configurer l&apos;authentification multifacteur
-        </Button>
+        </BoutonEtape>
       </div>
     );
   }
@@ -437,43 +412,50 @@ export function ConfigurationMfa() {
     const svgQr = genererSvgQr(cle.otpauth_uri);
 
     return (
-      <div className="flex flex-col gap-5">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-body font-semibold text-neutral-950">
-            1. Scannez le code QR
-          </h2>
-          <p className="text-small text-neutral-700">
-            Dans votre application d&apos;authentification, ajoutez un compte
-            en scannant ce code QR pour « {cle.issuer} ».
-          </p>
-        </div>
+      <div className="flex flex-col gap-8">
+        <EnteteEtape titre="Authentification multifacteur" />
 
-        <div
-          role="img"
-          aria-label={`Code QR d'enrôlement pour ${cle.account_name}`}
-          data-slot="qr-mfa"
-          className="mx-auto aspect-square w-full max-w-64 rounded-md border border-neutral-200 bg-surface p-2 [&_svg]:size-full"
-          dangerouslySetInnerHTML={{ __html: svgQr }}
-        />
+        <section className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-title font-semibold text-texte-1">
+              1. Scannez le code QR
+            </h2>
+            <p className="text-small text-texte-2">
+              Dans votre application d&apos;authentification, ajoutez un compte
+              en scannant ce code QR pour « {cle.issuer} ».
+            </p>
+          </div>
 
-        <div className="flex flex-col gap-1">
-          <h2 className="text-body font-semibold text-neutral-950">
-            Ou saisissez la clé manuelle
-          </h2>
-          <p className="text-small text-neutral-700">
-            Si vous ne pouvez pas scanner le code QR, saisissez cette clé dans
-            votre application (compte {cle.account_name}).
-          </p>
-          <code
-            data-slot="cle-manuelle"
-            className="mt-1 block rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-center font-mono text-mono tracking-wider text-neutral-950 [overflow-wrap:anywhere]"
-          >
-            {cle.manual_key}
-          </code>
-        </div>
+          {/* Fond blanc dans les deux thèmes : un code QR inversé ne se lit pas. */}
+          <div className="flex justify-center rounded-xl bg-sarcelle p-6">
+            <div
+              role="img"
+              aria-label={`Code QR d'enrôlement pour ${cle.account_name}`}
+              data-slot="qr-mfa"
+              className="aspect-square w-full max-w-52 rounded-lg bg-sur-bouton p-2 [&_svg]:size-full"
+              dangerouslySetInnerHTML={{ __html: svgQr }}
+            />
+          </div>
 
-        <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-          <h2 className="text-body font-semibold text-neutral-950">
+          <div className="flex flex-col gap-1">
+            <h3 className="text-small font-semibold text-texte-1">
+              Ou saisissez la clé manuelle
+            </h3>
+            <p className="text-small text-texte-2">
+              Si vous ne pouvez pas scanner le code QR, saisissez cette clé dans
+              votre application (compte {cle.account_name}).
+            </p>
+            <code
+              data-slot="cle-manuelle"
+              className="mt-2 block rounded-md bg-structure px-4 py-3 font-mono text-mono tracking-wider [overflow-wrap:anywhere] text-texte-1"
+            >
+              {cle.manual_key}
+            </code>
+          </div>
+        </section>
+
+        <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+          <h2 className="text-title font-semibold text-texte-1">
             2. Confirmez avec un code à 6 chiffres
           </h2>
 
@@ -489,47 +471,31 @@ export function ConfigurationMfa() {
           ) : null}
 
           {banniere ? (
-            <BanniereErreur
-              titre={banniere.titre}
-              description={banniere.description}
-            />
+            <Alerte ton="danger" titre={banniere.titre}>
+              {banniere.description}
+            </Alerte>
           ) : null}
 
-          <FormField
+          <ChampCode
             id="code-confirmation-mfa"
-            label="Code à 6 chiffres"
-            required
-            error={erreurCode ?? undefined}
-          >
-            {(controlProps) => (
-              <Input
-                {...controlProps}
-                type="text"
-                name="code-confirmation-mfa"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                autoCapitalize="none"
-                spellCheck={false}
-                maxLength={6}
-                value={code}
-                onChange={(event) => {
-                  setCode(event.target.value);
-                  if (erreurCode) setErreurCode(null);
-                  if (banniere) setBanniere(null);
-                }}
-                disabled={enEnvoi}
-              />
-            )}
-          </FormField>
+            valeur={code}
+            erreur={erreurCode ?? undefined}
+            disabled={enEnvoi}
+            onChange={(valeur) => {
+              setCode(valeur);
+              if (erreurCode) setErreurCode(null);
+              if (banniere) setBanniere(null);
+            }}
+          />
 
-          <Button
+          <BoutonEtape
             type="submit"
             loading={enEnvoi}
             loadingText="Activation en cours…"
-            className="w-full"
+            className="mt-2 h-auto min-h-13 py-3 whitespace-normal md:h-auto md:min-h-13 pointer-coarse:h-auto pointer-coarse:min-h-13"
           >
             Activer l&apos;authentification multifacteur
-          </Button>
+          </BoutonEtape>
         </form>
       </div>
     );
@@ -540,67 +506,48 @@ export function ConfigurationMfa() {
   const compte = email ?? confirmation.session?.email ?? "votre compte";
 
   return (
-    <div className="flex flex-col gap-4">
-      <div
-        role="status"
-        data-slot="codes-secours-affiches"
-        className="flex items-start gap-3 rounded-md border border-success-600 bg-success-bg px-4 py-4"
-      >
-        <ShieldCheck
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-success-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Authentification multifacteur activée.
-          </p>
-          <p className="text-small text-neutral-700">
-            Conservez ces codes de secours hors ligne : ils permettent de vous
-            connecter si vous perdez votre application.
-          </p>
-        </div>
-      </div>
+    <div className="flex flex-col gap-6">
+      <Issue
+        slot="codes-secours-affiches"
+        issue={{
+          ton: "succes",
+          titre: "Authentification multifacteur activée.",
+          description:
+            "Conservez ces codes de secours hors ligne : ils permettent de vous connecter si vous perdez votre application.",
+        }}
+      />
 
-      <div
-        data-slot="avertissement-codes-secours"
-        className="flex items-start gap-3 rounded-md border border-warning-600 bg-warning-bg px-4 py-4"
+      <Alerte
+        ton="attention"
+        titre="Ces codes ne seront plus affichés après avoir quitté cet écran."
       >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-warning-600"
-        />
-        <p className="text-small text-neutral-950">
-          Ces codes ne seront plus affichés après avoir quitté cet écran.
-          Chaque code ne peut être utilisé qu&apos;une seule fois.
-        </p>
-      </div>
+        Chaque code ne peut être utilisé qu&apos;une seule fois.
+      </Alerte>
 
       <ul
         aria-label="Codes de secours"
-        className="grid grid-cols-1 gap-2 rounded-md border border-neutral-200 bg-neutral-50 p-4 sm:grid-cols-2"
+        className="grid grid-cols-1 gap-x-6 gap-y-2 rounded-xl bg-beurre p-5 text-encre-beurre sm:grid-cols-2"
       >
         {confirmation.recovery_codes.map((valeur) => (
           <li key={valeur}>
-            <code className="font-mono text-mono tracking-wider text-neutral-950">
-              {valeur}
-            </code>
+            <code className="font-mono text-body font-semibold">{valeur}</code>
           </li>
         ))}
       </ul>
 
-      <Button
-        type="button"
-        variant="secondary"
-        className="w-full"
-        onClick={() => telechargerCodes(confirmation.recovery_codes, compte)}
-      >
-        <Download aria-hidden="true" className="size-4" />
-        Télécharger les codes de secours
-      </Button>
-
-      <Button type="button" className="w-full" onClick={continuer}>
-        J&apos;ai enregistré mes codes — continuer
-      </Button>
+      <div className="flex flex-col gap-3">
+        <Button className={CLASSES_BOUTON} onClick={continuer}>
+          J&apos;ai enregistré mes codes — continuer
+        </Button>
+        <Button
+          variant="secondary"
+          className={CLASSES_BOUTON}
+          onClick={() => telechargerCodes(confirmation.recovery_codes, compte)}
+        >
+          <Download aria-hidden="true" className="size-5" />
+          Télécharger les codes de secours
+        </Button>
+      </div>
     </div>
   );
 }

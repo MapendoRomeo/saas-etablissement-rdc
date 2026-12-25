@@ -1,0 +1,87 @@
+export type TypeEntite =
+  | "school"
+  | "student"
+  | "employee"
+  | "contract"
+  | "expense"
+  | "justification"
+  | "class";
+
+export type NiveauAcces = "staff" | "family" | "restricted";
+
+/** État d'analyse calculé par l'API, avec son message. */
+export type EtatAnalyse =
+  | "awaiting_upload"
+  | "pending"
+  | "unavailable"
+  | "failed"
+  | "clean"
+  | "infected"
+  | "rejected";
+
+export type DocumentRecu = {
+  id: string;
+  title: string;
+  category: string;
+  category_label: string;
+  original_filename: string;
+  mime_type: string;
+  size_bytes: number;
+  access_level: NiveauAcces;
+  status: "pending" | "uploaded" | "available" | "quarantined";
+  scan: { state: EtatAnalyse; message: string };
+  owner: { type: TypeEntite; id: string | null; label: string | null };
+  /** Absent pour une famille. */
+  uploaded_by: { user_id: string; label: string | null } | null;
+  created_at: string;
+  scanned_at: string | null;
+  can_download: boolean;
+  can_delete: boolean;
+  can_rescan: boolean;
+};
+
+export type ReglagesDocuments = {
+  max_size_bytes: number;
+  mime_types: { code: string; label: string }[];
+  /** `owner_types` vide : la catégorie vaut pour toutes les entités. */
+  categories: { code: string; label: string; owner_types: TypeEntite[] }[];
+  storage_available: boolean;
+  scanner_available: boolean;
+};
+
+export type SaisieDocument = {
+  owner_type: TypeEntite;
+  owner_id: string | null;
+  category: string;
+  title: string | null;
+  original_filename: string;
+  mime_type: string;
+  size_bytes: number;
+  access_level: NiveauAcces | null;
+};
+
+export type DepotOuvert = {
+  document: DocumentRecu;
+  upload: {
+    method: "PUT";
+    url: string;
+    headers: Record<string, string>;
+    expires_in: number;
+  };
+};
+
+export const LIBELLES_ENTITES: Record<TypeEntite, string> = {
+  school: "Établissement",
+  student: "Élève",
+  employee: "Personnel",
+  contract: "Contrat",
+  expense: "Dépense",
+  justification: "Justificatif d'absence",
+  class: "Classe",
+};
+
+export const LIBELLES_NIVEAUX: Record<NiveauAcces, string> = {
+  staff: "Équipe",
+  family: "Équipe et famille",
+  restricted: "Restreint",
+};

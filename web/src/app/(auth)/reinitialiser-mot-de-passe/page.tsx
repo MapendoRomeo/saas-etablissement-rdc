@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { EnteteEtape } from "@/features/auth/cadre";
 import { ReinitialisationMotDePasse } from "@/features/auth/reinitialisation-mot-de-passe";
 import {
   extraireJetonReinitialisation,
@@ -27,33 +28,17 @@ export default function ReinitialiserMotDePassePage({
   searchParams: Promise<ParametresRecherche>;
 }) {
   return (
-    <main className="min-h-screen bg-neutral-50 text-neutral-950">
-      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 py-10 md:py-16">
-        <header className="flex flex-col gap-2">
-          <p className="text-caption font-medium text-neutral-700">
-            Réinitialisation
+    <Suspense
+      fallback={
+        <div className="flex flex-col gap-8">
+          <EnteteEtape titre="Réinitialiser votre mot de passe" />
+          <p role="status" className="text-small text-texte-2">
+            Chargement en cours…
           </p>
-          <h1 className="text-heading font-semibold">
-            Réinitialiser votre mot de passe
-          </h1>
-          <p className="text-body text-neutral-700">
-            Choisissez un nouveau mot de passe pour retrouver l&apos;accès à
-            votre espace.
-          </p>
-        </header>
-
-        <section className="rounded-md border border-neutral-200 bg-surface p-6 shadow-elevation-1">
-          <Suspense
-            fallback={
-              <p className="text-small text-neutral-700">
-                Chargement en cours…
-              </p>
-            }
-          >
-            <ContenuReinitialisation searchParams={searchParams} />
-          </Suspense>
-        </section>
-      </div>
-    </main>
+        </div>
+      }
+    >
+      <ContenuReinitialisation searchParams={searchParams} />
+    </Suspense>
   );
 }

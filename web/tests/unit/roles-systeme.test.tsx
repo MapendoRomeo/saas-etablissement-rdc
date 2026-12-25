@@ -114,10 +114,14 @@ describe("RolesSysteme", () => {
     expect(screen.getByText("audit.read")).toBeInTheDocument();
     expect(screen.getByText("payroll.approve")).toBeInTheDocument();
 
+    // En français d'abord, rangées par domaine.
+    expect(screen.getByText("Consulter le journal d'audit")).toBeInTheDocument();
+    expect(screen.getByText("Approuver une paie")).toBeInTheDocument();
+
     await user.click(
-      screen.getByRole("button", { name: "Retour à mon espace" }),
+      screen.getByRole("button", { name: "Rôles personnalisés" }),
     );
-    expect(naviguerMock).toHaveBeenCalledWith("/espace");
+    expect(naviguerMock).toHaveBeenCalledWith("/roles/personnalises");
   });
 
   it("ramène à la connexion quand la session n'est plus valide", async () => {

@@ -1,15 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { MonitorSmartphone } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
-import {
-  DataTable,
-  type DataTableColumnDef,
-} from "@/components/patterns/data-table";
+import { EmptyState } from "@/components/patterns/empty-state";
 import { ErrorState } from "@/components/patterns/error-state";
-import { StatusBadge } from "@/components/patterns/status-badge";
+import { EntetePage, SectionPage } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
+import { SessionExpiree } from "@/features/compte/etats-acces";
+import { TableauAppareils } from "@/features/compte/tableau-appareils";
 import {
   chargerSession,
   type SessionCourante,
@@ -20,18 +21,16 @@ import {
   revoquerSession,
   type SessionAppareil,
 } from "@/lib/api/sessions";
-import { formatDate, formatTime } from "@/lib/format";
-import { naviguerVers } from "@/lib/navigation";
 
 /**
  * Sessions et appareils (US-02-06, FR-AUTH-003, FR-IAM-013, UX-AUTH-08).
  *
- * Vérifie la session auprès du BFF puis affiche les sessions actives de
- * l'utilisateur connecté (date, appareil, agent, adresse IP, dernière
- * activité) dans un `DataTable` avec cartes sous 768 px. La révocation d'une
- * session ou de toutes les autres sessions demande confirmation, prend effet
+ * Vérifie la session auprès du BFF puis affiche une ligne par appareil où le
+ * compte est ouvert, celui qu'on a en main en premier. La révocation d'une
+ * session ou de toutes les autres demande confirmation, prend effet
  * immédiatement côté serveur et recharge la liste. Une session invalide ramène
- * à la connexion ; une panne propose « Réessayer ».
+ * à la connexion ; une panne propose « Réessayer ». `integre` en fait une
+ * section de « Mon compte » au lieu d'un écran.
  */
 
 type Etat =
@@ -79,7 +78,7 @@ function messageSuccesAutres(nombre: number): string {
   return `${nombre} sessions révoquées. Ces appareils devront se reconnecter.`;
 }
 
-export function SessionsAppareils() {
+export function SessionsAppareils({ integre = false }: { integre?: boolean }) {
   const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
   const [dialogue, setDialogue] = React.useState<Dialogue>({ type: "aucun" });
   const [enAction, setEnAction] = React.useState(false);
@@ -193,264 +192,68 @@ export function SessionsAppareils() {
     }
   }
 
-  if (etat.phase === "chargement") {
-    return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement de vos sessions…
-      </p>
-    );
-  }
-
-  if (etat.phase === "panne") {
-    return (
-      <ErrorState
-        description="Le chargement de vos sessions n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void charger();
-        }}
-      />
-    );
-  }
-
-  if (etat.phase === "expiree") {
-    return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour gérer vos appareils.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
-    );
-  }
-
-  const { session, sessions } = etat;
-  const autresSessions = sessions.filter((element) => !element.current);
-
-  const colonnes: DataTableColumnDef<SessionAppareil>[] = [
-    {
-      accessorKey: "created_at",
-      header: "Date",
-      cell: ({ row }) => (
-        <div className="flex flex-col">
-          <span className="text-small text-neutral-950">
-            {formatDate(row.original.created_at)}
-          </span>
-          <span className="text-caption text-neutral-700">
-            {formatTime(row.original.created_at)}
-          </span>
-        </div>
-      ),
-    },
-    {
-      accessorKey: "device",
-      header: "Appareil",
-      cell: ({ row }) => (
-        <div className="flex flex-col items-start gap-1">
-          <span className="text-small font-medium text-neutral-950">
-            {row.original.device}
-          </span>
-          {row.original.current ? (
-            <StatusBadge tone="info" icon={CircleCheck}>
-              Session actuelle
-            </StatusBadge>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      id: "tenant",
-      accessorFn: (row) => row.tenant.tenant_name,
-      header: "Établissement",
-      cell: ({ row }) => (
-        <span className="text-small text-neutral-950">
-          {row.original.tenant.tenant_name}
-        </span>
-      ),
-    },
-    {
-      id: "agent",
-      accessorFn: (row) => row.agent ?? "—",
-      header: "Agent",
-      cell: ({ row }) => (
-        <span className="block max-w-xs break-words text-caption text-neutral-700">
-          {row.original.agent ?? "—"}
-        </span>
-      ),
-    },
-    {
-      id: "ip",
-      accessorFn: (row) => row.ip_address ?? "—",
-      header: "Adresse IP",
-      cell: ({ row }) => (
-        <span className="text-small text-neutral-950">
-          {row.original.ip_address ?? "—"}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "last_activity_at",
-      header: "Dernière activité",
-      cell: ({ row }) => (
-        <div className="flex flex-col">
-          <span className="text-small text-neutral-950">
-            {formatDate(row.original.last_activity_at)}
-          </span>
-          <span className="text-caption text-neutral-700">
-            {formatTime(row.original.last_activity_at)}
-          </span>
-        </div>
-      ),
-    },
-  ];
-
+  const liste = etat.phase === "liste" ? etat : null;
+  const autres = liste?.sessions.filter(({ current }) => !current).length ?? 0;
   const dialogueUnique =
     dialogue.type === "unique" ? dialogue.session : null;
 
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-1">
-        <p className="text-caption text-neutral-700">
-          Connecté en tant que{" "}
-          <span className="font-medium">{session.email}</span>
-        </p>
-        <p className="text-small text-neutral-700">
-          Établissement actuel :{" "}
-          <span className="font-medium">{session.tenant.tenant_name}</span>
-        </p>
-      </div>
+  const revoquerTout = liste ? (
+    <Button
+      type="button"
+      variant="secondary"
+      disabled={enAction || autres === 0}
+      onClick={ouvrirDialogueAutres}
+    >
+      Révoquer toutes les autres sessions
+    </Button>
+  ) : null;
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => naviguerVers("/espace")}
-        >
-          Retour à mon espace
-        </Button>
-        <Button
-          type="button"
-          variant="destructive"
-          disabled={enAction || autresSessions.length === 0}
-          onClick={ouvrirDialogueAutres}
-        >
-          Révoquer toutes les autres sessions
-        </Button>
-      </div>
-
-      {succes ? (
-        <p
-          role="status"
-          className="flex items-start gap-2 rounded-md border border-success-600 bg-success-bg px-3 py-2 text-small text-success-600"
-        >
-          <CircleCheck aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-          <span>{succes}</span>
-        </p>
+  const contenu = (
+    <>
+      {etat.phase === "chargement" ? (
+        <SkeletonTable rows={3} label="Chargement de vos sessions…" />
       ) : null}
 
-      <DataTable
-        columns={colonnes}
-        data={sessions}
-        caption="Sessions et appareils"
-        getRowId={(ligne) => ligne.id}
-        getRowLabel={(ligne) =>
-          `${ligne.device}${ligne.current ? " (session actuelle)" : ""}`
-        }
-        entityLabel="session"
-        pageSize={10}
-        searchable={false}
-        emptyMessage="Aucune session active."
-        rowActions={(ligne) =>
-          ligne.current ? null : (
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              onClick={() => ouvrirDialogueUnique(ligne)}
-            >
-              Révoquer
-            </Button>
-          )
-        }
-        renderMobileCard={(ligne) => (
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <span className="text-small font-semibold text-neutral-950">
-                {ligne.device}
-              </span>
-              {ligne.current ? (
-                <StatusBadge tone="info" icon={CircleCheck}>
-                  Session actuelle
-                </StatusBadge>
-              ) : null}
-            </div>
-            <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">Date :</dt>
-                <dd>
-                  le {formatDate(ligne.created_at)} à{" "}
-                  {formatTime(ligne.created_at)}
-                </dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">
-                  Établissement :
-                </dt>
-                <dd>{ligne.tenant.tenant_name}</dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">Agent :</dt>
-                <dd className="break-words">{ligne.agent ?? "—"}</dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">Adresse IP :</dt>
-                <dd>{ligne.ip_address ?? "—"}</dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">
-                  Dernière activité :
-                </dt>
-                <dd>
-                  le {formatDate(ligne.last_activity_at)} à{" "}
-                  {formatTime(ligne.last_activity_at)}
-                </dd>
-              </div>
-            </dl>
-            {ligne.current ? null : (
+      {etat.phase === "panne" ? (
+        <ErrorState
+          description="Le chargement de vos sessions n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void charger();
+          }}
+        />
+      ) : null}
+
+      {etat.phase === "expiree" ? (
+        <SessionExpiree>
+          Connectez-vous à nouveau pour gérer vos appareils.
+        </SessionExpiree>
+      ) : null}
+
+      {succes ? <Alerte ton="succes" titre={succes} /> : null}
+
+      {liste && liste.sessions.length === 0 ? (
+        <EmptyState icon={MonitorSmartphone} title="Aucune session active." />
+      ) : null}
+
+      {liste && liste.sessions.length > 0 ? (
+        <TableauAppareils
+          legende="Sessions et appareils"
+          appareils={liste.sessions}
+          actions={(appareil) =>
+            appareil.current ? null : (
               <Button
                 type="button"
-                variant="destructive"
+                variant="danger"
                 size="sm"
-                className="self-start"
-                onClick={() => ouvrirDialogueUnique(ligne)}
+                onClick={() => ouvrirDialogueUnique(appareil)}
               >
                 Révoquer
               </Button>
-            )}
-          </div>
-        )}
-      />
+            )
+          }
+        />
+      ) : null}
 
       <ConfirmDialog
         open={dialogue.type === "unique"}
@@ -504,6 +307,47 @@ export function SessionsAppareils() {
           void confirmerRevocation();
         }}
       />
-    </div>
+    </>
+  );
+
+  if (integre) {
+    return (
+      <SectionPage
+        titre="Appareils connectés"
+        aide="Révoquez l'accès d'un appareil que vous ne reconnaissez pas."
+        actions={revoquerTout}
+      >
+        {contenu}
+      </SectionPage>
+    );
+  }
+
+  return (
+    <>
+      <EntetePage
+        titre="Sessions et appareils"
+        precision={liste?.sessions.length}
+        contexte={
+          liste
+            ? [
+                <span key="compte">
+                  Connecté en tant que{" "}
+                  <span className="font-semibold text-texte-1">
+                    {liste.session.email}
+                  </span>
+                </span>,
+                <span key="ecole">
+                  Établissement actuel :{" "}
+                  <span className="font-semibold text-texte-1">
+                    {liste.session.tenant.tenant_name}
+                  </span>
+                </span>,
+              ]
+            : undefined
+        }
+        actions={revoquerTout}
+      />
+      {contenu}
+    </>
   );
 }

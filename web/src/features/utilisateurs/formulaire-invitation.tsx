@@ -1,9 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, CircleCheck, Mail, UserPlus } from "lucide-react";
+import { Mail, Send, UserPlus } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
+import { ListeDefinitions } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -23,6 +26,8 @@ import {
 } from "@/lib/api/utilisateurs";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
+import { DomainesDuRole } from "@/features/roles/droits-lisibles";
 import { messageErreurUtilisateur } from "@/features/utilisateurs/messages-utilisateurs";
 
 /**
@@ -41,6 +46,7 @@ type OptionRole = {
   name: string;
   description: string;
   portee: string;
+  permissions: string[];
 };
 
 type Etat =
@@ -83,6 +89,7 @@ async function chargerRoles(): Promise<ResultatChargementRoles> {
     name: role.name,
     description: role.description,
     portee: role.secondary_only ? "Établissement (secondaire uniquement)" : "Établissement",
+    permissions: role.permissions,
   }));
   // Les rôles personnalisés actifs complètent la liste ; un refus ou une
   // panne de ce catalogue secondaire ne bloque pas l'invitation par rôle
@@ -97,6 +104,7 @@ async function chargerRoles(): Promise<ResultatChargementRoles> {
         name: role.name,
         description: role.description,
         portee: role.scope === "tenant" ? "Établissement" : "Portée restreinte",
+        permissions: role.permissions,
       });
     }
   } else if (personnalises.code === "SESSION_INVALID") {
@@ -111,6 +119,11 @@ function emailValide(email: string): boolean {
   if (index <= 0 || index !== valeur.lastIndexOf("@")) return false;
   const domaine = valeur.slice(index + 1);
   return domaine.length > 0 && domaine.includes(".") && !/\s/.test(valeur);
+}
+
+/** Ce que l'invitation attend encore. */
+function EnAttente({ children }: { children: React.ReactNode }) {
+  return <span className="font-normal text-texte-3">{children}</span>;
 }
 
 export function FormulaireInvitation() {
@@ -199,9 +212,11 @@ export function FormulaireInvitation() {
 
   if (etat.phase === "chargement") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement des rôles disponibles…
-      </p>
+      <SkeletonTable
+        rows={3}
+        columns={1}
+        label="Chargement des rôles disponibles…"
+      />
     );
   }
 
@@ -219,57 +234,18 @@ export function FormulaireInvitation() {
 
   if (etat.phase === "interdit") {
     return (
-      <div
-        role="alert"
-        data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Accès non autorisé
-          </p>
-          <p className="text-small text-neutral-700">
-            Vous n&apos;avez pas la permission requise pour inviter des
-            utilisateurs dans cet établissement.
-          </p>
-        </div>
-      </div>
+      <AccesRefuse>
+        Vous n&apos;avez pas la permission requise pour inviter des utilisateurs
+        dans cet établissement.
+      </AccesRefuse>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour inviter des utilisateurs.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <SessionExpiree>
+        Connectez-vous à nouveau pour inviter des utilisateurs.
+      </SessionExpiree>
     );
   }
 
@@ -277,65 +253,51 @@ export function FormulaireInvitation() {
     const { invitation, emailSent } = resultat;
     return (
       <section
-        role="status"
         data-slot="invitation-enregistree"
-        className="flex flex-col gap-4 rounded-md border border-success-600 bg-success-bg px-4 py-4"
+        className="flex animate-page flex-col items-start gap-6"
       >
-        <div className="flex items-start gap-3">
-          <CircleCheck
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-success-600"
-          />
-          <div className="flex flex-1 flex-col gap-2">
-            <p className="text-small font-semibold text-neutral-950">
-              Invitation enregistrée
+        <Alerte
+          ton={emailSent ? "succes" : "attention"}
+          titre="Invitation enregistrée"
+        >
+          {emailSent ? (
+            <p>
+              Un e-mail contenant le lien d&apos;activation a été envoyé à{" "}
+              <span className="font-semibold text-texte-1">
+                {invitation.email}
+              </span>
+              . Le lien est valable jusqu&apos;au{" "}
+              {formatDate(invitation.expires_at)} à{" "}
+              {formatTime(invitation.expires_at)} pour le rôle{" "}
+              <code className="font-mono text-caption">
+                {invitation.role_code}
+              </code>
+              .
             </p>
-            {emailSent ? (
-              <p className="text-small text-neutral-950">
-                Un e-mail contenant le lien d&apos;activation a été envoyé à{" "}
-                <span className="font-medium">{invitation.email}</span>. Le lien
-                est valable jusqu&apos;au {formatDate(invitation.expires_at)} à{" "}
-                {formatTime(invitation.expires_at)} pour le rôle{" "}
-                <code>{invitation.role_code}</code>.
-              </p>
-            ) : (
-              <p
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-warning-600 bg-warning-bg px-3 py-2 text-small text-warning-600"
-              >
-                <CircleAlert
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0"
-                />
-                <span>
-                  L&apos;invitation a été enregistrée pour {invitation.email},
-                  mais l&apos;e-mail n&apos;a pas pu être envoyé. Vous pouvez
-                  réessayer en créant une nouvelle invitation pour cette
-                  adresse ; la précédente sera alors remplacée.
-                </span>
-              </p>
-            )}
-            <p className="text-caption text-neutral-700">
-              Le lien d&apos;activation n&apos;est jamais affiché ici : il est
-              transmis uniquement par e-mail. Cette page ne révèle pas si
-              l&apos;adresse correspond déjà à un compte.
+          ) : (
+            <p role="alert">
+              L&apos;invitation a été enregistrée pour {invitation.email}, mais
+              l&apos;e-mail n&apos;a pas pu être envoyé. Vous pouvez réessayer
+              en créant une nouvelle invitation pour cette adresse ; la
+              précédente sera alors remplacée.
             </p>
-          </div>
-        </div>
+          )}
+        </Alerte>
+        <p className="text-small text-texte-2">
+          Le lien d&apos;activation n&apos;est jamais affiché ici : il est
+          transmis uniquement par e-mail. Cette page ne révèle pas si
+          l&apos;adresse correspond déjà à un compte.
+        </p>
         <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={reinitialiser}
-          >
-            <UserPlus aria-hidden="true" className="size-4" />
-            Inviter un autre utilisateur
-          </Button>
           <Button
             type="button"
             onClick={() => naviguerVers("/administration/utilisateurs")}
           >
             Retour à la liste des utilisateurs
+          </Button>
+          <Button type="button" variant="secondary" onClick={reinitialiser}>
+            <UserPlus aria-hidden="true" className="size-4.5" />
+            Inviter un autre utilisateur
           </Button>
         </div>
       </section>
@@ -349,16 +311,6 @@ export function FormulaireInvitation() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => naviguerVers("/administration/utilisateurs")}
-        >
-          Retour à la liste des utilisateurs
-        </Button>
-      </div>
-
       <form
         noValidate
         onSubmit={(evenement) => {
@@ -457,38 +409,54 @@ export function FormulaireInvitation() {
 
         <section
           aria-labelledby="apercu-invitation-titre"
-          className="flex flex-col gap-2 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+          className="flex flex-col gap-2 rounded-xl bg-structure p-5"
         >
           <h2
             id="apercu-invitation-titre"
-            className="flex items-center gap-2 text-body font-semibold text-neutral-950"
+            className="flex items-center gap-2.5 text-headline font-semibold"
           >
-            <Mail aria-hidden="true" className="size-5 shrink-0" />
+            <Mail
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="size-5 shrink-0"
+            />
             Aperçu de l&apos;invitation
           </h2>
-          <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Destinataire :</dt>
-              <dd className="break-words">{email.trim() || "—"}</dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Rôle :</dt>
-              <dd>
-                {roleChoisi
-                  ? `${roleChoisi.name} (${roleChoisi.code})`
-                  : "—"}
-              </dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Portée :</dt>
-              <dd>{roleChoisi ? roleChoisi.portee : "—"}</dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Validité :</dt>
-              <dd>{dureeChoisie.libelle}</dd>
-            </div>
-          </dl>
-          <p className="text-caption text-neutral-700">
+          <ListeDefinitions
+            elements={[
+              {
+                libelle: "Destinataire",
+                valeur: email.trim() || <EnAttente>À saisir</EnAttente>,
+              },
+              {
+                libelle: "Rôle",
+                valeur: roleChoisi ? (
+                  `${roleChoisi.name} (${roleChoisi.code})`
+                ) : (
+                  <EnAttente>À choisir</EnAttente>
+                ),
+              },
+              ...(roleChoisi
+                ? [
+                    { libelle: "Portée", valeur: roleChoisi.portee },
+                    {
+                      libelle: "Ce qu'il ouvre",
+                      valeur:
+                        roleChoisi.permissions.length > 0 ? (
+                          <DomainesDuRole
+                            permissions={roleChoisi.permissions}
+                            libelle={`Domaines ouverts par le rôle ${roleChoisi.name}`}
+                          />
+                        ) : (
+                          "Aucune permission implicite."
+                        ),
+                    },
+                  ]
+                : []),
+              { libelle: "Validité", valeur: dureeChoisie.libelle },
+            ]}
+          />
+          <p className="text-caption text-texte-2">
             Par sécurité, cette page ne révèle jamais si l&apos;adresse
             correspond déjà à un compte : la réponse est identique dans tous
             les cas. Le lien d&apos;activation n&apos;est transmis que par
@@ -497,26 +465,26 @@ export function FormulaireInvitation() {
         </section>
 
         {erreurs.general ? (
-          <p
-            role="alert"
-            className="flex items-start gap-2 rounded-md border border-danger-600 bg-danger-bg px-3 py-2 text-small text-danger-600"
-          >
-            <CircleAlert
-              aria-hidden="true"
-              className="mt-0.5 size-4 shrink-0"
-            />
-            <span>{erreurs.general}</span>
-          </p>
+          <Alerte ton="danger" titre={erreurs.general} />
         ) : null}
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap gap-2">
           <Button
             type="submit"
+            size="lg"
             loading={envoi}
             loadingText="Envoi de l'invitation…"
           >
-            <UserPlus aria-hidden="true" className="size-4" />
+            <Send aria-hidden="true" className="size-4.5" />
             Envoyer l&apos;invitation
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="lg"
+            onClick={() => naviguerVers("/administration/utilisateurs")}
+          >
+            Retour à la liste des utilisateurs
           </Button>
         </div>
       </form>

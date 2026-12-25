@@ -27,18 +27,18 @@ export function RadioGroupItem({
       data-slot="radio-group-item"
       className={cn(
         [
-          "size-5 shrink-0 rounded-full border border-neutral-200 bg-surface transition-colors",
-          "hover:border-brand-700 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus",
-          "disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:opacity-50",
-          "data-[state=checked]:border-brand-700 aria-invalid:border-danger-600",
+          "relative inline-flex size-5.5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-bordure-champ bg-fond after:absolute after:-inset-3",
+          "hover:border-action disabled:cursor-not-allowed disabled:opacity-50",
+          "data-[state=checked]:border-bouton data-[state=checked]:bg-bouton aria-invalid:border-danger",
         ].join(" "),
         className,
       )}
       {...props}
     >
-      <RadioGroupPrimitive.Indicator className="flex items-center justify-center">
-        <span aria-hidden="true" className="size-2.5 rounded-full bg-brand-700" />
-      </RadioGroupPrimitive.Indicator>
+      <RadioGroupPrimitive.Indicator
+        aria-hidden="true"
+        className="size-2 rounded-full bg-sur-bouton"
+      />
     </RadioGroupPrimitive.Item>
   );
 }

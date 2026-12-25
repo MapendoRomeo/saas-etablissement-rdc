@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { EnteteEtape } from "@/features/auth/cadre";
 import { VerificationEmail } from "@/features/auth/verification-email";
 import {
   extraireJetonVerification,
@@ -27,33 +28,17 @@ export default function VerifierEmailPage({
   searchParams: Promise<ParametresRecherche>;
 }) {
   return (
-    <main className="min-h-screen bg-neutral-50 text-neutral-950">
-      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 py-10 md:py-16">
-        <header className="flex flex-col gap-2">
-          <p className="text-caption font-medium text-neutral-700">
-            Vérification d&apos;e-mail
+    <Suspense
+      fallback={
+        <div className="flex flex-col gap-8">
+          <EnteteEtape titre="Vérifier votre adresse e-mail" />
+          <p role="status" className="text-small text-texte-2">
+            Vérification en cours…
           </p>
-          <h1 className="text-heading font-semibold">
-            Vérifier votre adresse e-mail
-          </h1>
-          <p className="text-body text-neutral-700">
-            Confirmez votre adresse e-mail pour sécuriser l&apos;accès à votre
-            établissement.
-          </p>
-        </header>
-
-        <section className="rounded-md border border-neutral-200 bg-surface p-6 shadow-elevation-1">
-          <Suspense
-            fallback={
-              <p className="text-small text-neutral-700">
-                Vérification en cours…
-              </p>
-            }
-          >
-            <ContenuVerification searchParams={searchParams} />
-          </Suspense>
-        </section>
-      </div>
-    </main>
+        </div>
+      }
+    >
+      <ContenuVerification searchParams={searchParams} />
+    </Suspense>
   );
 }

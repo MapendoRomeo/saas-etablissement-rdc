@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
@@ -9,6 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JournalAudit } from "@/features/audit/journal-audit";
+import { rendreEcran } from "../aide/ecran";
 
 /**
  * Écran du journal d'audit (US-03-07, US-18-03, FR-AUD-001..004, UX-IAM-07) :
@@ -197,7 +197,7 @@ describe("JournalAudit", () => {
         : undefined,
     );
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
@@ -267,15 +267,16 @@ describe("JournalAudit", () => {
       url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
     );
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
     ).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole("combobox", { name: "Action" }));
+    // Le domaine se cherche comme le libellé : « rôles » suffit.
+    await user.type(screen.getByRole("combobox", { name: "Action" }), "roles");
     await user.click(
-      await screen.findByRole("option", { name: "Attribution de rôle" }),
+      await screen.findByRole("option", { name: /^Attribution de rôle/ }),
     );
 
     const champDu = screen.getByLabelText("Du");
@@ -331,7 +332,7 @@ describe("JournalAudit", () => {
       url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
     );
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
@@ -410,7 +411,7 @@ describe("JournalAudit", () => {
       url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
     );
     const user = userEvent.setup();
-    render(<JournalAudit cibleInitiale={TARGET_ID} />);
+    rendreEcran(<JournalAudit cibleInitiale={TARGET_ID} />);
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
@@ -437,7 +438,7 @@ describe("JournalAudit", () => {
     const fetchMock = installerFetch((url) =>
       url.startsWith("/api/audit") ? page([]) : undefined,
     );
-    render(<JournalAudit cibleInitiale="pas-un-uuid" />);
+    rendreEcran(<JournalAudit cibleInitiale="pas-un-uuid" />);
 
     expect(
       (
@@ -455,7 +456,7 @@ describe("JournalAudit", () => {
       url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
     );
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
@@ -518,7 +519,7 @@ describe("JournalAudit", () => {
       return undefined;
     });
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       (await screen.findAllByText("Retrait de rôle")).length,
@@ -555,7 +556,7 @@ describe("JournalAudit", () => {
       return undefined;
     });
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
@@ -576,7 +577,7 @@ describe("JournalAudit", () => {
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(() => erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(
       await screen.findByText("Votre session n'est pas valide."),
@@ -587,7 +588,7 @@ describe("JournalAudit", () => {
 
   it("explique un refus de permission et propose de réessayer après une panne", async () => {
     installerFetch(() => erreurApi(403, "FORBIDDEN"));
-    const premier = render(<JournalAudit />);
+    const premier = rendreEcran(<JournalAudit />);
 
     expect(await screen.findByText("Accès non autorisé")).toBeInTheDocument();
     expect(
@@ -607,7 +608,7 @@ describe("JournalAudit", () => {
       Promise.resolve(erreurApi(503, "SERVICE_UNAVAILABLE", "req_audit_1")),
     );
     const user = userEvent.setup();
-    render(<JournalAudit />);
+    rendreEcran(<JournalAudit />);
 
     expect(await screen.findByText("req_audit_1")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Réessayer" }));

@@ -161,11 +161,6 @@ describe("RolesPersonnalises", () => {
       screen.getByRole("button", { name: "Voir les rôles système" }),
     );
     expect(naviguerMock).toHaveBeenCalledWith("/roles");
-
-    await user.click(
-      screen.getByRole("button", { name: "Retour à mon espace" }),
-    );
-    expect(naviguerMock).toHaveBeenCalledWith("/espace");
   });
 
   it("affiche la portée restreinte d'un rôle limité à des cibles", async () => {

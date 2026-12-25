@@ -192,17 +192,17 @@ export function FormulaireProvisionnement() {
       <div
         role="alert"
         data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
+        className="flex items-start gap-3 rounded-lg bg-danger-fond px-4 py-4"
       >
         <CircleAlert
           aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
+          className="mt-0.5 size-5 shrink-0 text-danger"
         />
         <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
+          <p className="text-small font-semibold text-texte-1">
             Accès non autorisé
           </p>
-          <p className="text-small text-neutral-700">
+          <p className="text-small text-texte-2">
             Vous n&apos;avez pas la permission de plateforme requise pour créer
             un établissement.
           </p>
@@ -217,17 +217,17 @@ export function FormulaireProvisionnement() {
         <div
           role="alert"
           data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
+          className="flex items-start gap-3 rounded-lg bg-danger-fond px-4 py-4"
         >
           <CircleAlert
             aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
+            className="mt-0.5 size-5 shrink-0 text-danger"
           />
           <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
+            <p className="text-small font-semibold text-texte-1">
               Votre session n&apos;est pas valide.
             </p>
-            <p className="text-small text-neutral-700">
+            <p className="text-small text-texte-2">
               Connectez-vous à nouveau pour créer un établissement.
             </p>
           </div>
@@ -249,25 +249,25 @@ export function FormulaireProvisionnement() {
       <section
         role="status"
         data-slot="etablissement-provisionne"
-        className="flex flex-col gap-4 rounded-md border border-success-600 bg-success-bg px-4 py-4"
+        className="flex flex-col gap-4 rounded-lg bg-succes-fond px-4 py-4"
       >
         <div className="flex items-start gap-3">
           <CircleCheck
             aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-success-600"
+            className="mt-0.5 size-5 shrink-0 text-succes"
           />
           <div className="flex flex-1 flex-col gap-2">
-            <p className="text-small font-semibold text-neutral-950">
+            <p className="text-small font-semibold text-texte-1">
               Établissement créé en configuration
             </p>
-            <p className="text-small text-neutral-950">
+            <p className="text-small text-texte-1">
               <span className="font-medium">{tenant.name}</span> (code{" "}
               <code>{tenant.code}</code>, domaine{" "}
               <span className="font-medium">{tenant.domain}</span>) est en état
               « En configuration ».
             </p>
             {emailSent ? (
-              <p className="text-small text-neutral-950">
+              <p className="text-small text-texte-1">
                 Une invitation expirant le {formatDate(invitation.expires_at)} à{" "}
                 {formatTime(invitation.expires_at)} a été envoyée à{" "}
                 <span className="font-medium">{invitation.email}</span> pour le
@@ -277,7 +277,7 @@ export function FormulaireProvisionnement() {
             ) : (
               <p
                 role="alert"
-                className="flex items-start gap-2 rounded-md border border-warning-600 bg-warning-bg px-3 py-2 text-small text-warning-600"
+                className="flex items-start gap-2 rounded-md bg-alerte-fond px-3 py-2 text-small text-alerte"
               >
                 <CircleAlert
                   aria-hidden="true"
@@ -291,7 +291,7 @@ export function FormulaireProvisionnement() {
                 </span>
               </p>
             )}
-            <p className="text-caption text-neutral-700">
+            <p className="text-caption text-texte-2">
               Le lien d&apos;activation n&apos;est jamais affiché ici : il est
               transmis uniquement par e-mail. La création et l&apos;invitation
               sont auditées.
@@ -477,44 +477,44 @@ export function FormulaireProvisionnement() {
 
       <section
         aria-labelledby="apercu-provisionnement-titre"
-        className="flex flex-col gap-2 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+        className="flex flex-col gap-2 rounded-xl bg-structure p-5"
       >
         <h2
           id="apercu-provisionnement-titre"
-          className="flex items-center gap-2 text-body font-semibold text-neutral-950"
+          className="flex items-center gap-2 text-body font-semibold text-texte-1"
         >
           <Mail aria-hidden="true" className="size-5 shrink-0" />
           Aperçu du provisionnement
         </h2>
-        <dl className="flex flex-col gap-1 text-caption text-neutral-700">
+        <dl className="flex flex-col gap-1 text-caption text-texte-2">
           <div className="flex flex-wrap gap-1">
-            <dt className="font-medium text-neutral-950">Établissement :</dt>
+            <dt className="font-medium text-texte-1">Établissement :</dt>
             <dd className="break-words">{nom.trim() || "—"}</dd>
           </div>
           <div className="flex flex-wrap gap-1">
-            <dt className="font-medium text-neutral-950">Type :</dt>
+            <dt className="font-medium text-texte-1">Type :</dt>
             <dd>{typeChoisi ? typeChoisi.libelle : "—"}</dd>
           </div>
           <div className="flex flex-wrap gap-1">
-            <dt className="font-medium text-neutral-950">Pays :</dt>
+            <dt className="font-medium text-texte-1">Pays :</dt>
             <dd>{pays.trim().toUpperCase() || "—"}</dd>
           </div>
           <div className="flex flex-wrap gap-1">
-            <dt className="font-medium text-neutral-950">Domaine :</dt>
+            <dt className="font-medium text-texte-1">Domaine :</dt>
             <dd className="break-words">{domaine.trim() || "—"}</dd>
           </div>
           <div className="flex flex-wrap gap-1">
-            <dt className="font-medium text-neutral-950">
+            <dt className="font-medium text-texte-1">
               Administrateur initial :
             </dt>
             <dd className="break-words">{emailAdmin.trim() || "—"}</dd>
           </div>
           <div className="flex flex-wrap gap-1">
-            <dt className="font-medium text-neutral-950">Validité :</dt>
+            <dt className="font-medium text-texte-1">Validité :</dt>
             <dd>{dureeChoisie.libelle}</dd>
           </div>
         </dl>
-        <p className="text-caption text-neutral-700">
+        <p className="text-caption text-texte-2">
           L&apos;établissement est créé en état « En configuration ». Le lien
           d&apos;activation de l&apos;administrateur initial n&apos;est
           transmis que par e-mail et n&apos;est jamais affiché ici.
@@ -524,7 +524,7 @@ export function FormulaireProvisionnement() {
       {erreurs.general ? (
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-danger-600 bg-danger-bg px-3 py-2 text-small text-danger-600"
+          className="flex items-start gap-2 rounded-lg bg-danger-fond px-3 py-2 text-small text-danger"
         >
           <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <span>{erreurs.general}</span>

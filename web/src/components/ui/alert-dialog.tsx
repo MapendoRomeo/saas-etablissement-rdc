@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
+import { CLASSES_DIALOGUE, useRetourFocus } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 /**
@@ -22,9 +23,22 @@ export function AlertDialogOverlay({
   return (
     <AlertDialogPrimitive.Overlay
       data-slot="alert-dialog-overlay"
-      className={cn("fixed inset-0 z-50 bg-neutral-950/40", className)}
+      className={cn(
+        "fixed inset-0 z-50 bg-voile data-[state=closed]:animate-voile-sortie data-[state=open]:animate-voile",
+        className,
+      )}
       {...props}
     />
+  );
+}
+
+function ContenuAlerte({
+  onCloseAutoFocus,
+  ...props
+}: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
+  const rendreFocus = useRetourFocus(onCloseAutoFocus);
+  return (
+    <AlertDialogPrimitive.Content {...props} onCloseAutoFocus={rendreFocus} />
   );
 }
 
@@ -35,12 +49,9 @@ export function AlertDialogContent({
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay />
-      <AlertDialogPrimitive.Content
+      <ContenuAlerte
         data-slot="alert-dialog-content"
-        className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-dialog-md -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border border-neutral-200 bg-surface p-6 text-neutral-950 shadow-elevation-2",
-          className,
-        )}
+        className={cn(CLASSES_DIALOGUE, "md:max-w-dialog-md", className)}
         {...props}
       />
     </AlertDialogPortal>
@@ -54,7 +65,7 @@ export function AlertDialogHeader({
   return (
     <div
       data-slot="alert-dialog-header"
-      className={cn("flex flex-col gap-1.5 text-left", className)}
+      className={cn("flex flex-col gap-2 text-left", className)}
       {...props}
     />
   );
@@ -68,7 +79,7 @@ export function AlertDialogFooter({
     <div
       data-slot="alert-dialog-footer"
       className={cn(
-        "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
+        "flex flex-col-reverse gap-2 pt-1 md:flex-row md:justify-end",
         className,
       )}
       {...props}
@@ -83,7 +94,7 @@ export function AlertDialogTitle({
   return (
     <AlertDialogPrimitive.Title
       data-slot="alert-dialog-title"
-      className={cn("text-title font-semibold text-neutral-950", className)}
+      className={cn("text-title font-semibold text-texte-1", className)}
       {...props}
     />
   );
@@ -96,7 +107,7 @@ export function AlertDialogDescription({
   return (
     <AlertDialogPrimitive.Description
       data-slot="alert-dialog-description"
-      className={cn("text-small text-neutral-700", className)}
+      className={cn("text-small text-texte-2", className)}
       {...props}
     />
   );

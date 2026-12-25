@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CircleAlert, CircleCheck, Info } from "lucide-react";
 import { ErrorState } from "@/components/patterns/error-state";
 import {
   FormErrorSummary,
@@ -11,6 +10,14 @@ import {
 import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  BoutonEtape,
+  CLASSES_BOUTON,
+  CLASSES_CHAMP,
+} from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { Issue, type IssueFinale } from "@/features/auth/issue";
+import { LienConnexion } from "@/features/auth/lien-connexion";
 import { demanderReinitialisationMotDePasse } from "@/lib/api/auth";
 import { normaliserEmail, validateEmail } from "@/lib/email";
 
@@ -22,79 +29,12 @@ import { normaliserEmail, validateEmail } from "@/lib/email";
  * Une panne de service conserve la saisie et propose « Réessayer ».
  */
 
-type TonIssue = "succes" | "info" | "erreur";
-
-type IssueFinale = {
-  ton: TonIssue;
-  titre: string;
-  description: string;
-};
-
 const ISSUE_CONFIRMATION: IssueFinale = {
   ton: "succes",
   titre: "Demande envoyée.",
   description:
     "Si un compte correspond à cette adresse, un e-mail de réinitialisation a été envoyé. Le lien qu'il contient est valable 60 minutes et ne peut être utilisé qu'une seule fois.",
 };
-
-const classesIssue: Record<
-  TonIssue,
-  { bloc: string; icone: string; titre: string }
-> = {
-  succes: {
-    bloc: "border-success-600 bg-success-bg",
-    icone: "text-success-600",
-    titre: "text-neutral-950",
-  },
-  info: {
-    bloc: "border-info-600 bg-info-bg",
-    icone: "text-info-600",
-    titre: "text-neutral-950",
-  },
-  erreur: {
-    bloc: "border-danger-600 bg-danger-bg",
-    icone: "text-danger-600",
-    titre: "text-neutral-950",
-  },
-};
-
-function IssueCard({
-  issue,
-  children,
-}: {
-  issue: IssueFinale;
-  children?: React.ReactNode;
-}) {
-  const classes = classesIssue[issue.ton];
-  const Icone =
-    issue.ton === "succes"
-      ? CircleCheck
-      : issue.ton === "info"
-        ? Info
-        : CircleAlert;
-
-  return (
-    <div
-      role={issue.ton === "erreur" ? "alert" : "status"}
-      data-slot="issue-finale"
-      className={`flex flex-col gap-3 rounded-md border px-4 py-4 ${classes.bloc}`}
-    >
-      <div className="flex items-start gap-3">
-        <Icone
-          aria-hidden="true"
-          className={`mt-0.5 size-5 shrink-0 ${classes.icone}`}
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className={`text-small font-semibold ${classes.titre}`}>
-            {issue.titre}
-          </p>
-          <p className="text-small text-neutral-700">{issue.description}</p>
-        </div>
-      </div>
-      {children}
-    </div>
-  );
-}
 
 type Etat =
   | { phase: "saisie" }
@@ -170,67 +110,75 @@ export function MotDePasseOublieForm() {
 
   if (etat.phase === "confirme") {
     return (
-      <IssueCard issue={ISSUE_CONFIRMATION}>
-        <div>
-          <Button asChild variant="secondary" className="w-full">
-            <Link href="/connexion">Retour à la connexion</Link>
-          </Button>
-        </div>
-      </IssueCard>
+      <Issue issue={ISSUE_CONFIRMATION}>
+        <Button asChild variant="secondary" className={CLASSES_BOUTON}>
+          <Link href="/connexion">Retour à la connexion</Link>
+        </Button>
+      </Issue>
     );
   }
 
   const enEnvoi = etat.phase === "envoi";
 
   return (
-    <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-      {etat.phase === "panne" ? (
-        <ErrorState
-          description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
-          requestId={etat.requestId}
-          onRetry={() => {
-            void demander();
-          }}
-        />
-      ) : null}
+    <div className="flex flex-col gap-8">
+      <EnteteEtape titre="Mot de passe oublié">
+        Saisissez l&apos;adresse e-mail de votre compte : si elle correspond à
+        un compte actif, vous recevrez un lien de réinitialisation.
+      </EnteteEtape>
 
-      <FormErrorSummary ref={resumeRef} errors={resume} />
-
-      <FormField
-        id="email"
-        label="Adresse e-mail"
-        required
-        error={erreursChamp.length > 0 ? erreursChamp.join(" ") : undefined}
-      >
-        {(controlProps) => (
-          <Input
-            {...controlProps}
-            type="email"
-            name="email"
-            inputMode="email"
-            autoComplete="email"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="vous@exemple.cd"
-            value={email}
-            onChange={(event) => {
-              setEmail(event.target.value);
-              if (erreursChamp.length > 0) setErreursChamp([]);
-              if (resume.length > 0) setResume([]);
+      <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+        {etat.phase === "panne" ? (
+          <ErrorState
+            description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
+            requestId={etat.requestId}
+            onRetry={() => {
+              void demander();
             }}
-            disabled={enEnvoi}
           />
-        )}
-      </FormField>
+        ) : null}
 
-      <Button
-        type="submit"
-        loading={enEnvoi}
-        loadingText="Envoi en cours…"
-        className="w-full"
-      >
-        Envoyer le lien
-      </Button>
-    </form>
+        <FormErrorSummary ref={resumeRef} errors={resume} />
+
+        <FormField
+          id="email"
+          label="Adresse e-mail"
+          required
+          error={erreursChamp.length > 0 ? erreursChamp.join(" ") : undefined}
+        >
+          {(controlProps) => (
+            <Input
+              {...controlProps}
+              type="email"
+              name="email"
+              inputMode="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="vous@exemple.cd"
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+                if (erreursChamp.length > 0) setErreursChamp([]);
+                if (resume.length > 0) setResume([]);
+              }}
+              disabled={enEnvoi}
+              className={CLASSES_CHAMP}
+            />
+          )}
+        </FormField>
+
+        <BoutonEtape
+          type="submit"
+          loading={enEnvoi}
+          loadingText="Envoi en cours…"
+          className="mt-2"
+        >
+          Envoyer le lien
+        </BoutonEtape>
+
+        <LienConnexion />
+      </form>
+    </div>
   );
 }

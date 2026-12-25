@@ -12,68 +12,29 @@
  */
 
 import {
-  COOKIE_REFRESH,
-  baseApi,
-  lireCookie,
-  reponseErreurBff,
   reponseSessionInvalideAvecPurge,
   traiterReponseAuthentification,
 } from "@/lib/auth/bff-session";
-
-const DELAI_IMPLICITE_MS = 10_000;
+import {
+  lireJetonRafraichissement,
+  rafraichirSession,
+  reponseEchecRafraichissement,
+} from "@/lib/auth/rafraichissement";
 
 export async function POST(request: Request): Promise<Response> {
-  const refreshToken = lireCookie(request, COOKIE_REFRESH);
-  if (!refreshToken) {
-    return reponseSessionInvalideAvecPurge();
-  }
+  const jeton = lireJetonRafraichissement(request);
+  if (!jeton) return reponseSessionInvalideAvecPurge();
 
-  let reponseApi: Response;
-  try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/refresh`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-      cache: "no-store",
-      signal,
-    });
-  } catch {
-    return reponseErreurBff(
-      503,
-      "SERVICE_UNAVAILABLE",
+  const resultat = await rafraichirSession(jeton);
+  if (!resultat.ok) {
+    return reponseEchecRafraichissement(
+      resultat.motif,
       "Le service de rafraîchissement est momentanément indisponible.",
     );
   }
 
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(
-      502,
-      "INTERNAL_ERROR",
-      "Le service de rafraîchissement est momentanément indisponible.",
-    );
-  }
-
-  if (reponseApi.status === 401) {
-    return reponseSessionInvalideAvecPurge();
-  }
-
-  if (reponseApi.status === 200) {
-    const reponse = traiterReponseAuthentification(texte, 200);
-    if (reponse.status === 200) return reponse;
-    // L'ancien jeton est déjà consommé côté API : forcer la reconnexion
-    // plutôt que de risquer une réutilisation de l'ancien cookie (révocation).
-    return reponseSessionInvalideAvecPurge();
-  }
-
-  return traiterReponseAuthentification(texte, reponseApi.status);
+  const reponse = traiterReponseAuthentification(resultat.corps, 200);
+  // L'ancien jeton est déjà consommé côté API : si la réponse est inutilisable,
+  // forcer la reconnexion plutôt que de risquer une réutilisation (révocation).
+  return reponse.status === 200 ? reponse : reponseSessionInvalideAvecPurge();
 }

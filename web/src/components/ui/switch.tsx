@@ -4,7 +4,7 @@ import * as React from "react";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import { cn } from "@/lib/utils";
 
-/** Interrupteur tokenisé (Radix Switch) — états coché, désactivé, focus. */
+/** Interrupteur en capsule (Radix Switch) — états coché, désactivé, focus. */
 export function Switch({
   className,
   ...props
@@ -14,16 +14,15 @@ export function Switch({
       data-slot="switch"
       className={cn(
         [
-          "peer inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-neutral-200 transition-colors",
-          "focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus",
+          "peer relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full bg-bordure-champ transition-colors after:absolute after:-inset-2",
           "disabled:cursor-not-allowed disabled:opacity-50",
-          "data-[state=checked]:bg-brand-700",
+          "data-[state=checked]:bg-bouton",
         ].join(" "),
         className,
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 translate-x-0.5 rounded-full bg-surface shadow-elevation-1 transition-transform duration-200 ease-out data-[state=checked]:translate-x-5" />
+      <SwitchPrimitive.Thumb className="pointer-events-none block size-5.5 translate-x-0.75 rounded-full bg-white shadow-posee transition-transform duration-200 ease-ressort data-[state=checked]:translate-x-5.75" />
     </SwitchPrimitive.Root>
   );
 }

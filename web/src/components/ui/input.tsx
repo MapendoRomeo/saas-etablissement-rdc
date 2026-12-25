@@ -1,10 +1,13 @@
 import * as React from "react";
+import {
+  CLASSES_CONTOUR_CHAMP,
+  CLASSES_HAUTEUR_CHAMP,
+} from "@/components/ui/champ-classes";
 import { cn } from "@/lib/utils";
 
 /**
- * Champ de saisie du design system (guide frontend § B.3).
- * États : normal, survol, focus (bordure brand.700 + anneau global), désactivé,
- * lecture seule (fond neutral.50, bordure pointillée), erreur (`aria-invalid`).
+ * Champ de saisie du design system. Lecture seule : fond gris, contour
+ * pointillé. Erreur : `aria-invalid`, posé par `FormField`.
  */
 export function Input({
   className,
@@ -16,13 +19,10 @@ export function Input({
       type={type}
       data-slot="input"
       className={cn(
-        [
-          "flex h-11 w-full rounded-sm border border-neutral-200 bg-surface px-3 text-body text-neutral-950 transition-colors md:h-10",
-          "placeholder:text-neutral-500 hover:border-neutral-500 focus:border-brand-700",
-          "disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-700",
-          "read-only:border-dashed read-only:bg-neutral-50 read-only:text-neutral-700",
-          "aria-invalid:border-danger-600 aria-invalid:focus:border-danger-600",
-        ].join(" "),
+        "flex w-full px-3.5 placeholder:text-texte-3",
+        CLASSES_HAUTEUR_CHAMP,
+        CLASSES_CONTOUR_CHAMP,
+        "read-only:border-dashed read-only:bg-structure read-only:text-texte-2",
         className,
       )}
       {...props}

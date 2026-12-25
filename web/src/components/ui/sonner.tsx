@@ -1,41 +1,59 @@
 "use client";
 
 import * as React from "react";
-import {
-  CircleAlert,
-  CircleCheck,
-  Info,
-  Loader2,
-  TriangleAlert,
-} from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
+import { cn } from "@/lib/utils";
 
 /**
- * Notifications toast du design system (guide frontend § B.10) :
- * bas droite, `aria-live="polite"`, disparition après 5 s, fermeture manuelle
- * possible. Les erreurs persistantes ne passent pas par un toast éphémère :
- * utiliser `ErrorState` (référence `request_id` copiable).
+ * Notification brève (guide frontend § B.10) : une capsule à l'encre, en bas au
+ * centre, annoncée poliment, qui disparaît après 4 s ou d'un clic. Une erreur
+ * qui demande une action ne passe pas par ici : utiliser `ErrorState`
+ * (référence `request_id` copiable).
  */
-const toasterTokenStyle = {
-  "--normal-bg": "var(--color-surface)",
-  "--normal-bg-hover": "var(--color-neutral-50)",
-  "--normal-border": "var(--color-neutral-200)",
-  "--normal-border-hover": "var(--color-neutral-500)",
-  "--normal-text": "var(--color-neutral-950)",
-  "--success-bg": "var(--color-success-bg)",
-  "--success-border": "var(--color-success-600)",
-  "--success-text": "var(--color-success-600)",
-  "--error-bg": "var(--color-danger-bg)",
-  "--error-border": "var(--color-danger-600)",
-  "--error-text": "var(--color-danger-600)",
-  "--warning-bg": "var(--color-warning-bg)",
-  "--warning-border": "var(--color-warning-600)",
-  "--warning-text": "var(--color-warning-600)",
-  "--info-bg": "var(--color-info-bg)",
-  "--info-border": "var(--color-info-600)",
-  "--info-text": "var(--color-info-600)",
-  "--border-radius": "var(--radius-lg)",
+const TOKENS = {
+  "--width": "460px",
+  "--normal-bg": "var(--encre)",
+  "--normal-bg-hover": "var(--encre)",
+  "--normal-border": "transparent",
+  "--normal-border-hover": "transparent",
+  "--normal-text": "var(--sur-encre)",
+  // Une ligne donne une capsule ; plusieurs, des coins très ronds.
+  "--border-radius": "26px",
+  fontFamily: "inherit",
 } as React.CSSProperties;
+
+/** Pastille d'état ; son signe se trace à l'arrivée. */
+function Signe({ className, trace }: { className: string; trace: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "inline-flex size-6 items-center justify-center rounded-full",
+        className,
+      )}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="size-4"
+      >
+        <path
+          d={trace}
+          pathLength="1"
+          strokeDasharray="1"
+          className="animate-coche"
+        />
+      </svg>
+    </span>
+  );
+}
+
+const EXCLAMATION = "M12 6v7.5M12 18v.01";
 
 export function Toaster({
   className,
@@ -45,48 +63,53 @@ export function Toaster({
 }: ToasterProps) {
   return (
     <Sonner
-      theme="light"
-      position="bottom-right"
-      duration={5000}
+      position="bottom-center"
+      duration={4000}
       closeButton
+      offset={24}
+      // Au téléphone, au-dessus de la barre d'actions d'une grille de saisie.
+      mobileOffset={{ bottom: 92, left: 12, right: 12 }}
       className={className}
-      style={{ ...toasterTokenStyle, ...style }}
+      style={{ ...TOKENS, ...style }}
       toastOptions={{
         closeButtonAriaLabel: "Fermer la notification",
         ...toastOptions,
         classNames: {
           toast:
-            "rounded-lg border-neutral-200 bg-surface text-small text-neutral-950 shadow-elevation-2",
-          title: "text-small font-medium text-neutral-950",
-          description: "text-caption text-neutral-700",
+            "inset-x-0! mx-auto! w-fit! max-w-full! min-h-13 gap-3! py-3! pr-3! pl-3.5! text-small! shadow-menu!",
+          icon: "m-0! size-6!",
+          title: "text-small font-semibold!",
+          description: "text-caption text-sur-encre! opacity-80",
           actionButton:
-            "rounded-sm bg-brand-700 px-3 py-1.5 text-caption font-medium text-surface hover:bg-brand-600",
+            "h-8! rounded-full! bg-sur-encre! px-3.5! text-small! font-semibold! text-encre! hover:opacity-90",
           cancelButton:
-            "rounded-sm border border-neutral-200 bg-surface px-3 py-1.5 text-caption font-medium text-neutral-950 hover:bg-neutral-50",
+            "h-8! rounded-full! bg-sur-encre/15! px-3.5! text-small! font-semibold! text-sur-encre! hover:bg-sur-encre/25!",
           closeButton:
-            "border-neutral-200 bg-surface text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950",
+            "static! order-last! size-8! shrink-0 transform-none! border-0! bg-transparent! text-sur-encre! opacity-70 hover:bg-sur-encre/15! hover:opacity-100",
           ...toastOptions?.classNames,
         },
       }}
       icons={{
         success: (
-          <CircleCheck aria-hidden="true" className="size-5 text-success-600" />
+          <Signe
+            className="bg-succes-fond text-succes"
+            trace="M5.5 12.5l4.3 4.3L18.5 8"
+          />
         ),
         error: (
-          <CircleAlert aria-hidden="true" className="size-5 text-danger-600" />
+          <Signe className="bg-danger-fond text-danger" trace={EXCLAMATION} />
         ),
         warning: (
-          <TriangleAlert
-            aria-hidden="true"
-            className="size-5 text-warning-600"
+          <Signe className="bg-alerte-fond text-alerte" trace={EXCLAMATION} />
+        ),
+        info: (
+          <Signe
+            className="bg-info-fond text-info"
+            trace="M12 6v.01M12 10.5V18"
           />
         ),
-        info: <Info aria-hidden="true" className="size-5 text-info-600" />,
         loading: (
-          <Loader2
-            aria-hidden="true"
-            className="size-5 animate-spin text-neutral-700"
-          />
+          <Loader2 aria-hidden="true" className="size-5 animate-spin" />
         ),
       }}
       {...props}

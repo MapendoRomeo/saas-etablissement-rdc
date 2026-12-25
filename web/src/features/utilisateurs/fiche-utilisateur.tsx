@@ -1,24 +1,24 @@
 "use client";
 
 import * as React from "react";
+import * as TabsPrimitive from "@radix-ui/react-tabs";
 import {
   Archive,
-  CircleAlert,
-  CircleCheck,
   CircleSlash,
   Plus,
   Shield,
   ShieldCheck,
   UserMinus,
 } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
-import {
-  DataTable,
-  type DataTableColumnDef,
-} from "@/components/patterns/data-table";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { ErrorState } from "@/components/patterns/error-state";
-import { StatusBadge } from "@/components/patterns/status-badge";
+import { Initiales } from "@/components/patterns/initiales";
+import { EntetePage, ListeDefinitions } from "@/components/patterns/page";
+import { PastilleGlissante } from "@/components/patterns/pastille-glissante";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { StatusBadge, Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import {
   archiverUtilisateur,
@@ -33,11 +33,16 @@ import {
   type SessionMembre,
   type Utilisateur,
 } from "@/lib/api/utilisateurs";
+import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
+import { momentLisible } from "@/features/compte/moments";
+import { TableauAppareils } from "@/features/compte/tableau-appareils";
+import { DomainesDuRole } from "@/features/roles/droits-lisibles";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
 import { decrirePortee } from "@/lib/roles/portee";
 import { BadgeStatutUtilisateur } from "@/features/utilisateurs/badge-statut-utilisateur";
 import { DialogueAttributionRole } from "@/features/utilisateurs/dialogue-attribution-role";
+import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
 import {
   messageErreurAttributionRole,
   messageErreurUtilisateur,
@@ -132,6 +137,81 @@ function messageSuccesTransition(
   const suffixe =
     sessionsRevoked > 0 ? ` ${messageSessionsRevoquees(sessionsRevoked)}` : "";
   return `Compte archivé. L'historique et l'audit sont conservés.${suffixe}`;
+}
+
+/** Un rôle attribué : ce qu'il ouvre, où il vaut, qui l'a donné et quand. */
+function LigneRoleAttribue({
+  role,
+  desactive,
+  surRetrait,
+}: {
+  role: RoleAttribution;
+  desactive: boolean;
+  surRetrait: () => void;
+}) {
+  return (
+    <article
+      data-slot="role-attribution"
+      className="flex flex-wrap items-start justify-between gap-x-8 gap-y-3 py-5"
+    >
+      <div className="flex min-w-0 flex-1 basis-72 flex-col gap-2.5">
+        <div className="flex flex-wrap items-baseline gap-x-2.5">
+          <h3 className="text-headline font-semibold">{role.role_name}</h3>
+          <code className="font-mono text-micro break-all text-texte-3">
+            {role.role_code}
+          </code>
+        </div>
+        <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-texte-2">
+          <span>
+            {role.kind === "system" ? "Rôle système" : "Rôle personnalisé"}
+          </span>
+          <span>
+            <span className="text-texte-3">Portée :</span>{" "}
+            <span className="font-medium break-all text-texte-1">
+              {decrirePortee(role.scopes)}
+            </span>
+          </span>
+          {role.secondary_only ? (
+            <Statut ton="info" icone={Shield}>
+              Secondaire uniquement
+            </Statut>
+          ) : null}
+          {role.active ? null : (
+            <Statut ton="neutral" icone={CircleSlash}>
+              Rôle désactivé
+            </Statut>
+          )}
+        </p>
+        {role.permissions.length > 0 ? (
+          <DomainesDuRole
+            permissions={role.permissions}
+            libelle={`Domaines ouverts par le rôle ${role.role_name}`}
+          />
+        ) : null}
+        <p className="text-caption text-texte-2">
+          <span>
+            Attribué le {formatDate(role.assigned_at)} à{" "}
+            {formatTime(role.assigned_at)}
+          </span>{" "}
+          par{" "}
+          <code className="font-mono text-micro break-all text-texte-3">
+            {role.assigned_by}
+          </code>
+        </p>
+      </div>
+      <Button
+        type="button"
+        variant="danger"
+        size="sm"
+        disabled={desactive}
+        aria-label={`Retirer le rôle ${role.role_name} (${role.role_code})`}
+        onClick={surRetrait}
+      >
+        <UserMinus aria-hidden="true" className="size-4" />
+        Retirer le rôle
+      </Button>
+    </article>
+  );
 }
 
 export function FicheUtilisateur({
@@ -370,96 +450,62 @@ export function FicheUtilisateur({
   }
 
   if (etat.phase === "chargement") {
-    return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement de la fiche utilisateur…
-      </p>
-    );
+    return <SkeletonTable rows={5} label="Chargement de la fiche utilisateur…" />;
   }
 
   if (etat.phase === "panne") {
     return (
-      <ErrorState
-        description="Le chargement de la fiche utilisateur n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void charger();
-        }}
-      />
+      <>
+        <EntetePage titre="Fiche utilisateur" />
+        <ErrorState
+          description="Le chargement de la fiche utilisateur n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void charger();
+          }}
+        />
+      </>
     );
   }
 
   if (etat.phase === "introuvable") {
     return (
-      <div className="flex flex-col gap-4">
-        <EmptyState
-          title="Utilisateur introuvable"
-          description="Cet utilisateur est introuvable dans cet établissement."
-        />
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => naviguerVers("/administration/utilisateurs")}
-        >
-          Retour à la liste des utilisateurs
-        </Button>
-      </div>
+      <EmptyState
+        title="Utilisateur introuvable"
+        description="Cet utilisateur est introuvable dans cet établissement."
+        action={
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => naviguerVers("/administration/utilisateurs")}
+          >
+            Retour à la liste des utilisateurs
+          </Button>
+        }
+      />
     );
   }
 
   if (etat.phase === "interdit") {
     return (
-      <div
-        role="alert"
-        data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Accès non autorisé
-          </p>
-          <p className="text-small text-neutral-700">
-            Vous n&apos;avez pas la permission requise pour consulter les
-            utilisateurs de cet établissement.
-          </p>
-        </div>
-      </div>
+      <>
+        <EntetePage titre="Fiche utilisateur" />
+        <AccesRefuse>
+          Vous n&apos;avez pas la permission requise pour consulter les
+          utilisateurs de cet établissement.
+        </AccesRefuse>
+      </>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour consulter cet utilisateur.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <>
+        <EntetePage titre="Fiche utilisateur" />
+        <SessionExpiree>
+          Connectez-vous à nouveau pour consulter cet utilisateur.
+        </SessionExpiree>
+      </>
     );
   }
 
@@ -468,133 +514,24 @@ export function FicheUtilisateur({
     utilisateur.status !== "suspended" && utilisateur.status !== "archived";
   const archivagePossible = utilisateur.status !== "archived";
 
-  const colonnesSessions: DataTableColumnDef<SessionMembre>[] = [
-    {
-      accessorKey: "device",
-      header: "Appareil",
-      cell: ({ row }) => (
-        <div className="flex flex-col items-start gap-1">
-          <span className="text-small font-medium text-neutral-950">
-            {row.original.device}
-          </span>
-          {row.original.current ? (
-            <StatusBadge tone="info" icon={CircleCheck}>
-              Session actuelle
-            </StatusBadge>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      id: "agent",
-      accessorFn: (row) => row.agent ?? "—",
-      header: "Agent",
-      cell: ({ row }) => (
-        <span className="block max-w-xs break-words text-caption text-neutral-700">
-          {row.original.agent ?? "—"}
-        </span>
-      ),
-    },
-    {
-      id: "ip",
-      accessorFn: (row) => row.ip_address ?? "—",
-      header: "Adresse IP",
-      cell: ({ row }) => (
-        <span className="text-small text-neutral-950">
-          {row.original.ip_address ?? "—"}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "created_at",
-      header: "Créée le",
-      cell: ({ row }) => (
-        <div className="flex flex-col">
-          <span className="text-small text-neutral-950">
-            {formatDate(row.original.created_at)}
-          </span>
-          <span className="text-caption text-neutral-700">
-            {formatTime(row.original.created_at)}
-          </span>
-        </div>
-      ),
-    },
-    {
-      accessorKey: "last_activity_at",
-      header: "Dernière activité",
-      cell: ({ row }) => (
-        <div className="flex flex-col">
-          <span className="text-small text-neutral-950">
-            {formatDate(row.original.last_activity_at)}
-          </span>
-          <span className="text-caption text-neutral-700">
-            {formatTime(row.original.last_activity_at)}
-          </span>
-        </div>
-      ),
-    },
-    {
-      accessorKey: "expires_at",
-      header: "Expire le",
-      cell: ({ row }) => (
-        <div className="flex flex-col">
-          <span className="text-small text-neutral-950">
-            {formatDate(row.original.expires_at)}
-          </span>
-          <span className="text-caption text-neutral-700">
-            {formatTime(row.original.expires_at)}
-          </span>
-        </div>
-      ),
-    },
-  ];
-
   return (
-    <div className="flex flex-col gap-5">
-      <header className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-title font-semibold break-words text-neutral-950">
-                {utilisateur.email}
-              </h2>
-              <BadgeStatutUtilisateur statut={utilisateur.status} />
-              {utilisateur.is_owner ? (
-                <StatusBadge tone="info" icon={ShieldCheck}>
-                  Propriétaire
-                </StatusBadge>
-              ) : null}
-            </div>
-            <dl className="flex flex-wrap gap-x-6 gap-y-1 text-caption text-neutral-700">
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">
-                  Membre depuis :
-                </dt>
-                <dd>
-                  {utilisateur.joined_at
-                    ? `le ${formatDate(utilisateur.joined_at)}`
-                    : "—"}
-                </dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">
-                  Dernière connexion :
-                </dt>
-                <dd>
-                  {utilisateur.last_login_at
-                    ? `le ${formatDate(utilisateur.last_login_at)} à ${formatTime(utilisateur.last_login_at)}`
-                    : "Jamais"}
-                </dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">Créé le :</dt>
-                <dd>
-                  le {formatDate(utilisateur.created_at)} à{" "}
-                  {formatTime(utilisateur.created_at)}
-                </dd>
-              </div>
-            </dl>
-          </div>
+    <>
+      <EntetePage
+        titre={utilisateur.email}
+        avant={
+          <Initiales nom={nomDepuisEmail(utilisateur.email)} taille="lg" />
+        }
+        contexte={
+          <span className="flex flex-wrap items-center gap-2">
+            <BadgeStatutUtilisateur statut={utilisateur.status} />
+            {utilisateur.is_owner ? (
+              <StatusBadge tone="info" icon={ShieldCheck}>
+                Propriétaire
+              </StatusBadge>
+            ) : null}
+          </span>
+        }
+        actions={
           <Button
             type="button"
             variant="secondary"
@@ -602,230 +539,72 @@ export function FicheUtilisateur({
           >
             Retour à la liste
           </Button>
-        </div>
+        }
+      />
 
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={enAction || !desactivationPossible}
-            onClick={() => ouvrirDialogue("desactiver")}
-          >
-            <CircleSlash aria-hidden="true" className="size-4" />
-            Désactiver le compte
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={enAction || !archivagePossible}
-            onClick={() => ouvrirDialogue("archiver")}
-          >
-            <Archive aria-hidden="true" className="size-4" />
-            Archiver le compte
-          </Button>
-        </div>
-      </header>
+      {succes ? <Alerte ton="succes" titre={succes} /> : null}
 
-      {succes ? (
-        <p
-          role="status"
-          className="flex items-start gap-2 rounded-md border border-success-600 bg-success-bg px-3 py-2 text-small text-success-600"
+      <div className="grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_19rem]">
+        <TabsPrimitive.Root
+          value={onglet}
+          onValueChange={(valeur) => setOnglet(valeur as Onglet)}
+          className="flex min-w-0 flex-col gap-6"
         >
-          <CircleCheck aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-          <span>{succes}</span>
-        </p>
-      ) : null}
-
-      <div
-        role="tablist"
-        aria-label="Détails de l'utilisateur"
-        className="flex flex-wrap gap-1 border-b border-neutral-200"
-      >
-        {ONGLETS.map((element) => {
-          const actif = onglet === element.id;
-          return (
-            <button
-              key={element.id}
-              type="button"
-              role="tab"
-              id={`onglet-${element.id}`}
-              aria-selected={actif}
-              aria-controls={`panneau-${element.id}`}
-              onClick={() => setOnglet(element.id)}
-              className={
-                actif
-                  ? "-mb-px rounded-t-sm border-b-2 border-brand-700 px-3 py-2 text-small font-medium text-brand-700 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                  : "-mb-px rounded-t-sm border-b-2 border-transparent px-3 py-2 text-small font-medium text-neutral-700 transition-colors hover:text-brand-700 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus"
-              }
-            >
-              {element.libelle}
-            </button>
-          );
-        })}
-      </div>
-
-      {onglet === "roles" ? (
-        <section
-          role="tabpanel"
-          id="panneau-roles"
-          aria-labelledby="onglet-roles"
-          className="flex flex-col gap-4"
-        >
-          {etatRoles.phase === "inactif" ||
-          etatRoles.phase === "chargement" ? (
-            <p role="status" className="text-small text-neutral-700">
-              Chargement des rôles du membre…
-            </p>
-          ) : null}
-
-          {etatRoles.phase === "interdit" ? (
-            <div
-              role="alert"
-              data-slot="acces-refuse-roles"
-              className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="mt-0.5 size-5 shrink-0 text-danger-600"
-              />
-              <div className="flex flex-1 flex-col gap-1">
-                <p className="text-small font-semibold text-neutral-950">
-                  Accès non autorisé
-                </p>
-                <p className="text-small text-neutral-700">
-                  Vous n&apos;avez pas la permission requise pour consulter les
-                  rôles de ce membre.
-                </p>
-              </div>
-            </div>
-          ) : null}
-
-          {etatRoles.phase === "panne" ? (
-            <ErrorState
-              description="Le chargement des rôles du membre n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-              requestId={etatRoles.requestId}
-              onRetry={() => {
-                void chargerRoles();
-              }}
+          {/* Mêmes capsules que `Onglets` ; l'onglet ouvert dépend ici de
+              `?role=…`, pas de l'adresse. */}
+          <TabsPrimitive.List
+            aria-label="Détails de l'utilisateur"
+            className="relative -mx-1 flex max-w-full gap-1 self-start overflow-x-auto rounded-full bg-structure p-1 [scrollbar-width:none]"
+          >
+            <PastilleGlissante
+              selecteur='[data-state="active"]'
+              cle={onglet}
+              className="bg-encre"
             />
-          ) : null}
+            {ONGLETS.map((element) => (
+              <TabsPrimitive.Trigger
+                key={element.id}
+                value={element.id}
+                className="relative inline-flex min-h-11 shrink-0 items-center rounded-full px-4 text-small font-semibold text-texte-2 transition-colors duration-200 hover:text-texte-1 focus-visible:-outline-offset-3 data-[state=active]:text-sur-encre md:min-h-9 pointer-coarse:min-h-11"
+              >
+                {element.libelle}
+              </TabsPrimitive.Trigger>
+            ))}
+          </TabsPrimitive.List>
 
-          {etatRoles.phase === "pret" ? (
-            <>
-              <p className="text-small text-neutral-700">
-                L&apos;attribution et le retrait d&apos;un rôle prennent effet
-                immédiatement, sans attendre l&apos;expiration du jeton du
-                membre. Chaque opération est enregistrée dans le journal
-                d&apos;audit avec l&apos;auteur, le rôle et la portée.
-              </p>
-              {etatRoles.donnees.is_owner ? (
-                <p className="text-small text-neutral-700">
-                  Ce membre est{" "}
-                  <span className="font-medium text-neutral-950">
-                    propriétaire
-                  </span>{" "}
-                  de l&apos;établissement : il détient l&apos;ensemble des
-                  permissions, en plus des rôles attribués ci-dessous.
-                </p>
-              ) : null}
-              {etatRoles.donnees.roles.length === 0 ? (
-                <EmptyState
-                  icon={Shield}
-                  title="Aucun rôle attribué"
-                  description={
-                    etatRoles.donnees.is_owner
-                      ? "Ce membre est propriétaire : il détient l'ensemble des permissions sans rôle attribué."
-                      : "Ce membre ne détient aucun rôle attribué. Attribuez-lui un rôle pour lui donner les permissions nécessaires."
-                  }
-                />
-              ) : (
-                <ul
-                  aria-label="Rôles attribués au membre"
-                  className="flex flex-col gap-3"
-                >
-                  {etatRoles.donnees.roles.map((role) => (
-                    <li key={role.id}>
-                      <article
-                        data-slot="role-attribution"
-                        className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="flex flex-col gap-0.5">
-                            <h3 className="text-body font-semibold text-neutral-950">
-                              {role.role_name}
-                            </h3>
-                            <p className="text-caption text-neutral-700">
-                              <code>{role.role_code}</code>
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <StatusBadge tone="neutral" icon={Shield}>
-                              {role.kind === "system"
-                                ? "Rôle système"
-                                : "Rôle personnalisé"}
-                            </StatusBadge>
-                            {role.secondary_only ? (
-                              <StatusBadge tone="warning" icon={Shield}>
-                                Secondaire uniquement
-                              </StatusBadge>
-                            ) : null}
-                            {!role.active ? (
-                              <StatusBadge tone="neutral" icon={CircleAlert}>
-                                Rôle désactivé
-                              </StatusBadge>
-                            ) : null}
-                            <StatusBadge tone="info" icon={Shield}>
-                              {decrirePortee(role.scopes)}
-                            </StatusBadge>
-                          </div>
-                        </div>
-                        <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-                          <div className="flex flex-wrap gap-1">
-                            <dt className="font-medium text-neutral-950">
-                              Portée :
-                            </dt>
-                            <dd>{decrirePortee(role.scopes)}</dd>
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            <dt className="font-medium text-neutral-950">
-                              Attribué le :
-                            </dt>
-                            <dd>
-                              le {formatDate(role.assigned_at)} à{" "}
-                              {formatTime(role.assigned_at)}
-                            </dd>
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            <dt className="font-medium text-neutral-950">
-                              Auteur :
-                            </dt>
-                            <dd>
-                              <code className="break-all">
-                                {role.assigned_by}
-                              </code>
-                            </dd>
-                          </div>
-                        </dl>
-                        <div>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            disabled={enAction}
-                            aria-label={`Retirer le rôle ${role.role_name} (${role.role_code})`}
-                            onClick={() => demanderRetraitRole(role)}
-                          >
-                            <UserMinus aria-hidden="true" className="size-4" />
-                            Retirer le rôle
-                          </Button>
-                        </div>
-                      </article>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="flex flex-col gap-1">
-                <div>
+          <TabsPrimitive.Content
+            value="roles"
+            className="flex animate-page flex-col gap-5 rounded-md data-[state=inactive]:hidden"
+          >
+            {etatRoles.phase === "inactif" ||
+            etatRoles.phase === "chargement" ? (
+              <SkeletonTable
+                rows={3}
+                columns={2}
+                label="Chargement des rôles du membre…"
+              />
+            ) : null}
+
+            {etatRoles.phase === "interdit" ? (
+              <AccesRefuse>
+                Vous n&apos;avez pas la permission requise pour consulter les
+                rôles de ce membre.
+              </AccesRefuse>
+            ) : null}
+
+            {etatRoles.phase === "panne" ? (
+              <ErrorState
+                description="Le chargement des rôles du membre n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+                requestId={etatRoles.requestId}
+                onRetry={() => {
+                  void chargerRoles();
+                }}
+              />
+            ) : null}
+
+            {etatRoles.phase === "pret" ? (
+              <>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <Button
                     type="button"
                     disabled={enAction || utilisateur.status !== "active"}
@@ -834,126 +613,106 @@ export function FicheUtilisateur({
                       setDialogueAttribution(true);
                     }}
                   >
-                    <Plus aria-hidden="true" className="size-4" />
+                    <Plus aria-hidden="true" className="size-4.5" />
                     Attribuer un rôle
                   </Button>
+                  {utilisateur.status !== "active" ? (
+                    <p className="text-small text-texte-2">
+                      Un rôle ne peut être attribué qu&apos;à un membre actif de
+                      l&apos;établissement.
+                    </p>
+                  ) : null}
                 </div>
-                {utilisateur.status !== "active" ? (
-                  <p className="text-caption text-neutral-700">
-                    Un rôle ne peut être attribué qu&apos;à un membre actif de
-                    l&apos;établissement.
+                {etatRoles.donnees.is_owner ? (
+                  <p className="max-w-texte text-small text-texte-2">
+                    Ce membre est{" "}
+                    <span className="font-semibold text-texte-1">
+                      propriétaire
+                    </span>{" "}
+                    de l&apos;établissement : il détient l&apos;ensemble des
+                    permissions, en plus des rôles attribués ci-dessous.
                   </p>
                 ) : null}
-              </div>
-            </>
-          ) : null}
-        </section>
-      ) : null}
+                {etatRoles.donnees.roles.length === 0 ? (
+                  <EmptyState
+                    icon={Shield}
+                    title="Aucun rôle attribué"
+                    description={
+                      etatRoles.donnees.is_owner
+                        ? "Ce membre est propriétaire : il détient l'ensemble des permissions sans rôle attribué."
+                        : "Ce membre ne détient aucun rôle attribué. Attribuez-lui un rôle pour lui donner les permissions nécessaires."
+                    }
+                  />
+                ) : (
+                  <ul
+                    aria-label="Rôles attribués au membre"
+                    className="flex flex-col divide-y divide-separateur"
+                  >
+                    {etatRoles.donnees.roles.map((role) => (
+                      <li key={role.id}>
+                        <LigneRoleAttribue
+                          role={role}
+                          desactive={enAction}
+                          surRetrait={() => demanderRetraitRole(role)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="max-w-texte text-caption text-texte-2">
+                  L&apos;attribution et le retrait d&apos;un rôle prennent effet
+                  immédiatement, sans attendre l&apos;expiration du jeton du
+                  membre. Chaque opération est enregistrée dans le journal
+                  d&apos;audit avec l&apos;auteur, le rôle et la portée.
+                </p>
+              </>
+            ) : null}
+          </TabsPrimitive.Content>
 
-      {onglet === "sessions" ? (
-        <section
-          role="tabpanel"
-          id="panneau-sessions"
-          aria-labelledby="onglet-sessions"
-          className="flex flex-col gap-4"
-        >
-          {sessions.length === 0 ? (
-            <EmptyState
-              title="Aucune session active"
-              description="Ce membre n'a aucune session active dans cet établissement."
-            />
-          ) : (
-            <DataTable
-              columns={colonnesSessions}
-              data={sessions}
-              caption="Sessions actives du membre"
-              getRowId={(ligne) => ligne.id}
-              getRowLabel={(ligne) =>
-                `${ligne.device}${ligne.current ? " (session actuelle)" : ""}`
-              }
-              entityLabel="session"
-              pageSize={10}
-              searchable={false}
-              emptyMessage="Aucune session active."
-              renderMobileCard={(ligne) => (
-                <div className="flex flex-col gap-2">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="text-small font-semibold text-neutral-950">
-                      {ligne.device}
-                    </span>
-                    {ligne.current ? (
-                      <StatusBadge tone="info" icon={CircleCheck}>
-                        Session actuelle
-                      </StatusBadge>
-                    ) : null}
-                  </div>
-                  <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">Agent :</dt>
-                      <dd className="break-words">{ligne.agent ?? "—"}</dd>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">
-                        Adresse IP :
-                      </dt>
-                      <dd>{ligne.ip_address ?? "—"}</dd>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">
-                        Dernière activité :
-                      </dt>
-                      <dd>
-                        le {formatDate(ligne.last_activity_at)} à{" "}
-                        {formatTime(ligne.last_activity_at)}
-                      </dd>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">
-                        Expire le :
-                      </dt>
-                      <dd>
-                        le {formatDate(ligne.expires_at)} à{" "}
-                        {formatTime(ligne.expires_at)}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
-              )}
-            />
-          )}
-          <div>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={enAction || sessions.length === 0}
-              onClick={() => ouvrirDialogue("sessions")}
-            >
-              Révoquer toutes les sessions
-            </Button>
-          </div>
-        </section>
-      ) : null}
+          <TabsPrimitive.Content
+            value="sessions"
+            className="flex animate-page flex-col gap-5 rounded-md data-[state=inactive]:hidden"
+          >
+            {sessions.length === 0 ? (
+              <EmptyState
+                title="Aucune session active"
+                description="Ce membre n'a aucune session active dans cet établissement."
+              />
+            ) : (
+              <TableauAppareils
+                legende="Sessions actives du membre"
+                appareils={sessions}
+                expiration
+              />
+            )}
+            <div>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={enAction || sessions.length === 0}
+                onClick={() => ouvrirDialogue("sessions")}
+              >
+                Révoquer toutes les sessions
+              </Button>
+            </div>
+          </TabsPrimitive.Content>
 
-      {onglet === "audit" ? (
-        <section
-          role="tabpanel"
-          id="panneau-audit"
-          aria-labelledby="onglet-audit"
-          className="flex flex-col gap-2 text-small text-neutral-700"
-        >
-          <p>
-            Les actions de gestion de ce compte (invitation, révocation de
-            sessions, désactivation, archivage) sont enregistrées dans le
-            journal d&apos;audit avec l&apos;adresse e-mail masquée, sans aucun
-            jeton.
-          </p>
-          <p>
-            Consultez l&apos;historique complet des changements d&apos;accès
-            concernant ce membre (attributions et retraits de rôle, rôle et
-            portée, acteur, date) dans le journal d&apos;audit de
-            l&apos;établissement.
-          </p>
-          <div>
+          <TabsPrimitive.Content
+            value="audit"
+            className="flex max-w-texte animate-page flex-col items-start gap-4 rounded-md text-small text-texte-2 data-[state=inactive]:hidden"
+          >
+            <p>
+              Consultez l&apos;historique complet des changements d&apos;accès
+              concernant ce membre (attributions et retraits de rôle, rôle et
+              portée, acteur, date) dans le journal d&apos;audit de
+              l&apos;établissement.
+            </p>
+            <p>
+              Les actions de gestion de ce compte (invitation, révocation de
+              sessions, désactivation, archivage) sont enregistrées dans le
+              journal d&apos;audit avec l&apos;adresse e-mail masquée, sans
+              aucun jeton.
+            </p>
             <Button
               type="button"
               variant="secondary"
@@ -965,9 +724,54 @@ export function FicheUtilisateur({
             >
               Consulter le journal d&apos;audit
             </Button>
+          </TabsPrimitive.Content>
+        </TabsPrimitive.Root>
+
+        <aside aria-label="Accès au compte" className="flex flex-col gap-5">
+          <h2 className="text-title font-semibold">Accès au compte</h2>
+          <ListeDefinitions
+            className="-mt-2 [&_dt]:md:w-32"
+            elements={[
+              {
+                libelle: "Dernière connexion",
+                valeur: utilisateur.last_login_at
+                  ? momentLisible(utilisateur.last_login_at)
+                  : "Jamais",
+              },
+              {
+                libelle: "Membre depuis",
+                valeur: utilisateur.joined_at
+                  ? formatDate(utilisateur.joined_at)
+                  : null,
+              },
+              {
+                libelle: "Compte créé",
+                valeur: momentLisible(utilisateur.created_at),
+              },
+            ]}
+          />
+          <div className="-ml-4.5 flex flex-col items-start gap-1">
+            <Button
+              type="button"
+              variant="danger"
+              disabled={enAction || !desactivationPossible}
+              onClick={() => ouvrirDialogue("desactiver")}
+            >
+              <CircleSlash aria-hidden="true" className="size-4.5" />
+              Désactiver le compte
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={enAction || !archivagePossible}
+              onClick={() => ouvrirDialogue("archiver")}
+            >
+              <Archive aria-hidden="true" className="size-4.5" />
+              Archiver le compte
+            </Button>
           </div>
-        </section>
-      ) : null}
+        </aside>
+      </div>
 
       <ConfirmDialog
         open={dialogue === "desactiver"}
@@ -1094,6 +898,6 @@ export function FicheUtilisateur({
         onAttribution={surAttribution}
         onSessionExpiree={surSessionExpireeAttribution}
       />
-    </div>
+    </>
   );
 }

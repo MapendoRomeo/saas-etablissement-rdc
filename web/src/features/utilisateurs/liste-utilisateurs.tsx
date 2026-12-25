@@ -1,36 +1,42 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, Clock, ShieldCheck, UserPlus, Users } from "lucide-react";
-import {
-  DataTable,
-  type DataTableColumnDef,
-  type DataTableFilter,
-} from "@/components/patterns/data-table";
-import { EmptyState } from "@/components/patterns/empty-state";
+import { ShieldCheck, UserPlus, X } from "lucide-react";
 import { ErrorState } from "@/components/patterns/error-state";
-import { StatusBadge } from "@/components/patterns/status-badge";
+import { EmptyState } from "@/components/patterns/empty-state";
+import {
+  ChampRechercheListe,
+  MenuFiltre,
+  type FiltreListe,
+} from "@/components/patterns/liste";
+import { EntetePage } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { Statut } from "@/components/patterns/status-badge";
+import { Tableau, type Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import {
   listerUtilisateurs,
   type InvitationEnAttente,
   type Utilisateur,
 } from "@/lib/api/utilisateurs";
-import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
-import { BadgeStatutUtilisateur } from "@/features/utilisateurs/badge-statut-utilisateur";
+import { SiPermission } from "@/lib/session/session";
+import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
+import { momentEnPhrase, momentLisible } from "@/features/compte/moments";
+import { Pagination } from "@/features/compte/pagination";
+import { StatutUtilisateurListe } from "@/features/utilisateurs/badge-statut-utilisateur";
+import { IdentiteUtilisateur } from "@/features/utilisateurs/identite-utilisateur";
 
 /**
  * Liste des utilisateurs de l'établissement (US-03-05, FR-IAM-001, FR-IAM-011,
  * UX-IAM-01).
  *
- * Affiche les membres (identité, rôle propriétaire ou membre, statut, dernière
- * connexion) dans un `DataTable` filtrable par statut et rôle, avec cartes
- * sous 768 px, ainsi que les invitations en attente (jamais de jeton exposé).
- * Actions : inviter un utilisateur et ouvrir sa fiche (où rôles et portées se
- * gèrent avec effet immédiat, US-03-06). Une session invalide ramène à la
- * connexion ; un manque de permission et une panne sont expliqués sans message
- * brut serveur.
+ * Les membres (adresse, propriétaire ou membre, statut, dernière connexion) se
+ * cherchent et se filtrent ; toute la ligne mène à la fiche, où rôles et
+ * portées se gèrent avec effet immédiat (US-03-06). Les invitations en attente
+ * tiennent à côté, sans jamais montrer de jeton. Une session invalide ramène à
+ * la connexion ; un manque de permission et une panne sont expliqués sans
+ * message brut serveur.
  */
 
 type Etat =
@@ -44,41 +50,235 @@ type Etat =
   | { phase: "interdit" }
   | { phase: "panne"; requestId?: string };
 
-const FILTRES: DataTableFilter[] = [
+const FILTRE_STATUT: FiltreListe = {
+  cle: "status",
+  libelle: "Filtrer par statut",
+  options: [
+    { libelle: "Actif", valeur: "active" },
+    { libelle: "Invité", valeur: "invited" },
+    { libelle: "Désactivé", valeur: "suspended" },
+    { libelle: "Archivé", valeur: "archived" },
+  ],
+};
+
+const FILTRE_ROLE: FiltreListe = {
+  cle: "role",
+  libelle: "Filtrer par rôle",
+  options: [
+    { libelle: "Propriétaire", valeur: "owner" },
+    { libelle: "Membre", valeur: "member" },
+  ],
+};
+
+const PAR_PAGE = 20;
+
+const COLONNES: readonly Colonne<Utilisateur>[] = [
   {
-    id: "status",
-    label: "Filtrer par statut",
-    options: [
-      { label: "Actif", value: "active" },
-      { label: "Invité", value: "invited" },
-      { label: "Désactivé", value: "suspended" },
-      { label: "Archivé", value: "archived" },
-    ],
+    cle: "email",
+    titre: "Utilisateur",
+    rendu: ({ email }) => <IdentiteUtilisateur email={email} />,
   },
   {
-    id: "role",
-    label: "Filtrer par rôle",
-    options: [
-      { label: "Propriétaire", value: "owner" },
-      { label: "Membre", value: "member" },
-    ],
+    cle: "role",
+    titre: "Rôle",
+    rendu: ({ is_owner }) =>
+      is_owner ? (
+        <Statut ton="info" icone={ShieldCheck}>
+          Propriétaire
+        </Statut>
+      ) : (
+        <Statut>Membre</Statut>
+      ),
+  },
+  {
+    cle: "status",
+    titre: "Statut",
+    rendu: ({ status }) => <StatutUtilisateurListe statut={status} />,
+  },
+  {
+    cle: "last_login_at",
+    titre: "Dernière connexion",
+    alignement: "droite",
+    rendu: ({ last_login_at }) => (
+      <span className="text-texte-2">
+        {last_login_at ? momentLisible(last_login_at) : "Jamais"}
+      </span>
+    ),
   },
 ];
 
-function libelleDerniereConnexion(utilisateur: Utilisateur): string {
-  if (!utilisateur.last_login_at) return "Jamais";
-  return `le ${formatDate(utilisateur.last_login_at)} à ${formatTime(utilisateur.last_login_at)}`;
+function Entete({
+  nombre,
+  contexte,
+}: {
+  nombre?: number;
+  contexte?: string;
+}) {
+  return (
+    <EntetePage
+      titre="Utilisateurs"
+      precision={nombre}
+      contexte={contexte}
+      actions={
+        <SiPermission code="user.create">
+          <Button
+            type="button"
+            onClick={() => naviguerVers("/administration/utilisateurs/inviter")}
+          >
+            <UserPlus aria-hidden="true" className="size-4.5" />
+            Inviter un utilisateur
+          </Button>
+        </SiPermission>
+      }
+    />
+  );
 }
 
-function BlocRole({ utilisateur }: { utilisateur: Utilisateur }) {
-  if (utilisateur.is_owner) {
-    return (
-      <StatusBadge tone="info" icon={ShieldCheck}>
-        Propriétaire
-      </StatusBadge>
-    );
+function Invitations({
+  invitations,
+}: {
+  invitations: readonly InvitationEnAttente[];
+}) {
+  return (
+    <section
+      aria-labelledby="invitations-en-attente-titre"
+      className="flex flex-col gap-3"
+    >
+      <h2
+        id="invitations-en-attente-titre"
+        className="text-title font-semibold"
+      >
+        Invitations en attente ({invitations.length})
+      </h2>
+      {invitations.length === 0 ? (
+        <div className="flex flex-col gap-1 text-small">
+          <p className="font-semibold">Aucune invitation en attente</p>
+          <p className="text-texte-2">
+            Toutes les invitations émises ont été acceptées, révoquées ou ont
+            expiré.
+          </p>
+        </div>
+      ) : (
+        <ul className="flex flex-col gap-4">
+          {invitations.map((invitation) => (
+            <li key={invitation.id} className="text-small">
+              <IdentiteUtilisateur email={invitation.email} attendue>
+                <span className="flex flex-wrap gap-x-1.5 text-caption font-normal text-texte-2">
+                  <span className="font-medium text-texte-1">
+                    {invitation.role_code}
+                  </span>
+                  <span>
+                    · expire {momentEnPhrase(invitation.expires_at)}
+                  </span>
+                </span>
+              </IdentiteUtilisateur>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-caption text-texte-2">
+        Le lien d&apos;activation est transmis uniquement par e-mail : aucun
+        jeton n&apos;est affiché ici.
+      </p>
+    </section>
+  );
+}
+
+function Membres({ utilisateurs }: { utilisateurs: readonly Utilisateur[] }) {
+  const [recherche, setRecherche] = React.useState("");
+  const [statut, setStatut] = React.useState<string | null>(null);
+  const [role, setRole] = React.useState<string | null>(null);
+  const [page, setPage] = React.useState(1);
+
+  const filtree = recherche !== "" || statut !== null || role !== null;
+  const requete = recherche.toLowerCase();
+  const retenus = utilisateurs.filter(
+    (membre) =>
+      membre.email.toLowerCase().includes(requete) &&
+      (statut === null || membre.status === statut) &&
+      (role === null || membre.is_owner === (role === "owner")),
+  );
+  const pages = Math.max(1, Math.ceil(retenus.length / PAR_PAGE));
+  const courante = Math.min(page, pages);
+  const visibles = retenus.slice(
+    (courante - 1) * PAR_PAGE,
+    courante * PAR_PAGE,
+  );
+
+  const chercher = React.useCallback((valeur: string) => {
+    setRecherche(valeur);
+    setPage(1);
+  }, []);
+
+  function effacer() {
+    setRecherche("");
+    setStatut(null);
+    setRole(null);
+    setPage(1);
   }
-  return <span className="text-small text-neutral-700">Membre</span>;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <ChampRechercheListe
+          valeur={recherche}
+          surChangement={chercher}
+          invite="Rechercher par e-mail…"
+        />
+        <MenuFiltre
+          filtre={FILTRE_STATUT}
+          valeur={statut ?? ""}
+          surChangement={(valeur) => {
+            setStatut(valeur);
+            setPage(1);
+          }}
+        />
+        <MenuFiltre
+          filtre={FILTRE_ROLE}
+          valeur={role ?? ""}
+          surChangement={(valeur) => {
+            setRole(valeur);
+            setPage(1);
+          }}
+        />
+        {filtree ? (
+          <>
+            <Button type="button" variant="ghost" onClick={effacer}>
+              <X aria-hidden="true" className="size-4" />
+              Effacer
+            </Button>
+            <p role="status" className="ml-auto text-small text-texte-2 tabular">
+              {retenus.length} sur {utilisateurs.length}
+            </p>
+          </>
+        ) : null}
+      </div>
+      {visibles.length === 0 ? (
+        <EmptyState
+          title="Aucun utilisateur ne correspond aux critères."
+          action={
+            <Button type="button" variant="secondary" onClick={effacer}>
+              Effacer les filtres
+            </Button>
+          }
+        />
+      ) : (
+        <Tableau
+          legende="Utilisateurs de l'établissement"
+          colonnes={COLONNES}
+          lignes={visibles}
+          cle={({ id }) => id}
+          href={({ id }) => `/administration/utilisateurs/${id}`}
+        />
+      )}
+      <Pagination
+        libelle="Pagination des utilisateurs"
+        page={courante}
+        pages={pages}
+        surPage={setPage}
+      />
+    </div>
+  );
 }
 
 export function ListeUtilisateurs() {
@@ -115,278 +315,65 @@ export function ListeUtilisateurs() {
 
   if (etat.phase === "chargement") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement des utilisateurs…
-      </p>
+      <>
+        <Entete />
+        <SkeletonTable rows={8} label="Chargement des utilisateurs…" />
+      </>
     );
   }
 
   if (etat.phase === "panne") {
     return (
-      <ErrorState
-        description="Le chargement des utilisateurs n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void charger();
-        }}
-      />
+      <>
+        <Entete />
+        <ErrorState
+          description="Le chargement des utilisateurs n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void charger();
+          }}
+        />
+      </>
     );
   }
 
   if (etat.phase === "interdit") {
     return (
-      <div
-        role="alert"
-        data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Accès non autorisé
-          </p>
-          <p className="text-small text-neutral-700">
-            Vous n&apos;avez pas la permission requise pour gérer les
-            utilisateurs de cet établissement.
-          </p>
-        </div>
-      </div>
+      <>
+        <EntetePage titre="Utilisateurs" />
+        <AccesRefuse>
+          Vous n&apos;avez pas la permission requise pour gérer les utilisateurs
+          de cet établissement.
+        </AccesRefuse>
+      </>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour gérer les utilisateurs de votre
-              établissement.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <>
+        <EntetePage titre="Utilisateurs" />
+        <SessionExpiree>
+          Connectez-vous à nouveau pour gérer les utilisateurs de votre
+          établissement.
+        </SessionExpiree>
+      </>
     );
   }
 
   const { utilisateurs, invitations } = etat;
-
-  const colonnes: DataTableColumnDef<Utilisateur>[] = [
-    {
-      accessorKey: "email",
-      header: "Utilisateur",
-      cell: ({ row }) => (
-        <div className="flex flex-col items-start gap-1">
-          <span className="text-small font-medium text-neutral-950">
-            {row.original.email}
-          </span>
-          {row.original.is_owner ? (
-            <StatusBadge tone="info" icon={ShieldCheck}>
-              Propriétaire
-            </StatusBadge>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      id: "role",
-      accessorFn: (row) => (row.is_owner ? "owner" : "member"),
-      header: "Rôle",
-      cell: ({ row }) => <BlocRole utilisateur={row.original} />,
-    },
-    {
-      accessorKey: "status",
-      header: "Statut",
-      cell: ({ row }) => (
-        <BadgeStatutUtilisateur statut={row.original.status} />
-      ),
-    },
-    {
-      accessorKey: "last_login_at",
-      header: "Dernière connexion",
-      cell: ({ row }) => (
-        <span className="text-small text-neutral-700">
-          {libelleDerniereConnexion(row.original)}
-        </span>
-      ),
-    },
-  ];
-
-  const messageMembres =
-    utilisateurs.length > 1
-      ? `${utilisateurs.length} membres dans l'établissement`
-      : `${utilisateurs.length} membre dans l'établissement`;
+  const membres = utilisateurs.length > 1 ? "membres" : "membre";
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => naviguerVers("/espace")}
-        >
-          Retour à mon espace
-        </Button>
-        <Button
-          type="button"
-          onClick={() => naviguerVers("/administration/utilisateurs/inviter")}
-        >
-          <UserPlus aria-hidden="true" className="size-4" />
-          Inviter un utilisateur
-        </Button>
-      </div>
-
-      <p className="text-small text-neutral-700">
-        {messageMembres}. Ouvrez la fiche d&apos;un membre pour lui attribuer ou
-        retirer un rôle dans une portée donnée, avec effet immédiat.
-      </p>
-
-      <DataTable
-        columns={colonnes}
-        data={utilisateurs}
-        caption="Utilisateurs de l'établissement"
-        getRowId={(ligne) => ligne.id}
-        getRowLabel={(ligne) => ligne.email}
-        entityLabel="utilisateur"
-        pageSize={20}
-        filters={FILTRES}
-        searchPlaceholder="Rechercher par e-mail…"
-        emptyMessage="Aucun utilisateur ne correspond aux critères."
-        rowActions={(ligne) => (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() =>
-              naviguerVers(`/administration/utilisateurs/${ligne.id}`)
-            }
-          >
-            Ouvrir la fiche
-          </Button>
-        )}
-        renderMobileCard={(ligne) => (
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <span className="text-small font-semibold break-words text-neutral-950">
-                {ligne.email}
-              </span>
-              <BadgeStatutUtilisateur statut={ligne.status} />
-            </div>
-            <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">Rôle :</dt>
-                <dd>
-                  {ligne.is_owner ? "Propriétaire" : "Membre"}
-                </dd>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <dt className="font-medium text-neutral-950">
-                  Dernière connexion :
-                </dt>
-                <dd>{libelleDerniereConnexion(ligne)}</dd>
-              </div>
-            </dl>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="self-start"
-              onClick={() =>
-                naviguerVers(`/administration/utilisateurs/${ligne.id}`)
-              }
-            >
-              Ouvrir la fiche
-            </Button>
-          </div>
-        )}
+    <>
+      <Entete
+        nombre={utilisateurs.length}
+        contexte={`${utilisateurs.length} ${membres} dans l'établissement. Ouvrez la fiche d'un membre pour lui attribuer ou retirer un rôle dans une portée donnée, avec effet immédiat.`}
       />
-
-      <section
-        aria-labelledby="invitations-en-attente-titre"
-        className="flex flex-col gap-3"
-      >
-        <h2
-          id="invitations-en-attente-titre"
-          className="text-body font-semibold text-neutral-950"
-        >
-          Invitations en attente ({invitations.length})
-        </h2>
-        <p className="text-caption text-neutral-700">
-          Le lien d&apos;activation est transmis uniquement par e-mail : aucun
-          jeton n&apos;est affiché ici.
-        </p>
-        {invitations.length === 0 ? (
-          <EmptyState
-            icon={Users}
-            title="Aucune invitation en attente"
-            description="Toutes les invitations émises ont été acceptées, révoquées ou ont expiré."
-          />
-        ) : (
-          <ul className="flex flex-col gap-3">
-            {invitations.map((invitation) => (
-              <li key={invitation.id}>
-                <article className="flex flex-col gap-2 rounded-md border border-neutral-200 bg-surface p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="text-small font-medium break-words text-neutral-950">
-                      {invitation.email}
-                    </span>
-                    <StatusBadge tone="warning" icon={Clock}>
-                      En attente
-                    </StatusBadge>
-                  </div>
-                  <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">Rôle :</dt>
-                      <dd>
-                        <code>{invitation.role_code}</code>
-                      </dd>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">
-                        Expire :
-                      </dt>
-                      <dd>
-                        le {formatDate(invitation.expires_at)} à{" "}
-                        {formatTime(invitation.expires_at)}
-                      </dd>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <dt className="font-medium text-neutral-950">
-                        Envoyée :
-                      </dt>
-                      <dd>
-                        le {formatDate(invitation.created_at)} à{" "}
-                        {formatTime(invitation.created_at)}
-                      </dd>
-                    </div>
-                  </dl>
-                </article>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </div>
+      <div className="grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_18rem]">
+        <Membres utilisateurs={utilisateurs} />
+        <Invitations invitations={invitations} />
+      </div>
+    </>
   );
 }

@@ -1,0 +1,314 @@
+"use client";
+
+/** Factures, paiements et reçus (UX-PAR-05, US-21-08), en lecture seule. */
+
+import { ChevronDown, CircleAlert, CircleCheck, ReceiptText } from "lucide-react";
+import { APLATS } from "@/components/patterns/aplats";
+import { Avancement } from "@/components/patterns/avancement";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { GrandChiffre } from "@/components/patterns/grand-chiffre";
+import { SectionPage } from "@/components/patterns/page";
+import { StatusBadge, Statut } from "@/components/patterns/status-badge";
+import { BoutonFichier } from "@/features/famille/bouton-fichier";
+import { Ligne, SqueletteAplats } from "@/features/famille/ligne";
+import { FRAICHEUR, formatDateSimple, nomFichier } from "@/features/famille/textes";
+import type { Facture, FinancesEnfant, Paiement } from "@/features/famille/types";
+import { telecharger } from "@/lib/api/client";
+import { useLecture } from "@/lib/api/requetes";
+import { formatLongDate, formatMontant, type Currency } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+/** Prochaine somme attendue dans une devise, hors retard, et sa date limite. */
+export function prochaineEcheance(
+  factures: readonly Facture[],
+  devise: Currency,
+): { date: string; montant: number } | null {
+  const attendues = factures
+    .filter(
+      (facture) =>
+        facture.currency === devise &&
+        facture.status !== "void" &&
+        facture.balance_minor > 0,
+    )
+    .flatMap((facture) =>
+      facture.installments.length > 0
+        ? facture.installments
+            .filter((echeance) => !echeance.overdue)
+            .map((echeance) => ({
+              date: echeance.due_date,
+              montant: echeance.amount_minor - echeance.paid_minor,
+            }))
+        : facture.overdue
+          ? []
+          : [{ date: facture.due_date, montant: facture.balance_minor }],
+    )
+    .filter(({ montant }) => montant > 0);
+  const date = attendues.map((echeance) => echeance.date).sort()[0];
+  if (!date) return null;
+  return {
+    date,
+    montant: attendues
+      .filter((echeance) => echeance.date === date)
+      .reduce((somme, echeance) => somme + echeance.montant, 0),
+  };
+}
+
+function Soldes({
+  totaux,
+  factures,
+}: {
+  totaux: FinancesEnfant["currency_totals"];
+  factures: readonly Facture[];
+}) {
+  // La devise encore due d'abord : c'est elle que la famille vient chercher.
+  const ordonnes = [...totaux].sort(
+    (a, b) => Number(b.balance_minor > 0) - Number(a.balance_minor > 0),
+  );
+  return (
+    <dl className="grid gap-3 md:grid-cols-[repeat(auto-fit,minmax(20rem,1fr))]">
+      {ordonnes.map((total) => {
+        const ensuite = prochaineEcheance(factures, total.currency);
+        return (
+          <div
+            key={total.currency}
+            className={cn("flex flex-col rounded-xl p-5 md:p-7", APLATS.beurre)}
+          >
+            <dt className="text-headline font-semibold">
+              Reste à payer en {total.currency === "USD" ? "dollars" : "francs"}
+            </dt>
+            <dd className="pt-1">
+              <GrandChiffre className="text-[clamp(2.5rem,13vw,3.75rem)] leading-[1.1]">
+                {formatMontant(total.balance_minor, total.currency)}
+              </GrandChiffre>
+            </dd>
+            {total.overdue_minor > 0 ? (
+              <dd className="pt-2">
+                <StatusBadge
+                  tone="danger"
+                  icon={CircleAlert}
+                  className="h-auto min-h-8 rounded-full px-3 text-small whitespace-normal"
+                >
+                  dont {formatMontant(total.overdue_minor, total.currency)} en
+                  retard
+                </StatusBadge>
+              </dd>
+            ) : null}
+            {ensuite ? (
+              <dd className="pt-3 text-headline font-semibold tabular">
+                {formatMontant(ensuite.montant, total.currency)} à payer avant le{" "}
+                {formatDateSimple(ensuite.date)}
+              </dd>
+            ) : null}
+            <dd className="flex flex-col gap-2 pt-4 text-small tabular">
+              <Avancement
+                fait={total.paid_minor}
+                total={total.invoiced_minor}
+                libelle={`${formatMontant(total.paid_minor, total.currency)} payés sur ${formatMontant(total.invoiced_minor, total.currency)}`}
+              />
+              <span>
+                {formatMontant(total.paid_minor, total.currency)} payés sur{" "}
+                {formatMontant(total.invoiced_minor, total.currency)}
+              </span>
+            </dd>
+            {total.credit_minor > 0 ? (
+              <dd className="pt-1 text-small tabular">
+                Avance disponible :{" "}
+                {formatMontant(total.credit_minor, total.currency)}
+              </dd>
+            ) : null}
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+function EtatFacture({ facture }: { facture: Facture }) {
+  if (facture.status === "void") return <>Annulée</>;
+  if (facture.overdue) {
+    return (
+      <Statut ton="danger" icone={CircleAlert}>
+        En retard
+      </Statut>
+    );
+  }
+  if (facture.status === "paid") {
+    return (
+      <Statut ton="success" icone={CircleCheck}>
+        Payée
+      </Statut>
+    );
+  }
+  return (
+    <>
+      À payer avant le{" "}
+      {formatDateSimple(facture.next_due_date ?? facture.due_date)}
+    </>
+  );
+}
+
+function LigneEcheance({
+  echeance,
+  devise,
+}: {
+  echeance: Facture["installments"][number];
+  devise: Facture["currency"];
+}) {
+  const reste = Math.max(echeance.amount_minor - echeance.paid_minor, 0);
+  return (
+    <li className="flex items-baseline justify-between gap-4 border-b border-separateur py-2.5 text-small last:border-b-0">
+      <span className="flex min-w-0 flex-col">
+        <span className="font-semibold text-texte-1">{echeance.label}</span>
+        <span className={echeance.overdue ? "text-danger" : "text-texte-2"}>
+          {reste === 0
+            ? "Payée"
+            : `${echeance.overdue ? "En retard depuis le" : "Avant le"} ${formatDateSimple(echeance.due_date)}`}
+        </span>
+      </span>
+      <span className="flex shrink-0 flex-col text-right font-semibold text-texte-1 tabular">
+        {formatMontant(reste || echeance.amount_minor, devise)}
+        {reste > 0 && echeance.paid_minor > 0 ? (
+          <span className="font-normal text-texte-2">
+            sur {formatMontant(echeance.amount_minor, devise)}
+          </span>
+        ) : null}
+      </span>
+    </li>
+  );
+}
+
+function LigneFacture({ facture }: { facture: Facture }) {
+  const { currency, installments } = facture;
+  const ouverte = facture.balance_minor > 0 && facture.status !== "void";
+  return (
+    <Ligne
+      titre={facture.number}
+      detail={<EtatFacture facture={facture} />}
+      valeur={
+        <span className="flex flex-col">
+          <span className={facture.status === "void" ? "text-texte-3 line-through" : undefined}>
+            {formatMontant(ouverte ? facture.balance_minor : facture.total_minor, currency)}
+          </span>
+          {ouverte && facture.paid_minor > 0 ? (
+            <span className="text-small font-normal text-texte-2">
+              sur {formatMontant(facture.total_minor, currency)}
+            </span>
+          ) : null}
+        </span>
+      }
+    >
+      {ouverte && installments.length > 1 ? (
+        <details className="group/echeances mt-3">
+          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-full bg-survol pr-3.5 pl-4.5 text-small font-semibold text-texte-1 transition-colors hover:bg-selection [&::-webkit-details-marker]:hidden">
+            Voir les {installments.length} échéances
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4.5 transition-transform duration-200 ease-out group-open/echeances:rotate-180"
+            />
+          </summary>
+          <ul className="mt-3 rounded-lg bg-structure px-4 py-1.5">
+            {installments.map((echeance) => (
+              <LigneEcheance
+                key={echeance.sequence}
+                echeance={echeance}
+                devise={currency}
+              />
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </Ligne>
+  );
+}
+
+function LignePaiement({ paiement }: { paiement: Paiement }) {
+  const { receipt_id: recu, receipt_number: numero } = paiement;
+  return (
+    <Ligne
+      icone={ReceiptText}
+      titre={formatLongDate(paiement.paid_at)}
+      detail={[paiement.method.name, numero ?? paiement.number].join(" · ")}
+      valeur={formatMontant(paiement.amount_minor, paiement.currency)}
+    >
+      {recu ? (
+        <div className="mt-3 pl-14.5">
+          <BoutonFichier
+            libelle="Reçu (PDF)"
+            description={`Ouvrir le reçu ${numero ?? ""} en PDF`}
+            ouvrir={() =>
+              telecharger(
+                `/finance/receipts/${recu}/pdf`,
+                `${nomFichier("recu", numero ?? paiement.number)}.pdf`,
+              )
+            }
+          />
+        </div>
+      ) : null}
+    </Ligne>
+  );
+}
+
+export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
+  const finances = useLecture<FinancesEnfant>(
+    `/family/children/${eleveId}/finance`,
+    { fraicheur: FRAICHEUR },
+  );
+  return (
+    <EtatLecture
+      lecture={finances}
+      titreErreur="La situation financière n'a pas pu être chargée."
+      chargement={
+        <SqueletteAplats
+          nombre={1}
+          className="h-56"
+          libelle="Chargement de la situation financière…"
+        />
+      }
+      estVide={({ invoices, payments }) =>
+        invoices.length === 0 && payments.length === 0
+      }
+      vide={
+        <EmptyState
+          title="Aucune facture n'a encore été émise."
+          description="Les factures, les paiements et les reçus apparaîtront ici."
+        />
+      }
+    >
+      {({ currency_totals, invoices, payments }) => (
+        <div className="flex max-w-texte flex-col gap-7">
+          <div className="flex flex-col gap-3">
+            <Soldes totaux={currency_totals} factures={invoices} />
+            <p className="text-small text-texte-2">
+              Les paiements se font auprès de l&apos;école, contre un reçu.
+            </p>
+          </div>
+          <SectionPage titre="Factures" className="gap-1">
+            {invoices.length > 0 ? (
+              <ul>
+                {invoices.map((facture) => (
+                  <LigneFacture key={facture.id} facture={facture} />
+                ))}
+              </ul>
+            ) : (
+              <p className="text-body text-texte-2">Aucune facture.</p>
+            )}
+          </SectionPage>
+          <SectionPage titre="Paiements et reçus" className="gap-1">
+            {payments.length > 0 ? (
+              <ul>
+                {payments.map((paiement) => (
+                  <LignePaiement key={paiement.id} paiement={paiement} />
+                ))}
+              </ul>
+            ) : (
+              <p className="text-body text-texte-2">
+                Aucun paiement enregistré.
+              </p>
+            )}
+          </SectionPage>
+        </div>
+      )}
+    </EtatLecture>
+  );
+}

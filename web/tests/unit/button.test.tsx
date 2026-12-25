@@ -11,7 +11,7 @@ describe("Button", () => {
 
     const button = screen.getByRole("button", { name: "Enregistrer" });
     expect(button).toHaveAttribute("type", "button");
-    expect(button).toHaveClass("bg-brand-700");
+    expect(button).toHaveClass("bg-bouton");
 
     await user.click(button);
     expect(onClick).toHaveBeenCalledTimes(1);
@@ -32,15 +32,15 @@ describe("Button", () => {
     );
 
     expect(screen.getByRole("button", { name: "Annuler" })).toHaveClass(
-      "border-neutral-200",
+      "border-bordure-champ",
       "h-8",
     );
     expect(screen.getByRole("button", { name: "Supprimer" })).toHaveClass(
-      "bg-danger-600",
-      "h-12",
+      "bg-bouton-danger",
+      "h-10",
     );
     expect(screen.getByRole("button", { name: "Retour" })).toHaveClass(
-      "text-brand-700",
+      "text-action",
     );
     expect(screen.getByRole("button", { name: "Voir" })).toHaveClass(
       "underline-offset-4",
@@ -96,6 +96,6 @@ describe("Button", () => {
     );
 
     const link = screen.getByRole("link", { name: "Se connecter" });
-    expect(link).toHaveClass("bg-brand-700");
+    expect(link).toHaveClass("bg-bouton");
   });
 });

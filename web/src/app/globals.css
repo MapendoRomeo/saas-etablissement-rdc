@@ -1,139 +1,562 @@
 @import "tailwindcss";
 
-/* ------------------------------------------------------------------ */
-/* Tokens du design system — docs/ux/ux-design.md § 9                 */
-/* Source unique : aucun composant ne code une couleur en dur.        */
-/* Référence : docs/ux/frontend-design-guidelines.md § B.1.           */
-/* ------------------------------------------------------------------ */
-@theme {
-  /* Couleurs de marque */
-  --color-brand-700: #0f5c6e;
-  --color-brand-600: #146e83;
-  --color-brand-50: #e6f2f4;
-  --color-accent-500: #f2b705;
+/* Tokens de docs/ux/direction-artistique.md (§ 3 à 6). Aucun composant ne code
+ * une couleur en dur. Le sombre suit le système ; `data-theme` porte le choix
+ * explicite de l'utilisateur (menu du compte). */
 
-  /* Neutres */
-  --color-neutral-950: #16212b;
-  --color-neutral-700: #3d4a55;
-  --color-neutral-500: #6b7785;
-  --color-neutral-200: #d8dee4;
-  --color-neutral-100: #eef1f4;
-  --color-neutral-50: #f7f8fa;
-  --color-surface: #ffffff;
+:root {
+  color-scheme: light;
+  /* La toile est la couverture du cahier ouvert : elle entoure la feuille
+   * blanche où l'on travaille et change avec le domaine (`data-cahier`). */
+  --sarcelle: #cfe6ea;
+  --encre-sarcelle: #0b4a59;
+  --toile: var(--sarcelle);
+  --encre-toile: var(--encre-sarcelle);
+  --fond: #ffffff;
+  --structure: #f1f6f6;
+  --eleve: #ffffff;
+  --survol: #eaf1f1;
+  --selection: #dcebee;
+  --selection-nav: #ffffff;
+  --separateur: #dde6e6;
+  --bordure-champ: #7c8b90;
+  --texte-1: #10262c;
+  --texte-2: #44575d;
+  --texte-3: #586a70;
+  --action: #0f5c6e;
+  --bouton: #0f5c6e;
+  --bouton-survol: #0b4a59;
+  --sur-bouton: #ffffff;
+  --sur-selection: #0b4a59;
+  /* Encre : pastille choisie d'une bande de jours, notification brève. */
+  --encre: #10262c;
+  --sur-encre: #ffffff;
+  --succes: #17693f;
+  --succes-fond: #dcf2e5;
+  --alerte: #8a4b00;
+  --alerte-fond: #fdeccf;
+  --danger: #b3261e;
+  --danger-fond: #fce4e1;
+  --bouton-danger: #b3261e;
+  --info: #1a56b8;
+  --info-fond: #e0ebfd;
+  /* Aplats : une matière, une rubrique, une personne. Jamais un état. */
+  --menthe: #c9ecdc;
+  --encre-menthe: #0a4a37;
+  --ciel: #cfe5f8;
+  --encre-ciel: #0d426a;
+  --lilas: #dfd8f8;
+  --encre-lilas: #402f82;
+  --rose: #fad5e1;
+  --encre-rose: #7b1c43;
+  --beurre: #fbe6a2;
+  --encre-beurre: #594100;
+  --peche: #fcd8c1;
+  --encre-peche: #722f0a;
+  --sauge: #dce8bb;
+  --encre-sauge: #3a4a10;
+  --brume: #d6e1e5;
+  --encre-brume: #263f48;
+  --voile: rgb(16 38 44 / 0.42);
+  --ombre-posee: 0 1px 2px rgb(16 38 44 / 0.08), 0 0 0 1px rgb(16 38 44 / 0.04);
+  --ombre-menu: 0 0 0 1px rgb(16 38 44 / 0.06), 0 16px 40px rgb(16 38 44 / 0.16);
+  --ombre-dialogue: 0 0 0 1px rgb(16 38 44 / 0.05),
+    0 32px 80px rgb(16 38 44 / 0.26);
 
-  /* Statuts (texte) + fonds associés */
-  --color-success-600: #1e7a4b;
-  --color-success-bg: #e7f3ec;
-  --color-warning-600: #a15c00;
-  --color-warning-bg: #fbf1e3;
-  --color-danger-600: #b42318;
-  --color-danger-bg: #fbeae8;
-  --color-info-600: #175cd3;
-  --color-info-bg: #e8effc;
-  --color-focus: #0f5c6e;
+  --taille-titre-page: 27px;
+  --interligne-titre-page: 32px;
+  --taille-chiffre: 34px;
+  --interligne-chiffre: 38px;
+  --hauteur-barre-outils: 52px;
+  --rayon-feuille: 24px;
+}
 
-  /* Typographie */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial,
-    sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas,
-    monospace;
-  --text-caption: 12px;
-  --text-caption--line-height: 16px;
-  --text-small: 14px;
+@media (width >= 768px) {
+  :root {
+    --taille-titre-page: 34px;
+    --interligne-titre-page: 40px;
+    --taille-chiffre: 42px;
+    --interligne-chiffre: 46px;
+    --rayon-feuille: 30px;
+  }
+}
+
+/* Le même jeu sombre sert deux fois : préférence du système et choix explicite.
+ * CSS ne sait pas les réunir en une seule règle. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="clair"]) {
+    color-scheme: dark;
+    --sarcelle: #12323a;
+    --encre-sarcelle: #a9e0ec;
+    --fond: #141c1f;
+    --structure: #1c262a;
+    --eleve: #1c262a;
+    --survol: #243035;
+    --selection: #17383f;
+    --selection-nav: #1c262a;
+    --separateur: #2b383d;
+    --bordure-champ: #74858b;
+    --texte-1: #edf4f5;
+    --texte-2: #b3c1c6;
+    --texte-3: #95a5ab;
+    --action: #74cbdc;
+    --bouton: #1b7d92;
+    --bouton-survol: #176c7f;
+    --sur-selection: #a9e2ee;
+    --encre: #edf4f5;
+    --sur-encre: #10262c;
+    --succes: #6fd49c;
+    --succes-fond: #153325;
+    --alerte: #f3b65f;
+    --alerte-fond: #3a2a0e;
+    --danger: #ff9187;
+    --danger-fond: #431d1c;
+    --bouton-danger: #cf453b;
+    --info: #93bbff;
+    --info-fond: #182c4d;
+    --menthe: #16382d;
+    --encre-menthe: #a6e8cd;
+    --ciel: #153349;
+    --encre-ciel: #a9d6f8;
+    --lilas: #2d2653;
+    --encre-lilas: #d0c6fb;
+    --rose: #46202f;
+    --encre-rose: #fbbacf;
+    --beurre: #3d3211;
+    --encre-beurre: #f6da7c;
+    --peche: #44291a;
+    --encre-peche: #fbc4a2;
+    --sauge: #2e3717;
+    --encre-sauge: #d3e39a;
+    --brume: #253338;
+    --encre-brume: #c5d5db;
+    --voile: rgb(3 8 10 / 0.66);
+    --ombre-posee: 0 0 0 1px rgb(255 255 255 / 0.05);
+    --ombre-menu: 0 0 0 1px rgb(255 255 255 / 0.09), 0 16px 40px rgb(0 0 0 / 0.5);
+    --ombre-dialogue: 0 0 0 1px rgb(255 255 255 / 0.09),
+      0 32px 80px rgb(0 0 0 / 0.6);
+  }
+}
+
+:root[data-theme="sombre"] {
+  color-scheme: dark;
+  --sarcelle: #12323a;
+  --encre-sarcelle: #a9e0ec;
+  --fond: #141c1f;
+  --structure: #1c262a;
+  --eleve: #1c262a;
+  --survol: #243035;
+  --selection: #17383f;
+  --selection-nav: #1c262a;
+  --separateur: #2b383d;
+  --bordure-champ: #74858b;
+  --texte-1: #edf4f5;
+  --texte-2: #b3c1c6;
+  --texte-3: #95a5ab;
+  --action: #74cbdc;
+  --bouton: #1b7d92;
+  --bouton-survol: #176c7f;
+  --sur-selection: #a9e2ee;
+  --encre: #edf4f5;
+  --sur-encre: #10262c;
+  --succes: #6fd49c;
+  --succes-fond: #153325;
+  --alerte: #f3b65f;
+  --alerte-fond: #3a2a0e;
+  --danger: #ff9187;
+  --danger-fond: #431d1c;
+  --bouton-danger: #cf453b;
+  --info: #93bbff;
+  --info-fond: #182c4d;
+  --menthe: #16382d;
+  --encre-menthe: #a6e8cd;
+  --ciel: #153349;
+  --encre-ciel: #a9d6f8;
+  --lilas: #2d2653;
+  --encre-lilas: #d0c6fb;
+  --rose: #46202f;
+  --encre-rose: #fbbacf;
+  --beurre: #3d3211;
+  --encre-beurre: #f6da7c;
+  --peche: #44291a;
+  --encre-peche: #fbc4a2;
+  --sauge: #2e3717;
+  --encre-sauge: #d3e39a;
+  --brume: #253338;
+  --encre-brume: #c5d5db;
+  --voile: rgb(3 8 10 / 0.66);
+  --ombre-posee: 0 0 0 1px rgb(255 255 255 / 0.05);
+  --ombre-menu: 0 0 0 1px rgb(255 255 255 / 0.09), 0 16px 40px rgb(0 0 0 / 0.5);
+  --ombre-dialogue: 0 0 0 1px rgb(255 255 255 / 0.09),
+    0 32px 80px rgb(0 0 0 / 0.6);
+}
+
+/* Un domaine, un cahier. `:root` porte l'attribut, posé par la coque. */
+[data-cahier="ciel"] {
+  --toile: var(--ciel);
+  --encre-toile: var(--encre-ciel);
+}
+[data-cahier="menthe"] {
+  --toile: var(--menthe);
+  --encre-toile: var(--encre-menthe);
+}
+[data-cahier="beurre"] {
+  --toile: var(--beurre);
+  --encre-toile: var(--encre-beurre);
+}
+[data-cahier="lilas"] {
+  --toile: var(--lilas);
+  --encre-toile: var(--encre-lilas);
+}
+[data-cahier="rose"] {
+  --toile: var(--rose);
+  --encre-toile: var(--encre-rose);
+}
+[data-cahier="peche"] {
+  --toile: var(--peche);
+  --encre-toile: var(--encre-peche);
+}
+[data-cahier="brume"] {
+  --toile: var(--brume);
+  --encre-toile: var(--encre-brume);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --texte-3: var(--texte-2);
+    --separateur: var(--bordure-champ);
+  }
+}
+
+@theme inline {
+  /* Fonds */
+  --color-toile: var(--toile);
+  --color-encre-toile: var(--encre-toile);
+  --color-fond: var(--fond);
+  --color-structure: var(--structure);
+  --color-eleve: var(--eleve);
+  --color-survol: var(--survol);
+  --color-selection: var(--selection);
+  --color-selection-nav: var(--selection-nav);
+  --color-voile: var(--voile);
+
+  /* Traits */
+  --color-separateur: var(--separateur);
+  --color-bordure-champ: var(--bordure-champ);
+
+  /* Textes */
+  --color-texte-1: var(--texte-1);
+  --color-texte-2: var(--texte-2);
+  --color-texte-3: var(--texte-3);
+  --color-sur-selection: var(--sur-selection);
+  --color-sur-bouton: var(--sur-bouton);
+  --color-encre: var(--encre);
+  --color-sur-encre: var(--sur-encre);
+
+  /* Aplats et leurs encres : `bg-menthe text-encre-menthe` */
+  --color-sarcelle: var(--sarcelle);
+  --color-encre-sarcelle: var(--encre-sarcelle);
+  --color-menthe: var(--menthe);
+  --color-encre-menthe: var(--encre-menthe);
+  --color-ciel: var(--ciel);
+  --color-encre-ciel: var(--encre-ciel);
+  --color-lilas: var(--lilas);
+  --color-encre-lilas: var(--encre-lilas);
+  --color-rose: var(--rose);
+  --color-encre-rose: var(--encre-rose);
+  --color-beurre: var(--beurre);
+  --color-encre-beurre: var(--encre-beurre);
+  --color-peche: var(--peche);
+  --color-encre-peche: var(--encre-peche);
+  --color-sauge: var(--sauge);
+  --color-encre-sauge: var(--encre-sauge);
+  --color-brume: var(--brume);
+  --color-encre-brume: var(--encre-brume);
+
+  /* Action et statuts */
+  --color-action: var(--action);
+  --color-bouton: var(--bouton);
+  --color-bouton-survol: var(--bouton-survol);
+  --color-bouton-danger: var(--bouton-danger);
+  --color-succes: var(--succes);
+  --color-succes-fond: var(--succes-fond);
+  --color-alerte: var(--alerte);
+  --color-alerte-fond: var(--alerte-fond);
+  --color-danger: var(--danger);
+  --color-danger-fond: var(--danger-fond);
+  --color-info: var(--info);
+  --color-info-fond: var(--info-fond);
+  --color-focus: var(--action);
+
+  /* Anciens noms, gardés pour les écrans pas encore repris : ils pointent vers
+   * les tokens ci-dessus, donc suivent aussi le mode sombre. */
+  --color-neutral-950: var(--texte-1);
+  --color-neutral-700: var(--texte-2);
+  --color-neutral-500: var(--texte-3);
+  --color-neutral-200: var(--separateur);
+  --color-neutral-100: var(--survol);
+  --color-neutral-50: var(--structure);
+  --color-surface: var(--fond);
+  --text-color-surface: var(--sur-bouton);
+  --color-brand-700: var(--action);
+  --color-brand-600: var(--bouton-survol);
+  --color-brand-50: var(--selection);
+  --background-color-brand-700: var(--bouton);
+  --color-success-600: var(--succes);
+  --color-success-bg: var(--succes-fond);
+  --color-warning-600: var(--alerte);
+  --color-warning-bg: var(--alerte-fond);
+  --color-danger-600: var(--danger);
+  --color-danger-bg: var(--danger-fond);
+  --background-color-danger-600: var(--bouton-danger);
+  --color-info-600: var(--info);
+  --color-info-bg: var(--info-fond);
+
+  /* Typographie : au plus trois tailles et deux graisses par écran */
+  --font-sans: var(--police), "Segoe UI", Roboto, Arial, sans-serif;
+  /* Numéros et références : la même police, chiffres alignés (`.font-mono`). */
+  --font-mono: var(--police), "Segoe UI", Roboto, Arial, sans-serif;
+  --text-micro: 12px; /* en-tête de colonne, groupe de navigation */
+  --text-micro--line-height: 16px;
+  --text-caption: 13px; /* aide, erreur, métadonnée */
+  --text-caption--line-height: 18px;
+  --text-small: 14px; /* tableau, liste, navigation, libellé, bouton */
   --text-small--line-height: 20px;
-  --text-body: 16px;
+  --text-body: 16px; /* corps, saisie */
   --text-body--line-height: 24px;
   --text-body-lg: 18px;
   --text-body-lg--line-height: 28px;
-  --text-title: 20px;
-  --text-title--line-height: 28px;
-  --text-heading: 24px;
-  --text-heading--line-height: 32px;
-  --text-display: 32px;
-  --text-display--line-height: 40px;
+  --text-headline: 17px; /* titre de ligne ou d'aplat */
+  --text-headline--line-height: 23px;
+  --text-title: 21px; /* titre de section, de dialogue */
+  --text-title--line-height: 27px;
+  --text-title--letter-spacing: -0.015em;
+  --text-heading: var(--taille-titre-page); /* titre de page */
+  --text-heading--line-height: var(--interligne-titre-page);
+  --text-heading--letter-spacing: -0.025em;
+  --text-display: var(--taille-chiffre); /* chiffre clé */
+  --text-display--line-height: var(--interligne-chiffre);
+  --text-display--letter-spacing: -0.035em;
   --text-mono: 14px;
   --text-mono--line-height: 20px;
 
-  /* Rayons */
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  /* Rayons : intérieur = extérieur − marge */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-feuille: var(--rayon-feuille);
 
-  /* Élévations */
-  --shadow-elevation-1: 0 1px 2px rgb(22 33 43 / 0.06),
-    0 1px 3px rgb(22 33 43 / 0.1);
-  --shadow-elevation-2: 0 4px 6px -1px rgb(22 33 43 / 0.08),
-    0 10px 15px -3px rgb(22 33 43 / 0.12);
+  /* L'ombre est réservée à ce qui flotte ; `posee` à la pastille choisie. */
+  --shadow-posee: var(--ombre-posee);
+  --shadow-menu: var(--ombre-menu);
+  --shadow-dialogue: var(--ombre-dialogue);
+  --shadow-elevation-1: 0 0 #0000;
+  --shadow-elevation-2: var(--ombre-menu);
 
-  /* Points de rupture (§ 9.5) — noms explicites */
+  /* Mouvement : court, interruptible, une seule courbe avec léger ressort */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-ressort: linear(
+    0, 0.22 6%, 0.62 16%, 0.88 26%, 1.01 38%, 1.025 48%, 1.01 64%, 1
+  );
+  --animate-apparition: apparition 220ms var(--ease-ressort);
+  --animate-disparition: disparition 120ms var(--ease-in) forwards;
+  --animate-dialogue: dialogue 320ms var(--ease-ressort);
+  /* Une sortie a son propre nom : Radix démonte aussitôt une fenêtre dont
+   * l'animation porte le même nom qu'à l'ouverture. */
+  --animate-dialogue-sortie: dialogue-sortie 140ms var(--ease-in) forwards;
+  --animate-recherche: recherche 280ms var(--ease-ressort);
+  --animate-voile: fondu 220ms var(--ease-out);
+  --animate-voile-sortie: fondu-sortie 160ms var(--ease-in) forwards;
+  --animate-panneau-droite: panneau-droite 320ms var(--ease-out);
+  --animate-panneau-droite-sortie: panneau-droite-sortie 180ms var(--ease-in)
+    forwards;
+  --animate-panneau-gauche: panneau-gauche 320ms var(--ease-out);
+  --animate-panneau-gauche-sortie: panneau-gauche-sortie 180ms var(--ease-in)
+    forwards;
+  --animate-panneau-bas: panneau-bas 340ms var(--ease-out);
+  --animate-panneau-bas-sortie: panneau-bas-sortie 180ms var(--ease-in)
+    forwards;
+  --animate-page: page 260ms var(--ease-out);
+  --animate-coche: coche 260ms 60ms var(--ease-out) backwards;
+  --animate-pousse: pousse 520ms var(--ease-out) backwards;
+  --animate-avance: avance 620ms var(--ease-out) backwards;
+}
+
+@theme {
   --breakpoint-sm: 360px;
   --breakpoint-md: 768px;
   --breakpoint-lg: 1024px;
   --breakpoint-xl: 1280px;
   --breakpoint-2xl: 1440px;
 
-  /* Conteneurs (guide § A.5) — max 1440 px, zone de lecture 1200 px */
+  /* Largeurs de contenu, toujours alignées à gauche */
+  --container-formulaire: 640px;
+  --container-texte: 680px;
+  --container-fiche: 1200px;
   --container-reading: 1200px;
   --container-page: 1440px;
 
-  /* Largeurs des dialogues (guide § B.8) */
   --container-dialog-sm: 400px;
   --container-dialog-md: 560px;
   --container-dialog-lg: 720px;
 
-  /* Mouvement */
-  --ease-out: cubic-bezier(0.2, 0, 0, 1);
-  --default-transition-duration: 200ms;
+  --default-transition-duration: 100ms;
 }
 
-/* ------------------------------------------------------------------ */
-/* Correspondance shadcn/ui → tokens (variables attendues par shadcn) */
-/* ------------------------------------------------------------------ */
-:root {
-  --background: var(--color-neutral-50);
-  --foreground: var(--color-neutral-950);
-  --card: var(--color-surface);
-  --card-foreground: var(--color-neutral-950);
-  --popover: var(--color-surface);
-  --popover-foreground: var(--color-neutral-950);
-  --primary: var(--color-brand-700);
-  --primary-foreground: #ffffff;
-  --secondary: var(--color-brand-50);
-  --secondary-foreground: var(--color-neutral-950);
-  --muted: var(--color-neutral-100);
-  --muted-foreground: var(--color-neutral-700);
-  --accent: var(--color-neutral-100);
-  --accent-foreground: var(--color-neutral-950);
-  --destructive: var(--color-danger-600);
-  --destructive-foreground: #ffffff;
-  --border: var(--color-neutral-200);
-  --input: var(--color-neutral-200);
-  --ring: var(--color-focus);
-  --radius: var(--radius-md);
-  --sidebar: var(--color-surface);
-  --sidebar-foreground: var(--color-neutral-950);
-  --sidebar-primary: var(--color-brand-700);
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: var(--color-brand-50);
-  --sidebar-accent-foreground: var(--color-neutral-950);
-  --sidebar-border: var(--color-neutral-200);
+@keyframes apparition {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+@keyframes disparition {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@keyframes dialogue {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+}
+/* La capsule de la barre d'outils s'ouvre en fenêtre. */
+@keyframes recherche {
+  from {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.72, 0.5);
+  }
+}
+/* Un écran arrive : le contenu monte de quelques pixels, la coque ne bouge pas. */
+@keyframes page {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+/* Une coche se trace (`pathLength="1"` sur le tracé). */
+@keyframes coche {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+/* Une colonne pousse, une barre avance. */
+@keyframes pousse {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes avance {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes panneau-bas {
+  from {
+    transform: translateY(calc(100% + 16px));
+  }
+}
+@keyframes fondu {
+  from {
+    opacity: 0;
+  }
+}
+/* Les panneaux sont détachés du bord : 16 px de plus pour sortir en entier. */
+@keyframes panneau-droite {
+  from {
+    transform: translateX(calc(100% + 16px));
+  }
+}
+@keyframes panneau-gauche {
+  from {
+    transform: translateX(calc(-100% - 16px));
+  }
+}
+@keyframes panneau-droite-sortie {
+  to {
+    transform: translateX(calc(100% + 16px));
+  }
+}
+@keyframes panneau-gauche-sortie {
+  to {
+    transform: translateX(calc(-100% - 16px));
+  }
+}
+@keyframes panneau-bas-sortie {
+  to {
+    transform: translateY(calc(100% + 16px));
+  }
+}
+@keyframes dialogue-sortie {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+@keyframes fondu-sortie {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Squelette : invisible 300 ms, pour ne pas clignoter sur une réponse rapide. */
+@utility differe {
+  animation: fondu 1ms 300ms backwards;
+}
+
+/* Ce qui reste à faire est hachuré, ce qui est fait est plein. La hachure prend
+ * la couleur du texte : `hachure text-encre-menthe/40`. */
+@utility hachure {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    currentcolor 0 1.5px,
+    transparent 1.5px 6px
+  );
+}
+
+/* Papier Seyès des cahiers : lignes fines, une ligne forte sur quatre. Réservé
+ * à la connexion et aux grilles vides de l'emploi du temps. */
+@utility seyes {
+  background-image:
+    linear-gradient(var(--separateur) 1px, transparent 1px),
+    linear-gradient(
+      color-mix(in srgb, var(--separateur) 45%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(90deg, var(--separateur) 1px, transparent 1px);
+  background-size:
+    100% 32px,
+    100% 8px,
+    32px 100%;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: var(--color-neutral-950);
-    background: var(--color-neutral-50);
+    color: var(--texte-1);
+    background: var(--toile);
+    /* Une ancre ne doit pas glisser sous la barre d'outils collante. */
+    scroll-padding-top: calc(var(--hauteur-barre-outils) + 16px);
   }
 
-  /* Focus visible unique et homogène sur toute l'application */
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
   :focus-visible {
-    outline: 3px solid var(--color-focus);
+    outline: 3px solid var(--action);
     outline-offset: 2px;
   }
 
-  /* Chiffres tabulaires pour toutes les données numériques */
-  .tabular {
+  .tabular,
+  .font-mono,
+  table,
+  code {
     font-variant-numeric: tabular-nums;
   }
 
@@ -141,9 +564,33 @@
     *,
     *::before,
     *::after {
-      animation-duration: 0.01ms !important;
+      animation-name: none !important;
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+}
+
+/* Impression : le document, sans la coque ni les commandes. */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  :root,
+  :root:not([data-theme="clair"]),
+  :root[data-theme="sombre"] {
+    color-scheme: light;
+    --toile: #ffffff;
+    --fond: #ffffff;
+    --structure: #ffffff;
+    --texte-1: #000000;
+    --texte-2: #333333;
+    --texte-3: #333333;
+    --separateur: #999999;
+  }
+  .sans-impression,
+  [data-coque] {
+    display: none !important;
   }
 }

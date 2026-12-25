@@ -10,12 +10,10 @@
  */
 
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
   baseApi,
-  lireCookie,
   reponseErreurBff,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 import {
   MESSAGE_SESSIONS_INDISPONIBLE,
   traiterReponseListeSessions,
@@ -30,40 +28,37 @@ function signalDelai(): AbortSignal | undefined {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
-  if (!accessToken) {
-    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
-  }
+  return avecSession(request, MESSAGE_SESSIONS_INDISPONIBLE, async (accessToken) => {
+    let reponseApi: Response;
+    try {
+      reponseApi = await fetch(`${baseApi()}/api/v1/auth/sessions`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        cache: "no-store",
+        signal: signalDelai(),
+      });
+    } catch {
+      return reponseErreurBff(
+        503,
+        "SERVICE_UNAVAILABLE",
+        MESSAGE_SESSIONS_INDISPONIBLE,
+      );
+    }
 
-  let reponseApi: Response;
-  try {
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/sessions`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      cache: "no-store",
-      signal: signalDelai(),
-    });
-  } catch {
-    return reponseErreurBff(
-      503,
-      "SERVICE_UNAVAILABLE",
-      MESSAGE_SESSIONS_INDISPONIBLE,
-    );
-  }
+    let texte: string;
+    try {
+      texte = await reponseApi.text();
+    } catch {
+      return reponseErreurBff(
+        502,
+        "INTERNAL_ERROR",
+        MESSAGE_SESSIONS_INDISPONIBLE,
+      );
+    }
 
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(
-      502,
-      "INTERNAL_ERROR",
-      MESSAGE_SESSIONS_INDISPONIBLE,
-    );
-  }
-
-  return traiterReponseListeSessions(texte, reponseApi.status);
+    return traiterReponseListeSessions(texte, reponseApi.status);
+  });
 }

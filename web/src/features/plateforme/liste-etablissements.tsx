@@ -1,7 +1,18 @@
 "use client";
 
 import * as React from "react";
-import { Building2, CircleAlert, CircleCheck, Plus } from "lucide-react";
+import {
+  Archive,
+  CirclePause,
+  Clock,
+  Plus,
+  type LucideIcon,
+} from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { Initiales } from "@/components/patterns/initiales";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { StatusBadge, type StatusTone } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -78,7 +89,42 @@ function libelleTransition(transition: TransitionTenant): string {
   }
 }
 
-function CarteEtablissement({
+/** Un établissement actif s'écrit simplement ; le reste se signale. */
+const SIGNAUX: Record<string, { ton: StatusTone; icone: LucideIcon }> = {
+  configuration: { ton: "info", icone: Clock },
+  pending: { ton: "info", icone: Clock },
+  past_due: { ton: "warning", icone: Clock },
+  suspended: { ton: "danger", icone: CirclePause },
+  archived: { ton: "neutral", icone: Archive },
+};
+
+function StatutEtablissement({ statut }: { statut: string }) {
+  const signal = SIGNAUX[statut];
+  const libelle = libelleStatutTenant(statut);
+  return signal ? (
+    <StatusBadge tone={signal.ton} icon={signal.icone}>
+      {libelle}
+    </StatusBadge>
+  ) : (
+    <span className="text-small text-texte-2">{libelle}</span>
+  );
+}
+
+/** Dates du cycle de vie, de la plus récente à la création. */
+function historiqueDe(tenant: EtablissementPlateforme): string {
+  const le = (texte: string, date: string) =>
+    `${texte} le ${formatDate(date)} à ${formatTime(date)}`;
+  return [
+    tenant.archived_at && le("Archivé", tenant.archived_at),
+    tenant.suspended_at && le("Suspendu", tenant.suspended_at),
+    tenant.activated_at && le("Activé", tenant.activated_at),
+    le("Créé", tenant.created_at),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function LigneEtablissement({
   tenant,
   onMiseAJour,
   onSessionExpiree,
@@ -150,136 +196,75 @@ function CarteEtablissement({
   return (
     <article
       data-slot="etablissement"
-      className="flex flex-col gap-4 rounded-md border border-neutral-200 bg-surface p-5 shadow-elevation-1"
+      className="flex flex-col gap-3 border-b border-separateur py-5 last:border-b-0"
     >
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <Building2
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-neutral-700"
-          />
-          <div className="flex flex-col gap-1">
-            <h2 className="text-subheading font-semibold text-neutral-950">
-              {tenant.name}
-            </h2>
-            <p className="text-caption text-neutral-700">
-              {tenant.code}
-              {tenant.domain ? ` · ${tenant.domain}` : ""}
-            </p>
-          </div>
+      <header className="flex flex-wrap items-start gap-x-4 gap-y-3">
+        <Initiales nom={tenant.name} className="mt-0.5" />
+        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+          <h2 className="text-headline font-semibold break-words text-texte-1">
+            {tenant.name}
+          </h2>
+          <p className="text-small break-words text-texte-2">
+            {tenant.code}
+            {tenant.domain ? ` · ${tenant.domain}` : ""}
+          </p>
+          <p className="text-caption text-texte-3">{historiqueDe(tenant)}</p>
         </div>
-        <span
-          data-slot="statut-tenant"
-          className="rounded-sm border border-neutral-300 bg-neutral-100 px-2 py-1 text-caption font-medium text-neutral-950"
-        >
-          {libelleStatutTenant(tenant.status)}
+        <span data-slot="statut-tenant">
+          <StatutEtablissement statut={tenant.status} />
         </span>
       </header>
 
-      <dl className="grid grid-cols-1 gap-2 text-small text-neutral-700 sm:grid-cols-2">
-        <div>
-          <dt className="font-medium text-neutral-950">Créé le</dt>
-          <dd>
-            {formatDate(tenant.created_at)} à {formatTime(tenant.created_at)}
-          </dd>
-        </div>
-        {tenant.activated_at ? (
-          <div>
-            <dt className="font-medium text-neutral-950">Activé le</dt>
-            <dd>
-              {formatDate(tenant.activated_at)} à {formatTime(tenant.activated_at)}
-            </dd>
-          </div>
-        ) : null}
-        {tenant.suspended_at ? (
-          <div>
-            <dt className="font-medium text-neutral-950">Suspendu le</dt>
-            <dd>
-              {formatDate(tenant.suspended_at)} à {formatTime(tenant.suspended_at)}
-            </dd>
-          </div>
-        ) : null}
-        {tenant.archived_at ? (
-          <div>
-            <dt className="font-medium text-neutral-950">Archivé le</dt>
-            <dd>
-              {formatDate(tenant.archived_at)} à {formatTime(tenant.archived_at)}
-            </dd>
-          </div>
-        ) : null}
-      </dl>
-
       {actions.length > 0 ? (
-        <form className="flex flex-col gap-3" onSubmit={soumettre} noValidate>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={selectId}
-              className="text-small font-medium text-neutral-950"
-            >
-              Transition pour {tenant.name}
-            </label>
-            <select
-              id={selectId}
-              value={transitionEffective}
-              onChange={(evenement) =>
-                setTransition(evenement.target.value as TransitionTenant)
-              }
-              className="h-10 rounded-sm border border-neutral-300 bg-surface px-3 text-small text-neutral-950"
-            >
-              {actions.map((action) => (
-                <option key={action.transition} value={action.transition}>
-                  {action.libelle}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={inputId}
-              className="text-small font-medium text-neutral-950"
-            >
-              Motif du changement d&apos;état ({tenant.name})
-            </label>
-            <Input
-              id={inputId}
-              value={motif}
-              onChange={(evenement) => setMotif(evenement.target.value)}
-              maxLength={500}
-              placeholder="Ex. Suspension pour impayés"
-            />
-          </div>
-          {erreur ? (
-            <div
-              role="alert"
-              data-slot="erreur-cycle-vie"
-              className="flex items-start gap-2 rounded-sm border border-danger-600 bg-danger-bg px-3 py-2 text-small text-neutral-950"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-danger-600"
-              />
-              <span>{erreur}</span>
+        <details className="group/etat md:pl-13">
+          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center rounded-full bg-survol px-4.5 text-small font-semibold text-texte-1 transition-colors select-none group-open/etat:bg-selection hover:bg-selection md:min-h-9 [&::-webkit-details-marker]:hidden">
+            Changer l&apos;état
+          </summary>
+          <form
+            className="flex max-w-formulaire flex-col gap-4 pt-4"
+            onSubmit={soumettre}
+            noValidate
+          >
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={selectId} className="text-small font-semibold">
+                Transition pour {tenant.name}
+              </label>
+              <select
+                id={selectId}
+                value={transitionEffective}
+                onChange={(evenement) =>
+                  setTransition(evenement.target.value as TransitionTenant)
+                }
+                className="h-11 rounded-md border border-bordure-champ bg-fond px-3 text-body text-texte-1 md:h-10"
+              >
+                {actions.map((action) => (
+                  <option key={action.transition} value={action.transition}>
+                    {action.libelle}
+                  </option>
+                ))}
+              </select>
             </div>
-          ) : null}
-          {succes ? (
-            <div
-              role="status"
-              data-slot="succes-cycle-vie"
-              className="flex items-start gap-2 rounded-sm border border-success-600 bg-success-bg px-3 py-2 text-small text-neutral-950"
-            >
-              <CircleCheck
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-success-600"
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={inputId} className="text-small font-semibold">
+                Motif du changement d&apos;état ({tenant.name})
+              </label>
+              <Input
+                id={inputId}
+                value={motif}
+                onChange={(evenement) => setMotif(evenement.target.value)}
+                maxLength={500}
+                placeholder="Ex. Suspension pour impayés"
               />
-              <span>{succes}</span>
             </div>
-          ) : null}
-          <Button type="submit" disabled={envoi} className="self-start">
-            {envoi ? "Enregistrement…" : "Appliquer la transition"}
-          </Button>
-        </form>
+            {erreur ? <Alerte ton="danger" titre={erreur} /> : null}
+            {succes ? <Alerte ton="succes" titre={succes} /> : null}
+            <Button type="submit" disabled={envoi} className="self-start">
+              {envoi ? "Enregistrement…" : "Appliquer la transition"}
+            </Button>
+          </form>
+        </details>
       ) : (
-        <p className="text-small text-neutral-700">
+        <p className="max-w-texte text-small text-texte-2 md:pl-13">
           Établissement archivé : les écritures sont interdites et les données
           sont conservées selon la politique de rétention. Aucune transition
           n&apos;est possible depuis cet état.
@@ -333,138 +318,92 @@ export function ListeEtablissements() {
 
   if (etat === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour gérer les établissements.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <Alerte
+        ton="danger"
+        titre="Votre session n'est pas valide."
+        action={
+          <Button type="button" onClick={() => naviguerVers("/connexion")}>
+            Se connecter
+          </Button>
+        }
+      >
+        Connectez-vous à nouveau pour gérer les établissements.
+      </Alerte>
     );
   }
 
   if (etat === "interdit") {
     return (
-      <div
-        role="alert"
-        data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Accès non autorisé
-          </p>
-          <p className="text-small text-neutral-700">
-            Vous n&apos;avez pas la permission de plateforme requise pour
-            consulter les établissements.
-          </p>
-        </div>
-      </div>
+      <Alerte ton="danger" titre="Accès non autorisé">
+        Vous n&apos;avez pas la permission de plateforme requise pour consulter
+        les établissements.
+      </Alerte>
     );
   }
 
   if (etat === "indisponible") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="liste-indisponible"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Liste indisponible
-            </p>
-            <p className="text-small text-neutral-700">
-              {erreurChargement}
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          className="self-start"
-          onClick={() => {
-            setEtat("chargement");
-            setErreurChargement(null);
-            setRechargement((valeur) => valeur + 1);
-          }}
-        >
-          Réessayer
-        </Button>
-      </div>
+      <Alerte
+        ton="danger"
+        titre="Liste indisponible"
+        action={
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setEtat("chargement");
+              setErreurChargement(null);
+              setRechargement((valeur) => valeur + 1);
+            }}
+          >
+            Réessayer
+          </Button>
+        }
+      >
+        {erreurChargement}
+      </Alerte>
     );
   }
 
-  if (etat === "chargement") {
+  if (etat === "chargement") return <SkeletonTable rows={4} columns={3} />;
+
+  const creer = (
+    <Button
+      type="button"
+      onClick={() => naviguerVers("/plateforme/etablissements/nouveau")}
+    >
+      <Plus aria-hidden="true" className="size-4.5" />
+      Créer un établissement
+    </Button>
+  );
+  if (tenants.length === 0) {
     return (
-      <p role="status" className="text-body text-neutral-700">
-        Chargement des établissements…
-      </p>
+      <EmptyState
+        title="Aucun établissement n'est encore enregistré sur la plateforme."
+        action={creer}
+      />
     );
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-small text-neutral-700">
-          {tenants.length} établissement(s) sur la plateforme.
+        <p className="text-small text-texte-2">
+          {tenants.length} établissement{tenants.length > 1 ? "s" : ""} sur la
+          plateforme
         </p>
-        <Button
-          type="button"
-          onClick={() => naviguerVers("/plateforme/etablissements/nouveau")}
-        >
-          <Plus aria-hidden="true" className="size-4" />
-          Créer un établissement
-        </Button>
+        {creer}
       </div>
-      {tenants.length === 0 ? (
-        <p
-          data-slot="liste-vide"
-          className="rounded-md border border-neutral-200 bg-surface p-5 text-small text-neutral-700"
-        >
-          Aucun établissement n&apos;est encore enregistré sur la plateforme.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          {tenants.map((tenant) => (
-            <CarteEtablissement
-              key={tenant.id}
-              tenant={tenant}
-              onMiseAJour={mettreAJour}
-              onSessionExpiree={() => setEtat("expiree")}
-            />
-          ))}
-        </div>
-      )}
+      <div className="flex flex-col">
+        {tenants.map((tenant) => (
+          <LigneEtablissement
+            key={tenant.id}
+            tenant={tenant}
+            onMiseAJour={mettreAJour}
+            onSessionExpiree={() => setEtat("expiree")}
+          />
+        ))}
+      </div>
     </div>
   );
 }

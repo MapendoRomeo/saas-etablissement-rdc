@@ -1,0 +1,261 @@
+/** Formes JSON du module finance (contrats-modules.md § 4.9). */
+
+import type { Currency } from "@/lib/format";
+import type { PageApi } from "@/lib/api/requetes";
+
+export type EleveRef = { id: string; matricule: string; display_name: string };
+export type ClasseRef = { id: string; display_name: string };
+export type Auteur = { user_id: string; label: string } | null;
+export type Reference = { id: string; name: string } | null;
+
+export type TotauxDevise = {
+  currency: Currency;
+  invoiced_minor: number;
+  paid_minor: number;
+  balance_minor: number;
+  overdue_minor: number;
+};
+
+export type TauxChange = {
+  id: string;
+  from_currency: Currency;
+  to_currency: Currency;
+  rate: string;
+  effective_at: string;
+  source: string;
+  status: "draft" | "validated" | "locked";
+  is_current: boolean;
+  entered_by: Auteur;
+  validated_by: Auteur;
+  validated_at: string | null;
+};
+
+/** Aucun taux en vigueur : `id` et `rate` sont `null`. */
+export type TauxEnVigueur = Pick<TauxChange, "effective_at"> & {
+  id: string | null;
+  rate: string | null;
+};
+
+export type TypeFrais =
+  | "tuition"
+  | "registration"
+  | "exam"
+  | "transport"
+  | "uniform"
+  | "canteen"
+  | "activity"
+  | "other";
+
+export type CritereFrais = {
+  grade: Reference;
+  section: Reference;
+  student_category: Reference;
+  campus: Reference;
+};
+
+export type EcheanceFrais = {
+  sequence: number;
+  label: string;
+  due_date: string;
+  amount_minor: number;
+};
+
+export type Frais = {
+  id: string;
+  academic_year_id: string;
+  code: string;
+  name: string;
+  fee_type: TypeFrais;
+  amount_minor: number;
+  currency: Currency;
+  mandatory: boolean;
+  active: boolean;
+  version: number;
+  applicabilities: CritereFrais[];
+  installments: EcheanceFrais[];
+  invoiced_count?: number;
+};
+
+export type Remise = {
+  id: string;
+  student: EleveRef;
+  class: ClasseRef | null;
+  fee: Reference;
+  discount_type: "percentage" | "fixed";
+  percentage: string | null;
+  amount_minor: number | null;
+  currency: Currency | null;
+  remaining_minor: number | null;
+  applied: { currency: Currency; amount_minor: number; invoice_count: number }[];
+  reason: string;
+  status: "pending" | "approved" | "rejected";
+  requested_by: Auteur;
+  decided_by: Auteur;
+  decided_at: string | null;
+  created_at: string;
+};
+
+export type StatutFacture =
+  | "draft"
+  | "issued"
+  | "partially_paid"
+  | "paid"
+  | "void";
+
+export type Facture = {
+  id: string;
+  number: string | null;
+  student: EleveRef;
+  class: ClasseRef;
+  year: { id: string; name: string };
+  issue_date: string | null;
+  due_date: string | null;
+  next_due_date: string | null;
+  currency: Currency;
+  subtotal_minor: number;
+  discount_minor: number;
+  total_minor: number;
+  paid_minor: number;
+  balance_minor: number;
+  overdue_minor: number;
+  overdue: boolean;
+  status: StatutFacture;
+  void_reason: string | null;
+  voided_at: string | null;
+  created_at: string;
+  version: number;
+};
+
+export type LigneFacture = {
+  id: string;
+  description: string;
+  quantity: number;
+  unit_amount_minor: number;
+  discount_minor: number;
+  total_minor: number;
+  discounts: {
+    discount_id: string;
+    amount_minor: number;
+    percentage: string | null;
+    reason: string;
+  }[];
+};
+
+export type EcheanceFacture = {
+  sequence: number;
+  label: string;
+  due_date: string;
+  amount_minor: number;
+  paid_minor: number;
+  overdue: boolean;
+};
+
+export type EncaissementFacture = {
+  payment_id: string;
+  number: string;
+  paid_at: string;
+  method: string;
+  amount_invoice_minor: number;
+  amount_payment_minor: number;
+  currency: Currency;
+  exchange_rate: string | null;
+  reversed_at: string | null;
+};
+
+export type FactureDetaillee = Facture & {
+  lines: LigneFacture[];
+  installments: EcheanceFacture[];
+  payments: EncaissementFacture[];
+  created_by?: Auteur;
+  issued_by?: Auteur;
+  voided_by?: Auteur;
+};
+
+export type PageFactures = PageApi<Facture> & {
+  totals: {
+    currency: Currency;
+    invoice_count: number;
+    total_minor: number;
+    balance_minor: number;
+    overdue_minor: number;
+  }[];
+};
+
+export type SoldeEleve = {
+  student: EleveRef;
+  class: ClasseRef | null;
+  oldest_due_date: string | null;
+  currency_totals: TotauxDevise[];
+};
+
+export type TotalLot = {
+  currency: Currency;
+  invoice_count: number;
+  total_minor: number;
+};
+
+type ResumeLot = {
+  scope_label: string;
+  student_count: number;
+  to_invoice_count: number;
+  up_to_date_count: number;
+  no_fee_count: number;
+  totals: TotalLot[];
+};
+
+export type ProjetFacture = {
+  currency: Currency;
+  subtotal_minor: number;
+  discount_minor: number;
+  total_minor: number;
+  due_date: string;
+  lines: { fee_id: string; description: string; total_minor: number }[];
+};
+
+export type EleveApercu = {
+  enrollment_id: string;
+  student: EleveRef;
+  class: ClasseRef;
+  status: "to_invoice" | "up_to_date" | "no_fee";
+  invoices: ProjetFacture[];
+};
+
+export type ApercuLot = ResumeLot & { students: EleveApercu[] };
+export type ResultatLot = ResumeLot & {
+  created_count: number;
+  issued: boolean;
+  invoices: { id: string; number: string | null }[];
+};
+
+export type OperationRecente = {
+  kind:
+    | "invoice_issued"
+    | "invoice_voided"
+    | "payment_recorded"
+    | "payment_reversed";
+  id: string;
+  number: string | null;
+  count: number;
+  student_name: string | null;
+  class_name: string | null;
+  amount_minor: number;
+  currency: Currency;
+  occurred_at: string;
+  actor: Auteur;
+};
+
+export type SyntheseFinances = {
+  date: string;
+  currency_totals: (TotauxDevise & {
+    open_invoices: number;
+    overdue_invoices: number;
+  })[];
+  overdue_students: number;
+  current_rate: TauxChange | null;
+  pending: {
+    draft_invoices: number;
+    pending_discounts: number;
+    draft_rates: number;
+  } | null;
+  recent: OperationRecente[];
+};

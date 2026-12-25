@@ -1,18 +1,15 @@
 "use client";
 
 import * as React from "react";
-import {
-  CircleAlert,
-  CircleCheck,
-  Plus,
-  Shield,
-  ShieldCheck,
-  UserCheck,
-} from "lucide-react";
+import { ChevronRight, CircleSlash, Plus, ShieldCheck } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { ErrorState } from "@/components/patterns/error-state";
-import { StatusBadge } from "@/components/patterns/status-badge";
+import { EntetePage } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
+import { SessionExpiree } from "@/features/compte/etats-acces";
+import { DroitsDuRole } from "@/features/roles/droits-lisibles";
 import {
   listerRolesPersonnalises,
   type RolePersonnalise,
@@ -26,9 +23,9 @@ import { decrirePortee } from "@/lib/roles/portee";
  *
  * Liste les rôles composés par l'établissement via le BFF : nom, code, état
  * (actif / désactivé), utilisation (invitations en attente ou acceptées),
- * permissions sélectionnées et leur portée (« Établissement » ou cibles
- * restreintes : école, campus, niveau, grade, section, classe). Chaque rôle
- * s'ouvre dans l'éditeur ; « Créer un rôle » mène au formulaire de création.
+ * permissions en français par domaine et leur portée (« Établissement » ou
+ * cibles restreintes : école, campus, niveau, grade, section, classe). Toute
+ * la ligne ouvre l'éditeur ; « Créer un rôle » mène au formulaire de création.
  * Une session invalide ramène à la connexion ; une panne propose
  * « Réessayer ».
  */
@@ -38,6 +35,75 @@ type Etat =
   | { phase: "liste"; roles: RolePersonnalise[] }
   | { phase: "expiree" }
   | { phase: "panne"; requestId?: string };
+
+function creerRole() {
+  naviguerVers("/roles/personnalises/nouveau");
+}
+
+function phraseNombre(nombre: number): string {
+  if (nombre === 0) {
+    return "Aucun rôle personnalisé n'est encore défini pour votre établissement.";
+  }
+  const s = nombre > 1 ? "s" : "";
+  return `${nombre} rôle${s} personnalisé${s} : permissions de tenant uniquement, portée Établissement ou restreinte.`;
+}
+
+function LigneRole({ role }: { role: RolePersonnalise }) {
+  return (
+    <article
+      data-slot="role-personnalise"
+      className="group/role relative -mx-4 grid gap-x-8 gap-y-5 rounded-lg px-4 py-6 transition-colors hover:bg-structure lg:grid-cols-[17rem_minmax(0,1fr)]"
+    >
+      <div className="flex min-w-0 flex-col items-start gap-2">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h2 className="text-headline font-semibold break-words">
+            {role.name}
+          </h2>
+          <code className="font-mono text-micro break-all text-texte-3">
+            {role.code}
+          </code>
+        </div>
+        <p className="text-small text-texte-2">{role.description}</p>
+        <p className="flex flex-wrap gap-x-4 gap-y-1 text-small">
+          {role.active ? (
+            <Statut>Actif</Statut>
+          ) : (
+            <Statut ton="neutral" icone={CircleSlash}>
+              Désactivé
+            </Statut>
+          )}
+          <Statut>
+            {role.used ? `Utilisé (${role.used_count})` : "Non utilisé"}
+          </Statut>
+        </p>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="-ml-3.5 after:absolute after:inset-0 after:rounded-lg hover:bg-transparent active:scale-100 active:bg-transparent"
+          onClick={() => naviguerVers(`/roles/personnalises/${role.id}`)}
+        >
+          Ouvrir
+          <ChevronRight
+            aria-hidden="true"
+            className="size-4 transition-transform duration-200 ease-out group-hover/role:translate-x-0.5"
+          />
+        </Button>
+      </div>
+      <div className="flex min-w-0 flex-col gap-4">
+        <p className="text-small break-words text-texte-2 [overflow-wrap:anywhere]">
+          Permissions sélectionnées ({role.permissions.length}) — portée :{" "}
+          {decrirePortee(role.scopes)}
+        </p>
+        <DroitsDuRole
+          permissions={role.permissions}
+          libelle={`Permissions du rôle ${role.name}`}
+          className="xl:grid-cols-2"
+        />
+      </div>
+    </article>
+  );
+}
 
 export function RolesPersonnalises() {
   const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
@@ -63,196 +129,79 @@ export function RolesPersonnalises() {
     void charger();
   }, [charger]);
 
-  if (etat.phase === "chargement") {
-    return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement des rôles personnalisés…
-      </p>
-    );
-  }
-
-  if (etat.phase === "panne") {
-    return (
-      <ErrorState
-        description="Le chargement des rôles personnalisés n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void charger();
-        }}
-      />
-    );
-  }
-
-  if (etat.phase === "expiree") {
-    return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour composer les rôles de votre
-              établissement.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
-    );
-  }
-
-  const { roles } = etat;
+  const roles = etat.phase === "liste" ? etat.roles : null;
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-small text-neutral-700">
-          {roles.length === 0
-            ? "Aucun rôle personnalisé n'est encore défini pour votre établissement."
-            : `${roles.length} rôle${roles.length > 1 ? "s" : ""} personnalisé${roles.length > 1 ? "s" : ""} : permissions de tenant uniquement, portée Établissement ou restreinte.`}
-        </p>
-        <Button
-          type="button"
-          onClick={() => naviguerVers("/roles/personnalises/nouveau")}
-        >
-          <Plus aria-hidden="true" className="size-4" />
-          Créer un rôle
-        </Button>
-      </div>
+    <>
+      <EntetePage
+        titre="Rôles personnalisés"
+        precision={roles?.length}
+        contexte={roles ? phraseNombre(roles.length) : undefined}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => naviguerVers("/roles")}
+            >
+              Voir les rôles système
+            </Button>
+            <Button type="button" onClick={creerRole}>
+              <Plus aria-hidden="true" className="size-4.5" />
+              Créer un rôle
+            </Button>
+          </>
+        }
+      />
 
-      {roles.length === 0 ? (
+      {etat.phase === "chargement" ? (
+        <SkeletonTable
+          rows={4}
+          columns={3}
+          label="Chargement des rôles personnalisés…"
+        />
+      ) : null}
+
+      {etat.phase === "panne" ? (
+        <ErrorState
+          description="Le chargement des rôles personnalisés n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void charger();
+          }}
+        />
+      ) : null}
+
+      {etat.phase === "expiree" ? (
+        <SessionExpiree>
+          Connectez-vous à nouveau pour composer les rôles de votre
+          établissement.
+        </SessionExpiree>
+      ) : null}
+
+      {roles?.length === 0 ? (
         <EmptyState
           icon={ShieldCheck}
           title="Aucun rôle personnalisé"
           description="Composez un rôle à partir des permissions de votre établissement pour adapter les accès aux besoins de l'école."
           action={
-            <Button
-              type="button"
-              onClick={() => naviguerVers("/roles/personnalises/nouveau")}
-            >
-              <Plus aria-hidden="true" className="size-4" />
+            <Button type="button" variant="secondary" onClick={creerRole}>
+              <Plus aria-hidden="true" className="size-4.5" />
               Créer un rôle
             </Button>
           }
         />
-      ) : (
-        <ul className="flex flex-col gap-4">
+      ) : null}
+
+      {roles && roles.length > 0 ? (
+        <ul className="flex flex-col divide-y divide-separateur">
           {roles.map((role) => (
             <li key={role.id}>
-              <article
-                data-slot="role-personnalise"
-                className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex flex-col gap-0.5">
-                    <h2 className="text-body font-semibold text-neutral-950">
-                      {role.name}
-                    </h2>
-                    <p className="text-caption text-neutral-700">
-                      <code>{role.code}</code>
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {role.active ? (
-                      <StatusBadge tone="success" icon={CircleCheck}>
-                        Actif
-                      </StatusBadge>
-                    ) : (
-                      <StatusBadge tone="neutral" icon={CircleAlert}>
-                        Désactivé
-                      </StatusBadge>
-                    )}
-                    <StatusBadge tone="info" icon={Shield}>
-                      {role.scope === "tenant"
-                        ? "Établissement"
-                        : decrirePortee(role.scopes)}
-                    </StatusBadge>
-                    {role.used ? (
-                      <StatusBadge tone="warning" icon={UserCheck}>
-                        Utilisé ({role.used_count})
-                      </StatusBadge>
-                    ) : (
-                      <StatusBadge tone="neutral" icon={UserCheck}>
-                        Non utilisé
-                      </StatusBadge>
-                    )}
-                  </div>
-                </div>
-
-                <p className="text-small text-neutral-700">
-                  {role.description}
-                </p>
-
-                <div className="flex flex-col gap-1">
-                  <p className="text-caption font-medium text-neutral-700">
-                    Permissions sélectionnées ({role.permissions.length}) —
-                    portée : {decrirePortee(role.scopes)}
-                  </p>
-                  <ul
-                    aria-label={`Permissions du rôle ${role.name}`}
-                    className="flex flex-wrap gap-1"
-                  >
-                    {role.permissions.map((permission) => (
-                      <li key={permission}>
-                        <code className="rounded-sm bg-neutral-100 px-1.5 py-0.5 text-caption text-neutral-700">
-                          {permission}
-                        </code>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      naviguerVers(`/roles/personnalises/${role.id}`)
-                    }
-                  >
-                    Ouvrir
-                  </Button>
-                </div>
-              </article>
+              <LigneRole role={role} />
             </li>
           ))}
         </ul>
-      )}
-
-      <div className="flex flex-col gap-2">
-        <Button
-          type="button"
-          variant="secondary"
-          className="w-full"
-          onClick={() => naviguerVers("/roles")}
-        >
-          Voir les rôles système
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          className="w-full"
-          onClick={() => naviguerVers("/espace")}
-        >
-          Retour à mon espace
-        </Button>
-      </div>
-    </div>
+      ) : null}
+    </>
   );
 }

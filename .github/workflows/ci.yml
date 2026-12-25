@@ -3,7 +3,8 @@ name: CI
 # Pipeline de qualité (EN-01-02, EN-01-05, EN-01-06, architecture § 16.3).
 # Vérifications obligatoires avant fusion sur `main` : backend, web, android, ios,
 # secrets, dependencies, images, backup-restore (voir docs/runbooks/ci.md pour la
-# protection de branche).
+# protection de branche). `e2e` rejoue les parcours dans un vrai navigateur ; il
+# reste à l'ajouter aux vérifications obligatoires dans les réglages du dépôt.
 on:
   push:
     branches: [main]
@@ -143,6 +144,74 @@ jobs:
 
       - name: Build Next.js
         run: npm run build
+
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # Identifiants éphémères du service CI (jamais utilisés hors runner).
+          POSTGRES_USER: saas
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U saas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+
+      - name: API et outils de données
+        working-directory: backend
+        run: cargo build -p api -p worker
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Site de production
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Navigateur
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Parcours de bout en bout et accessibilité
+        working-directory: web
+        env:
+          E2E_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
+        run: bash ../scripts/e2e/pile.sh npx playwright test
+
+      - name: Publier les traces des échecs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-traces
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   android:
     name: android

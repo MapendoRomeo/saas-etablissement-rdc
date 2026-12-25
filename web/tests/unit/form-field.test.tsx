@@ -42,16 +42,29 @@ describe("FormField", () => {
     expect(screen.queryByText("Aide")).not.toBeInTheDocument();
   });
 
-  it("marque le champ obligatoire avec un astérisque décoratif et aria-required", () => {
+  it("annonce l'obligatoire aux lecteurs d'écran, sans astérisque visible", () => {
     render(
       <FormField id="nom" label="Nom de l'élève" required>
         <Input />
       </FormField>,
     );
 
-    const input = screen.getByLabelText(/Nom de l'élève/);
-    expect(input).toHaveAttribute("aria-required", "true");
-    expect(screen.getByText("*")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByLabelText("Nom de l'élève")).toHaveAttribute(
+      "aria-required",
+      "true",
+    );
+  });
+
+  it("signale un champ facultatif dans son libellé", () => {
+    render(
+      <FormField id="postnom" label="Post-nom" optional>
+        <Input />
+      </FormField>,
+    );
+
+    expect(
+      screen.getByLabelText("Post-nom (facultatif)"),
+    ).not.toHaveAttribute("aria-required");
   });
 
   it("affiche le compteur de longueur", () => {

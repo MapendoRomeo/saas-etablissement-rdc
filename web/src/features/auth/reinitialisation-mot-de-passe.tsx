@@ -2,22 +2,18 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CircleAlert, CircleCheck, Info } from "lucide-react";
 import { ErrorState } from "@/components/patterns/error-state";
 import {
   FormErrorSummary,
   type FormErrorSummaryItem,
 } from "@/components/patterns/form-error-summary";
-import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { BoutonEtape, CLASSES_BOUTON } from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { ChampMotDePasse } from "@/features/auth/champ-mot-de-passe";
+import { Issue, type IssueFinale } from "@/features/auth/issue";
 import { reinitialiserMotDePasse } from "@/lib/api/auth";
-import {
-  PASSWORD_RULES_HELP,
-  passwordStrength,
-  validatePassword,
-  type PasswordStrength,
-} from "@/lib/password-policy";
+import { PASSWORD_RULES_HELP, validatePassword } from "@/lib/password-policy";
 
 /**
  * Réinitialisation de mot de passe (US-02-07, UX-AUTH-05) : définition du
@@ -27,14 +23,6 @@ import {
  * réinitialisé, lien expiré ou invalide) remplacent le formulaire ; une panne
  * de service conserve la saisie et propose « Réessayer ».
  */
-
-type TonIssue = "succes" | "info" | "erreur";
-
-type IssueFinale = {
-  ton: TonIssue;
-  titre: string;
-  description: string;
-};
 
 const ISSUE_SUCCES: IssueFinale = {
   ton: "succes",
@@ -56,88 +44,6 @@ const ISSUE_INVALIDE: IssueFinale = {
   description:
     "Il est peut-être incomplet ou a déjà été utilisé. Demandez un nouveau lien de réinitialisation pour recevoir un nouvel e-mail.",
 };
-
-const classesIssue: Record<
-  TonIssue,
-  { bloc: string; icone: string; titre: string }
-> = {
-  succes: {
-    bloc: "border-success-600 bg-success-bg",
-    icone: "text-success-600",
-    titre: "text-neutral-950",
-  },
-  info: {
-    bloc: "border-info-600 bg-info-bg",
-    icone: "text-info-600",
-    titre: "text-neutral-950",
-  },
-  erreur: {
-    bloc: "border-danger-600 bg-danger-bg",
-    icone: "text-danger-600",
-    titre: "text-neutral-950",
-  },
-};
-
-function IssueCard({
-  issue,
-  children,
-}: {
-  issue: IssueFinale;
-  children?: React.ReactNode;
-}) {
-  const classes = classesIssue[issue.ton];
-  const Icone =
-    issue.ton === "succes"
-      ? CircleCheck
-      : issue.ton === "info"
-        ? Info
-        : CircleAlert;
-
-  return (
-    <div
-      role={issue.ton === "erreur" ? "alert" : "status"}
-      data-slot="issue-finale"
-      className={`flex flex-col gap-3 rounded-md border px-4 py-4 ${classes.bloc}`}
-    >
-      <div className="flex items-start gap-3">
-        <Icone
-          aria-hidden="true"
-          className={`mt-0.5 size-5 shrink-0 ${classes.icone}`}
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className={`text-small font-semibold ${classes.titre}`}>
-            {issue.titre}
-          </p>
-          <p className="text-small text-neutral-700">{issue.description}</p>
-        </div>
-      </div>
-      {children}
-    </div>
-  );
-}
-
-const LIBELLES_FORCE: Record<PasswordStrength, string> = {
-  faible: "Faible",
-  moyenne: "Moyenne",
-  forte: "Forte",
-};
-
-const CLASSES_FORCE: Record<PasswordStrength, string> = {
-  faible: "text-danger-600",
-  moyenne: "text-warning-600",
-  forte: "text-success-600",
-};
-
-function ForceMotDePasse({ force }: { force: PasswordStrength }) {
-  return (
-    <p className="text-caption text-neutral-700">
-      Force du mot de passe :{" "}
-      <span className={`font-semibold ${CLASSES_FORCE[force]}`}>
-        {LIBELLES_FORCE[force]}
-      </span>
-    </p>
-  );
-}
 
 type Etat =
   | { phase: "saisie" }
@@ -165,7 +71,6 @@ export function ReinitialisationMotDePasse({
     token ? { phase: "saisie" } : { phase: "final", type: "invalide" },
   );
   const [motDePasse, setMotDePasse] = React.useState("");
-  const [visible, setVisible] = React.useState(false);
   const [erreursChamp, setErreursChamp] = React.useState<string[]>([]);
   const [resume, setResume] = React.useState<FormErrorSummaryItem[]>([]);
   const [panne, setPanne] = React.useState<{ requestId?: string } | null>(
@@ -270,99 +175,73 @@ export function ReinitialisationMotDePasse({
     const issue = ISSUES_FINALES[etat.type];
     if (etat.type === "succes") {
       return (
-        <IssueCard issue={issue}>
-          <div>
-            <Button asChild className="w-full">
-              <Link href="/connexion">Se connecter</Link>
-            </Button>
-          </div>
-        </IssueCard>
+        <Issue issue={issue}>
+          <Button asChild className={CLASSES_BOUTON}>
+            <Link href="/connexion">Se connecter</Link>
+          </Button>
+        </Issue>
       );
     }
     return (
-      <IssueCard issue={issue}>
-        <div className="flex flex-col gap-2">
-          <Button asChild className="w-full">
-            <Link href="/mot-de-passe-oublie">
-              Demander un nouveau lien
-            </Link>
-          </Button>
-          <Button asChild variant="secondary" className="w-full">
-            <Link href="/connexion">Retour à la connexion</Link>
-          </Button>
-        </div>
-      </IssueCard>
+      <Issue issue={issue}>
+        <Button asChild className={CLASSES_BOUTON}>
+          <Link href="/mot-de-passe-oublie">Demander un nouveau lien</Link>
+        </Button>
+        <Button asChild variant="secondary" className={CLASSES_BOUTON}>
+          <Link href="/connexion">Retour à la connexion</Link>
+        </Button>
+      </Issue>
     );
   }
 
   const enEnvoi = etat.phase === "envoi";
-  const force = passwordStrength(motDePasse);
 
   return (
-    <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-      {panne ? (
-        <ErrorState
-          description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
-          requestId={panne.requestId}
-          onRetry={() => {
-            setPanne(null);
-            void envoyer();
+    <div className="flex flex-col gap-8">
+      <EnteteEtape titre="Réinitialiser votre mot de passe">
+        Choisissez un nouveau mot de passe pour retrouver l&apos;accès à votre
+        espace.
+      </EnteteEtape>
+
+      <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+        {panne ? (
+          <ErrorState
+            description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
+            requestId={panne.requestId}
+            onRetry={() => {
+              setPanne(null);
+              void envoyer();
+            }}
+          />
+        ) : null}
+
+        <FormErrorSummary ref={resumeRef} errors={resume} />
+
+        <ChampMotDePasse
+          id="password"
+          label="Nouveau mot de passe"
+          autoComplete="new-password"
+          avecForce
+          aide={PASSWORD_RULES_HELP}
+          valeur={motDePasse}
+          erreur={erreursChamp.length > 0 ? erreursChamp.join(" ") : undefined}
+          disabled={enEnvoi}
+          onChange={(valeur) => {
+            setMotDePasse(valeur);
+            if (erreursChamp.length > 0) setErreursChamp([]);
+            if (resume.length > 0) setResume([]);
           }}
         />
-      ) : null}
 
-      <FormErrorSummary ref={resumeRef} errors={resume} />
-
-      <FormField
-        id="password"
-        label="Nouveau mot de passe"
-        required
-        help={PASSWORD_RULES_HELP}
-        error={erreursChamp.length > 0 ? erreursChamp.join(" ") : undefined}
-      >
-        {(controlProps) => (
-          <div className="flex flex-col gap-2">
-            <Input
-              {...controlProps}
-              type={visible ? "text" : "password"}
-              name="password"
-              autoComplete="new-password"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={motDePasse}
-              onChange={(event) => {
-                setMotDePasse(event.target.value);
-                if (erreursChamp.length > 0) setErreursChamp([]);
-                if (resume.length > 0) setResume([]);
-              }}
-              disabled={enEnvoi}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                aria-pressed={visible}
-                aria-controls="password"
-                onClick={() => setVisible((actuelle) => !actuelle)}
-                disabled={enEnvoi}
-              >
-                {visible ? "Masquer le mot de passe" : "Afficher le mot de passe"}
-              </Button>
-              {force ? <ForceMotDePasse force={force} /> : null}
-            </div>
-          </div>
-        )}
-      </FormField>
-
-      <Button
-        type="submit"
-        loading={enEnvoi}
-        loadingText="Enregistrement en cours…"
-        className="w-full"
-      >
-        Définir le mot de passe
-      </Button>
-    </form>
+        <BoutonEtape
+          type="submit"
+          loading={enEnvoi}
+          loadingText="Enregistrement en cours…"
+          className="mt-2"
+        >
+          Définir le mot de passe
+        </BoutonEtape>
+      </form>
+    </div>
   );
 }

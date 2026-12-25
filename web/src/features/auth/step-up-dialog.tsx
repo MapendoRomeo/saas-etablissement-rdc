@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
@@ -239,26 +239,9 @@ function FormulaireStepUp({
           ) : null}
 
           {banniere ? (
-            <div
-              role="alert"
-              data-slot="erreur-step-up"
-              className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="mt-0.5 size-5 shrink-0 text-danger-600"
-              />
-              <div className="flex flex-1 flex-col gap-1">
-                <p className="text-small font-semibold text-neutral-950">
-                  {banniere.titre}
-                </p>
-                {banniere.description ? (
-                  <p className="text-small text-neutral-700">
-                    {banniere.description}
-                  </p>
-                ) : null}
-              </div>
-            </div>
+            <Alerte ton="danger" titre={banniere.titre}>
+              {banniere.description}
+            </Alerte>
           ) : null}
 
           <FormField

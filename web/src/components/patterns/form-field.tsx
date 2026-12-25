@@ -19,10 +19,17 @@ export type FormFieldProps = {
   help?: ReactNode;
   /** Message d'erreur français, lié au champ par `aria-describedby`. */
   error?: ReactNode;
-  /** Affiche l'astérisque et pose `aria-required` sur le contrôle. */
+  /** Pose `aria-required` sur le contrôle ; l'obligatoire est la norme. */
   required?: boolean;
+  /** Ajoute « (facultatif) » au libellé. */
+  optional?: boolean;
   /** Compteur de longueur (ex. « 12/255 »). */
   counter?: ReactNode;
+  /**
+   * Le contrôle est un groupe (boutons radio) qui porte lui-même son nom : un
+   * `<label for>` n'aurait aucun champ à désigner.
+   */
+  group?: boolean;
   className?: string;
   /**
    * Contrôle du champ : un élément (qui reçoit automatiquement `id`,
@@ -43,7 +50,9 @@ export function FormField({
   help,
   error,
   required = false,
+  optional = false,
   counter,
+  group = false,
   className,
   children,
 }: FormFieldProps) {
@@ -77,18 +86,24 @@ export function FormField({
   }
 
   const hasFooter = Boolean(error || help || counter);
+  const libelle = (
+    <>
+      {label}
+      {optional ? (
+        <span className="font-normal text-texte-2"> (facultatif)</span>
+      ) : null}
+    </>
+  );
 
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
-      <label htmlFor={id} className="text-small font-medium text-neutral-700">
-        {label}
-        {required ? (
-          <span aria-hidden="true" className="text-danger-600">
-            {" "}
-            *
-          </span>
-        ) : null}
-      </label>
+    <div className={cn("flex flex-col gap-1.5", className)}>
+      {group ? (
+        <span className="text-small font-semibold text-texte-1">{libelle}</span>
+      ) : (
+        <label htmlFor={id} className="text-small font-semibold text-texte-1">
+          {libelle}
+        </label>
+      )}
 
       {control}
 
@@ -99,19 +114,22 @@ export function FormField({
               <p
                 id={errorId}
                 role="alert"
-                className="flex items-start gap-1 text-caption text-danger-600"
+                className="flex items-start gap-1.5 text-caption text-danger"
               >
-                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+                <CircleAlert
+                  aria-hidden="true"
+                  className="mt-px size-4 shrink-0"
+                />
                 <span>{error}</span>
               </p>
             ) : help ? (
-              <p id={helpId} className="text-caption text-neutral-500">
+              <p id={helpId} className="text-caption text-texte-2">
                 {help}
               </p>
             ) : null}
           </div>
           {counter ? (
-            <span className="text-caption text-neutral-500">{counter}</span>
+            <span className="text-caption text-texte-2">{counter}</span>
           ) : null}
         </div>
       ) : null}

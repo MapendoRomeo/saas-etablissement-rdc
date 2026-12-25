@@ -12,7 +12,7 @@
 import {
   COOKIE_ACCES,
   baseApi,
-  cookiesEffacement,
+  cookiesDeconnexion,
   lireCookie,
   reponseJson,
 } from "@/lib/auth/bff-session";
@@ -42,5 +42,5 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  return reponseJson(200, { deconnecte: true }, cookiesEffacement());
+  return reponseJson(200, { deconnecte: true }, cookiesDeconnexion());
 }

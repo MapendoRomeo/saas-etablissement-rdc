@@ -351,7 +351,15 @@ describe("BFF — déconnexion", () => {
     expect(reponse.headers.get("Cache-Control")).toBe("no-store");
     expect(await reponse.json()).toEqual({ deconnecte: true });
     const cookies = reponse.headers.getSetCookie();
-    expect(cookies).toHaveLength(2);
+    // Accès, rafraîchissement, et rafraîchissement à son ancien chemin.
+    expect(cookies).toHaveLength(3);
+    expect(
+      cookies.some(
+        (cookie) =>
+          cookie.startsWith("saas_refresh=;") &&
+          cookie.includes("Path=/api/auth;"),
+      ),
+    ).toBe(true);
     const cookieAcces = cookies.find((cookie) =>
       cookie.startsWith("saas_access=;"),
     );
@@ -362,7 +370,7 @@ describe("BFF — déconnexion", () => {
     expect(cookieAcces).toContain("Max-Age=0");
     expect(cookieAcces).toContain("HttpOnly");
     expect(cookieAcces).toContain("SameSite=Lax");
-    expect(cookieRafraichissement).toContain("Path=/api/auth;");
+    expect(cookieRafraichissement).toContain("Path=/api;");
     expect(cookieRafraichissement).toContain("Max-Age=0");
     expect(cookieRafraichissement).toContain("HttpOnly");
     expect(cookieRafraichissement).toContain("SameSite=Lax");
@@ -383,7 +391,7 @@ describe("BFF — déconnexion", () => {
       requete(ROUTE, { method: "POST" }),
     );
     expect(reponse.status).toBe(200);
-    expect(reponse.headers.getSetCookie()).toHaveLength(2);
+    expect(reponse.headers.getSetCookie()).toHaveLength(3);
     expect(fetchMock).not.toHaveBeenCalled();
 
     vi.stubEnv("API_URL", "http://backend.test");
@@ -396,6 +404,6 @@ describe("BFF — déconnexion", () => {
     );
     expect(reponse.status).toBe(200);
     expect(await reponse.json()).toEqual({ deconnecte: true });
-    expect(reponse.headers.getSetCookie()).toHaveLength(2);
+    expect(reponse.headers.getSetCookie()).toHaveLength(3);
   });
 });

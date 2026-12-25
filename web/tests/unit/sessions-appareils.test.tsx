@@ -372,15 +372,15 @@ describe("SessionsAppareils", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it("revient à mon espace depuis la liste des sessions", async () => {
-    installerFetch(reponse(200, SESSION_COURANTE), reponse(200, LISTE_DEUX));
-    const user = userEvent.setup();
+  it("montre l'appareil actuel en premier, quel que soit l'ordre reçu", async () => {
+    installerFetch(
+      reponse(200, SESSION_COURANTE),
+      reponse(200, { sessions: [SESSION_2, SESSION_1] }),
+    );
     render(<SessionsAppareils />);
 
-    await attendreTable();
-    await user.click(
-      screen.getByRole("button", { name: "Retour à mon espace" }),
-    );
-    expect(naviguerMock).toHaveBeenCalledWith("/espace");
+    const lignes = within(await attendreTable()).getAllByRole("row");
+    expect(lignes[1]?.textContent).toContain("Session actuelle");
+    expect(lignes[2]?.textContent).toContain("Safari · iOS");
   });
 });

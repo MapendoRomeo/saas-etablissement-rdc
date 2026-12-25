@@ -15,7 +15,7 @@ describe("Input et Textarea", () => {
     render(<Input aria-label="Nom" aria-invalid />);
     const input = screen.getByRole("textbox", { name: "Nom" });
     expect(input).toHaveAttribute("aria-invalid", "true");
-    expect(input).toHaveClass("aria-invalid:border-danger-600");
+    expect(input).toHaveClass("aria-invalid:border-danger");
   });
 
   it("propage les attributs désactivé et lecture seule", () => {

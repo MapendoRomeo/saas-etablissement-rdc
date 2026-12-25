@@ -6,6 +6,7 @@ import { FicheUtilisateur } from "@/features/utilisateurs/fiche-utilisateur";
 import { FormulaireInvitation } from "@/features/utilisateurs/formulaire-invitation";
 import { ListeUtilisateurs } from "@/features/utilisateurs/liste-utilisateurs";
 import { formatDate, formatTime } from "@/lib/format";
+import { rendreEcran } from "../aide/ecran";
 
 /**
  * Écrans du cycle de vie des utilisateurs (US-03-05, US-03-06, FR-IAM-001,
@@ -266,7 +267,19 @@ afterEach(() => {
 /* Liste des utilisateurs (UX-IAM-01)                                         */
 /* -------------------------------------------------------------------------- */
 
+const rendreListe = (permissions = ["user.read", "user.create"]) =>
+  rendreEcran(<ListeUtilisateurs />, { session: { permissions } });
+
 describe("ListeUtilisateurs", () => {
+  it("ne propose d'inviter qu'à qui peut le faire", async () => {
+    installerFetch(reponse(200, { users: [OWNER], invitations: [] }));
+    rendreListe(["user.read"]);
+    expect((await screen.findAllByText(OWNER.email)).length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("button", { name: "Inviter un utilisateur" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("affiche membres, statuts et invitations en attente, puis navigue", async () => {
     const fetchMock = installerFetch(
       reponse(200, {
@@ -274,8 +287,8 @@ describe("ListeUtilisateurs", () => {
         invitations: [{ ...INVITATION, token: "jeton-qui-ne-doit-pas-etre-affiche" }],
       }),
     );
-    const user = userEvent.setup();
-    render(<ListeUtilisateurs />);
+    const user = userEvent.setup({ delay: null });
+    rendreListe();
 
     expect(
       (await screen.findAllByText(OWNER.email)).length,
@@ -311,23 +324,21 @@ describe("ListeUtilisateurs", () => {
       "/administration/utilisateurs/inviter",
     );
 
-    const ouvrir = screen.getAllByRole("button", { name: "Ouvrir la fiche" });
-    expect(ouvrir.length).toBeGreaterThan(0);
-    await user.click(ouvrir[0] as HTMLElement);
-    expect(naviguerMock).toHaveBeenCalledWith(
-      `/administration/utilisateurs/${OWNER_ID}`,
-    );
-
-    await user.click(
-      screen.getByRole("button", { name: "Retour à mon espace" }),
-    );
-    expect(naviguerMock).toHaveBeenCalledWith("/espace");
+    // Toute la ligne mène à la fiche : le lien porte l'adresse du membre.
+    const fiches = screen.getAllByRole("link", { name: OWNER.email });
+    expect(fiches.length).toBeGreaterThan(0);
+    for (const fiche of fiches) {
+      expect(fiche).toHaveAttribute(
+        "href",
+        `/administration/utilisateurs/${OWNER_ID}`,
+      );
+    }
   });
 
   it("filtre les membres par statut et affiche l'état vide des invitations", async () => {
     installerFetch(reponse(200, { users: [OWNER, MEMBRE], invitations: [] }));
-    const user = userEvent.setup();
-    render(<ListeUtilisateurs />);
+    const user = userEvent.setup({ delay: null });
+    rendreListe();
 
     expect(
       (await screen.findAllByText(OWNER.email)).length,
@@ -349,8 +360,8 @@ describe("ListeUtilisateurs", () => {
 
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
-    const user = userEvent.setup();
-    render(<ListeUtilisateurs />);
+    const user = userEvent.setup({ delay: null });
+    rendreListe();
 
     expect(
       await screen.findByText("Votre session n'est pas valide."),
@@ -363,7 +374,7 @@ describe("ListeUtilisateurs", () => {
 
   it("explique un refus de permission et propose de réessayer après une panne", async () => {
     installerFetch(erreurApi(403, "FORBIDDEN"));
-    const premier = render(<ListeUtilisateurs />);
+    const premier = rendreListe();
 
     expect(await screen.findByText("Accès non autorisé")).toBeInTheDocument();
     expect(
@@ -377,8 +388,8 @@ describe("ListeUtilisateurs", () => {
       erreurApi(503, "SERVICE_UNAVAILABLE", "req_users_1"),
       reponse(200, { users: [OWNER], invitations: [] }),
     );
-    const user = userEvent.setup();
-    render(<ListeUtilisateurs />);
+    const user = userEvent.setup({ delay: null });
+    rendreListe();
 
     expect(await screen.findByText("req_users_1")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Réessayer" }));
@@ -410,11 +421,12 @@ describe("FormulaireInvitation", () => {
         invitation_email_sent: true,
       }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FormulaireInvitation />);
 
     const champEmail = await screen.findByLabelText(/Adresse e-mail/);
-    await user.type(champEmail, "  invite@example.rdc  ");
+    await user.click(champEmail);
+    await user.paste("  invite@example.rdc  ");
 
     // Les rôles système et le rôle personnalisé actif sont proposés ; le
     // rôle personnalisé désactivé est exclu.
@@ -474,13 +486,11 @@ describe("FormulaireInvitation", () => {
         invitation_email_sent: false,
       }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FormulaireInvitation />);
 
-    await user.type(
-      await screen.findByLabelText(/Adresse e-mail/),
-      "invite@example.rdc",
-    );
+    await user.click(await screen.findByLabelText(/Adresse e-mail/));
+    await user.paste("invite@example.rdc");
     await user.click(screen.getByRole("combobox", { name: /^Rôle/ }));
     await user.click(
       await screen.findByRole("option", { name: "Surveillant (SURVEILLANT)" }),
@@ -497,7 +507,7 @@ describe("FormulaireInvitation", () => {
 
   it("bloque l'envoi sur une saisie invalide sans appeler l'API", async () => {
     const fetchMock = installerFetch(...reponsesRoles());
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FormulaireInvitation />);
 
     const champEmail = await screen.findByLabelText(/Adresse e-mail/);
@@ -511,7 +521,8 @@ describe("FormulaireInvitation", () => {
       screen.getByText("Choisissez un rôle pour cette invitation."),
     ).toBeInTheDocument();
 
-    await user.type(champEmail, "pas-une-adresse");
+    await user.click(champEmail);
+    await user.paste("pas-une-adresse");
     await user.click(
       screen.getByRole("button", { name: "Envoyer l'invitation" }),
     );
@@ -526,13 +537,11 @@ describe("FormulaireInvitation", () => {
       ...reponsesRoles(),
       erreurApi(422, "VALIDATION_ERROR"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FormulaireInvitation />);
 
-    await user.type(
-      await screen.findByLabelText(/Adresse e-mail/),
-      "invite@example.rdc",
-    );
+    await user.click(await screen.findByLabelText(/Adresse e-mail/));
+    await user.paste("invite@example.rdc");
     await user.click(screen.getByRole("combobox", { name: /^Rôle/ }));
     await user.click(
       await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
@@ -554,7 +563,7 @@ describe("FormulaireInvitation", () => {
       reponse(200, { roles: ROLES_SYSTEME }),
       erreurApi(503, "SERVICE_UNAVAILABLE"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FormulaireInvitation />);
 
     await user.click(await screen.findByRole("combobox", { name: /^Rôle/ }));
@@ -565,7 +574,7 @@ describe("FormulaireInvitation", () => {
 
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FormulaireInvitation />);
 
     expect(
@@ -617,7 +626,7 @@ describe("FicheUtilisateur", () => {
       ...reponsesFiche({ ...MEMBRE, status: "active" }, [SESSION_1, SESSION_2]),
       reponseRolesMembre([ROLE_DIRECTEUR, ROLE_BIBLIO_RESTREINT]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     expect(
@@ -676,7 +685,7 @@ describe("FicheUtilisateur", () => {
         sessions_revoked: 2,
       }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -715,7 +724,7 @@ describe("FicheUtilisateur", () => {
       ...reponsesFiche({ ...OWNER, status: "active" }, []),
       erreurApi(409, "LAST_ACTIVE_ADMIN"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={OWNER_ID} />);
 
     await screen.findByRole("heading", { name: OWNER.email });
@@ -743,7 +752,7 @@ describe("FicheUtilisateur", () => {
         sessions_revoked: 0,
       }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -784,7 +793,7 @@ describe("FicheUtilisateur", () => {
       reponse(200, { sessions_revoked: 2 }),
       reponse(200, { sessions: [] }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -817,7 +826,7 @@ describe("FicheUtilisateur", () => {
       ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
       erreurApi(401, "SESSION_INVALID"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -838,7 +847,7 @@ describe("FicheUtilisateur", () => {
 
   it("affiche un état introuvable pour un utilisateur inconnu ou d'un autre établissement", async () => {
     installerFetch(erreurApi(404, "USER_NOT_FOUND"));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     expect(
@@ -865,7 +874,7 @@ describe("FicheUtilisateur", () => {
       erreurApi(503, "SERVICE_UNAVAILABLE", "req_fiche_1"),
       ...reponsesFiche(),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     expect(await screen.findByText("req_fiche_1")).toBeInTheDocument();
@@ -897,7 +906,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
         ROLE_ANCIEN_DESACTIVE,
       ]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -964,7 +973,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       reponse(201, { assignment: ROLE_BIBLIO_RESTREINT }),
       reponseRolesMembre([ROLE_BIBLIO_RESTREINT]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -1063,7 +1072,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
         },
       ]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -1140,7 +1149,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ...reponsesCatalogue(),
       erreurApi(403, "PRIVILEGE_ESCALATION"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -1176,7 +1185,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ...reponsesCatalogue(),
       erreurApi(422, "ROLE_NOT_APPLICABLE"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -1213,7 +1222,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ...reponsesCatalogue(),
       erreurApi(401, "SESSION_INVALID"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
@@ -1245,7 +1254,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
       erreurApi(403, "FORBIDDEN"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const premier = render(<FicheUtilisateur userId={USER_ID} />);
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -1277,7 +1286,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ...reponsesFiche({ ...OWNER, status: "active" }, []),
       reponseRolesMembre([], true),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const premier = render(<FicheUtilisateur userId={OWNER_ID} />);
     await screen.findByRole("heading", { name: OWNER.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -1326,7 +1335,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       }
       return undefined;
     });
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <FicheUtilisateur userId={USER_ID} roleInitial="SURVEILLANT" />,
     );

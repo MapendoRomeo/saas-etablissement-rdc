@@ -11,10 +11,12 @@ const twMerge = extendTailwindMerge({
   extend: {
     theme: {
       text: [
+        "micro",
         "caption",
         "small",
         "body",
         "body-lg",
+        "headline",
         "title",
         "heading",
         "display",

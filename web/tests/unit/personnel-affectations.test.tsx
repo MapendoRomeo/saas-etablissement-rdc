@@ -1,0 +1,238 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EcranAffectations } from "@/features/personnel/ecran-affectations";
+import { rendreEcran, simulerApi, type ReponsesApi } from "../aide/ecran";
+import { VUE, enPage, enseignant } from "./personnel-jeu";
+
+const ENSEIGNANTS = [
+  enseignant("t-1", "Kalala Grâce"),
+  enseignant("t-3", "Tshala Marie", { assigned_hours: "12.0" }),
+];
+
+function ouvrir(reponses: ReponsesApi = {}) {
+  const appels = simulerApi({
+    "GET /staff/assignments/overview": { corps: VUE },
+    "GET /staff/teachers": ({ recherche }) =>
+      enPage(
+        ENSEIGNANTS.filter(({ display_name }) =>
+          display_name
+            .toLowerCase()
+            .includes((recherche.get("q") ?? "").toLowerCase()),
+        ),
+      ),
+    "POST /staff/assignments/courses": {
+      statut: 201,
+      corps: { warnings: [] },
+    },
+    "POST /staff/assignments/homeroom": {
+      statut: 201,
+      corps: { warnings: [] },
+    },
+    ...reponses,
+  });
+  rendreEcran(<EcranAffectations />, {
+    url: "/personnel/affectations",
+    session: { permissions: ["assignment.manage", "teacher.read"] },
+  });
+  return () =>
+    appels.mock.calls
+      .map(([appel]) => appel)
+      .filter(({ methode }) => methode === "POST");
+}
+
+const champ = (nom: string) => screen.getByRole("combobox", { name: nom });
+
+/** Retient les écritures jusqu'à l'appel de la fonction rendue. */
+function retenirLesEnvois(): () => void {
+  const simule = globalThis.fetch;
+  let liberer = () => {};
+  const accord = new Promise<void>((resoudre) => {
+    liberer = resoudre;
+  });
+  vi.stubGlobal("fetch", async (...appel: Parameters<typeof fetch>) => {
+    if (appel[1]?.method === "POST") await accord;
+    return simule(...appel);
+  });
+  return liberer;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("affectations par classe", () => {
+  it("ouvre la première classe incomplète et met les postes vacants en évidence", async () => {
+    ouvrir();
+    const postes = await screen.findByRole("list", {
+      name: "Postes de 1re Électronique A",
+    });
+    expect(screen.getByText("2 cours sans enseignant")).toBeInTheDocument();
+    expect(screen.getByText("1 classe sans titulaire")).toBeInTheDocument();
+    const lignes = within(postes).getAllByRole("listitem");
+    expect(lignes[0]).toHaveTextContent("Sans titulaire");
+    expect(lignes[1]).toHaveTextContent("Depuis le 07/09/2026");
+    expect(lignes[2]).toHaveTextContent("Sans enseignant");
+    expect(lignes[3]).toHaveTextContent("Ngoy Henri est suspendu");
+    expect(champ("Enseignant du cours Mathématiques")).toHaveValue("Kalala Grâce");
+  });
+
+  it("affecte au clavier et passe au poste vacant suivant", async () => {
+    const user = userEvent.setup();
+    const envois = ouvrir();
+    await screen.findByRole("list", { name: "Postes de 1re Électronique A" });
+    champ("Enseignant du cours Français").focus();
+    await user.keyboard("tsha");
+    await waitFor(() =>
+      expect(screen.getAllByRole("option")).toHaveLength(1),
+    );
+    expect(screen.getByRole("option")).toHaveTextContent(
+      "12 h confiées sur 20 h",
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(envois()).toHaveLength(1));
+    expect(envois()[0]!.corps).toEqual({
+      class_subject_id: "cs-fr",
+      teacher_id: "t-3",
+      replaces_id: null,
+    });
+    await waitFor(() =>
+      expect(champ("Enseignant du cours Informatique")).toHaveFocus(),
+    );
+    expect(screen.getByText("Français : Tshala Marie.")).toBeInTheDocument();
+  });
+
+  it("rend le focus au champ quand il ne reste aucun poste vacant", async () => {
+    const user = userEvent.setup();
+    const [classe, ...autres] = VUE.items;
+    const [maths, francais] = classe!.courses;
+    const envois = ouvrir({
+      "GET /staff/assignments/overview": {
+        corps: {
+          ...VUE,
+          items: [
+            {
+              ...classe!,
+              homeroom: VUE.items[1]!.homeroom,
+              courses: [maths!, francais!],
+              unassigned_count: 1,
+            },
+            ...autres,
+          ],
+        },
+      },
+      "POST /staff/assignments/courses/ta-1/end": { corps: {} },
+    });
+    // La réponse attend : le champ est donc vraiment inactif pendant l'envoi.
+    const repondre = retenirLesEnvois();
+    await screen.findByRole("list", { name: "Postes de 1re Électronique A" });
+    const vacant = champ("Enseignant du cours Français");
+    vacant.focus();
+    await user.keyboard("tsha");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(vacant).toBeDisabled());
+    // Un navigateur retire le focus d'un champ désactivé ; jsdom, non.
+    act(() => vacant.blur());
+    repondre();
+    await waitFor(() => expect(vacant).toHaveFocus());
+    expect(envois()).toHaveLength(1);
+
+    // Même exigence après un retrait : « Effacer le choix » a disparu.
+    const pourvu = champ("Enseignant du cours Mathématiques");
+    await user.click(
+      within(pourvu.closest("li")!).getByRole("button", {
+        name: "Effacer le choix",
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Retirer" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    );
+    expect(pourvu).toHaveFocus();
+  });
+
+  it("demande confirmation avant de remplacer, avec l'affectation affichée", async () => {
+    const user = userEvent.setup();
+    const envois = ouvrir({
+      "POST /staff/assignments/courses": {
+        statut: 201,
+        corps: {
+          warnings: [
+            {
+              code: "TIMETABLE_OUTDATED",
+              message:
+                "L'emploi du temps de cette classe prévoit encore l'ancien enseignant.",
+            },
+          ],
+        },
+      },
+    });
+    await screen.findByRole("list", { name: "Postes de 1re Électronique A" });
+    await user.click(champ("Enseignant du cours Mathématiques"));
+    await user.click(await screen.findByRole("option", { name: /Tshala Marie/ }));
+    const confirmation = await screen.findByRole("alertdialog", {
+      name: "Remplacer Kalala Grâce ?",
+    });
+    expect(envois()).toHaveLength(0);
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Remplacer" }),
+    );
+    await waitFor(() => expect(envois()).toHaveLength(1));
+    expect(envois()[0]!.corps).toMatchObject({ replaces_id: "ta-1" });
+    expect(
+      await screen.findByText(/prévoit encore l'ancien enseignant/),
+    ).toBeInTheDocument();
+  });
+
+  it("retire un enseignant après confirmation et affiche un refus sans rien perdre", async () => {
+    const user = userEvent.setup();
+    const envois = ouvrir({
+      "POST /staff/assignments/courses/ta-1/end": {
+        statut: 409,
+        corps: {
+          code: "ASSIGNMENT_NOT_ACTIVE",
+          message: "Cette affectation est déjà terminée.",
+        },
+      },
+    });
+    const postes = await screen.findByRole("list", {
+      name: "Postes de 1re Électronique A",
+    });
+    await user.click(
+      within(within(postes).getAllByRole("listitem")[1]!).getByRole("button", {
+        name: "Effacer le choix",
+      }),
+    );
+    const confirmation = await screen.findByRole("alertdialog", {
+      name: "Retirer Kalala Grâce ?",
+    });
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Retirer" }),
+    );
+    expect(
+      await within(confirmation).findByText(
+        "Cette affectation est déjà terminée.",
+      ),
+    ).toBeInTheDocument();
+    expect(envois()).toHaveLength(1);
+  });
+
+  it("montre sans la modifier une classe hors du périmètre de gestion", async () => {
+    const user = userEvent.setup();
+    ouvrir();
+    await screen.findByRole("list", { name: "Postes de 1re Électronique A" });
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Classes" })).getByRole(
+        "button",
+        { name: /1re Électronique B/ },
+      ),
+    );
+    expect(window.location.search).toBe("?classe=cl-b");
+    expect(
+      await screen.findByText(/pas de la modifier/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Ngoy Henri")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: /Titulaire/ }),
+    ).not.toBeInTheDocument();
+  });
+});

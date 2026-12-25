@@ -106,6 +106,20 @@ function installerFetch(...reponses: Array<Response | Error>) {
   return fetchMock;
 }
 
+/**
+ * Remplit un champ d'un bloc. Chaque frappe redessine toute la matrice des
+ * permissions : caractère par caractère, ces tests dépassaient leur délai sur
+ * une machine chargée.
+ */
+async function remplir(
+  user: ReturnType<typeof userEvent.setup>,
+  champ: HTMLElement,
+  texte: string,
+) {
+  await user.click(champ);
+  await user.paste(texte);
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   naviguerMock.mockReset();
@@ -125,7 +139,7 @@ describe("EditeurRolePersonnalise — création", () => {
       catalogue(),
       reponse(201, { role: roleCree }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise />);
 
     expect(
@@ -151,12 +165,13 @@ describe("EditeurRolePersonnalise — création", () => {
     ).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    await user.type(screen.getByLabelText(/Nom du rôle/), "Surveillant adjoint 2");
+    await remplir(user, screen.getByLabelText(/Nom du rôle/), "Surveillant adjoint 2");
     await user.type(
       screen.getByLabelText(/Code du rôle/),
       "surveillant_adjoint_2",
     );
-    await user.type(
+    await remplir(
+      user,
       screen.getByLabelText(/^Description/),
       "Aide renforcée à la surveillance.",
     );
@@ -220,16 +235,17 @@ describe("EditeurRolePersonnalise — création", () => {
       catalogue(),
       reponse(201, { role: roleCree }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise />);
 
     await screen.findByText("Portée du rôle");
     expect(screen.getByRole("checkbox", { name: "Grade" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Classe" })).not.toBeChecked();
 
-    await user.type(screen.getByLabelText(/Nom du rôle/), "Surveillant de zone");
-    await user.type(screen.getByLabelText(/Code du rôle/), "SURVEILLANT_ZONE");
-    await user.type(
+    await remplir(user, screen.getByLabelText(/Nom du rôle/), "Surveillant de zone");
+    await remplir(user, screen.getByLabelText(/Code du rôle/), "SURVEILLANT_ZONE");
+    await remplir(
+      user,
       screen.getByLabelText(/^Description/),
       "Surveillance limitée à des cibles.",
     );
@@ -239,7 +255,8 @@ describe("EditeurRolePersonnalise — création", () => {
 
     await user.click(screen.getByRole("checkbox", { name: "Classe" }));
     await user.click(screen.getByRole("checkbox", { name: "Grade" }));
-    await user.type(
+    await remplir(
+      user,
       screen.getByLabelText("Identifiant Classe (facultatif)"),
       "pas-un-uuid",
     );
@@ -255,8 +272,9 @@ describe("EditeurRolePersonnalise — création", () => {
 
     const champClasse = screen.getByLabelText("Identifiant Classe (facultatif)");
     await user.clear(champClasse);
-    await user.type(champClasse, CLASSE_ID);
-    await user.type(
+    await remplir(user, champClasse, CLASSE_ID);
+    await remplir(
+      user,
       screen.getByLabelText("Identifiant Grade (facultatif)"),
       GRADE_ID,
     );
@@ -298,13 +316,13 @@ describe("EditeurRolePersonnalise — création", () => {
       catalogue(),
       erreurApi(409, "ROLE_CODE_TAKEN"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise />);
 
     await screen.findByText("Permissions de l'établissement");
-    await user.type(screen.getByLabelText(/Nom du rôle/), "Surveillant adjoint");
-    await user.type(screen.getByLabelText(/Code du rôle/), "SURVEILLANT_ADJOINT");
-    await user.type(screen.getByLabelText(/^Description/), "Description du rôle.");
+    await remplir(user, screen.getByLabelText(/Nom du rôle/), "Surveillant adjoint");
+    await remplir(user, screen.getByLabelText(/Code du rôle/), "SURVEILLANT_ADJOINT");
+    await remplir(user, screen.getByLabelText(/^Description/), "Description du rôle.");
     await user.click(
       screen.getByRole("checkbox", { name: /student\.read/ }),
     );
@@ -327,13 +345,13 @@ describe("EditeurRolePersonnalise — création", () => {
         "code : Ce code de rôle est réservé à un rôle système.",
       ]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise />);
 
     await screen.findByText("Permissions de l'établissement");
-    await user.type(screen.getByLabelText(/Nom du rôle/), "Directeur");
-    await user.type(screen.getByLabelText(/Code du rôle/), "DIRECTEUR");
-    await user.type(screen.getByLabelText(/^Description/), "Description du rôle.");
+    await remplir(user, screen.getByLabelText(/Nom du rôle/), "Directeur");
+    await remplir(user, screen.getByLabelText(/Code du rôle/), "DIRECTEUR");
+    await remplir(user, screen.getByLabelText(/^Description/), "Description du rôle.");
     await user.click(
       screen.getByRole("checkbox", { name: /student\.read/ }),
     );
@@ -350,7 +368,7 @@ describe("EditeurRolePersonnalise — création", () => {
 
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise />);
 
     expect(
@@ -362,7 +380,7 @@ describe("EditeurRolePersonnalise — création", () => {
 
   it("désactive les permissions non détenues et empêche leur sélection", async () => {
     installerFetch(catalogue(["attendance.read"]));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise />);
 
     await screen.findByText("Permissions de l'établissement");
@@ -417,7 +435,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       ...reponsesChargement(),
       reponse(200, { role: roleModifie }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     const champNom = await screen.findByDisplayValue("Surveillant adjoint");
@@ -440,10 +458,10 @@ describe("EditeurRolePersonnalise — modification", () => {
     ).toBeInTheDocument();
 
     await user.clear(champNom);
-    await user.type(champNom, "Surveillant adjoint principal");
+    await remplir(user, champNom, "Surveillant adjoint principal");
     const champDescription = screen.getByLabelText(/^Description/);
     await user.clear(champDescription);
-    await user.type(champDescription, "Surveillance renforcée des présences.");
+    await remplir(user, champDescription, "Surveillance renforcée des présences.");
     await user.click(
       screen.getByRole("checkbox", { name: /attendance\.create/ }),
     );
@@ -481,7 +499,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       ...reponsesChargement(roleRestreint),
       reponse(200, { role: { ...ROLE, name: "Surveillant adjoint" } }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -528,7 +546,7 @@ describe("EditeurRolePersonnalise — modification", () => {
         "scopes : La portée grade figure plusieurs fois.",
       ]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -548,7 +566,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       reponse(200, { role: { ...ROLE, active: false } }),
       reponse(200, { role: { ...ROLE, active: true } }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -584,7 +602,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       ...reponsesChargement(),
       reponse(204, null),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -618,7 +636,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       erreurApi(409, "ROLE_IN_USE", ["2 invitations"]),
       reponse(204, null),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -678,7 +696,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       ...reponsesChargement(roleAvecPermissionNonDetenue, ["attendance.read"]),
       reponse(200, { role: ROLE }),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -729,7 +747,7 @@ describe("EditeurRolePersonnalise — modification", () => {
         "scopes : La portée demandée ne peut pas dépasser la portée qui vous est attribuée.",
       ]),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -756,7 +774,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       ...reponsesChargement(),
       erreurApi(403, "PRIVILEGE_ESCALATION", [], "req_escalade_1"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     await screen.findByDisplayValue("Surveillant adjoint");
@@ -778,7 +796,7 @@ describe("EditeurRolePersonnalise — modification", () => {
       catalogue(),
       erreurApi(404, "ROLE_NOT_FOUND"),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<EditeurRolePersonnalise roleId={ROLE_ID} />);
 
     expect(

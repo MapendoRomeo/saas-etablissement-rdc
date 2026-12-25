@@ -1,0 +1,264 @@
+"use client";
+
+/** Cycles de paie et leur état (UX-HR-04), avec la création d'un cycle. */
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowUpRight, Plus } from "lucide-react";
+import { z } from "zod";
+import {
+  ActionsFormulaire,
+  ChampChoix,
+  ChampDate,
+  Formulaire,
+  choixRequis,
+  dateOptionnelle,
+  useFormulaire,
+} from "@/components/formulaire";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { TableauListe, useListe } from "@/components/patterns/liste";
+import {
+  CorpsPage,
+  EntetePage,
+  SectionPage,
+} from "@/components/patterns/page";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
+import {
+  AvisMontantsMasques,
+  MontantPaie,
+  STATUTS_CYCLE,
+  StatutDuCycle,
+} from "@/features/paie/affichage";
+import { ParcoursCycle } from "@/features/paie/parcours";
+import { MontantsCycle } from "@/features/paie/resume-cycle";
+import type { Cycle, CycleDetail, StatutCycle } from "@/features/paie/types";
+import { useEcriture } from "@/lib/api/requetes";
+import { aujourdhui, formatDate } from "@/lib/format";
+import { SiPermission } from "@/lib/session";
+
+/** Mois proposés : le suivant, le courant et les onze précédents. */
+export function moisProposes(jour: string): { valeur: string; libelle: string }[] {
+  const [annee, mois] = jour.split("-").map(Number) as [number, number];
+  return Array.from({ length: 13 }, (_, rang) => {
+    const date = new Date(Date.UTC(annee, mois - rang, 1));
+    const libelle = new Intl.DateTimeFormat("fr-FR", {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(date);
+    return {
+      valeur: date.toISOString().slice(0, 7),
+      libelle: libelle.charAt(0).toUpperCase() + libelle.slice(1),
+    };
+  });
+}
+
+/** « 2026-02 » → premier et dernier jour du mois. */
+export function bornesDuMois(mois: string): {
+  period_start: string;
+  period_end: string;
+} {
+  const [annee, numero] = mois.split("-").map(Number) as [number, number];
+  return {
+    period_start: `${mois}-01`,
+    period_end: new Date(Date.UTC(annee, numero, 0)).toISOString().slice(0, 10),
+  };
+}
+
+const schemaCycle = z.object({
+  period_start: choixRequis("Choisissez le mois à payer."),
+  payment_date: dateOptionnelle(),
+});
+
+function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
+  const router = useRouter();
+  const [mois] = React.useState(() => moisProposes(aujourdhui()));
+  const formulaire = useFormulaire({
+    schema: schemaCycle,
+    valeurs: { period_start: mois[1]?.valeur ?? "", payment_date: "" },
+  });
+  const creer = useEcriture<z.output<typeof schemaCycle>, CycleDetail>({
+    chemin: "/payroll/runs",
+    corps: ({ period_start, payment_date }) => ({
+      ...bornesDuMois(period_start),
+      payment_date,
+    }),
+    invalide: ["/payroll/runs"],
+    apresSucces: (cycle) => router.push(`/personnel/paie/${cycle.id}`),
+  });
+  return (
+    <Formulaire
+      formulaire={formulaire}
+      surEnvoi={creer.mutateAsync}
+      correspondances={{ period_end: "period_start" }}
+    >
+      <ChampChoix
+        nom="period_start"
+        libelle="Mois à payer"
+        aide="Un cycle couvre un mois civil entier. Une arrivée ou un départ en cours de mois est calculé au jour près."
+        options={mois}
+      />
+      <ChampDate nom="payment_date" libelle="Versement prévu le" facultatif />
+      <p className="text-small text-texte-2">
+        Trois personnes différentes interviennent : vous préparez ce cycle, une
+        deuxième l&apos;approuve, une troisième le verse.
+      </p>
+      <ActionsFormulaire
+        libelle="Préparer le cycle"
+        libelleEnCours="Préparation…"
+        surAnnulation={surAnnulation}
+      />
+    </Formulaire>
+  );
+}
+
+/** Le cycle le plus récent : son net, où il en est, et le chemin pour l'ouvrir. */
+function DernierCycle({ cycle }: { cycle: Cycle }) {
+  return (
+    <section
+      aria-label="Dernier cycle"
+      className="group/cycle relative flex flex-col gap-7 rounded-xl bg-rose p-5 text-encre-rose transition-transform duration-200 ease-out hover:-translate-y-0.5 active:translate-y-0 md:p-8"
+    >
+      <div className="flex items-start justify-between gap-6">
+        <h2 className="text-title font-semibold">
+          <Link
+            href={`/personnel/paie/${cycle.id}`}
+            className="after:absolute after:inset-0 after:rounded-xl"
+          >
+            {cycle.period_label}
+          </Link>{" "}
+          <span className="font-normal">
+            {STATUTS_CYCLE[cycle.status].libelle.toLowerCase()}
+          </span>
+        </h2>
+        <span
+          aria-hidden="true"
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-fond text-texte-1 transition-transform duration-200 ease-out group-hover/cycle:rotate-45"
+        >
+          <ArrowUpRight strokeWidth={1.9} className="size-5" />
+        </span>
+      </div>
+      <MontantsCycle cycle={cycle} />
+      {cycle.status === "cancelled" ? null : (
+        <ParcoursCycle cycle={cycle} resume />
+      )}
+    </section>
+  );
+}
+
+export function EcranCycles() {
+  const [ouvert, setOuvert] = React.useState(false);
+  const liste = useListe<Cycle>("/payroll/runs", { filtres: ["status"] });
+  const preparer = (variante: "primary" | "secondary") => (
+    <SiPermission code="payroll.create">
+      <Button variant={variante} onClick={() => setOuvert(true)}>
+        <Plus aria-hidden="true" className="size-4.5" />
+        Préparer un cycle
+      </Button>
+    </SiPermission>
+  );
+  const masques = liste.lecture.data?.items.some(
+    (c) => !c.totals_visible && c.total_net_base_minor === null,
+  );
+  const dernier =
+    liste.page === 1 && !liste.filtree ? liste.lecture.data?.items[0] : null;
+  return (
+    <CorpsPage>
+      <EntetePage
+        titre="Paie"
+        actions={
+          <>
+            <Button asChild variant="secondary">
+              <Link href="/personnel/paie/rubriques">Rubriques et avances</Link>
+            </Button>
+            {preparer("primary")}
+          </>
+        }
+      />
+      {dernier ? <DernierCycle cycle={dernier} /> : null}
+      {masques ? <AvisMontantsMasques /> : null}
+      <SectionPage titre={dernier ? "Tous les cycles" : undefined}>
+        <TableauListe
+          liste={liste}
+          legende="Cycles de paie"
+          entite={{ singulier: "cycle", pluriel: "cycles" }}
+          filtres={[
+            {
+              cle: "status",
+              libelle: "Statut",
+              options: (Object.keys(STATUTS_CYCLE) as StatutCycle[]).map(
+                (statut) => ({
+                  valeur: statut,
+                  libelle: STATUTS_CYCLE[statut].libelle,
+                }),
+              ),
+            },
+          ]}
+          cle={(cycle) => cycle.id}
+          href={(cycle) => `/personnel/paie/${cycle.id}`}
+          colonnes={[
+            { cle: "period", titre: "Période", rendu: (c) => c.period_label },
+            {
+              cle: "status",
+              titre: "Statut",
+              mobile: "valeur",
+              rendu: (c) => <StatutDuCycle statut={c.status} />,
+            },
+            {
+              cle: "employees",
+              titre: "Employés",
+              alignement: "droite",
+              rendu: (c) =>
+                c.status === "draft" ? (
+                  <span className="text-texte-3">à calculer</span>
+                ) : (
+                  c.employee_count
+                ),
+            },
+            {
+              cle: "net",
+              titre: "Net à verser",
+              alignement: "droite",
+              mobile: "valeur",
+              rendu: (c) =>
+                c.status === "draft" ? null : (
+                  <MontantPaie
+                    valeur={c.total_net_base_minor}
+                    devise={c.base_currency}
+                  />
+                ),
+            },
+            {
+              cle: "created_by",
+              titre: "Préparé par",
+              secondaire: true,
+              mobile: "masquee",
+              rendu: (c) => c.created_by.label,
+            },
+            {
+              cle: "paid_at",
+              titre: "Versé le",
+              secondaire: true,
+              mobile: "masquee",
+              rendu: (c) => (c.paid_at ? formatDate(c.paid_at) : null),
+            },
+          ]}
+          vide={
+            <EmptyState
+              title="Aucun cycle de paie n'est encore préparé."
+              description="Un cycle calcule les salaires d'un mois, puis passe par une approbation et un versement."
+              action={preparer("secondary")}
+            />
+          }
+        />
+      </SectionPage>
+      <Sheet open={ouvert} onOpenChange={setOuvert}>
+        <SheetContent titre="Préparer un cycle de paie">
+          <FormulaireCycle surAnnulation={() => setOuvert(false)} />
+        </SheetContent>
+      </Sheet>
+    </CorpsPage>
+  );
+}

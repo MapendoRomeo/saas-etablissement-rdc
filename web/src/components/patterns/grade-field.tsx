@@ -69,7 +69,7 @@ export function GradeField({
           aria-describedby={describedBy}
           className={cn("pr-14 text-right tabular", className)}
         />
-        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-small font-medium text-neutral-700">
+        <span className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-small font-medium text-texte-2">
           / {max}
         </span>
       </div>
@@ -77,7 +77,7 @@ export function GradeField({
         <p
           id={errorId}
           role="alert"
-          className="flex items-start gap-1 text-caption text-danger-600"
+          className="flex items-start gap-1 text-caption text-danger"
         >
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
           <span>{visibleError}</span>

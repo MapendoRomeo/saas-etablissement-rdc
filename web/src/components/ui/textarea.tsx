@@ -1,7 +1,8 @@
 import * as React from "react";
+import { CLASSES_CONTOUR_CHAMP } from "@/components/ui/champ-classes";
 import { cn } from "@/lib/utils";
 
-/** Zone de texte tokenisée — mêmes états que `Input` (guide frontend § B.3). */
+/** Zone de texte — mêmes états que `Input`. */
 export function Textarea({
   className,
   ...props
@@ -10,13 +11,9 @@ export function Textarea({
     <textarea
       data-slot="textarea"
       className={cn(
-        [
-          "flex min-h-24 w-full rounded-sm border border-neutral-200 bg-surface px-3 py-2 text-body text-neutral-950 transition-colors",
-          "placeholder:text-neutral-500 hover:border-neutral-500 focus:border-brand-700",
-          "disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-700",
-          "read-only:border-dashed read-only:bg-neutral-50 read-only:text-neutral-700",
-          "aria-invalid:border-danger-600 aria-invalid:focus:border-danger-600",
-        ].join(" "),
+        "flex min-h-24 w-full px-3.5 py-2.5 placeholder:text-texte-3",
+        CLASSES_CONTOUR_CHAMP,
+        "read-only:border-dashed read-only:bg-structure read-only:text-texte-2",
         className,
       )}
       {...props}

@@ -37,16 +37,17 @@ export function MoneyField({
           type="text"
           inputMode="decimal"
           autoComplete="off"
-          placeholder="0,00"
-          className={cn("pr-16 text-right tabular", className)}
+          // Le franc congolais n'a pas de centimes.
+          placeholder={currency === "CDF" ? "0" : "0,00"}
+          className={cn("pr-14 text-right tabular", className)}
           {...props}
         />
-        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-small font-medium text-neutral-700">
+        <span className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-small font-medium text-texte-2">
           {currency}
         </span>
       </div>
       {equivalent ? (
-        <p className="text-caption text-neutral-700">
+        <p className="text-caption text-texte-2">
           Équivalent : {formatAmount(equivalent.amount, equivalent.currency)}
         </p>
       ) : null}

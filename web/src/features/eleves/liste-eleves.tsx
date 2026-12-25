@@ -1,0 +1,146 @@
+"use client";
+
+import Link from "next/link";
+import { Archive, CircleAlert, LogOut } from "lucide-react";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { TableauListe, useListe } from "@/components/patterns/liste";
+import { CorpsPage, EntetePage } from "@/components/patterns/page";
+import { Statut } from "@/components/patterns/status-badge";
+import type { Colonne } from "@/components/patterns/tableau";
+import { Button } from "@/components/ui/button";
+import { useClasses } from "@/features/eleves/donnees";
+import {
+  LIBELLES_GENRE,
+  LIBELLES_STATUT_ELEVE,
+  enOptions,
+  inscritsDans,
+} from "@/features/eleves/libelles";
+import { LIGNES_DE_PERSONNES, Personne } from "@/features/eleves/personne";
+import type { LigneEleve, StatutEleve } from "@/features/eleves/types";
+import { formatDate } from "@/lib/format";
+import { SiPermission, useAnnee } from "@/lib/session";
+
+export function StatutDeLEleve({ statut }: { statut: StatutEleve }) {
+  const libelle = LIBELLES_STATUT_ELEVE[statut];
+  if (statut === "active") return <Statut>{libelle}</Statut>;
+  return (
+    <Statut ton="neutral" icone={statut === "archived" ? Archive : LogOut}>
+      {libelle}
+    </Statut>
+  );
+}
+
+const COLONNES: readonly Colonne<LigneEleve>[] = [
+  {
+    cle: "display_name",
+    titre: "Nom",
+    rendu: (e) => <Personne nom={e.display_name} />,
+  },
+  {
+    cle: "class",
+    titre: "Classe",
+    rendu: (e) =>
+      e.class?.display_name ??
+      // Attendu pour un élève parti ; à régler pour un élève présent.
+      (e.status === "active" ? (
+        <Statut ton="warning" icone={CircleAlert}>
+          Sans classe
+        </Statut>
+      ) : (
+        <span className="text-texte-3">Sans classe</span>
+      )),
+  },
+  {
+    cle: "matricule",
+    titre: "Matricule",
+    className: "whitespace-nowrap tabular",
+    rendu: (e) => <span className="text-texte-2">{e.matricule}</span>,
+  },
+  {
+    cle: "gender",
+    titre: "Sexe",
+    mobile: "masquee",
+    secondaire: true,
+    rendu: (e) => (e.gender ? LIBELLES_GENRE[e.gender] : ""),
+  },
+  {
+    cle: "birth_date",
+    titre: "Naissance",
+    mobile: "masquee",
+    secondaire: true,
+    className: "tabular",
+    rendu: (e) => (e.birth_date ? formatDate(e.birth_date) : ""),
+  },
+  {
+    cle: "status",
+    titre: "Statut",
+    mobile: "valeur",
+    rendu: (e) => <StatutDeLEleve statut={e.status} />,
+  },
+];
+
+export function ListeEleves() {
+  const { annee } = useAnnee();
+  const { classes } = useClasses();
+  const liste = useListe<LigneEleve>("/students", {
+    filtres: ["class_id", "status", "enrolled"],
+    parametres: { year_id: annee?.id },
+  });
+  const inscrire = (
+    <SiPermission code="student.create">
+      <Button asChild>
+        <Link href="/eleves/nouveau">Inscrire un élève</Link>
+      </Button>
+    </SiPermission>
+  );
+  return (
+    <CorpsPage>
+      <EntetePage
+        titre="Élèves"
+        precision={inscritsDans(classes)}
+        contexte={annee?.name}
+        actions={inscrire}
+      />
+      <TableauListe
+        liste={liste}
+        legende="Élèves de l'établissement"
+        entite={{ singulier: "élève", pluriel: "élèves" }}
+        recherche="Nom ou matricule"
+        filtres={[
+          {
+            cle: "class_id",
+            libelle: "Classe",
+            options: classes.map((classe) => ({
+              valeur: classe.id,
+              libelle: classe.display_name,
+            })),
+          },
+          {
+            cle: "status",
+            libelle: "Statut",
+            options: enOptions(LIBELLES_STATUT_ELEVE),
+          },
+          {
+            cle: "enrolled",
+            libelle: "Inscription",
+            options: [
+              { valeur: "true", libelle: "Avec une classe" },
+              { valeur: "false", libelle: "Sans classe" },
+            ],
+          },
+        ]}
+        className={LIGNES_DE_PERSONNES}
+        cle={(eleve) => eleve.id}
+        href={(eleve) => `/eleves/${eleve.id}`}
+        colonnes={COLONNES}
+        vide={
+          <EmptyState
+            title="Aucun élève n'est encore enregistré."
+            description="Inscrivez un premier élève avec ses tuteurs et sa classe."
+            action={inscrire}
+          />
+        }
+      />
+    </CorpsPage>
+  );
+}

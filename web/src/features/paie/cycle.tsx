@@ -1,0 +1,464 @@
+"use client";
+
+/**
+ * Vérification d'un cycle (UX-HR-05 et UX-HR-06) : le net et le parcours, les
+ * anomalies, puis le livre de paie. Calcul, approbation et versement sont trois
+ * actions de trois personnes ; l'obstacle est expliqué dans le parcours.
+ */
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Ban, Calculator, FilePen } from "lucide-react";
+import { toast } from "sonner";
+import { Alerte } from "@/components/patterns/alerte";
+import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { Initiales } from "@/components/patterns/initiales";
+import { MenuActions } from "@/components/patterns/menu-actions";
+import {
+  CorpsPage,
+  EntetePage,
+  ListeDefinitions,
+  SectionPage,
+} from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { StatusBadge } from "@/components/patterns/status-badge";
+import { Button } from "@/components/ui/button";
+import {
+  AvisMontantsMasques,
+  STATUTS_CYCLE,
+  StatutDuCycle,
+} from "@/features/paie/affichage";
+import { SectionConstats } from "@/features/paie/constats";
+import { DialogueApprobation, FeuilleVersement } from "@/features/paie/decisions";
+import { DialogueMotif } from "@/features/cash/motif";
+import { ResumeCycle } from "@/features/paie/resume-cycle";
+import { LivreDePaie } from "@/features/paie/tableau-paie";
+import type { CycleDetail, EmployeRef, Exclusion } from "@/features/paie/types";
+import { useEcriture, useLecture, type ErreurApi } from "@/lib/api/requetes";
+import { formatDate, formatDateHeure, formatDecimal } from "@/lib/format";
+
+const AIDE_MOTIF = "Il reste visible dans l'historique du cycle.";
+
+type Ouverture =
+  | { type: "approbation" | "versement" | "annulation" | "correction" }
+  | { type: "exclusion"; employe: EmployeRef }
+  | null;
+
+type SaisieCalcul = {
+  version: number;
+  exclusions?: { employee_id: string; reason: string }[];
+};
+
+/** Ce que le parcours ne dit pas ; tout, pour un cycle annulé qui n'en a plus. */
+function historique(cycle: CycleDetail) {
+  const taux = cycle.exchange_rate;
+  const annule = cycle.status === "cancelled";
+  const parLe = (nom: string | undefined, date: string | null) =>
+    nom && date ? `${nom}, le ${formatDateHeure(date)}` : null;
+  return [
+    annule && {
+      libelle: "Préparé par",
+      valeur: parLe(cycle.created_by.label, cycle.created_at),
+    },
+    annule && cycle.calculated_at && {
+      libelle: "Dernier calcul",
+      valeur: formatDateHeure(cycle.calculated_at),
+    },
+    annule && taux && {
+      libelle: "Taux figé",
+      valeur: `1 ${taux.from_currency} = ${formatDecimal(taux.rate, 4)} ${taux.to_currency}, en vigueur le ${formatDate(taux.effective_at)}`,
+    },
+    annule && cycle.approved_by && {
+      libelle: "Approuvé par",
+      valeur: parLe(cycle.approved_by.label, cycle.approved_at),
+    },
+    cycle.approval_exception_reason && {
+      libelle: "Exception motivée",
+      valeur: cycle.approval_exception_reason,
+    },
+    cycle.payment && {
+      libelle: "Versement",
+      valeur: `${formatDate(cycle.payment.payment_date)}, ${cycle.payment.method}, référence ${cycle.payment.reference}`,
+    },
+    cycle.cancelled_by && {
+      libelle: "Annulé par",
+      valeur: parLe(cycle.cancelled_by.label, cycle.cancelled_at),
+    },
+    cycle.cancel_reason && {
+      libelle: "Motif d'annulation",
+      valeur: cycle.cancel_reason,
+    },
+  ].filter((element) => typeof element === "object" && element !== null);
+}
+
+function SectionExclusions({
+  exclusions,
+  surRetour,
+  enCours,
+}: {
+  exclusions: readonly Exclusion[];
+  surRetour?: (employe: EmployeRef) => void;
+  enCours: boolean;
+}) {
+  if (exclusions.length === 0) return null;
+  return (
+    <SectionPage titre={`Employés écartés (${exclusions.length})`}>
+      <ul className="flex flex-col">
+        {exclusions.map(({ employee, reason, excluded_by }) => (
+          <li
+            key={employee.id}
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-separateur py-3 text-small last:border-b-0"
+          >
+            <Initiales nom={employee.display_name} />
+            <div className="min-w-0 flex-1 basis-60">
+              <p className="font-medium">{employee.display_name}</p>
+              <p className="text-texte-2">
+                {reason}, par {excluded_by.label}
+              </p>
+            </div>
+            {surRetour ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={enCours}
+                onClick={() => surRetour(employee)}
+                aria-label={`Réintégrer ${employee.display_name}`}
+              >
+                Réintégrer
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </SectionPage>
+  );
+}
+
+export function EcranCycle({ id }: { id: string }) {
+  const lecture = useLecture<CycleDetail>(`/payroll/runs/${id}`);
+  if (lecture.data) {
+    return (
+      <FicheCycle cycle={lecture.data} relire={() => void lecture.refetch()} />
+    );
+  }
+  return (
+    <CorpsPage>
+      <EntetePage titre="Cycle de paie" />
+      <EtatLecture
+        lecture={lecture}
+        titreErreur="Ce cycle n'a pas pu être chargé."
+        chargement={<SkeletonTable rows={8} columns={6} />}
+      >
+        {() => null}
+      </EtatLecture>
+    </CorpsPage>
+  );
+}
+
+function FicheCycle({
+  cycle,
+  relire,
+}: {
+  cycle: CycleDetail;
+  relire: () => void;
+}) {
+  const router = useRouter();
+  const [ouverture, setOuverture] = React.useState<Ouverture>(null);
+  const fermer = () => setOuverture(null);
+  const { actions } = cycle;
+  const chemin = `/payroll/runs/${cycle.id}`;
+
+  const calculer = useEcriture<SaisieCalcul, CycleDetail>({
+    chemin: `${chemin}/calculate`,
+    invalide: ["/payroll/runs"],
+    apresSucces: (resultat) =>
+      toast.success(
+        resultat.blocking_count > 0
+          ? "Calcul terminé, avec des points à corriger."
+          : "Paie calculée.",
+      ),
+  });
+  const annuler = useEcriture<string, CycleDetail>({
+    chemin: `${chemin}/cancel`,
+    corps: (reason) => ({ reason, version: cycle.version }),
+    invalide: ["/payroll"],
+    succes: "Cycle annulé.",
+  });
+  const corriger = useEcriture<string, CycleDetail>({
+    chemin: `${chemin}/correct`,
+    corps: (reason) => ({ reason }),
+    invalide: ["/payroll/runs"],
+    apresSucces: (correctif) => router.push(`/personnel/paie/${correctif.id}`),
+  });
+
+  const exclusions = cycle.exclusions.map(({ employee, reason }) => ({
+    employee_id: employee.id,
+    reason,
+  }));
+  const modifiable = actions.calculate.visible;
+  const recalculer = () => calculer.mutate({ version: cycle.version });
+
+  const boutonCalcul = modifiable ? (
+    <Button
+      variant={
+        cycle.status === "draft" || !actions.approve.visible
+          ? "primary"
+          : "secondary"
+      }
+      loading={calculer.isPending}
+      loadingText="Calcul en cours…"
+      onClick={recalculer}
+    >
+      <Calculator aria-hidden="true" className="size-4.5" />
+      {cycle.status === "draft" ? "Calculer la paie" : "Recalculer"}
+    </Button>
+  ) : null;
+  const decision = actions.approve.visible
+    ? {
+        ...actions.approve,
+        libelle: "Approuver le cycle",
+        type: "approbation" as const,
+      }
+    : actions.pay.visible
+      ? {
+          ...actions.pay,
+          libelle: "Enregistrer le versement",
+          type: "versement" as const,
+        }
+      : null;
+  const { libelle, ton, icone } = STATUTS_CYCLE[cycle.status];
+  const suivi = historique(cycle);
+
+  return (
+    <CorpsPage>
+      <EntetePage
+        titre={`Paie, ${cycle.period_label.toLowerCase()}`}
+        contexte={[
+          <StatusBadge key="statut" tone={ton} icon={icone}>
+            {libelle}
+          </StatusBadge>,
+          cycle.corrects_run_id ? "Cycle correctif" : null,
+        ]}
+        actions={
+          <>
+            {boutonCalcul}
+            {decision ? (
+              <Button
+                disabled={!decision.allowed || calculer.isPending}
+                aria-describedby={
+                  decision.reason ? "obstacle-decision" : undefined
+                }
+                onClick={() => setOuverture({ type: decision.type })}
+              >
+                {decision.libelle}
+              </Button>
+            ) : null}
+            <MenuActions
+              contour
+              libelle="Autres actions sur ce cycle"
+              actions={[
+                actions.correct.visible && {
+                  libelle: "Ouvrir un cycle correctif…",
+                  icone: FilePen,
+                  desactivee: !actions.correct.allowed,
+                  surChoix: () => setOuverture({ type: "correction" }),
+                },
+                actions.cancel.visible && {
+                  libelle: "Annuler ce cycle…",
+                  icone: Ban,
+                  destructive: true,
+                  surChoix: () => setOuverture({ type: "annulation" }),
+                },
+              ]}
+            />
+          </>
+        }
+      />
+
+      {calculer.error ? (
+        <EchecCalcul erreur={calculer.error} relire={relire} />
+      ) : null}
+      {cycle.status === "cancelled" ? (
+        <Alerte ton="attention" titre="Ce cycle est annulé">
+          {cycle.cancel_reason}
+        </Alerte>
+      ) : null}
+      {cycle.corrects_run_id ? (
+        <Alerte
+          ton="info"
+          titre="Cycle correctif"
+          action={
+            <Button asChild variant="secondary">
+              <Link href={`/personnel/paie/${cycle.corrects_run_id}`}>
+                Voir le cycle d&apos;origine
+              </Link>
+            </Button>
+          }
+        >
+          Motif : {cycle.correction_reason}. Seul l&apos;écart avec ce qui a
+          déjà été réglé est versé ; aucune nouvelle avance n&apos;est retenue.
+        </Alerte>
+      ) : null}
+      <ResumeCycle
+        cycle={cycle}
+        obstacle={
+          decision?.reason
+            ? {
+                id: "obstacle-decision",
+                titre:
+                  decision.type === "approbation"
+                    ? "Vous ne pouvez pas approuver ce cycle"
+                    : "Vous ne pouvez pas verser ce cycle",
+                raison: decision.reason,
+              }
+            : null
+        }
+      />
+      {cycle.amounts_visible ? null : (
+        <AvisMontantsMasques totaux={cycle.totals_visible} />
+      )}
+
+      {cycle.status === "draft" ? null : (
+        <>
+          <SectionConstats
+            constats={cycle.findings}
+            surExclusion={
+              modifiable
+                ? (employe) => setOuverture({ type: "exclusion", employe })
+                : undefined
+            }
+          />
+          {cycle.employee_count > 0 ? <LivreDePaie cycle={cycle} /> : null}
+        </>
+      )}
+
+      <SectionExclusions
+        exclusions={cycle.exclusions}
+        enCours={calculer.isPending}
+        surRetour={
+          modifiable
+            ? (employe) =>
+                calculer.mutate({
+                  version: cycle.version,
+                  exclusions: exclusions.filter(
+                    ({ employee_id }) => employee_id !== employe.id,
+                  ),
+                })
+            : undefined
+        }
+      />
+      {cycle.corrections.length > 0 ? (
+        <SectionPage titre="Cycles correctifs">
+          <ul className="flex flex-col">
+            {cycle.corrections.map((correctif) => (
+              <li
+                key={correctif.id}
+                className="relative flex min-h-13 items-center justify-between gap-4 border-b border-separateur text-small last:border-b-0 hover:bg-survol"
+              >
+                <Link
+                  href={`/personnel/paie/${correctif.id}`}
+                  className="font-medium after:absolute after:inset-0"
+                >
+                  {correctif.period_label}
+                </Link>
+                <StatutDuCycle statut={correctif.status} />
+              </li>
+            ))}
+          </ul>
+        </SectionPage>
+      ) : null}
+      {suivi.length > 0 ? (
+        <SectionPage titre="Suivi" className="max-w-fiche">
+          <ListeDefinitions elements={suivi} />
+        </SectionPage>
+      ) : null}
+
+      <DialogueApprobation
+        cycle={cycle}
+        ouvert={ouverture?.type === "approbation"}
+        surFermeture={fermer}
+      />
+      <FeuilleVersement
+        cycle={cycle}
+        ouverte={ouverture?.type === "versement"}
+        surFermeture={fermer}
+      />
+      <DialogueMotif
+        ouvert={ouverture?.type === "annulation"}
+        surFermeture={fermer}
+        titre="Annuler ce cycle"
+        description="Le cycle reste consultable avec votre motif. Le mois redevient libre pour un nouveau cycle."
+        aide={AIDE_MOTIF}
+        action="Annuler le cycle"
+        actionEnCours="Annulation…"
+        retour="Garder le cycle"
+        destructif
+        surEnvoi={annuler.mutateAsync}
+      />
+      <DialogueMotif
+        ouvert={ouverture?.type === "correction"}
+        surFermeture={fermer}
+        titre="Ouvrir un cycle correctif"
+        description="Le cycle versé ne change pas. Le correctif recalcule le même mois et ne règle que l'écart, après une nouvelle approbation."
+        libelle="Raison de la correction"
+        aide={AIDE_MOTIF}
+        action="Ouvrir le correctif"
+        actionEnCours="Ouverture…"
+        surEnvoi={corriger.mutateAsync}
+      />
+      <DialogueMotif
+        ouvert={ouverture?.type === "exclusion"}
+        surFermeture={fermer}
+        titre={
+          ouverture?.type === "exclusion"
+            ? `Écarter ${ouverture.employe.display_name} de ce cycle`
+            : ""
+        }
+        description="Cet employé ne sera pas payé pour ce mois. Le cycle est recalculé aussitôt."
+        aide={AIDE_MOTIF}
+        action="Écarter et recalculer"
+        actionEnCours="Calcul en cours…"
+        surEnvoi={(reason) =>
+          ouverture?.type === "exclusion"
+            ? calculer.mutateAsync({
+                version: cycle.version,
+                exclusions: [
+                  ...exclusions,
+                  { employee_id: ouverture.employe.id, reason },
+                ],
+              })
+            : Promise.resolve()
+        }
+      />
+    </CorpsPage>
+  );
+}
+
+function EchecCalcul({
+  erreur,
+  relire,
+}: {
+  erreur: ErreurApi;
+  relire: () => void;
+}) {
+  return (
+    <Alerte
+      ton="danger"
+      titre={erreur.message}
+      action={
+        erreur.code === "VERSION_CONFLICT" ? (
+          <Button variant="secondary" onClick={relire}>
+            Recharger le cycle
+          </Button>
+        ) : erreur.code === "EXCHANGE_RATE_REQUIRED" ? (
+          <Button asChild variant="secondary">
+            <Link href="/finances/taux">Ouvrir les taux de change</Link>
+          </Button>
+        ) : undefined
+      }
+    >
+      {erreur.requestId ? `Référence : ${erreur.requestId}` : null}
+    </Alerte>
+  );
+}

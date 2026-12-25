@@ -1,19 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, CircleCheck, Info } from "lucide-react";
+import Link from "next/link";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormErrorSummary, type FormErrorSummaryItem } from "@/components/patterns/form-error-summary";
-import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { BoutonEtape, CLASSES_BOUTON } from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { ChampMotDePasse } from "@/features/auth/champ-mot-de-passe";
+import { Issue, type IssueFinale } from "@/features/auth/issue";
 import { accepterInvitation } from "@/lib/api/iam";
-import {
-  PASSWORD_RULES_HELP,
-  passwordStrength,
-  validatePassword,
-  type PasswordStrength,
-} from "@/lib/password-policy";
+import { PASSWORD_RULES_HELP, validatePassword } from "@/lib/password-policy";
 
 /**
  * Formulaire d'activation d'invitation (US-02-01, UX-AUTH-07) : définition du
@@ -22,14 +19,6 @@ import {
  * établissement inactif, appartenance déjà active) remplacent le formulaire ;
  * une panne de service conserve la saisie et propose « Réessayer ».
  */
-
-type TonIssue = "succes" | "info" | "erreur";
-
-type IssueFinale = {
-  ton: TonIssue;
-  titre: string;
-  description: string;
-};
 
 const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   INVITATION_INVALID: {
@@ -78,79 +67,6 @@ function issueSucces(
   };
 }
 
-const classesIssue: Record<
-  TonIssue,
-  { bloc: string; icone: string; titre: string }
-> = {
-  succes: {
-    bloc: "border-success-600 bg-success-bg",
-    icone: "text-success-600",
-    titre: "text-neutral-950",
-  },
-  info: {
-    bloc: "border-info-600 bg-info-bg",
-    icone: "text-info-600",
-    titre: "text-neutral-950",
-  },
-  erreur: {
-    bloc: "border-danger-600 bg-danger-bg",
-    icone: "text-danger-600",
-    titre: "text-neutral-950",
-  },
-};
-
-function IssueFinaleCard({ issue }: { issue: IssueFinale }) {
-  const classes = classesIssue[issue.ton];
-  const Icone =
-    issue.ton === "succes"
-      ? CircleCheck
-      : issue.ton === "info"
-        ? Info
-        : CircleAlert;
-
-  return (
-    <div
-      role={issue.ton === "erreur" ? "alert" : "status"}
-      data-slot="issue-finale"
-      className={`flex items-start gap-3 rounded-md border px-4 py-4 ${classes.bloc}`}
-    >
-      <Icone
-        aria-hidden="true"
-        className={`mt-0.5 size-5 shrink-0 ${classes.icone}`}
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className={`text-small font-semibold ${classes.titre}`}>
-          {issue.titre}
-        </p>
-        <p className="text-small text-neutral-700">{issue.description}</p>
-      </div>
-    </div>
-  );
-}
-
-const LIBELLES_FORCE: Record<PasswordStrength, string> = {
-  faible: "Faible",
-  moyenne: "Moyenne",
-  forte: "Forte",
-};
-
-const CLASSES_FORCE: Record<PasswordStrength, string> = {
-  faible: "text-danger-600",
-  moyenne: "text-warning-600",
-  forte: "text-success-600",
-};
-
-function ForceMotDePasse({ force }: { force: PasswordStrength }) {
-  return (
-    <p className="text-caption text-neutral-700">
-      Force du mot de passe :{" "}
-      <span className={`font-semibold ${CLASSES_FORCE[force]}`}>
-        {LIBELLES_FORCE[force]}
-      </span>
-    </p>
-  );
-}
-
 type Etat =
   | { phase: "saisie" }
   | { phase: "envoi" }
@@ -164,7 +80,6 @@ export type ActivationFormProps = {
 export function ActivationForm({ token }: ActivationFormProps) {
   const [etat, setEtat] = React.useState<Etat>({ phase: "saisie" });
   const [motDePasse, setMotDePasse] = React.useState("");
-  const [visible, setVisible] = React.useState(false);
   const [erreursChamp, setErreursChamp] = React.useState<string[]>([]);
   const [resume, setResume] = React.useState<FormErrorSummaryItem[]>([]);
   const [panne, setPanne] = React.useState<{ requestId?: string } | null>(
@@ -261,77 +176,70 @@ export function ActivationForm({ token }: ActivationFormProps) {
   }
 
   if (etat.phase === "final") {
-    return <IssueFinaleCard issue={etat.issue} />;
+    const { ton } = etat.issue;
+    return (
+      <Issue issue={etat.issue}>
+        <Button
+          asChild
+          variant={ton === "erreur" ? "secondary" : "primary"}
+          className={CLASSES_BOUTON}
+        >
+          <Link href="/connexion">
+            {ton === "erreur" ? "Retour à la connexion" : "Se connecter"}
+          </Link>
+        </Button>
+      </Issue>
+    );
   }
 
   const enEnvoi = etat.phase === "envoi";
-  const force = passwordStrength(motDePasse);
 
   return (
-    <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-      {panne ? (
-        <ErrorState
-          description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
-          requestId={panne.requestId}
-          onRetry={() => {
-            setPanne(null);
-            void envoyer();
+    <div className="flex flex-col gap-8">
+      <EnteteEtape titre="Activer votre invitation">
+        Choisissez le mot de passe qui protégera l&apos;accès à votre
+        établissement.
+      </EnteteEtape>
+
+      <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+        {panne ? (
+          <ErrorState
+            description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
+            requestId={panne.requestId}
+            onRetry={() => {
+              setPanne(null);
+              void envoyer();
+            }}
+          />
+        ) : null}
+
+        <FormErrorSummary ref={resumeRef} errors={resume} />
+
+        <ChampMotDePasse
+          id="password"
+          label="Mot de passe"
+          autoComplete="new-password"
+          avecForce
+          aide={PASSWORD_RULES_HELP}
+          valeur={motDePasse}
+          erreur={erreursChamp.length > 0 ? erreursChamp.join(" ") : undefined}
+          disabled={enEnvoi}
+          onChange={(valeur) => {
+            setMotDePasse(valeur);
+            if (erreursChamp.length > 0) setErreursChamp([]);
+            if (resume.length > 0) setResume([]);
           }}
         />
-      ) : null}
 
-      <FormErrorSummary ref={resumeRef} errors={resume} />
-
-      <FormField
-        id="password"
-        label="Mot de passe"
-        required
-        help={PASSWORD_RULES_HELP}
-        error={erreursChamp.length > 0 ? erreursChamp.join(" ") : undefined}
-      >
-        {(controlProps) => (
-          <div className="flex flex-col gap-2">
-            <Input
-              {...controlProps}
-              type={visible ? "text" : "password"}
-              name="password"
-              autoComplete="new-password"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={motDePasse}
-              onChange={(event) => {
-                setMotDePasse(event.target.value);
-                if (erreursChamp.length > 0) setErreursChamp([]);
-                if (resume.length > 0) setResume([]);
-              }}
-              disabled={enEnvoi}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                aria-pressed={visible}
-                aria-controls="password"
-                onClick={() => setVisible((actuelle) => !actuelle)}
-                disabled={enEnvoi}
-              >
-                {visible ? "Masquer le mot de passe" : "Afficher le mot de passe"}
-              </Button>
-              {force ? <ForceMotDePasse force={force} /> : null}
-            </div>
-          </div>
-        )}
-      </FormField>
-
-      <Button
-        type="submit"
-        loading={enEnvoi}
-        loadingText="Activation en cours…"
-        className="w-full"
-      >
-        Activer mon compte
-      </Button>
-    </form>
+        <BoutonEtape
+          type="submit"
+          loading={enEnvoi}
+          loadingText="Activation en cours…"
+          className="mt-2"
+        >
+          Activer mon compte
+        </BoutonEtape>
+      </form>
+    </div>
   );
 }

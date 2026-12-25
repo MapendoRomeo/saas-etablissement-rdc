@@ -19,16 +19,14 @@
  */
 
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
   baseApi,
-  lireCookie,
   reponseErreurBff,
   reponseIndisponible,
   reponseJson,
   reponseSessionInvalideAvecPurge,
   relayerErreurApi,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 import {
   estIdentifiantUuid,
   estTypePortee,
@@ -56,50 +54,48 @@ export async function relayerVersApi(
   init: { method: string; body?: string },
   traiter: (texteApi: string, statusApi: number) => Response,
 ): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
-  if (!accessToken) {
-    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
-  }
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-    Authorization: `Bearer ${accessToken}`,
-  };
-  if (init.body !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
-  let reponseApi: Response;
-  try {
-    reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
-      method: init.method,
-      headers,
-      body: init.body,
-      cache: "no-store",
-      signal: signalDelai(),
-    });
-  } catch {
-    return reponseErreurBff(
-      503,
-      "SERVICE_UNAVAILABLE",
-      MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
-    );
-  }
-  if (reponseApi.status === 204) {
-    return new Response(null, {
-      status: 204,
-      headers: { "Cache-Control": "no-store" },
-    });
-  }
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(
-      502,
-      "INTERNAL_ERROR",
-      MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
-    );
-  }
-  return traiter(texte, reponseApi.status);
+  return avecSession(request, MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE, async (accessToken) => {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    };
+    if (init.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    let reponseApi: Response;
+    try {
+      reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
+        method: init.method,
+        headers,
+        body: init.body,
+        cache: "no-store",
+        signal: signalDelai(),
+      });
+    } catch {
+      return reponseErreurBff(
+        503,
+        "SERVICE_UNAVAILABLE",
+        MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
+      );
+    }
+    if (reponseApi.status === 204) {
+      return new Response(null, {
+        status: 204,
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
+    let texte: string;
+    try {
+      texte = await reponseApi.text();
+    } catch {
+      return reponseErreurBff(
+        502,
+        "INTERNAL_ERROR",
+        MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
+      );
+    }
+    return traiter(texte, reponseApi.status);
+  });
 }
 
 export const MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE =
