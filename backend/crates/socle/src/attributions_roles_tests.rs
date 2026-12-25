@@ -28,6 +28,8 @@
 //!   et à l'invitation (`403 PRIVILEGE_ESCALATION` générique, audité
 //!   `iam.privilege_escalation_refused`), attribution autorisée dans les droits
 //!   détenus ;
+//! - identité confirmée pour donner un rôle sensible, et pour lui seul ;
+//! - droits accordés et retirés rôle par rôle, chacun dans sa portée ;
 //! - invitation : rôle validé à la création (inconnu, désactivé, secondaire) et
 //!   attribution créée à l'acceptation (`role_assigned: true`, auteur =
 //!   inviteur ; ignorée si le rôle n'est plus applicable ou attribué).
@@ -46,10 +48,11 @@ use tenant_db::TenantDb;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::banc::{Banc, Compte};
 use crate::mail::{TransportCapture, TransportEmail};
 use crate::metrics::Metrics;
 use crate::session::JetonsSession;
-use crate::state::{AppState, ReadinessConfig};
+use crate::state::{AppState, AuthConfig, ReadinessConfig};
 
 const APP_ROLE: &str = "app_rw";
 const APP_ROLE_TEST_PASSWORD: &str = "app_rw_test_password";
@@ -113,7 +116,7 @@ async fn preparer_contexte() -> anyhow::Result<Contexte> {
         readiness: ReadinessConfig::default(),
         metrics: Arc::new(Metrics::default()),
         mailer,
-        auth: crate::state::AuthConfig::pour_tests(),
+        auth: AuthConfig::pour_tests(),
         garde_fous: std::sync::Arc::new(crate::garde_fous::GardeFous::pour_tests()),
     };
     let app = crate::build_app(state.clone());
@@ -132,6 +135,28 @@ async fn lire_reponse(reponse: Response) -> (StatusCode, Option<Value>) {
     (status, Some(json))
 }
 
+/// Jeton d'une identité que le porteur de ce jeton d'accès vient de confirmer ;
+/// `None` si le jeton d'accès n'est pas valide.
+pub(crate) fn confirmation(jeton: &str) -> Option<String> {
+    let auth = AuthConfig::pour_tests();
+    let maintenant = crate::session::maintenant_unix();
+    let acces = jeton.strip_prefix("Bearer ").unwrap_or(jeton);
+    let session = iam::verify_access_token(auth.secret(), acces, maintenant).ok()?;
+    Some(iam::sign_step_up_token(
+        auth.secret(),
+        &iam::StepUpClaims {
+            sub: session.sub,
+            sid: session.sid,
+            tenant_id: session.tenant_id,
+            jti: Uuid::now_v7(),
+            iat: maintenant,
+            exp: maintenant + 300,
+        },
+    ))
+}
+
+/// Envoie la requête avec une identité confirmée ; le refus sans confirmation a
+/// ses propres tests.
 async fn envoyer(
     app: &axum::Router,
     methode: &str,
@@ -143,6 +168,9 @@ async fn envoyer(
     if let Some(jeton) = jeton {
         // Le porteur est déjà préfixé `Bearer ` (voir `porteur`).
         builder = builder.header(header::AUTHORIZATION, jeton);
+        if let Some(confirmation) = confirmation(jeton) {
+            builder = builder.header("X-Step-Up-Token", confirmation);
+        }
     }
     let body = match corps {
         Some(valeur) => {
@@ -2026,4 +2054,313 @@ async fn niveaux_d_enseignement_et_acceptation_d_invitation() -> anyhow::Result<
     assert_eq!(status, StatusCode::CREATED, "{reponse:?}");
 
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn donner_un_role_sensible_demande_de_confirmer_son_identite() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let membre = banc.compte_sans_role().await;
+    let chemin = format!("{CHEMIN_UTILISATEURS}/{}/roles", membre.user_id);
+    let attribuer = async |role: &str, entetes: &[(&str, &str)]| {
+        let corps = Some(json!({ "role_code": role }));
+        banc.appeler_avec("POST", &chemin, &banc.directeur, corps, entetes)
+            .await
+    };
+
+    // Ni sans confirmation, ni avec celle d'un autre : rien n'est écrit.
+    let collegue = banc.compte("DIRECTEUR").await;
+    let d_un_autre = banc.confirmation(&collegue);
+    for entetes in [&[][..], &[("X-Step-Up-Token", d_un_autre.as_str())]] {
+        let (statut, corps) = attribuer("COMPTABLE", entetes).await;
+        assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+        assert_eq!(corps["code"], "STEP_UP_REQUIRED");
+    }
+    let roles = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT role_code FROM membership_role_assignments
+             WHERE tenant_id = $1 AND membership_id = $2 ORDER BY role_code",
+        )
+        .bind(banc.tenant)
+        .bind(membre.membership_id)
+        .fetch_all(&banc.admin)
+        .await
+        .expect("rôles du membre")
+    };
+    assert!(roles().await.is_empty());
+    assert_eq!(banc.audits("iam.role_assigned").await, 0);
+
+    // L'anti-escalade passe avant : confirmer son identité ne donne aucun droit.
+    let (statut, corps) = banc
+        .appeler(
+            "POST",
+            &chemin,
+            &collegue,
+            Some(json!({ "role_code": "PROMOTEUR" })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::FORBIDDEN, "{corps}");
+    assert_eq!(corps["code"], "PRIVILEGE_ESCALATION");
+
+    let confirmee = banc.confirmation(&banc.directeur);
+    let (statut, corps) = attribuer("COMPTABLE", &[("X-Step-Up-Token", &confirmee)]).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    // Un rôle ordinaire s'attribue sans rien demander.
+    let (statut, corps) = attribuer("ENSEIGNANT", &[]).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    assert_eq!(roles().await, ["COMPTABLE", "ENSEIGNANT"]);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn inviter_avec_un_role_sensible_demande_de_confirmer_son_identite() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let inviter = async |role: &str, entetes: &[(&str, &str)]| {
+        let email = format!("invite-{}@example.rdc", Uuid::now_v7().simple());
+        let corps = Some(json!({ "email": email, "role_code": role }));
+        banc.appeler_avec("POST", CHEMIN_INVITATIONS, &banc.directeur, corps, entetes)
+            .await
+    };
+
+    let collegue = banc.compte("DIRECTEUR").await;
+    let d_un_autre = banc.confirmation(&collegue);
+    for entetes in [&[][..], &[("X-Step-Up-Token", d_un_autre.as_str())]] {
+        let (statut, corps) = inviter("DIRECTEUR", entetes).await;
+        assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+        assert_eq!(corps["code"], "STEP_UP_REQUIRED");
+    }
+    let invitations = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tenant_invitations WHERE tenant_id = $1")
+            .bind(banc.tenant)
+            .fetch_one(&banc.admin)
+            .await
+            .expect("invitations")
+    };
+    assert_eq!(invitations().await, 0);
+    assert!(banc.emails.messages().is_empty(), "aucun lien n'est parti");
+
+    let confirmee = banc.confirmation(&banc.directeur);
+    let (statut, corps) = inviter("DIRECTEUR", &[("X-Step-Up-Token", &confirmee)]).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let (statut, corps) = inviter("PARENT", &[]).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    assert_eq!(invitations().await, 2);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn parmi_les_roles_fournis_seuls_trois_sont_sensibles() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let roles: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT r.code, coalesce(array_agg(p.permission_code) FILTER
+                    (WHERE p.permission_code IS NOT NULL), '{}')
+         FROM system_roles r LEFT JOIN system_role_permissions p ON p.role_code = r.code
+         GROUP BY r.code ORDER BY r.code",
+    )
+    .fetch_all(&banc.admin)
+    .await
+    .expect("catalogue des rôles");
+    assert_eq!(roles.len(), iam::ROLES_SYSTEME.len());
+    let sensibles: Vec<&str> = roles
+        .iter()
+        .filter(|(_, permissions)| iam::octroi_sensible(permissions))
+        .map(|(code, _)| code.as_str())
+        .collect();
+    // Le promoteur détient toutes les permissions de l'établissement.
+    assert_eq!(sensibles, ["COMPTABLE", "DIRECTEUR", "PROMOTEUR"]);
+}
+
+/// Rôle personnalisé créé par le propriétaire ; rend son identifiant.
+async fn role_du_banc(banc: &Banc, code: &str, permissions: &[&str], scopes: Value) -> String {
+    let (statut, corps) = banc
+        .appeler(
+            "POST",
+            CHEMIN_ROLES_PERSONNALISES,
+            &banc.directeur,
+            Some(json!({
+                "code": code,
+                "name": format!("Rôle {code}"),
+                "description": "Rôle de test.",
+                "permissions": permissions,
+                "scopes": scopes,
+            })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    corps["role"]["id"].as_str().expect("rôle").to_string()
+}
+
+/// Attribue un rôle, identité confirmée.
+async fn donner(banc: &Banc, acteur: &Compte, cible: &Compte, corps: Value) -> (StatusCode, Value) {
+    let confirmee = banc.confirmation(acteur);
+    banc.appeler_avec(
+        "POST",
+        &format!("{CHEMIN_UTILISATEURS}/{}/roles", cible.user_id),
+        acteur,
+        Some(corps),
+        &[("X-Step-Up-Token", &confirmee)],
+    )
+    .await
+}
+
+fn hors_droits((statut, corps): &(StatusCode, Value)) {
+    assert_eq!(*statut, StatusCode::FORBIDDEN, "{corps}");
+    assert_eq!(corps["code"], "PRIVILEGE_ESCALATION");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_portee_d_un_role_reste_la_sienne_quand_un_second_role_s_y_ajoute() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let ecole = banc.ecole().await;
+    let classe = |id: Uuid| json!([{ "type": "class", "id": id }]);
+    let suivi = role_du_banc(
+        &banc,
+        "SUIVI_CLASSE",
+        &["student.read", "user.create", "role.assign"],
+        classe(ecole.classe_a),
+    )
+    .await;
+    let lecture = role_du_banc(&banc, "LECTURE", &["student.read"], json!([])).await;
+
+    // Un rôle sans portée accompagne le rôle limité à une classe.
+    let responsable = banc.compte("PERSONNEL").await;
+    let (statut, corps) = donner(
+        &banc,
+        &banc.directeur,
+        &responsable,
+        json!({ "custom_role_id": suivi, "scopes": classe(ecole.classe_a) }),
+    )
+    .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+
+    let membre = banc.compte_sans_role().await;
+    let lire = |scopes: Value| json!({ "custom_role_id": lecture, "scopes": scopes });
+    for scopes in [json!([]), classe(ecole.classe_b)] {
+        hors_droits(&donner(&banc, &responsable, &membre, lire(scopes)).await);
+    }
+    let invitation = json!({ "email": "accueil@example.rdc", "role_code": "LECTURE" });
+    hors_droits(
+        &banc
+            .appeler("POST", CHEMIN_INVITATIONS, &responsable, Some(invitation))
+            .await,
+    );
+    assert_eq!(banc.audits("iam.privilege_escalation_refused").await, 3);
+
+    let accorde = donner(&banc, &responsable, &membre, lire(classe(ecole.classe_a))).await;
+    assert_eq!(accorde.0, StatusCode::CREATED, "{}", accorde.1);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_enseignant_qui_gere_des_comptes_n_accorde_les_notes_qu_a_un_enseignant() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let gestion = role_du_banc(
+        &banc,
+        "GESTION_COMPTES",
+        &["role.read", "role.create", "role.assign", "user.read"],
+        json!([]),
+    )
+    .await;
+    let notes = role_du_banc(&banc, "NOTES", &["grade.read"], json!([])).await;
+    let enseignant = banc.compte("ENSEIGNANT").await;
+    let (statut, corps) = donner(
+        &banc,
+        &banc.directeur,
+        &enseignant,
+        json!({ "custom_role_id": gestion }),
+    )
+    .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+
+    let saisie = json!({
+        "code": "NOTES_BIS", "name": "Notes bis", "description": "Notes.",
+        "permissions": ["grade.read", "grade.update"], "scopes": [],
+    });
+    hors_droits(
+        &banc
+            .appeler(
+                "POST",
+                CHEMIN_ROLES_PERSONNALISES,
+                &enseignant,
+                Some(saisie),
+            )
+            .await,
+    );
+    let collegue = banc.compte_sans_role().await;
+    for cible in [&enseignant, &collegue] {
+        let corps = json!({ "custom_role_id": notes });
+        hors_droits(&donner(&banc, &enseignant, cible, corps).await);
+    }
+    // Le même rôle, borné aux cours de chacun, reste à sa portée.
+    let corps = json!({ "role_code": "ENSEIGNANT" });
+    let accorde = donner(&banc, &enseignant, &collegue, corps).await;
+    assert_eq!(accorde.0, StatusCode::CREATED, "{}", accorde.1);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn retirer_un_role_demande_de_pouvoir_l_accorder() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let ecole = banc.ecole().await;
+    let classe_a = json!([{ "type": "class", "id": ecole.classe_a }]);
+    let suivi = role_du_banc(
+        &banc,
+        "SUIVI_CLASSE",
+        &["student.read", "role.assign"],
+        classe_a.clone(),
+    )
+    .await;
+    let lecture = role_du_banc(&banc, "LECTURE", &["student.read"], json!([])).await;
+    let responsable = banc.compte_sans_role().await;
+    let direction = banc.compte("DIRECTEUR").await;
+    let membre = banc.compte_sans_role().await;
+    let identifiant = |(statut, corps): (StatusCode, Value)| {
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps["assignment"]["id"]
+            .as_str()
+            .expect("attribution")
+            .to_string()
+    };
+    let par = &banc.directeur;
+    identifiant(
+        donner(
+            &banc,
+            par,
+            &responsable,
+            json!({ "custom_role_id": suivi, "scopes": classe_a }),
+        )
+        .await,
+    );
+    let partout =
+        identifiant(donner(&banc, par, &membre, json!({ "custom_role_id": lecture })).await);
+    let du_directeur: Uuid =
+        sqlx::query_scalar("SELECT id FROM membership_role_assignments WHERE membership_id = $1")
+            .bind(direction.membership_id)
+            .fetch_one(&banc.admin)
+            .await
+            .expect("rôle du directeur");
+
+    let retirer = async |acteur: &Compte, cible: &Compte, attribution: &str| {
+        let chemin = format!(
+            "{CHEMIN_UTILISATEURS}/{}/roles/{attribution}",
+            cible.user_id
+        );
+        banc.appeler("DELETE", &chemin, acteur, None).await
+    };
+    // Plus de droits que lui, puis une portée plus large que la sienne.
+    hors_droits(&retirer(&responsable, &direction, &du_directeur.to_string()).await);
+    hors_droits(&retirer(&responsable, &membre, &partout).await);
+    assert_eq!(banc.audits("iam.privilege_escalation_refused").await, 2);
+    assert_eq!(banc.audits("iam.role_removed").await, 0);
+
+    // Le propriétaire retire tout ; le responsable, ce qu'il a pu donner.
+    for (cible, attribution) in [(&membre, partout), (&direction, du_directeur.to_string())] {
+        let (statut, corps) = retirer(par, cible, &attribution).await;
+        assert_eq!(statut, StatusCode::NO_CONTENT, "{corps}");
+    }
+    let limite = json!({ "custom_role_id": lecture, "scopes": classe_a });
+    let donne = identifiant(donner(&banc, &responsable, &membre, limite).await);
+    let (statut, corps) = retirer(&responsable, &membre, &donne).await;
+    assert_eq!(statut, StatusCode::NO_CONTENT, "{corps}");
 }

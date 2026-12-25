@@ -8,16 +8,14 @@
  * renvoyé (`mfa_enabled`, `mfa_required`, `recovery_codes_remaining`).
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
   MESSAGE_SESSION_INVALIDE,
-  baseApi,
   lireCookie,
   reponseErreurBff,
   traiterReponseEtatMfa,
 } from "@/lib/auth/bff-session";
-
-const DELAI_IMPLICITE_MS = 10_000;
 
 export async function GET(request: Request): Promise<Response> {
   const accessToken = lireCookie(request, COOKIE_ACCES);
@@ -27,18 +25,8 @@ export async function GET(request: Request): Promise<Response> {
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      cache: "no-store",
-      signal,
+    reponseApi = await appelerApi(request, "/api/v1/auth/mfa", {
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
   } catch {
     return reponseErreurBff(

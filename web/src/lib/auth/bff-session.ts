@@ -41,40 +41,8 @@ export type JetonsBff = {
   refresh_expires_in: number;
 };
 
-/** URL interne de l'API backend (`API_URL`, repli développement local). */
-export function baseApi(): string {
-  const configuree = process.env.API_URL?.trim();
-  const base =
-    configuree && configuree.length > 0
-      ? configuree
-      : "http://127.0.0.1:8081";
-  return base.replace(/\/+$/, "");
-}
-
 export function estCookieSecurise(): boolean {
   return process.env.NODE_ENV === "production";
-}
-
-/**
- * En-têtes d'identification de l'appareil à relayer à l'API lors de la
- * création d'une session (US-02-06, FR-AUTH-003) : agent utilisateur et
- * adresse IP cliente transmise par le proxy. Seuls les en-têtes non vides
- * sont repris.
- */
-export function entetesAppareil(request: Request): Record<string, string> {
-  const entetes: Record<string, string> = {};
-  const paires: Array<[string, string]> = [
-    ["user-agent", "User-Agent"],
-    ["x-forwarded-for", "X-Forwarded-For"],
-    ["x-real-ip", "X-Real-IP"],
-  ];
-  for (const [source, cible] of paires) {
-    const valeur = request.headers.get(source);
-    if (valeur && valeur.trim() !== "") {
-      entetes[cible] = valeur.trim();
-    }
-  }
-  return entetes;
 }
 
 /**

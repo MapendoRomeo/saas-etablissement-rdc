@@ -36,15 +36,15 @@ import {
 import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
 import { momentLisible } from "@/features/compte/moments";
 import { TableauAppareils } from "@/features/compte/tableau-appareils";
+import { PorteeNommee } from "@/features/roles/cibles";
 import { DomainesDuRole } from "@/features/roles/droits-lisibles";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
-import { decrirePortee } from "@/lib/roles/portee";
 import { BadgeStatutUtilisateur } from "@/features/utilisateurs/badge-statut-utilisateur";
 import { DialogueAttributionRole } from "@/features/utilisateurs/dialogue-attribution-role";
 import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
 import {
-  messageErreurAttributionRole,
+  messageErreurRetraitRole,
   messageErreurUtilisateur,
   messageSessionsRevoquees,
 } from "@/features/utilisateurs/messages-utilisateurs";
@@ -155,20 +155,15 @@ function LigneRoleAttribue({
       className="flex flex-wrap items-start justify-between gap-x-8 gap-y-3 py-5"
     >
       <div className="flex min-w-0 flex-1 basis-72 flex-col gap-2.5">
-        <div className="flex flex-wrap items-baseline gap-x-2.5">
-          <h3 className="text-headline font-semibold">{role.role_name}</h3>
-          <code className="font-mono text-micro break-all text-texte-3">
-            {role.role_code}
-          </code>
-        </div>
+        <h3 className="text-headline font-semibold">{role.role_name}</h3>
         <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-texte-2">
           <span>
             {role.kind === "system" ? "Rôle système" : "Rôle personnalisé"}
           </span>
           <span>
             <span className="text-texte-3">Portée :</span>{" "}
-            <span className="font-medium break-all text-texte-1">
-              {decrirePortee(role.scopes)}
+            <span className="font-medium text-texte-1">
+              <PorteeNommee scopes={role.scopes} />
             </span>
           </span>
           {role.secondary_only ? (
@@ -207,7 +202,7 @@ function LigneRoleAttribue({
         variant="danger"
         size="sm"
         disabled={desactive}
-        aria-label={`Retirer le rôle ${role.role_name} (${role.role_code})`}
+        aria-label={`Retirer le rôle ${role.role_name}`}
         onClick={surRetrait}
       >
         <UserMinus aria-hidden="true" className="size-4" />
@@ -367,7 +362,7 @@ export function FicheUtilisateur({
         setEtat({ phase: "expiree" });
         return;
       }
-      setErreurDialogue(messageErreurAttributionRole(resultat.code));
+      setErreurDialogue(messageErreurRetraitRole(resultat.code));
     } finally {
       setEnAction(false);
     }
@@ -867,9 +862,7 @@ export function FicheUtilisateur({
             <>
               <p>
                 Le rôle{" "}
-                <span className="font-medium">
-                  {roleARetirer.role_name} ({roleARetirer.role_code})
-                </span>{" "}
+                <span className="font-medium">{roleARetirer.role_name}</span>{" "}
                 attribué à{" "}
                 <span className="font-medium">{utilisateur.email}</span> sera
                 retiré immédiatement.

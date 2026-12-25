@@ -154,6 +154,11 @@ async fn affecter(banc: &Banc, ecole: &Ecole, cours: Uuid) -> Uuid {
 
 /// Supprime une évaluation sans note et la trace, comme le module Évaluations.
 async fn supprimer(banc: &Banc, ecole: &Ecole, evaluation: Uuid) {
+    let cours: Uuid = sqlx::query_scalar("SELECT class_subject_id FROM evaluations WHERE id = $1")
+        .bind(evaluation)
+        .fetch_one(&banc.admin)
+        .await
+        .expect("cours de l'évaluation");
     executer(
         banc,
         "DELETE FROM evaluations WHERE tenant_id = $1 AND id = $2",
@@ -161,12 +166,14 @@ async fn supprimer(banc: &Banc, ecole: &Ecole, evaluation: Uuid) {
     )
     .await;
     sqlx::query(
-        "INSERT INTO audit_events (id, tenant_id, actor_user_id, action, resource_type, resource_id)
-         VALUES (gen_random_uuid(), $1, $2, 'evaluation.deleted', 'evaluation', $3)",
+        "INSERT INTO audit_events
+             (id, tenant_id, actor_user_id, action, resource_type, resource_id, before_data)
+         VALUES (gen_random_uuid(), $1, $2, 'evaluation.deleted', 'evaluation', $3, $4)",
     )
     .bind(banc.tenant)
     .bind(ecole.enseignant.user_id)
     .bind(evaluation)
+    .bind(json!({ "class_subject_id": cours }))
     .execute(&banc.admin)
     .await
     .expect("trace de suppression");
@@ -1108,5 +1115,42 @@ async fn les_departs_et_les_suppressions_parviennent_a_l_appareil() {
     assert_eq!(
         (&arrive["active"], &arrive["class_id"]),
         (&json!(true), &json!(ecole.classe_b))
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_suppression_ne_parvient_qu_aux_appareils_du_cours() {
+    let (banc, ecole) = banc().await;
+    let la_sienne = evaluation(&banc, &ecole, ecole.cours_a[0]).await;
+    let ailleurs = evaluation(&banc, &ecole, ecole.cours_b[0]).await;
+    let ancienne = Uuid::now_v7();
+    let recu = tirer(&banc, &ecole.enseignant, None, 500, |recu| {
+        recu.flux("evaluations").len() == 1
+    })
+    .await;
+    supprimer(&banc, &ecole, ailleurs).await;
+    // Une trace antérieure ne dit pas son cours : elle reste livrée à tous.
+    sqlx::query(
+        "INSERT INTO audit_events (id, tenant_id, action, resource_type, resource_id)
+         VALUES (gen_random_uuid(), $1, 'evaluation.deleted', 'evaluation', $2)",
+    )
+    .bind(banc.tenant)
+    .bind(ancienne)
+    .execute(&banc.admin)
+    .await
+    .expect("trace antérieure");
+    supprimer(&banc, &ecole, la_sienne).await;
+    let suite = tirer(
+        &banc,
+        &ecole.enseignant,
+        recu.curseur.as_deref(),
+        500,
+        |recu| recu.cles("deleted", "id").contains(&la_sienne.to_string()),
+    )
+    .await;
+    assert_eq!(
+        suite.cles("deleted", "id"),
+        [ancienne.to_string(), la_sienne.to_string()]
     );
 }

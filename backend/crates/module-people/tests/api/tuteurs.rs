@@ -355,3 +355,57 @@ async fn les_familles_ne_sont_visibles_que_du_personnel_habilite() {
         assert_eq!(liste["total"], attendu, "{filtre}");
     }
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_ne_rattache_que_les_tuteurs_de_ses_classes() {
+    let (banc, ecole) = banc().await;
+    // Le tuteur du jeu n'a d'enfants qu'en classe A.
+    let adjoint = banc.compte_limite("DIRECTEUR", ecole.classe_b).await;
+    let directeur = banc.compte("DIRECTEUR").await;
+    let chemin = |eleve: Uuid| format!("/api/v1/students/{eleve}/guardians");
+    let lien = json!({ "guardian_id": ecole.tuteur_id, "relationship_type": "mother" });
+    let absent = (StatusCode::NOT_FOUND, "NOT_FOUND");
+    let premier = chemin(ecole.eleves_b[0].id);
+    refuse(
+        &banc,
+        "POST",
+        &premier,
+        &adjoint,
+        Some(lien.clone()),
+        absent,
+    )
+    .await;
+    let mut inscrit = nouvel_eleve("Ilunga", "Élodie");
+    inscrit["class_id"] = json!(ecole.classe_b);
+    inscrit["guardians"] = json!([lien]);
+    refuse(
+        &banc,
+        "POST",
+        "/api/v1/students",
+        &adjoint,
+        Some(inscrit.clone()),
+        absent,
+    )
+    .await;
+    assert_eq!(banc.audits("guardian.linked").await, 0);
+
+    // Rattaché par un rôle d'école entière, il devient un tuteur de la classe B.
+    let (statut, corps) = banc
+        .appeler("POST", &premier, &directeur, Some(lien.clone()))
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let (statut, corps) = banc
+        .appeler(
+            "POST",
+            &chemin(ecole.eleves_b[1].id),
+            &adjoint,
+            Some(lien.clone()),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let (statut, corps) = banc
+        .appeler("POST", "/api/v1/students", &adjoint, Some(inscrit))
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+}

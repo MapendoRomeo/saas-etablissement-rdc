@@ -12,15 +12,14 @@
  * `x-step-up-token`. Le corps (mot de passe ou code) n'est jamais journalisé.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  baseApi,
   reponseErreurBff,
   traiterReponseStepUp,
 } from "@/lib/auth/bff-session";
 import { avecSession } from "@/lib/auth/rafraichissement";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 const MESSAGE_INDISPONIBLE =
   "Le service de réauthentification est momentanément indisponible.";
 
@@ -74,20 +73,13 @@ export async function POST(request: Request): Promise<Response> {
 
     let reponseApi: Response;
     try {
-      const signal =
-        typeof AbortSignal.timeout === "function"
-          ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-          : undefined;
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/step-up`, {
+      reponseApi = await appelerApi(request, "/api/v1/auth/step-up", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify(relais),
-        cache: "no-store",
-        signal,
       });
     } catch {
       return reponseErreurBff(

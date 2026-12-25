@@ -139,7 +139,7 @@ const LIBELLES: Record<string, string> = {
   "invoice.create": "Créer une facture",
   "invoice.read": "Consulter les factures",
   "invoice.update": "Modifier une facture",
-  "invoice.void": "Annuler une facture",
+  "invoice.void": "Annuler une facture ou établir un avoir",
   "library.manage": "Gérer le catalogue et les ouvrages",
   "library.read": "Consulter le catalogue",
   "loan.create": "Enregistrer un prêt",

@@ -229,7 +229,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieRegle>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let verifiee = saisie.verifier()?;
     let annee = annee_modifiable(&mut op, saisie.academic_year_id).await?;
     verifier_portee(&mut op, saisie.grade_id, saisie.section_id, None).await?;
@@ -274,7 +274,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<SaisieRegle>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let verifiee = saisie.verifier()?;
     let avant = regle(&mut op, id).await?;
     annee_modifiable(&mut op, Some(avant.academic_year_id)).await?;

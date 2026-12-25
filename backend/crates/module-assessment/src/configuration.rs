@@ -222,7 +222,7 @@ pub async fn creer_categorie(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieCategorie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let (code, nom, nature) = saisie.verifier()?;
     let annee = annee_modifiable(&mut op, saisie.academic_year_id).await?;
     let id = Uuid::now_v7();
@@ -263,7 +263,7 @@ pub async fn modifier_categorie(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<SaisieCategorie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let (code, nom, nature) = saisie.verifier()?;
     let avant = categorie(&mut op, id).await?;
     annee_modifiable(&mut op, Some(avant.academic_year_id)).await?;

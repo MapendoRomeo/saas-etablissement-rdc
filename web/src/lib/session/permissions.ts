@@ -34,6 +34,7 @@ export const PERMISSIONS_COMMUNES: ReadonlySet<string> = new Set([
   "payroll.create",
   "payroll.pay",
   "payroll.read",
+  "reportcard.template.manage",
   "salary.manage",
   "salary.read",
   "teacher.manage",

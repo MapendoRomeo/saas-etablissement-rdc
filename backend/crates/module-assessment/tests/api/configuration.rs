@@ -399,3 +399,84 @@ async fn seule_la_direction_modifie_la_notation() {
         (StatusCode::CONFLICT, Some("NO_ACTIVE_YEAR"))
     );
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_notation_commune_se_regle_avec_un_role_d_ecole_entiere() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let limite = contexte
+        .banc
+        .compte_limite("DIRECTEUR", ecole.classe_a)
+        .await;
+    let directeur = contexte.banc.compte("DIRECTEUR").await;
+    let autre_grade = uuid::Uuid::now_v7();
+    contexte
+        .executer(
+            "INSERT INTO grades (id, tenant_id, cycle_id, code, name, sequence)
+             VALUES ($2, $1, $3, 'S2', '2e année secondaire', 2)",
+            &[autre_grade, ecole.cycle],
+        )
+        .await;
+    let regle = json!({
+        "name": "Délibération", "grade_id": ecole.grade, "pass_percentage": "50",
+        "conditions": {}, "decision_labels": { "passed": "Réussit", "failed": "Double" },
+    });
+    let (statut, posee) = contexte
+        .appeler(
+            "POST",
+            "/decision-rules",
+            &contexte.banc.directeur,
+            Some(regle.clone()),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{posee}");
+    let (mut autre_regle, mut regle) = (regle.clone(), regle);
+    autre_regle["grade_id"] = json!(autre_grade);
+    regle["version"] = json!(1);
+    let (mut precis, mut bareme) = (bareme(&contexte), bareme(&contexte));
+    precis["subject_id"] = json!(ecole.matieres[0]);
+    bareme["version"] = json!(1);
+    let echelle = json!({ "version": 0, "items": [
+        { "min_percentage": 0, "max_percentage": 100, "label": "Appréciation" },
+    ] });
+    for (methode, chemin, corps) in [
+        (
+            "POST",
+            "/categories".to_string(),
+            json!({ "code": "PR", "name": "Projet", "kind": "continuous" }),
+        ),
+        (
+            "PUT",
+            format!("/categories/{}", contexte.categories[2]),
+            json!({ "code": "REP", "name": "Rattrapage", "kind": "remedial", "version": 1 }),
+        ),
+        ("POST", "/schemes".to_string(), precis),
+        ("PUT", format!("/schemes/{}", contexte.bareme), bareme),
+        (
+            "POST",
+            format!("/schemes/{}/duplicate", contexte.bareme),
+            json!({ "grade_ids": [autre_grade] }),
+        ),
+        ("POST", "/decision-rules".to_string(), autre_regle),
+        (
+            "PUT",
+            format!("/decision-rules/{}", identifiant(&posee, "id")),
+            regle,
+        ),
+        ("PUT", "/appreciations".to_string(), echelle),
+    ] {
+        let (statut, refus) = contexte
+            .appeler(methode, &chemin, &limite, Some(corps.clone()))
+            .await;
+        assert_eq!(
+            (statut, refus["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("FORBIDDEN")),
+            "{methode} {chemin}"
+        );
+        let (statut, accepte) = contexte
+            .appeler(methode, &chemin, &directeur, Some(corps))
+            .await;
+        assert!(statut.is_success(), "{methode} {chemin} : {accepte}");
+    }
+}

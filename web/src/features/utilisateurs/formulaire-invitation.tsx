@@ -27,6 +27,7 @@ import {
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
 import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
+import { useConfirmationRole } from "@/features/roles/confirmation";
 import { DomainesDuRole } from "@/features/roles/droits-lisibles";
 import { messageErreurUtilisateur } from "@/features/utilisateurs/messages-utilisateurs";
 
@@ -38,7 +39,8 @@ import { messageErreurUtilisateur } from "@/features/utilisateurs/messages-utili
  * envoi. La réponse est identique que l'adresse corresponde ou non à un compte
  * existant (non-énumération) et le jeton d'activation n'est jamais affiché :
  * le lien part uniquement par e-mail. Si l'e-mail n'a pas pu être envoyé,
- * l'invitation reste enregistrée et l'écran l'indique clairement.
+ * l'invitation reste enregistrée et l'écran l'indique clairement. Un rôle
+ * sensible demande de confirmer son identité ; l'envoi reprend ensuite seul.
  */
 
 type OptionRole = {
@@ -138,6 +140,7 @@ export function FormulaireInvitation() {
     emailSent: boolean;
   } | null>(null);
   const lanceRef = React.useRef(false);
+  const { confirmer, dialogue } = useConfirmationRole("user.invite");
 
   const charger = React.useCallback(async () => {
     setEtat({ phase: "chargement" });
@@ -188,11 +191,13 @@ export function FormulaireInvitation() {
 
     setEnvoi(true);
     try {
-      const reponse = await creerInvitation({
-        email: email.trim(),
-        role_code: codeRole,
-        expires_in_hours: Number(duree),
-      });
+      const reponse = await confirmer(() =>
+        creerInvitation({
+          email: email.trim(),
+          role_code: codeRole,
+          expires_in_hours: Number(duree),
+        }),
+      );
       if (reponse.ok) {
         setResultat({
           invitation: reponse.invitation,
@@ -249,8 +254,11 @@ export function FormulaireInvitation() {
     );
   }
 
+  const { roles } = etat;
+
   if (resultat) {
     const { invitation, emailSent } = resultat;
+    const role = roles.find(({ code }) => code === invitation.role_code);
     return (
       <section
         data-slot="invitation-enregistree"
@@ -269,9 +277,9 @@ export function FormulaireInvitation() {
               . Le lien est valable jusqu&apos;au{" "}
               {formatDate(invitation.expires_at)} à{" "}
               {formatTime(invitation.expires_at)} pour le rôle{" "}
-              <code className="font-mono text-caption">
-                {invitation.role_code}
-              </code>
+              <span className="font-semibold text-texte-1">
+                {role?.name ?? invitation.role_code}
+              </span>
               .
             </p>
           ) : (
@@ -304,7 +312,6 @@ export function FormulaireInvitation() {
     );
   }
 
-  const { roles } = etat;
   const roleChoisi = roles.find((role) => role.code === codeRole) ?? null;
   const dureeChoisie =
     DUREES.find((option) => option.valeur === duree) ?? DUREES[1];
@@ -371,7 +378,7 @@ export function FormulaireInvitation() {
               <SelectContent>
                 {roles.map((role) => (
                   <SelectItem key={role.code} value={role.code}>
-                    {role.name} ({role.code})
+                    {role.name}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -430,11 +437,7 @@ export function FormulaireInvitation() {
               },
               {
                 libelle: "Rôle",
-                valeur: roleChoisi ? (
-                  `${roleChoisi.name} (${roleChoisi.code})`
-                ) : (
-                  <EnAttente>À choisir</EnAttente>
-                ),
+                valeur: roleChoisi?.name ?? <EnAttente>À choisir</EnAttente>,
               },
               ...(roleChoisi
                 ? [
@@ -488,6 +491,7 @@ export function FormulaireInvitation() {
           </Button>
         </div>
       </form>
+      {dialogue}
     </div>
   );
 }

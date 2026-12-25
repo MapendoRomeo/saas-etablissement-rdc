@@ -1408,3 +1408,59 @@ describe("BFF — rôles attribués à un membre", () => {
     expect((await inexploitable.json()).code).toBe("INTERNAL_ERROR");
   });
 });
+
+describe("BFF — confirmation d'identité des rôles sensibles", () => {
+  const STEP_UP = "saas_stepup=preuve-recente";
+  const appels = [
+    {
+      nom: "attribution",
+      appeler: (cookie: string) =>
+        userRolesPOST(
+          requete(`/api/users/${UUID}/roles`, {
+            method: "POST",
+            corps: JSON.stringify({ role_code: "COMPTABLE" }),
+            cookie,
+          }),
+          CONTEXTE,
+        ),
+    },
+    {
+      nom: "invitation",
+      appeler: (cookie: string) =>
+        invitationsPOST(
+          requete("/api/invitations", {
+            method: "POST",
+            corps: JSON.stringify({
+              email: "invite@example.rdc",
+              role_code: "COMPTABLE",
+            }),
+            cookie,
+          }),
+        ),
+    },
+  ];
+
+  it.each(appels)(
+    "$nom : transmet la preuve et relaie la demande sans fermer la session",
+    async ({ appeler }) => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(reponseApi(401, erreurApiJson("STEP_UP_REQUIRED")));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const reponse = await appeler(`${COOKIE_ACCES}; ${STEP_UP}`);
+      expect(reponse.status).toBe(401);
+      expect(((await reponse.json()) as { code: string }).code).toBe(
+        "STEP_UP_REQUIRED",
+      );
+      expect(reponse.headers.getSetCookie()).toEqual([]);
+      expect(
+        new Headers(entetesAppel(fetchMock).init.headers).get("X-Step-Up-Token"),
+      ).toBe("preuve-recente");
+
+      await appeler(COOKIE_ACCES);
+      const [, sansPreuve] = fetchMock.mock.calls[1] as [string, RequestInit];
+      expect(new Headers(sansPreuve.headers).has("X-Step-Up-Token")).toBe(false);
+    },
+  );
+});

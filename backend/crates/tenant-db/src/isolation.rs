@@ -463,6 +463,26 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api.rs",
     },
     ModuleExpose {
+        code: "finance.credit_notes",
+        table: "credit_notes",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "finance.fee_versions",
+        table: "fee_versions",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "tenant.school_images",
+        table: "school_images",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-tenant/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "payroll.payroll_variables",
+        table: "payroll_variables",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",
+    },
+    ModuleExpose {
         code: "payroll.payroll_run_exclusions",
         table: "payroll_run_exclusions",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",

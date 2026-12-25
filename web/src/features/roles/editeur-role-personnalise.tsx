@@ -28,6 +28,12 @@ import {
   type RolePersonnalise,
 } from "@/lib/api/roles";
 import { SessionExpiree } from "@/features/compte/etats-acces";
+import {
+  ChoixCible,
+  LIBELLES_CIBLE,
+  PorteeNommee,
+} from "@/features/roles/cibles";
+import { useConfirmationRole } from "@/features/roles/confirmation";
 import { Droit, PuceDomaine } from "@/features/roles/droits-lisibles";
 import {
   grouperPermissions,
@@ -37,8 +43,7 @@ import { naviguerVers } from "@/lib/navigation";
 import {
   LIBELLES_TYPE_PORTEE,
   TYPES_PORTEE,
-  decrirePortee,
-  estIdentifiantUuid,
+  trierPortees,
   type PorteeRole,
   type TypePortee,
 } from "@/lib/roles/portee";
@@ -54,9 +59,10 @@ import {
  * sélectionnables ; les autres sont désactivées et signalées. La portée du
  * rôle est « Établissement » par défaut ; l'éditeur permet de la restreindre à
  * une ou plusieurs cibles parmi école, campus, niveau, grade, section et
- * classe, avec un identifiant facultatif par type (vide = tout le type) — sans
+ * classe, avec une entité choisie par son nom (sans choix = tout le type) — sans
  * jamais dépasser la portée détenue par l'acteur (contrôle serveur
- * `403 PRIVILEGE_ESCALATION`). Le récapitulatif affiche à tout moment les
+ * `403 PRIVILEGE_ESCALATION`). Modifier ou réactiver un rôle sensible demande de
+ * confirmer son identité. Le récapitulatif affiche à tout moment les
  * permissions sélectionnées et la portée courante. Un rôle utilisé peut être
  * désactivé mais sa suppression exige la saisie exacte de son code. Création,
  * modification de portée, bascule et suppression sont auditées côté API.
@@ -74,33 +80,6 @@ type Erreurs = {
   scopes?: string;
   general?: string;
 };
-
-/** Portée en cours d'édition : `id` vide = tout le type est couvert. */
-type PorteeSaisie = {
-  type: TypePortee;
-  id: string;
-};
-
-function porteesDepuisRole(scopes: PorteeRole[]): PorteeSaisie[] {
-  return [...scopes]
-    .sort(
-      (a, b) =>
-        TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
-    )
-    .map((portee) => ({ type: portee.type, id: portee.id ?? "" }));
-}
-
-function porteesVersApi(portees: PorteeSaisie[]): PorteeRole[] {
-  return [...portees]
-    .sort(
-      (a, b) =>
-        TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
-    )
-    .map((portee) => {
-      const id = portee.id.trim();
-      return { type: portee.type, id: id === "" ? null : id };
-    });
-}
 
 type Etat =
   | { phase: "chargement" }
@@ -193,7 +172,7 @@ export function EditeurRolePersonnalise({
   const [code, setCode] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [selection, setSelection] = React.useState<string[]>([]);
-  const [portees, setPortees] = React.useState<PorteeSaisie[]>([]);
+  const [portees, setPortees] = React.useState<PorteeRole[]>([]);
   const [recherche, setRecherche] = React.useState("");
 
   const [erreurs, setErreurs] = React.useState<Erreurs>({});
@@ -214,6 +193,7 @@ export function EditeurRolePersonnalise({
   >(undefined);
 
   const lanceRef = React.useRef(false);
+  const { confirmer, dialogue } = useConfirmationRole("role.update");
 
   const charger = React.useCallback(async () => {
     setEtat({ phase: "chargement" });
@@ -247,7 +227,7 @@ export function EditeurRolePersonnalise({
       setCode(roleCharge.code);
       setDescription(roleCharge.description);
       setSelection([...roleCharge.permissions].sort((a, b) => a.localeCompare(b)));
-      setPortees(porteesDepuisRole(roleCharge.scopes));
+      setPortees(trierPortees(roleCharge.scopes));
     } else {
       setRole(null);
       setNom("");
@@ -348,19 +328,6 @@ export function EditeurRolePersonnalise({
 
     if (selection.length === 0) {
       prochaines.permissions = "Sélectionnez au moins une permission de tenant.";
-    } else if (
-      selection.some((codePermission) => !codesAttribuables.has(codePermission))
-    ) {
-      prochaines.permissions =
-        "Vous ne pouvez sélectionner que des permissions que vous détenez. Retirez les permissions non détenues.";
-    }
-
-    for (const portee of portees) {
-      const id = portee.id.trim();
-      if (id !== "" && !estIdentifiantUuid(id)) {
-        prochaines.scopes = `L'identifiant de la portée « ${LIBELLES_TYPE_PORTEE[portee.type]} » n'est pas un identifiant valide (UUID attendu).`;
-        break;
-      }
     }
     return prochaines;
   }
@@ -376,6 +343,13 @@ export function EditeurRolePersonnalise({
     }
     if (codeErreur === "ROLE_NOT_FOUND") {
       setEtat({ phase: "introuvable" });
+      return;
+    }
+    if (codeErreur === "STEP_UP_REQUIRED") {
+      signalerErreurs({
+        general:
+          "Votre identité n'a pas été confirmée : rien n'a été enregistré.",
+      });
       return;
     }
     if (codeErreur === "ROLE_CODE_TAKEN") {
@@ -462,20 +436,14 @@ export function EditeurRolePersonnalise({
 
   function basculerPortee(type: TypePortee, coche: boolean) {
     setPortees((precedentes) => {
-      const suivantes = coche
-        ? precedentes.some((portee) => portee.type === type)
-          ? precedentes
-          : [...precedentes, { type, id: "" }]
-        : precedentes.filter((portee) => portee.type !== type);
-      return [...suivantes].sort(
-        (a, b) => TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
-      );
+      const autres = precedentes.filter((portee) => portee.type !== type);
+      return trierPortees(coche ? [...autres, { type, id: null }] : autres);
     });
     effacerErreur("scopes");
     setSucces(null);
   }
 
-  function definirIdentifiantPortee(type: TypePortee, id: string) {
+  function viserEntite(type: TypePortee, id: string | null) {
     setPortees((precedentes) =>
       precedentes.map((portee) =>
         portee.type === type ? { ...portee, id } : portee,
@@ -505,12 +473,13 @@ export function EditeurRolePersonnalise({
       name: nom.trim(),
       description: description.trim(),
       permissions: [...selection].sort((a, b) => a.localeCompare(b)),
-      scopes: porteesVersApi(portees),
+      scopes: portees,
     };
-    const resultat =
+    const resultat = await confirmer(() =>
       roleId !== undefined
-        ? await modifierRolePersonnalise(roleId, saisie)
-        : await creerRolePersonnalise({ ...saisie, code: code.trim() });
+        ? modifierRolePersonnalise(roleId, saisie)
+        : creerRolePersonnalise({ ...saisie, code: code.trim() }),
+    );
     setEnregistrement(false);
 
     if (!resultat.ok) {
@@ -534,7 +503,7 @@ export function EditeurRolePersonnalise({
     setSelection(
       [...roleEnregistre.permissions].sort((a, b) => a.localeCompare(b)),
     );
-    setPortees(porteesDepuisRole(roleEnregistre.scopes));
+    setPortees(trierPortees(roleEnregistre.scopes));
     setSucces("Le rôle personnalisé a été enregistré.");
   }
 
@@ -542,9 +511,8 @@ export function EditeurRolePersonnalise({
     if (!role || enBascule) return;
     setSucces(null);
     setEnBascule(true);
-    const resultat = await basculerActivationRolePersonnalise(
-      role.id,
-      !role.active,
+    const resultat = await confirmer(() =>
+      basculerActivationRolePersonnalise(role.id, !role.active),
     );
     setEnBascule(false);
     if (!resultat.ok) {
@@ -581,6 +549,12 @@ export function EditeurRolePersonnalise({
       if (resultat.code === "SESSION_INVALID") {
         setDialogueSuppression(false);
         setEtat({ phase: "expiree" });
+        return;
+      }
+      if (resultat.code === "PRIVILEGE_ESCALATION") {
+        setErreurSuppression(
+          "Ce rôle donne des droits au-delà des vôtres : vous ne pouvez pas le supprimer.",
+        );
         return;
       }
       if (resultat.code === "ROLE_IN_USE") {
@@ -646,8 +620,10 @@ export function EditeurRolePersonnalise({
   }
 
   const roleExistant = enCreation ? null : role;
-  const porteesApi = porteesVersApi(portees);
-  const resumePortee = decrirePortee(porteesApi);
+  // Changer un rôle, même pour le réduire, demande de pouvoir l'accorder.
+  const horsDroits =
+    roleExistant?.permissions.some((code) => !codesAttribuables.has(code)) ??
+    false;
   const choisies = new Set(selection);
 
   return (
@@ -686,6 +662,12 @@ export function EditeurRolePersonnalise({
       />
 
       {succes ? <Alerte ton="succes" titre={succes} /> : null}
+      {horsDroits ? (
+        <Alerte ton="attention" titre="Vous pouvez lire ce rôle, pas le changer">
+          Il donne des droits que vous ne détenez pas. Adressez-vous à une
+          personne qui les détient.
+        </Alerte>
+      ) : null}
 
       <form
         noValidate
@@ -694,7 +676,10 @@ export function EditeurRolePersonnalise({
         }}
         className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_19rem]"
       >
-        <div className="flex min-w-0 flex-col gap-10">
+        <fieldset
+          disabled={horsDroits}
+          className="flex min-w-0 flex-col gap-10"
+        >
           <FormErrorSummary ref={resumeRef} errors={resumeErreurs} />
 
           {erreurs.general ? (
@@ -890,7 +875,7 @@ export function EditeurRolePersonnalise({
                                 }`}
                               >
                                 {cochee
-                                  ? "Cette permission figure dans le rôle mais vous ne la détenez pas : retirez-la pour pouvoir enregistrer."
+                                  ? "Le rôle la donne, mais vous ne la détenez pas."
                                   : "Vous ne détenez pas cette permission : elle ne peut pas être sélectionnée."}
                               </p>
                             ) : null}
@@ -927,14 +912,10 @@ export function EditeurRolePersonnalise({
                 Portée du rôle
               </h2>
               <p className="text-small text-texte-2">
-                Par défaut, le rôle couvre tout l&apos;établissement. Cochez un
-                ou plusieurs types de cible et, si besoin, précisez
-                l&apos;identifiant de l&apos;entité visée ; sans identifiant,
-                tout le type est couvert. La portée attribuée ne peut pas
-                dépasser la portée qui vous est attribuée : une portée
-                restreinte ne peut pas accorder la portée Établissement. Les
-                données hors portée sont refusées côté serveur même lorsque la
-                permission est accordée.
+                Par défaut, le rôle vaut dans tout l&apos;établissement. Pour le
+                limiter, cochez un type de cible, puis choisissez l&apos;entité
+                visée ; sans choix, il vaut pour toutes. Vous ne pouvez pas
+                accorder une portée plus large que la vôtre.
               </p>
             </div>
 
@@ -972,23 +953,20 @@ export function EditeurRolePersonnalise({
                           {libelle}
                         </label>
                       </div>
-                      {portee ? (
+                      {/* Un compte ne gère qu'un établissement : rien à choisir. */}
+                      {portee && type !== "school" ? (
                         <FormField
-                          id={`portee-${type}-id`}
-                          label={`Identifiant ${libelle} (facultatif)`}
-                          help="Laisser vide pour couvrir tout le type."
+                          id={`portee-${type}-cible`}
+                          label={LIBELLES_CIBLE[type]}
                         >
-                          <Input
-                            value={portee.id}
-                            onChange={(evenement) =>
-                              definirIdentifiantPortee(
-                                type,
-                                evenement.target.value,
-                              )
-                            }
-                            autoComplete="off"
-                            placeholder="UUID de l'entité ciblée"
-                          />
+                          {(controlProps) => (
+                            <ChoixCible
+                              {...controlProps}
+                              type={type}
+                              valeur={portee.id}
+                              surChangement={(id) => viserEntite(type, id)}
+                            />
+                          )}
                         </FormField>
                       ) : null}
                     </li>
@@ -1011,7 +989,7 @@ export function EditeurRolePersonnalise({
               </p>
             ) : null}
           </section>
-        </div>
+        </fieldset>
 
         {/* Le rôle qu'on compose, toujours sous les yeux avec son bouton. */}
         <section
@@ -1023,8 +1001,8 @@ export function EditeurRolePersonnalise({
             <h2 id="role-selection-titre" className="text-headline font-semibold">
               Permissions sélectionnées ({selectionTriee.length})
             </h2>
-            <p className="text-small break-words text-texte-2 [overflow-wrap:anywhere]">
-              Portée : {resumePortee}
+            <p className="text-small break-words text-texte-2">
+              Portée : <PorteeNommee scopes={portees} />
             </p>
           </div>
           {selectionTriee.length === 0 ? (
@@ -1055,18 +1033,20 @@ export function EditeurRolePersonnalise({
               )}
             </ul>
           )}
-          <Button
-            type="submit"
-            size="lg"
-            loading={enregistrement}
-            loadingText="Enregistrement…"
-          >
-            {enCreation ? "Créer le rôle" : "Enregistrer les modifications"}
-          </Button>
+          {horsDroits ? null : (
+            <Button
+              type="submit"
+              size="lg"
+              loading={enregistrement}
+              loadingText="Enregistrement…"
+            >
+              {enCreation ? "Créer le rôle" : "Enregistrer les modifications"}
+            </Button>
+          )}
         </section>
       </form>
 
-      {roleExistant ? (
+      {roleExistant && !horsDroits ? (
         <section
           aria-labelledby="role-cycle-titre"
           className="flex max-w-texte flex-col gap-3 border-t border-separateur pt-8"
@@ -1101,6 +1081,8 @@ export function EditeurRolePersonnalise({
           </div>
         </section>
       ) : null}
+
+      {dialogue}
 
       {roleExistant ? (
         <ConfirmDialog

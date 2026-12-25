@@ -27,6 +27,7 @@
 //!   audité (`iam.privilege_escalation_refused`, `resource_type =
 //!   custom_role`) ; sans ces permissions, la tentative est refusée
 //!   `403 FORBIDDEN` (gating `role.*`) ;
+//! - identité confirmée pour modifier ou réactiver un rôle sensible ;
 //! - les rôles personnalisés sont isolés par tenant (RLS) et les codes
 //!   système / SaaS sont réservés.
 
@@ -45,6 +46,7 @@ use tenant_db::TenantDb;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::banc::Banc;
 use crate::metrics::Metrics;
 use crate::state::{AppState, AuthConfig, ReadinessConfig};
 
@@ -118,6 +120,8 @@ async fn lire_reponse(reponse: Response) -> (StatusCode, Option<Value>) {
     (status, Some(json))
 }
 
+/// Envoie la requête avec une identité confirmée ; le refus sans confirmation a
+/// ses propres tests.
 async fn envoyer(
     app: &axum::Router,
     methode: &str,
@@ -128,6 +132,9 @@ async fn envoyer(
     let mut builder = Request::builder().method(methode).uri(uri);
     if let Some(jeton) = jeton {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {jeton}"));
+        if let Some(confirmation) = crate::attributions_roles_tests::confirmation(jeton) {
+            builder = builder.header("X-Step-Up-Token", confirmation);
+        }
     }
     let body = match corps {
         Some(valeur) => {
@@ -2308,4 +2315,139 @@ async fn un_membre_sans_droit_ne_peut_pas_attribuer_de_permissions() -> anyhow::
     assert!(modification, "refus de modification non audité");
 
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn modifier_ou_reactiver_un_role_sensible_demande_de_confirmer_son_identite() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let confirmee = banc.confirmation(&banc.directeur);
+    let avec = [("X-Step-Up-Token", confirmee.as_str())];
+    let appeler = async |methode: &str,
+                         suite: &str,
+                         permissions: Option<&[&str]>,
+                         entetes: &[(&str, &str)]| {
+        let corps = permissions
+            .map(|codes| corps_role("ACCUEIL_CAISSE", "Accueil", "Accueil des familles.", codes));
+        let chemin = format!("{CHEMIN_ROLES_PERSONNALISES}{suite}");
+        banc.appeler_avec(methode, &chemin, &banc.directeur, corps, entetes)
+            .await
+    };
+
+    // Personne ne porte encore un rôle qui vient de naître.
+    let (statut, corps) = appeler("POST", "", Some(&["payment.create"]), &[]).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let role = format!("/{}", corps["role"]["id"].as_str().expect("rôle"));
+    let etat = async || {
+        let (_, corps) = appeler("GET", &role, None, &[]).await;
+        (
+            corps["role"]["permissions"].clone(),
+            corps["role"]["active"].clone(),
+        )
+    };
+
+    let collegue = banc.compte("DIRECTEUR").await;
+    let d_un_autre = banc.confirmation(&collegue);
+    let sans_droit = [&[][..], &[("X-Step-Up-Token", d_un_autre.as_str())]];
+    let elargi: &[&str] = &["payment.create", "payment.refund"];
+    for entetes in sans_droit {
+        let (statut, corps) = appeler("PUT", &role, Some(elargi), entetes).await;
+        assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+        assert_eq!(corps["code"], "STEP_UP_REQUIRED");
+    }
+    assert_eq!(etat().await, (json!(["payment.create"]), json!(true)));
+    assert_eq!(banc.audits("iam.role_updated").await, 0);
+    let (statut, corps) = appeler("PUT", &role, Some(elargi), &avec).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+
+    // Couper un rôle reste immédiat ; le rendre à ses porteurs se confirme.
+    let (desactiver, activer) = (format!("{role}/deactivate"), format!("{role}/activate"));
+    let (statut, corps) = appeler("POST", &desactiver, None, &[]).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    for entetes in sans_droit {
+        let (statut, corps) = appeler("POST", &activer, None, entetes).await;
+        assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+        assert_eq!(corps["code"], "STEP_UP_REQUIRED");
+    }
+    assert_eq!(etat().await, (json!(elargi), json!(false)));
+    assert_eq!(banc.audits("iam.role_activated").await, 0);
+    let (statut, corps) = appeler("POST", &activer, None, &avec).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    // Déjà actif : rien n'est donné, rien n'est demandé.
+    let (statut, corps) = appeler("POST", &activer, None, &[]).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+
+    // Ramené à des lectures ordinaires, le rôle n'a plus rien de sensible.
+    let (statut, corps) = appeler("PUT", &role, Some(&["student.read"]), &[]).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    appeler("POST", &desactiver, None, &[]).await;
+    let (statut, corps) = appeler("POST", &activer, None, &[]).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(etat().await, (json!(["student.read"]), json!(true)));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_existant_ne_change_que_par_qui_pourrait_l_accorder() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let creer = async |code: &str, permissions: &[&str]| {
+        let saisie = corps_role(code, code, "Rôle de test.", permissions);
+        let (statut, corps) = banc
+            .appeler(
+                "POST",
+                CHEMIN_ROLES_PERSONNALISES,
+                &banc.directeur,
+                Some(saisie),
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps["role"]["id"].as_str().expect("rôle").to_string()
+    };
+    let gestion = creer(
+        "GESTION",
+        &["role.read", "role.update", "role.delete", "student.read"],
+    )
+    .await;
+    let caisse = creer("CAISSE", &["payment.read", "student.read"]).await;
+
+    let confirmee = banc.confirmation(&banc.directeur);
+    let gestionnaire = banc.compte_sans_role().await;
+    let (statut, corps) = banc
+        .appeler_avec(
+            "POST",
+            &format!("/api/v1/users/{}/roles", gestionnaire.user_id),
+            &banc.directeur,
+            Some(json!({ "custom_role_id": gestion })),
+            &[("X-Step-Up-Token", &confirmee)],
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+
+    let chemin = format!("{CHEMIN_ROLES_PERSONNALISES}/{caisse}");
+    let reduit = || Some(corps_role("CAISSE", "Caisse", "Réduit.", &["student.read"]));
+    let appels = [
+        ("PUT", chemin.clone(), reduit()),
+        ("POST", format!("{chemin}/deactivate"), None),
+        ("DELETE", format!("{chemin}?confirmer=CAISSE"), None),
+    ];
+    for (methode, chemin, corps) in &appels {
+        let (statut, reponse) = banc
+            .appeler(methode, chemin, &gestionnaire, corps.clone())
+            .await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{methode} {reponse}");
+        assert_eq!(reponse["code"], "PRIVILEGE_ESCALATION");
+    }
+    assert_eq!(banc.audits("iam.privilege_escalation_refused").await, 3);
+    let (_, corps) = banc.appeler("GET", &chemin, &gestionnaire, None).await;
+    assert_eq!(corps["role"]["active"], true);
+    assert_eq!(
+        corps["role"]["permissions"],
+        json!(["payment.read", "student.read"])
+    );
+
+    // Le propriétaire n'est jamais bloqué.
+    for (methode, chemin, corps) in appels {
+        let (statut, reponse) = banc.appeler(methode, &chemin, &banc.directeur, corps).await;
+        assert!(statut.is_success(), "{methode} {reponse}");
+    }
 }

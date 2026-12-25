@@ -188,6 +188,54 @@ describe("relais API — transmission", () => {
     expect(entetes.get("X-Step-Up-Token")).toBe("preuve-recente");
   });
 
+  it("laisse revérifier une image, et ne laisse rien d'autre se garder", async () => {
+    const REVALIDATION = "private, no-cache";
+    const lire = async (
+      type: string | null,
+      { statut = 200, cache = REVALIDATION, cookies = COOKIES } = {},
+    ) => {
+      installerApi((appel) =>
+        estRafraichissement(appel)
+          ? jetons(2)
+          : new Response(statut === 304 ? null : "octets", {
+              status: statut,
+              headers: {
+                ETag: '"empreinte"',
+                "Cache-Control": cache,
+                ...(type ? { "Content-Type": type } : {}),
+              },
+            }),
+      );
+      return GET(
+        requete("/api/v1/school/images/logo", {
+          cookies,
+          entetes: { "If-None-Match": '"empreinte"' },
+        }),
+      );
+    };
+
+    const inchangee = await lire(null, { statut: 304 });
+    expect(appels[0]!.entetes.get("If-None-Match")).toBe('"empreinte"');
+    expect(inchangee.status).toBe(304);
+    expect(inchangee.headers.get("ETag")).toBe('"empreinte"');
+    expect(inchangee.headers.get("Cache-Control")).toBe(REVALIDATION);
+    for (const type of ["image/png", "image/jpeg"]) {
+      const image = await lire(type);
+      expect(image.headers.get("Cache-Control"), type).toBe(REVALIDATION);
+    }
+
+    for (const type of ["application/pdf", "application/json", "image/webp"]) {
+      const reponse = await lire(type);
+      expect(reponse.headers.get("Cache-Control"), type).toBe("no-store");
+    }
+    const datee = await lire("image/png", { cache: "private, max-age=60" });
+    expect(datee.headers.get("Cache-Control")).toBe("no-store");
+    // Une réponse qui porte des jetons ne se garde jamais.
+    const prolongee = await lire("image/png", { cookies: "saas_refresh=r" });
+    expect(prolongee.headers.getSetCookie()).toHaveLength(2);
+    expect(prolongee.headers.get("Cache-Control")).toBe("no-store");
+  });
+
   it.each([
     ["PUT", PUT],
     ["PATCH", PATCH],

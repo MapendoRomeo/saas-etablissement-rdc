@@ -15,7 +15,7 @@ import {
   type RolePersonnalise,
 } from "@/lib/api/roles";
 import { naviguerVers } from "@/lib/navigation";
-import { decrirePortee } from "@/lib/roles/portee";
+import { PorteeNommee } from "@/features/roles/cibles";
 
 /**
  * Rôles personnalisés de l'établissement (US-03-02, US-03-03, FR-IAM-005,
@@ -55,14 +55,9 @@ function LigneRole({ role }: { role: RolePersonnalise }) {
       className="group/role relative -mx-4 grid gap-x-8 gap-y-5 rounded-lg px-4 py-6 transition-colors hover:bg-structure lg:grid-cols-[17rem_minmax(0,1fr)]"
     >
       <div className="flex min-w-0 flex-col items-start gap-2">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="text-headline font-semibold break-words">
-            {role.name}
-          </h2>
-          <code className="font-mono text-micro break-all text-texte-3">
-            {role.code}
-          </code>
-        </div>
+        <h2 className="text-headline font-semibold break-words">
+          {role.name}
+        </h2>
         <p className="text-small text-texte-2">{role.description}</p>
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-small">
           {role.active ? (
@@ -91,9 +86,9 @@ function LigneRole({ role }: { role: RolePersonnalise }) {
         </Button>
       </div>
       <div className="flex min-w-0 flex-col gap-4">
-        <p className="text-small break-words text-texte-2 [overflow-wrap:anywhere]">
+        <p className="text-small break-words text-texte-2">
           Permissions sélectionnées ({role.permissions.length}) — portée :{" "}
-          {decrirePortee(role.scopes)}
+          <PorteeNommee scopes={role.scopes} />
         </p>
         <DroitsDuRole
           permissions={role.permissions}

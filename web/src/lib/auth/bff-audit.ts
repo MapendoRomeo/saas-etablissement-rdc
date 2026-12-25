@@ -22,8 +22,8 @@
  * `Content-Disposition: attachment` et `Cache-Control: no-store`.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  baseApi,
   reponseErreurBff,
   reponseIndisponible,
   reponseJson,
@@ -56,7 +56,6 @@ const PARAMS_AUDIT_AUTORISES = new Set([
 ]);
 
 const TAILLE_VALEUR_FILTRE_MAX = 128;
-const DELAI_IMPLICITE_MS = 10_000;
 
 export type ResultatAuditBff = "success" | "failure" | "refused";
 
@@ -214,12 +213,6 @@ function traiterErreurAmont(
   return relayerErreurApi(statusApi, texteApi);
 }
 
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
-}
-
 /**
  * Relais serveur vers l'API : lit le cookie `HttpOnly` `saas_access`, appelle
  * `cheminApi` en `GET` avec `Authorization: Bearer`, puis confie la réponse au
@@ -235,14 +228,8 @@ export async function relayerVersApiAudit(
   return avecSession(request, messageIndisponible, async (accessToken) => {
     let reponseApi: Response;
     try {
-      reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        cache: "no-store",
-        signal: signalDelai(),
+      reponseApi = await appelerApi(request, cheminApi, {
+        headers: { Authorization: `Bearer ${accessToken}` },
       });
     } catch {
       return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);

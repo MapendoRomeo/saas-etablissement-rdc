@@ -9,32 +9,24 @@
  * navigateur ; la révocation serveur reste idempotente.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
-  baseApi,
   cookiesDeconnexion,
   lireCookie,
   reponseJson,
 } from "@/lib/auth/bff-session";
 
-const DELAI_IMPLICITE_MS = 5_000;
+const DELAI_MS = 5_000;
 
 export async function POST(request: Request): Promise<Response> {
   const accessToken = lireCookie(request, COOKIE_ACCES);
   if (accessToken) {
     try {
-      const signal =
-        typeof AbortSignal.timeout === "function"
-          ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-          : undefined;
-      await fetch(`${baseApi()}/api/v1/auth/logout`, {
+      await appelerApi(request, "/api/v1/auth/logout", {
         method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        cache: "no-store",
-        signal,
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(DELAI_MS),
       });
     } catch {
       // Révocation serveur best-effort : les cookies sont purgés quoi qu'il

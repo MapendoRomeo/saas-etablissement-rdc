@@ -2,8 +2,8 @@
 //! FR-AUTH-005, UX-AUTH-06).
 //!
 //! Exécutés par la CI contre PostgreSQL 17 éphémère (`--include-ignored`).
-//! Couvre : envoi de l'e-mail de vérification à l'activation (sans compte déjà
-//! vérifié), jeton à usage unique haché SHA-256 et expirant (24 h),y compris
+//! Couvre : adresse vérifiée par l'acceptation d'une invitation, sans second
+//! message, jeton à usage unique haché SHA-256 et expirant (24 h), y compris
 //! expiration (410), rejeu et jeton invalide (404 génériques), renvoi sans
 //! énumération de comptes (202 identique e-mail inconnu / vérifié / non
 //! vérifié), invalidation du jeton précédent lors d'un renvoi, audit
@@ -30,6 +30,7 @@ use uuid::Uuid;
 use crate::mail::{MessageEmail, TransportCapture, TransportEmail};
 use crate::metrics::Metrics;
 use crate::state::{AppState, ReadinessConfig};
+use crate::test_support::attendre;
 
 const APP_ROLE: &str = "app_rw";
 const APP_ROLE_TEST_PASSWORD: &str = "app_rw_test_password";
@@ -149,6 +150,24 @@ fn messages_verification(capture: &TransportCapture) -> Vec<MessageEmail> {
         .into_iter()
         .filter(|message| message.sujet == "Vérifiez votre adresse e-mail")
         .collect()
+}
+
+/// Ces mêmes messages, dès qu'il y en a `nombre` : ils partent après la réponse.
+async fn attendre_verifications(capture: &TransportCapture, nombre: usize) -> Vec<MessageEmail> {
+    attendre(async || Some(messages_verification(capture)).filter(|recus| recus.len() >= nombre))
+        .await
+}
+
+/// Recule de deux minutes l'émission des liens déjà envoyés à ce compte.
+async fn vieillir_les_liens(admin: &sqlx::PgPool, user_id: Uuid) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE email_verifications SET created_at = created_at - interval '2 minutes'
+         WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(admin)
+    .await?;
+    Ok(())
 }
 
 async fn evenements_audit(
@@ -308,9 +327,51 @@ async fn renvoyer_email(app: &axum::Router, email: &str) -> (StatusCode, Value) 
 
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
-async fn activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant()
--> anyhow::Result<()> {
-    let (admin, app_pool, capture, state, app) = preparer_contexte().await?;
+async fn accepter_une_invitation_verifie_l_adresse_sans_second_message() -> anyhow::Result<()> {
+    let (admin, _, capture, state, app) = preparer_contexte().await?;
+    let suffixe = Uuid::now_v7().simple().to_string();
+    let tenant = creer_tenant(
+        &admin,
+        format!("preuve-{suffixe}"),
+        "Tenant Preuve",
+        "active",
+    )
+    .await?;
+    let owner_email = format!("owner-preuve-{suffixe}@example.rdc");
+    let owner = creer_utilisateur(&admin, &owner_email, "MotDePasseOwner2026", "active").await?;
+    let membership_owner = creer_appartenance(&admin, tenant, owner, true).await?;
+
+    let email = format!("invite-preuve-{suffixe}@example.rdc");
+    let jeton = inviter(&state, &app, tenant, owner, membership_owner, &email).await?;
+    let (status, corps) = activer_compte(&app, &jeton, "MotDePasseNouveau2026").await;
+    assert_eq!(status, StatusCode::OK, "activation : {corps}");
+    assert_eq!(corps["account_created"], true);
+    assert_eq!(corps["password_set"], true);
+    let user_id = Uuid::parse_str(corps["user_id"].as_str().expect("user_id"))?;
+
+    let verifie: bool =
+        sqlx::query_scalar("SELECT email_verified_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&admin)
+            .await?;
+    assert!(verifie);
+    assert!(messages_verification(&capture).is_empty());
+    let evenements = evenements_audit(&admin, tenant.as_uuid(), user_id).await?;
+    let preuves: Vec<&Value> = evenements
+        .iter()
+        .filter(|(action, _)| action == "iam.email_verified")
+        .map(|(_, metadata)| metadata)
+        .collect();
+    assert_eq!(preuves.len(), 1, "{evenements:?}");
+    assert_eq!(preuves[0]["method"], "invitation");
+    assert_eq!(preuves[0]["email_masked"], "i***@example.rdc");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn le_lien_de_verification_est_a_usage_unique_hashe_et_expirant() -> anyhow::Result<()> {
+    let (admin, app_pool, capture, _, app) = preparer_contexte().await?;
 
     // `app_rw` n'a aucun accès direct à la table de plateforme.
     let acces = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM email_verifications")
@@ -327,26 +388,16 @@ async fn activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expi
         "active",
     )
     .await?;
-    let owner_email = format!("owner-verif-{suffixe}@example.rdc");
-    let owner = creer_utilisateur(&admin, &owner_email, "MotDePasseOwner2026", "active").await?;
-    let membership_owner = creer_appartenance(&admin, tenant, owner, true).await?;
 
-    // 1. Activation d'une invitation : l'e-mail de vérification est émis.
+    // 1. Un compte à l'adresse non vérifiée demande son lien.
     let email_cree = format!("nouveau-verif-{suffixe}@example.rdc");
-    let jeton_invitation =
-        inviter(&state, &app, tenant, owner, membership_owner, &email_cree).await?;
-    let (status, corps) = activer_compte(&app, &jeton_invitation, "MotDePasseNouveau2026").await;
-    assert_eq!(status, StatusCode::OK, "activation : {corps}");
-    assert_eq!(corps["account_created"], true);
-    assert_eq!(corps["verification_email_sent"], true);
-    let user_id = Uuid::parse_str(corps["user_id"].as_str().expect("user_id"))?;
+    let user_id = creer_utilisateur(&admin, &email_cree, "MotDePasseNouveau2026", "active").await?;
+    creer_appartenance(&admin, tenant, user_id, false).await?;
+    let (status, corps) = renvoyer_email(&app, &email_cree).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{corps}");
 
-    let messages = messages_verification(&capture);
-    assert_eq!(
-        messages.len(),
-        1,
-        "un e-mail de vérification à l'activation"
-    );
+    let messages = attendre_verifications(&capture, 1).await;
+    assert_eq!(messages.len(), 1, "un e-mail de vérification");
     let message = &messages[0];
     assert_eq!(message.destinataire, email_cree);
     assert_eq!(message.sujet, "Vérifiez votre adresse e-mail");
@@ -381,13 +432,16 @@ async fn activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expi
     assert!(!verifie, "l'adresse n'est pas vérifiée avant consommation");
 
     // Audit de l'émission : sans jeton ni e-mail en clair.
-    let evenements = evenements_audit(&admin, tenant.as_uuid(), user_id).await?;
-    let enfoui = evenements
-        .iter()
-        .find(|(action, metadata)| {
-            action == "iam.email_verification_sent" && metadata["reason"] == "activation"
-        })
-        .expect("audit iam.email_verification_sent (activation)");
+    let enfoui = attendre(async || {
+        evenements_audit(&admin, tenant.as_uuid(), user_id)
+            .await
+            .expect("journal")
+            .into_iter()
+            .find(|(action, metadata)| {
+                action == "iam.email_verification_sent" && metadata["reason"] == "resend"
+            })
+    })
+    .await;
     assert_eq!(enfoui.1["email_masked"], "n***@example.rdc");
     assert!(!enfoui.1.to_string().contains(&jeton));
     assert!(!enfoui.1.to_string().contains(&email_cree));
@@ -442,13 +496,11 @@ async fn activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expi
 
     // 6. Jeton expiré → 410, adresse non vérifiée, jeton consommé (non rejouable).
     let email_expire = format!("expire-verif-{suffixe}@example.rdc");
-    let jeton_invitation =
-        inviter(&state, &app, tenant, owner, membership_owner, &email_expire).await?;
-    let (status, corps) = activer_compte(&app, &jeton_invitation, "MotDePasseExpire2026").await;
-    assert_eq!(status, StatusCode::OK, "activation expiré : {corps}");
-    assert_eq!(corps["verification_email_sent"], true);
-    let user_expire = Uuid::parse_str(corps["user_id"].as_str().expect("user_id"))?;
-    let messages = messages_verification(&capture);
+    let user_expire =
+        creer_utilisateur(&admin, &email_expire, "MotDePasseExpire2026", "active").await?;
+    let (status, corps) = renvoyer_email(&app, &email_expire).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{corps}");
+    let messages = attendre_verifications(&capture, 2).await;
     assert_eq!(messages.len(), 2);
     let jeton_expire = extraire_jeton(&messages[1].corps_texte);
 
@@ -480,7 +532,7 @@ async fn activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expi
 #[tokio::test]
 #[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
 async fn renvoi_sans_enumeration_et_invalidation_du_jeton_precedent() -> anyhow::Result<()> {
-    let (admin, _app_pool, capture, state, app) = preparer_contexte().await?;
+    let (admin, _app_pool, capture, _, app) = preparer_contexte().await?;
 
     let suffixe = Uuid::now_v7().simple().to_string();
     let tenant = creer_tenant(
@@ -492,22 +544,16 @@ async fn renvoi_sans_enumeration_et_invalidation_du_jeton_precedent() -> anyhow:
     .await?;
     let owner_email = format!("owner-renvoi-{suffixe}@example.rdc");
     let owner = creer_utilisateur(&admin, &owner_email, "MotDePasseOwner2026", "active").await?;
-    let membership_owner = creer_appartenance(&admin, tenant, owner, true).await?;
 
     let email_non_verifie = format!("non-verifie-{suffixe}@example.rdc");
-    let jeton_invitation = inviter(
-        &state,
-        &app,
-        tenant,
-        owner,
-        membership_owner,
+    let user_non_verifie = creer_utilisateur(
+        &admin,
         &email_non_verifie,
+        "MotDePasseNonVerifie2026",
+        "active",
     )
     .await?;
-    let (status, corps) = activer_compte(&app, &jeton_invitation, "MotDePasseNonVerifie2026").await;
-    assert_eq!(status, StatusCode::OK, "activation : {corps}");
-    let user_non_verifie = Uuid::parse_str(corps["user_id"].as_str().expect("user_id"))?;
-    assert_eq!(messages_verification(&capture).len(), 1);
+    creer_appartenance(&admin, tenant, user_non_verifie, false).await?;
 
     // 1. Renvoi pour un compte actif non vérifié : 202 générique, nouvel
     //    e-mail, e-mail normalisé (espaces/casse).
@@ -515,26 +561,45 @@ async fn renvoi_sans_enumeration_et_invalidation_du_jeton_precedent() -> anyhow:
         renvoyer_email(&app, &format!("  NON-VERIFIE-{suffixe}@Example.Rdc ")).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(corps["message"], MESSAGE_RENVOI_GENERIQUE);
-    let messages = messages_verification(&capture);
-    assert_eq!(messages.len(), 2, "nouvel e-mail après renvoi");
-    assert_eq!(messages[1].destinataire, email_non_verifie);
-    let jeton_renvoye = extraire_jeton(&messages[1].corps_texte);
+    let messages = attendre_verifications(&capture, 1).await;
+    assert_eq!(messages.len(), 1, "nouvel e-mail après renvoi");
+    assert_eq!(messages[0].destinataire, email_non_verifie);
+    let jeton_renvoye = extraire_jeton(&messages[0].corps_texte);
 
-    let evenements = evenements_audit(&admin, tenant.as_uuid(), user_non_verifie).await?;
-    assert!(
-        evenements.iter().any(|(action, metadata)| {
-            action == "iam.email_verification_sent" && metadata["reason"] == "resend"
-        }),
-        "audit iam.email_verification_sent (resend) : {evenements:?}"
-    );
+    attendre(async || {
+        evenements_audit(&admin, tenant.as_uuid(), user_non_verifie)
+            .await
+            .expect("journal")
+            .into_iter()
+            .find(|(action, metadata)| {
+                action == "iam.email_verification_sent" && metadata["reason"] == "resend"
+            })
+    })
+    .await;
 
-    // 2. Un nouveau renvoi invalide le jeton non consommé précédent : seul le
-    //    dernier jeton émis est valide.
+    // 2. Dans les deux minutes, un autre renvoi répond pareil, n'envoie rien et
+    //    laisse ce lien valable.
+    let (status, corps) = renvoyer_email(&app, &email_non_verifie).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(corps["message"], MESSAGE_RENVOI_GENERIQUE);
+    assert_eq!(messages_verification(&capture).len(), 1, "aucun doublon");
+    let liens: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE consumed_at IS NULL)
+         FROM email_verifications WHERE user_id = $1",
+    )
+    .bind(user_non_verifie)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(liens, (1, 1), "le premier lien reste le bon");
+
+    // Passé ce délai, un renvoi invalide le jeton non consommé précédent : seul
+    // le dernier jeton émis est valide.
+    vieillir_les_liens(&admin, user_non_verifie).await?;
     let (status, _) = renvoyer_email(&app, &email_non_verifie).await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    let messages = messages_verification(&capture);
-    assert_eq!(messages.len(), 3);
-    let dernier_jeton = extraire_jeton(&messages[2].corps_texte);
+    let messages = attendre_verifications(&capture, 2).await;
+    assert_eq!(messages.len(), 2);
+    let dernier_jeton = extraire_jeton(&messages[1].corps_texte);
     assert_ne!(dernier_jeton, jeton_renvoye);
 
     let (status, corps) = verifier_jeton(&app, &jeton_renvoye).await;
@@ -612,7 +677,7 @@ async fn renvoi_sans_enumeration_et_invalidation_du_jeton_precedent() -> anyhow:
     let (status, corps) = activer_compte(&app, &jeton_invitation, "MotDePasseIgnore2026").await;
     assert_eq!(status, StatusCode::OK, "seconde activation : {corps}");
     assert_eq!(corps["account_created"], false);
-    assert_eq!(corps["verification_email_sent"], false);
+    assert_eq!(corps["password_set"], false);
     assert_eq!(
         messages_verification(&capture).len(),
         nombre_avant,

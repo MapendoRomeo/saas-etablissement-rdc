@@ -6,6 +6,8 @@ export function messageErreurUtilisateur(code: string): string {
   switch (code) {
     case "FORBIDDEN":
       return "Vous n'avez pas la permission requise pour gérer les utilisateurs de cet établissement.";
+    case "STEP_UP_REQUIRED":
+      return "Votre identité n'a pas été confirmée : l'invitation n'est pas partie.";
     case "USER_NOT_FOUND":
       return "Cet utilisateur est introuvable dans cet établissement.";
     case "LAST_ACTIVE_ADMIN":
@@ -31,6 +33,13 @@ export function messageSessionsRevoquees(nombre: number): string {
   return `${nombre} sessions ont été révoquées immédiatement.`;
 }
 
+/** Retirer un rôle demande de pouvoir l'accorder. */
+export function messageErreurRetraitRole(code: string): string {
+  return code === "PRIVILEGE_ESCALATION"
+    ? "Vous ne pouvez retirer qu'un rôle dont vous détenez tous les droits, dans une portée au moins égale."
+    : messageErreurAttributionRole(code);
+}
+
 /**
  * Traduction locale des codes d'erreur de l'attribution et du retrait des
  * rôles d'un membre (US-03-06, FR-IAM-003, FR-IAM-006, FR-IAM-007). Le
@@ -42,6 +51,8 @@ export function messageErreurAttributionRole(code: string): string {
       return "Vous n'avez pas la permission requise pour gérer les rôles de cet établissement.";
     case "PRIVILEGE_ESCALATION":
       return "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
+    case "STEP_UP_REQUIRED":
+      return "Votre identité n'a pas été confirmée : le rôle n'a pas été attribué.";
     case "USER_NOT_FOUND":
       return "Cet utilisateur est introuvable dans cet établissement.";
     case "ROLE_NOT_FOUND":

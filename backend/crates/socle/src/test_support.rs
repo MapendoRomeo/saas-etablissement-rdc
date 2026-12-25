@@ -40,3 +40,16 @@ pub async fn verrouiller_provisionnement() -> GardeProvisionnement {
         _grappe: grappe,
     }
 }
+
+/// Relit `lecture` jusqu'à ce qu'elle rende une valeur, cinq secondes au plus :
+/// les messages de compte partent après la réponse, et leur trace au journal
+/// après eux.
+pub async fn attendre<T>(mut lecture: impl AsyncFnMut() -> Option<T>) -> T {
+    for _ in 0..500 {
+        if let Some(valeur) = lecture().await {
+            return valeur;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("toujours rien au bout de cinq secondes");
+}

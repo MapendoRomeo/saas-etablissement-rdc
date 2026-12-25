@@ -25,7 +25,7 @@ export async function POST(request: Request): Promise<Response> {
   const jeton = lireJetonRafraichissement(request);
   if (!jeton) return reponseSessionInvalideAvecPurge();
 
-  const resultat = await rafraichirSession(jeton);
+  const resultat = await rafraichirSession(request, jeton);
   if (!resultat.ok) {
     return reponseEchecRafraichissement(
       resultat.motif,

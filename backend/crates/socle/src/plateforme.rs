@@ -507,34 +507,29 @@ pub async fn creer_tenant(
         }
     };
 
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "tenant": {
-                "id": tenant,
-                "code": code,
-                "name": nom,
-                "status": "configuration",
-                "establishment_type": type_etablissement,
-                "country": pays,
-                "domain": domaine,
-            },
-            "invitation": {
-                "id": invitation_id,
-                "tenant_id": tenant,
-                "email": email_admin,
-                "role_code": ROLE_ADMIN_INITIAL,
-                "expires_at": expires_at,
-                "status": "pending",
-                "is_initial_admin": true,
-            },
-            // Conservé côté API (tests, administration) ; le BFF web ne relaie
-            // jamais le jeton — le lien d'activation part uniquement par e-mail.
-            "invitation_token": jeton,
-            "invitation_email_sent": invitation_email_sent,
-        })),
-    )
-        .into_response()
+    let corps = json!({
+        "tenant": {
+            "id": tenant,
+            "code": code,
+            "name": nom,
+            "status": "configuration",
+            "establishment_type": type_etablissement,
+            "country": pays,
+            "domain": domaine,
+        },
+        "invitation": {
+            "id": invitation_id,
+            "tenant_id": tenant,
+            "email": email_admin,
+            "role_code": ROLE_ADMIN_INITIAL,
+            "expires_at": expires_at,
+            "status": "pending",
+            "is_initial_admin": true,
+        },
+        "invitation_email_sent": invitation_email_sent,
+    });
+    let corps = crate::iam::avec_jeton_de_test(corps, &jeton);
+    (StatusCode::CREATED, Json(corps)).into_response()
 }
 
 /// Ligne retournée par `iam_lister_tenants_plateforme` :

@@ -158,7 +158,7 @@ async fn un_mot_de_passe_reinitialise_est_signale_dans_chaque_etablissement_acti
         banc.notifications(&compte, SECURITE).await.is_empty(),
         "une simple demande ne change rien"
     );
-    let courriel = banc.emails.messages().pop().expect("e-mail").corps_texte;
+    let courriel = banc.emails.attendre(1).await.remove(0).corps_texte;
     let jeton: String = courriel
         .split("token=")
         .nth(1)
@@ -185,16 +185,25 @@ async fn un_mot_de_passe_reinitialise_est_signale_dans_chaque_etablissement_acti
 async fn la_double_authentification_activee_est_signalee() {
     let banc = banc().await;
     let compte = banc.compte("ENSEIGNANT").await;
+    let confirmee = banc.confirmation(&compte);
+    let entete = [("X-Step-Up-Token", confirmee.as_str())];
     let (_, enrolement) = banc
-        .appeler("POST", "/api/v1/auth/mfa/enroll", &compte, Some(json!({})))
+        .appeler_avec(
+            "POST",
+            "/api/v1/auth/mfa/enroll",
+            &compte,
+            Some(json!({})),
+            &entete,
+        )
         .await;
     let cle = enrolement["manual_key"].as_str().expect("clé");
     let confirmer = async |code: &str| {
-        banc.appeler(
+        banc.appeler_avec(
             "POST",
             "/api/v1/auth/mfa/confirm",
             &compte,
             Some(json!({ "code": code })),
+            &entete,
         )
         .await
         .0
@@ -255,12 +264,14 @@ async fn un_role_attribue_ou_retire_previent_le_membre_et_lui_seul() {
     assert!(banc.notifications(&collegue, DROITS).await.is_empty());
 
     // L'auteur sait ce qu'il vient de faire.
+    let confirmee = banc.confirmation(&banc.directeur);
     let (statut, corps) = banc
-        .appeler(
+        .appeler_avec(
             "POST",
             &roles(&banc.directeur),
             &banc.directeur,
             Some(json!({ "role_code": "DIRECTEUR" })),
+            &[("X-Step-Up-Token", &confirmee)],
         )
         .await;
     assert_eq!(statut, StatusCode::CREATED, "{corps}");

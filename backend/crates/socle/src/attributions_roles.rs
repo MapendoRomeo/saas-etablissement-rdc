@@ -28,10 +28,13 @@
 //! - cohérence de portée : la portée de l'attribution ne dépasse pas celle du
 //!   rôle personnalisé (`422 VALIDATION_ERROR`) ;
 //! - anti-escalade (FR-IAM-006, BR-IAM-07) : l'acteur ne peut attribuer que
-//!   des permissions qu'il détient dans une portée au moins égale
-//!   (`iam::escalade::verifier_attribution`) ; un refus renvoie `403
+//!   des permissions qu'un de ses rôles lui donne dans une portée au moins égale
+//!   (`iam::escalade::verifier_attribution`), et le retrait suit la même règle ;
+//!   le propriétaire peut tout attribuer et tout retirer ; un refus renvoie `403
 //!   PRIVILEGE_ESCALATION` avec un message générique et est audité
-//!   (`iam.privilege_escalation_refused`).
+//!   (`iam.privilege_escalation_refused`) ;
+//! - identité confirmée à l'instant pour un rôle sensible (`401
+//!   STEP_UP_REQUIRED`, architecture § 7.4, `confirmer_octroi`).
 //!
 //! Chaque attribution (`iam.role_assigned`) et chaque retrait
 //! (`iam.role_removed`) est audité (`resource_type = tenant_membership`) avec
@@ -45,12 +48,9 @@
 //! (cascade) ou le retrait d'une attribution prennent effet à la requête
 //! suivante, sans attendre l'expiration du jeton.
 //!
-//! Limites : les entités ciblées par `scope_id` (école, campus, niveau,
-//! grade, section, classe) n'ont pas encore de tables (US-06-*) ; les droits
-//! effectifs agrègent permissions et portées en un unique ensemble
-//! (`DroitsActeur`), suffisant aux contrôles de permission et à
-//! l'anti-escalade — la décision fine par ressource (`iam::portee::autoriser`)
-//! sera branchée sur les routes métier (US-06 et suivantes). Les rôles
+//! `DroitsActeur` réunit les permissions (ce que l'acteur peut faire) et les
+//! garde aussi rôle par rôle, chacun avec sa portée (ce qu'il peut accorder ou
+//! retirer) ; les données visibles viennent de `crate::perimetre`. Les rôles
 //! attribués ne modifient pas `is_owner` : le propriétaire reste géré par
 //! l'appartenance. Un membre non propriétaire dont le rôle est retiré perd
 //! immédiatement ses permissions ; sa session reste valide jusqu'à son
@@ -63,8 +63,8 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    DroitsActeur, EcartEscalade, PorteeCible, est_role_saas_reserve, est_role_systeme,
-    portee_acteur_couvre_cible, portee_couvre_attribution, validate_role_code,
+    DroitsActeur, EcartEscalade, PorteeCible, RoleDetenu, est_role_saas_reserve, est_role_systeme,
+    octroi_sensible, portee_acteur_couvre_cible, portee_couvre_attribution, validate_role_code,
     verifier_attribution,
 };
 use kernel::{TenantId, UserId};
@@ -75,6 +75,7 @@ use uuid::Uuid;
 
 use crate::alertes_compte::droits_modifies;
 use crate::iam::{erreur_interne, est_violation_unique, masquer_email, reponse_erreur};
+use crate::mfa::valider_jeton_step_up;
 use crate::observability::RequestContext;
 use crate::roles_personnalises::{
     PORTEE_ETABLISSEMENT, PORTEE_RESTREINTE, decoder_type_portee, portees_en_json, valider_portees,
@@ -109,6 +110,8 @@ const MESSAGE_ROLE_DEJA_ATTRIBUE: &str = "Ce rôle est déjà attribué à ce me
 const MESSAGE_ATTRIBUTION_INTROUVABLE: &str =
     "Cette attribution de rôle est introuvable dans cet établissement.";
 const MESSAGE_VALIDATION: &str = "Les données de l'attribution de rôle sont invalides.";
+const MESSAGE_RETRAIT_REFUSE: &str = "Vous ne pouvez retirer qu'un rôle dont vous détenez tous les droits, dans une portée au moins \
+     égale.";
 const MESSAGE_ESCALADE: &str =
     "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
 
@@ -164,6 +167,14 @@ impl RoleResolu {
     pub fn code(&self) -> &str {
         match self {
             RoleResolu::Systeme { code, .. } | RoleResolu::Personnalise { code, .. } => code,
+        }
+    }
+
+    /// Code du rôle système, absent pour un rôle personnalisé.
+    pub fn code_systeme(&self) -> Option<&str> {
+        match self {
+            RoleResolu::Systeme { code, .. } => Some(code),
+            RoleResolu::Personnalise { .. } => None,
         }
     }
 
@@ -503,33 +514,23 @@ pub async fn charger_droits_acteur(
                 .await?
                 .into_iter()
                 .collect();
-        return Ok(DroitsActeur {
+        return Ok(DroitsActeur::depuis_roles(vec![RoleDetenu {
+            role_systeme: None,
             permissions,
             portees: Vec::new(),
-        });
+        }]));
     }
 
-    let mut permissions: BTreeSet<String> = BTreeSet::new();
-    let mut portees_retenues: Vec<PorteeCible> = Vec::new();
-    let mut etablissement = false;
-    for attribution in charger_attributions_effectives(conn, tenant_id, membership_id).await? {
-        if attribution.portees.is_empty() {
-            etablissement = true;
-        }
-        portees_retenues.extend(attribution.portees);
-        permissions.extend(attribution.permissions);
-    }
-    let portees = if etablissement {
-        Vec::new()
-    } else {
-        portees_retenues.sort();
-        portees_retenues.dedup();
-        portees_retenues
-    };
-    Ok(DroitsActeur {
-        permissions,
-        portees,
-    })
+    let attributions = charger_attributions_effectives(conn, tenant_id, membership_id).await?;
+    let roles = attributions
+        .into_iter()
+        .map(|attribution| RoleDetenu {
+            role_systeme: attribution.role_systeme,
+            permissions: attribution.permissions.into_iter().collect(),
+            portees: attribution.portees,
+        })
+        .collect();
+    Ok(DroitsActeur::depuis_roles(roles))
 }
 
 /// Rôle attribué, applicable et actif, avec sa portée effective (vide = tout
@@ -680,6 +681,22 @@ pub async fn exiger_permission_partout(
         )),
         Err(err) => Err(erreur_interne(context, &err)),
     }
+}
+
+/// Identité à confirmer avant de donner des permissions sensibles (architecture
+/// § 7.4). À appeler après l'anti-escalade et avant toute écriture : un refus ne
+/// laisse rien derrière lui.
+pub fn confirmer_octroi(
+    state: &AppState,
+    context: &RequestContext,
+    headers: &HeaderMap,
+    session: &ContexteSession,
+    permissions: &[String],
+) -> Result<(), Response> {
+    if octroi_sensible(permissions) {
+        valider_jeton_step_up(state, context, headers, session)?;
+    }
+    Ok(())
 }
 
 fn reponse_utilisateur_introuvable(context: &RequestContext) -> Response {
@@ -867,8 +884,8 @@ fn descripteur_role(role: &RoleResolu) -> (&'static str, Option<String>, Option<
 
 /// Refuse une attribution supérieure aux droits de l'acteur (FR-IAM-006) :
 /// audit `iam.privilege_escalation_refused` puis `403 PRIVILEGE_ESCALATION`
-/// générique. Seuls les champs en cause sont signalés ; les droits détenus par
-/// l'acteur ne sont jamais détaillés.
+/// générique. À l'attribution, seuls les champs en cause sont signalés ; un
+/// retrait n'a pas de champ. Les droits détenus ne sont jamais détaillés.
 #[allow(clippy::too_many_arguments)]
 async fn refuser_escalade(
     mut tx: TenantTx<'_>,
@@ -879,9 +896,11 @@ async fn refuser_escalade(
     role: &RoleResolu,
     portees: &[PorteeCible],
     ecart: &EcartEscalade,
+    retrait: bool,
 ) -> Response {
     let (role_kind, _role_code_colonne, custom_role_id) = descripteur_role(role);
     let metadata = json!({
+        "operation": if retrait { "remove" } else { "assign" },
         "user_id": cible_user_id,
         "email_masked": masquer_email(&membre.email),
         "role_kind": role_kind,
@@ -914,6 +933,15 @@ async fn refuser_escalade(
     }
     if let Err(err) = tx.commit().await {
         return erreur_interne(context, &err);
+    }
+    if retrait {
+        return reponse_erreur(
+            context,
+            StatusCode::FORBIDDEN,
+            "PRIVILEGE_ESCALATION",
+            MESSAGE_RETRAIT_REFUSE,
+            vec![],
+        );
     }
     let mut details = Vec::new();
     if !ecart.permissions_manquantes.is_empty() {
@@ -1273,7 +1301,12 @@ pub async fn attribuer_role_membre(
             return erreur_interne(&context, &err);
         }
     };
-    if let Err(ecart) = verifier_attribution(&droits, role.permissions(), &portees_retenues) {
+    if let Err(ecart) = verifier_attribution(
+        &droits,
+        role.code_systeme(),
+        role.permissions(),
+        &portees_retenues,
+    ) {
         return refuser_escalade(
             tx,
             &context,
@@ -1283,8 +1316,14 @@ pub async fn attribuer_role_membre(
             &role,
             &saisie.scopes,
             &ecart,
+            false,
         )
         .await;
+    }
+    if let Err(reponse) = confirmer_octroi(&state, &context, &headers, &session, role.permissions())
+    {
+        let _ = tx.rollback().await;
+        return reponse;
     }
 
     let assignment_id = Uuid::now_v7();
@@ -1552,6 +1591,37 @@ pub async fn retirer_role_membre(
         },
         (None, None) => None,
     };
+    if let Some(role) = &role_resolu {
+        let effectives =
+            portees_effectives(role.portees_role(), &portees).unwrap_or_else(|| portees.clone());
+        let droits = match charger_droits_acteur(&mut tx, session.tenant_id, session.user_id).await
+        {
+            Ok(droits) => droits,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return erreur_interne(&context, &err);
+            }
+        };
+        if let Err(ecart) = verifier_attribution(
+            &droits,
+            role.code_systeme(),
+            role.permissions(),
+            &effectives,
+        ) {
+            return refuser_escalade(
+                tx,
+                &context,
+                &session,
+                &membre,
+                cible_user_id,
+                role,
+                &portees,
+                &ecart,
+                true,
+            )
+            .await;
+        }
+    }
     let role_nom = role_resolu
         .as_ref()
         .map(|role| role.name().to_string())

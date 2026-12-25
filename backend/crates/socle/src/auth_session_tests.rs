@@ -753,6 +753,7 @@ async fn plusieurs_appartenances_exigent_le_choix_puis_reverifient_l_autorisatio
         &secret,
         &SelectionClaims {
             sub: user,
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::now_v7(),
             iat: maintenant - 600,
             exp: maintenant - 300,

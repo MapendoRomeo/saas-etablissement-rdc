@@ -90,7 +90,7 @@ describe("RolesSysteme", () => {
     render(<RolesSysteme />);
 
     expect(await screen.findByText("Directeur")).toBeInTheDocument();
-    expect(screen.getByText("DIRECTEUR")).toBeInTheDocument();
+    expect(screen.queryByText("DIRECTEUR")).not.toBeInTheDocument();
     expect(screen.getByText("Surveillant")).toBeInTheDocument();
     expect(screen.getByText("Personnel")).toBeInTheDocument();
     expect(

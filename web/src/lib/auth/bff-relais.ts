@@ -11,11 +11,11 @@
  * des mutations, type et taille du corps, session, type de la réponse.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
   COOKIE_STEP_UP,
   MESSAGE_SESSION_INVALIDE,
-  baseApi,
   cookiesSession,
   lireCookie,
   reponseErreurBff,
@@ -94,6 +94,10 @@ const TYPES_REPONSE_AUTORISES = new Set([
   "image/jpeg",
   "image/webp",
 ]);
+
+/** Seule politique de cache relayée : garder, mais revérifier à chaque lecture. */
+const REVALIDATION = "private, no-cache";
+const TYPES_REVALIDABLES = new Set(["image/png", "image/jpeg"]);
 
 const ENTETES_REPONSE_RELAYES = [
   "content-type",
@@ -196,30 +200,25 @@ function entetesVersApi(
   request: Request,
   jeton: string,
   corps: Corps,
-): Headers {
-  const entetes = new Headers({
+): Record<string, string> {
+  const entetes: Record<string, string> = {
     Accept: request.headers.get("accept") ?? "application/json",
     Authorization: `Bearer ${jeton}`,
-  });
-  if (corps.type) entetes.set("Content-Type", corps.type);
+  };
+  if (corps.type) entetes["Content-Type"] = corps.type;
 
   const cle = request.headers.get("idempotency-key");
-  if (cle && CLE_IDEMPOTENCE.test(cle)) entetes.set("Idempotency-Key", cle);
+  if (cle && CLE_IDEMPOTENCE.test(cle)) entetes["Idempotency-Key"] = cle;
 
-  for (const nom of ["if-match", "if-none-match"]) {
+  for (const nom of ["If-Match", "If-None-Match"]) {
     const valeur = request.headers.get(nom);
-    if (valeur && ENTETE_CONDITION.test(valeur)) entetes.set(nom, valeur);
+    if (valeur && ENTETE_CONDITION.test(valeur)) entetes[nom] = valeur;
   }
 
   // Le jeton de step-up vit dans un cookie `HttpOnly` : seul le serveur peut
   // le présenter à l'API pour une action sensible.
   const stepUp = lireCookie(request, COOKIE_STEP_UP);
-  if (stepUp) entetes.set("X-Step-Up-Token", stepUp);
-
-  for (const nom of ["x-forwarded-for", "x-real-ip", "user-agent"]) {
-    const valeur = request.headers.get(nom)?.trim();
-    if (valeur) entetes.set(nom, valeur);
-  }
+  if (stepUp) entetes["X-Step-Up-Token"] = stepUp;
   return entetes;
 }
 
@@ -252,14 +251,20 @@ function traduireEchecBrut(statut: number): Response {
 }
 
 function relayerReponse(reponseApi: Response, cookies: string[]): Response {
+  const type = reponseApi.headers.get("content-type");
+  const typeNu = type?.split(";")[0]?.trim().toLowerCase();
+  // Le logo de l'école se revérifie au lieu de se retélécharger à chaque page.
+  // Ni un document, ni une donnée, ni une réponse qui porte des jetons ne se garde.
+  const revalidable =
+    reponseApi.headers.get("cache-control") === REVALIDATION &&
+    cookies.length === 0 &&
+    (reponseApi.status === 304 || TYPES_REVALIDABLES.has(typeNu ?? ""));
   const entetes = new Headers({
-    "Cache-Control": "no-store",
+    "Cache-Control": revalidable ? REVALIDATION : "no-store",
     "X-Content-Type-Options": "nosniff",
   });
   for (const cookie of cookies) entetes.append("Set-Cookie", cookie);
 
-  const type = reponseApi.headers.get("content-type");
-  const typeNu = type?.split(";")[0]?.trim().toLowerCase();
   const sansCorps =
     reponseApi.status === 204 ||
     reponseApi.status === 205 ||
@@ -315,11 +320,10 @@ export async function relayerVersApi(request: Request): Promise<Response> {
   const delai = DOMAINES_DOCUMENTS.has(domaine) ? DELAI_DOCUMENTS_MS : DELAI_MS;
 
   const appeler = (porteur: string): Promise<Response> =>
-    fetch(`${baseApi()}${chemin}${url.search}`, {
+    appelerApi(request, `${chemin}${url.search}`, {
       method: request.method,
       headers: entetesVersApi(request, porteur, corps),
       body: corps.octets,
-      cache: "no-store",
       redirect: "manual",
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(delai)]),
     });
@@ -335,7 +339,7 @@ export async function relayerVersApi(request: Request): Promise<Response> {
     }
 
     // `jeton` est défini ici : l'absence des deux cookies est déjà traitée.
-    const prolongation = await rafraichirSession(jeton as string);
+    const prolongation = await rafraichirSession(request, jeton as string);
     if (!prolongation.ok) {
       return reponseEchecRafraichissement(
         prolongation.motif,

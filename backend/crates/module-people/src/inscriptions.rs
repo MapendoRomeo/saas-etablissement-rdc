@@ -547,7 +547,8 @@ pub async fn frais_applicables(
                              AND (a.section_id IS NULL OR a.section_id = c.section_id)
                              AND (a.student_category_id IS NULL
                                   OR a.student_category_id = s.category_id)
-                             AND (a.campus_id IS NULL OR a.campus_id = c.campus_id)))
+                             AND (a.campus_id IS NULL OR a.campus_id = c.campus_id)
+                             AND (a.class_id IS NULL OR a.class_id = c.id)))
          ORDER BY f.mandatory DESC, f.name",
     )
     .bind(acteur.tenant_id())

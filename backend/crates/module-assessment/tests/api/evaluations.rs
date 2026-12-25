@@ -409,3 +409,24 @@ async fn les_familles_et_les_autres_etablissements_ne_voient_aucune_evaluation()
         .await;
     assert_eq!(statut, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_trace_d_une_suppression_dit_de_quel_cours() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let id = contexte
+        .creer(&ecole.enseignant, ecole.cours_a[0], json!({}))
+        .await;
+    let (statut, corps) = contexte
+        .appeler(
+            "DELETE",
+            &format!("/evaluations/{id}"),
+            &ecole.enseignant,
+            None,
+        )
+        .await;
+    assert_eq!(statut, StatusCode::NO_CONTENT, "{corps}");
+    let (avant, _) = contexte.audit("evaluation.deleted").await;
+    assert_eq!(avant["class_subject_id"], json!(ecole.cours_a[0]));
+}

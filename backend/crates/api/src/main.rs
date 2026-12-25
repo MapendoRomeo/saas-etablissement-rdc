@@ -4,9 +4,11 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use socle::garde_fous;
+use socle::mail::ENVOIS;
 use socle::metrics::Metrics;
 use socle::state::{AppState, AuthConfig, ReadinessConfig};
 use sqlx::postgres::PgPoolOptions;
@@ -15,6 +17,10 @@ use tracing_subscriber::EnvFilter;
 
 /// Connexions simultanées par défaut ; `API_DB_MAX_CONNECTIONS` l'ajuste.
 const CONNEXIONS_PAR_DEFAUT: u32 = 20;
+
+/// Attente des messages en cours d'envoi à l'arrêt ; un orchestrateur interrompt
+/// de force après trente secondes.
+const DELAI_ENVOIS: Duration = Duration::from_secs(20);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -93,6 +99,11 @@ async fn main() -> anyhow::Result<()> {
     .await
     .context("erreur du serveur HTTP")?;
 
+    if !ENVOIS.terminer(DELAI_ENVOIS).await {
+        tracing::warn!("arrêt de l'API avant la fin des envois en cours");
+        // Un envoi encore bloqué retiendrait la fin du processus.
+        std::process::exit(0);
+    }
     Ok(())
 }
 
@@ -115,6 +126,22 @@ fn connexions_max() -> anyhow::Result<u32> {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    signal_d_arret().await;
     tracing::info!("arrêt de l'API demandé");
+}
+
+/// Interruption au clavier, ou `SIGTERM` d'un orchestrateur.
+async fn signal_d_arret() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminaison) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminaison.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

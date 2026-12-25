@@ -385,7 +385,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let annee = annee_modifiable(&mut op, saisie.academic_year_id).await?;
     verifier(&saisie, &natures_de_l_annee(&mut op, annee).await?)?;
     verifier_portee(
@@ -470,7 +470,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let version = version_requise(saisie.version)?;
     let avant = relire(&mut op, id).await?;
     annee_modifiable(&mut op, Some(avant.academic_year_id)).await?;
@@ -588,7 +588,7 @@ pub async fn dupliquer(
     Path(id): Path<Uuid>,
     Corps(copie): Corps<Copie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let modele = relire(&mut op, id).await?;
     annee_modifiable(&mut op, Some(modele.academic_year_id)).await?;
     let grades: BTreeSet<Uuid> = copie.grade_ids.into_iter().collect();

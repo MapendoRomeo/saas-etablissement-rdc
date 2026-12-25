@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowRight,
   ChevronRight,
@@ -8,6 +10,7 @@ import {
   CircleSlash,
   Cog,
   Download,
+  ListFilter,
   X,
 } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
@@ -29,7 +32,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -46,8 +48,12 @@ import {
   type PaginationAudit,
   type ResultatAudit,
 } from "@/lib/api/audit";
+import { ErreurApi, cleLecture } from "@/lib/api/requetes";
+import { listerUtilisateurs, type Utilisateur } from "@/lib/api/utilisateurs";
 import { formatDate, formatLongDate, formatTime } from "@/lib/format";
-import { decrirePortee, estIdentifiantUuid, normaliserPortees } from "@/lib/roles/portee";
+import { remplacerParametres } from "@/lib/navigation/url";
+import { estIdentifiantUuid, normaliserPortees } from "@/lib/roles/portee";
+import { usePermissions } from "@/lib/session";
 import {
   DOMAINES_AUDIT,
   RESULTATS_AUDIT,
@@ -63,7 +69,9 @@ import {
 import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
 import { jourProche } from "@/features/compte/moments";
 import { Pagination } from "@/features/compte/pagination";
+import { PorteeNommee } from "@/features/roles/cibles";
 import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
+import { messageErreurUtilisateur } from "@/features/utilisateurs/messages-utilisateurs";
 
 /**
  * Journal d'audit de l'établissement (US-03-07, US-18-03, FR-AUD-001..004,
@@ -71,8 +79,9 @@ import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
  *
  * Un journal, pas une table : les entrées sont rangées par jour et chacune dit
  * quoi, par qui, sur quoi et à quelle heure. En lecture seule (append-only),
- * avec filtres période, acteur, action, ressource, résultat et cible
- * (`?cible=<userId>` depuis la fiche utilisateur), panneau de détail (résultat,
+ * avec filtres période, acteur (choisi par son nom), action, ressource,
+ * résultat, cible (`?cible=<userId>` depuis la fiche utilisateur) et élément
+ * (`?ressource=<id>`, posé depuis un détail), panneau de détail (résultat,
  * IP, appareil, valeurs avant/après autorisées, métadonnées JSON), pagination
  * serveur et export CSV protégé (`audit.read`) et audité (`audit.exported`).
  * Les filtres ne portent jamais de données sensibles. Une session invalide
@@ -82,6 +91,8 @@ import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
  */
 
 const TOUS_RESULTATS = "__tous_resultats__";
+const PARAMETRE_CIBLE = "cible";
+const PARAMETRE_RESSOURCE = "ressource";
 
 type ChoixCode = { code: string; libelle: string; domaine?: string };
 
@@ -112,7 +123,8 @@ function texteMetadata(
 }
 
 function acteurAudit(evenement: EvenementAudit): string {
-  return evenement.actor_email ?? evenement.actor_user_id ?? "Système";
+  if (evenement.actor_email) return evenement.actor_email;
+  return evenement.actor_user_id ? "Compte inconnu" : "Système";
 }
 
 function cibleAudit(evenement: EvenementAudit): string | null {
@@ -130,23 +142,60 @@ function roleAudit(evenement: EvenementAudit): string | null {
   );
 }
 
-function porteeAudit(evenement: EvenementAudit): string | null {
-  const brutes = evenement.metadata.scopes;
-  if (Array.isArray(brutes) && brutes.length > 0) {
-    const portees = normaliserPortees(brutes);
-    if (portees && portees.length > 0) return decrirePortee(portees);
-  }
+function porteeAudit(evenement: EvenementAudit): React.ReactNode {
+  const portees = normaliserPortees(evenement.metadata.scopes);
+  if (portees && portees.length > 0) return <PorteeNommee scopes={portees} />;
   const scope = texteMetadata(evenement.metadata, "scope");
   if (scope === "tenant") return "Établissement";
   if (scope === "restricted") return "Portée restreinte";
   return null;
 }
 
-function resumeRolePortee(evenement: EvenementAudit): string | null {
-  const role = roleAudit(evenement);
-  const portee = porteeAudit(evenement);
-  if (role && portee) return `${role} · ${portee}`;
-  return role ?? portee;
+/** Membres de l'école, pour choisir quelqu'un par son nom ou son adresse. */
+function useMembres() {
+  const { peut } = usePermissions();
+  return useQuery<Utilisateur[], ErreurApi>({
+    queryKey: cleLecture("/users"),
+    enabled: peut("user.read"),
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const resultat = await listerUtilisateurs();
+      if (resultat.ok) return resultat.utilisateurs;
+      throw new ErreurApi({
+        ...resultat,
+        statut: 500,
+        message: messageErreurUtilisateur(resultat.code),
+      });
+    },
+  });
+}
+
+/** Filtre posé ailleurs que dans le formulaire, et qu'on retire d'un clic. */
+function FiltrePose({
+  libelle,
+  children,
+  surRetrait,
+}: {
+  libelle: string;
+  children: React.ReactNode;
+  surRetrait: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 self-start rounded-full bg-selection py-1.5 pr-1.5 pl-4 text-small text-texte-1">
+      <span>{libelle}</span>
+      <span className="font-semibold break-all">{children}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-label={`Retirer ce filtre (${libelle.toLowerCase()})`}
+        onClick={surRetrait}
+      >
+        <X aria-hidden="true" className="size-4" />
+        Retirer
+      </Button>
+    </div>
+  );
 }
 
 function telechargerFichierCsv(contenu: string, nomFichier: string) {
@@ -257,7 +306,8 @@ function LigneJournal({
   evenement: EvenementAudit;
   surDetail: () => void;
 }) {
-  const roleEtPortee = resumeRolePortee(evenement);
+  const role = roleAudit(evenement);
+  const portee = porteeAudit(evenement);
   return (
     <li className="group/entree relative -mx-3 flex items-center gap-3.5 rounded-lg px-3 py-3 transition-colors not-last:after:absolute not-last:after:inset-x-3 not-last:after:bottom-0 not-last:after:border-b not-last:after:border-separateur hover:bg-structure">
       <time
@@ -285,9 +335,11 @@ function LigneJournal({
             <Cible evenement={evenement} />
           </span>
         </p>
-        {roleEtPortee ? (
+        {role || portee ? (
           <p className="text-caption break-words text-texte-2">
-            {roleEtPortee}
+            {role}
+            {role && portee ? " · " : null}
+            {portee}
           </p>
         ) : null}
         <span className="text-small md:hidden">
@@ -345,10 +397,14 @@ function BlocDonnees({
 function DetailEvenement({
   evenement,
   surFermeture,
+  surElement,
 }: {
   evenement: EvenementAudit;
   surFermeture: () => void;
+  /** Ne garde au journal que ce qui concerne cet élément. */
+  surElement: (id: string) => void;
 }) {
+  const element = evenement.resource_id;
   return (
     <Dialog
       open
@@ -387,10 +443,10 @@ function DetailEvenement({
             },
             {
               libelle: "Cible",
-              valeur: (
-                <span className="break-all">
-                  {cibleAudit(evenement) ?? "Aucune"}
-                </span>
+              valeur: cibleAudit(evenement) ? (
+                <Cible evenement={evenement} />
+              ) : (
+                "Aucune"
               ),
             },
             { libelle: "Rôle", valeur: roleAudit(evenement) ?? "Aucun" },
@@ -468,6 +524,16 @@ function DetailEvenement({
           </div>
         </details>
         <DialogFooter>
+          {element ? (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => surElement(element)}
+            >
+              <ListFilter aria-hidden="true" className="size-4.5" />
+              Voir tout ce qui concerne cet élément
+            </Button>
+          ) : null}
           <Button type="button" variant="secondary" onClick={surFermeture}>
             Fermer
           </Button>
@@ -483,21 +549,32 @@ export type JournalAuditProps = {
 };
 
 export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
-  const cibleValide =
-    cibleInitiale && estIdentifiantUuid(cibleInitiale) ? cibleInitiale : null;
+  const recherche = useSearchParams();
+  const [depart] = React.useState(() => {
+    const valide = (id: string | null | undefined) =>
+      id && estIdentifiantUuid(id) ? id : null;
+    return {
+      cible: valide(cibleInitiale),
+      ressource: valide(recherche.get(PARAMETRE_RESSOURCE)),
+    };
+  });
   const [filtres, setFiltres] = React.useState<FiltresAudit>(() => ({
     page: 1,
     page_size: TAILLE_PAGE_AUDIT,
-    ...(cibleValide ? { target_user_id: cibleValide } : {}),
+    ...(depart.cible ? { target_user_id: depart.cible } : {}),
+    ...(depart.ressource ? { resource_id: depart.ressource } : {}),
   }));
-  const [cible, setCible] = React.useState<string | null>(cibleValide);
+  const [cible, setCible] = React.useState<string | null>(depart.cible);
+  const [ressource, setRessource] = React.useState<string | null>(
+    depart.ressource,
+  );
+  const membres = useMembres();
   const [action, setAction] = React.useState<ChoixCode | null>(null);
   const [resultat, setResultat] = React.useState<string>(TOUS_RESULTATS);
-  const [acteur, setActeur] = React.useState("");
+  const [acteur, setActeur] = React.useState<Utilisateur | null>(null);
   const [typeRessource, setTypeRessource] = React.useState<ChoixCode | null>(
     null,
   );
-  const [ressourceId, setRessourceId] = React.useState("");
   const [du, setDu] = React.useState("");
   const [au, setAu] = React.useState("");
   const [erreurFiltres, setErreurFiltres] = React.useState<string | null>(null);
@@ -537,32 +614,14 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
   React.useEffect(() => {
     if (lanceRef.current) return;
     lanceRef.current = true;
-    void charger({
-      page: 1,
-      page_size: TAILLE_PAGE_AUDIT,
-      ...(cibleValide ? { target_user_id: cibleValide } : {}),
-    });
-  }, [charger, cibleValide]);
+    void charger(filtres);
+  }, [charger, filtres]);
 
   function appliquerFiltres() {
     const filtreResultat =
       resultat === TOUS_RESULTATS ? undefined : (resultat as ResultatAudit);
-    const acteurNettoye = acteur.trim();
-    const ressourceNettoyee = ressourceId.trim();
     const filtreDu = du.trim() === "" ? undefined : du.trim();
     const filtreAu = au.trim() === "" ? undefined : au.trim();
-    if (acteurNettoye && !estIdentifiantUuid(acteurNettoye)) {
-      setErreurFiltres(
-        "L'identifiant de l'acteur doit être un identifiant valide.",
-      );
-      return;
-    }
-    if (ressourceNettoyee && !estIdentifiantUuid(ressourceNettoyee)) {
-      setErreurFiltres(
-        "L'identifiant de la ressource doit être un identifiant valide.",
-      );
-      return;
-    }
     if (filtreDu && filtreAu && filtreAu < filtreDu) {
       setErreurFiltres(
         "La date de fin doit être postérieure ou égale à la date de début.",
@@ -576,38 +635,50 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
       page_size: TAILLE_PAGE_AUDIT,
       action: action?.code,
       result: filtreResultat,
-      actor_user_id: acteurNettoye || undefined,
+      actor_user_id: acteur?.id,
       resource_type: typeRessource?.code,
-      resource_id: ressourceNettoyee || undefined,
+      resource_id: ressource ?? undefined,
       from: filtreDu,
       to: filtreAu,
       target_user_id: cible ?? undefined,
     });
   }
 
-  function reinitialiserFiltres() {
+  /** Repart de zéro, ou de ce seul élément : « tout » ce qui le concerne. */
+  function reinitialiserFiltres(element: string | null = null) {
     setAction(null);
     setResultat(TOUS_RESULTATS);
-    setActeur("");
+    setActeur(null);
     setTypeRessource(null);
-    setRessourceId("");
+    setRessource(element);
     setDu("");
     setAu("");
     setCible(null);
     setErreurFiltres(null);
     setBanniereExport(null);
-    void charger({ page: 1, page_size: TAILLE_PAGE_AUDIT });
+    remplacerParametres({
+      [PARAMETRE_CIBLE]: null,
+      [PARAMETRE_RESSOURCE]: element,
+    });
+    void charger({
+      page: 1,
+      page_size: TAILLE_PAGE_AUDIT,
+      resource_id: element ?? undefined,
+    });
   }
 
   function retirerCible() {
     setCible(null);
     setBanniereExport(null);
-    void charger({
-      ...filtres,
-      page: 1,
-      page_size: TAILLE_PAGE_AUDIT,
-      target_user_id: undefined,
-    });
+    remplacerParametres({ [PARAMETRE_CIBLE]: null });
+    void charger({ ...filtres, page: 1, target_user_id: undefined });
+  }
+
+  function retirerRessource() {
+    setRessource(null);
+    setBanniereExport(null);
+    remplacerParametres({ [PARAMETRE_RESSOURCE]: null });
+    void charger({ ...filtres, page: 1, resource_id: undefined });
   }
 
   function allerPage(page: number) {
@@ -676,6 +747,7 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
   }
 
   const pagination = etat.phase === "liste" ? etat.pagination : null;
+  const premier = etat.phase === "liste" ? etat.evenements[0] : undefined;
 
   return (
     <>
@@ -780,18 +852,32 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
                 aria-hidden="true"
                 className="size-4 transition-transform duration-200 ease-out group-open/precis:rotate-90"
               />
-              Chercher une personne ou un objet précis
+              Chercher une personne ou un type d&apos;élément
             </summary>
-            <div className="grid gap-4 pt-3 md:grid-cols-3">
-              <FormField id="audit-acteur" label="Acteur (identifiant)">
-                <Input
-                  value={acteur}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="UUID de l'acteur"
-                  onChange={(evenement) => setActeur(evenement.target.value)}
-                />
-              </FormField>
+            <div className="grid gap-4 pt-3 md:grid-cols-2">
+              {/* Sans accès aux comptes, il n'y a personne à proposer. */}
+              {membres.isEnabled ? (
+                <FormField id="audit-acteur" label="Fait par">
+                  {(controlProps) => (
+                    <SelecteurRecherche<Utilisateur>
+                      {...controlProps}
+                      options={membres.data ?? []}
+                      cleDe={(membre) => membre.id}
+                      libelleDe={(membre) => nomDepuisEmail(membre.email)}
+                      detailDe={(membre) => membre.email}
+                      valeur={acteur}
+                      surChangement={setActeur}
+                      invite="Tout le monde"
+                      aucun={
+                        membres.error?.message ??
+                        (membres.isLoading
+                          ? "Chargement…"
+                          : "Personne de ce nom.")
+                      }
+                    />
+                  )}
+                </FormField>
+              ) : null}
               <FormField id="audit-type-ressource" label="Type de ressource">
                 {(controlProps) => (
                   <SelecteurRecherche<ChoixCode>
@@ -806,41 +892,32 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
                   />
                 )}
               </FormField>
-              <FormField id="audit-ressource" label="Ressource (identifiant)">
-                <Input
-                  value={ressourceId}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="UUID de la ressource"
-                  onChange={(evenement) => setRessourceId(evenement.target.value)}
-                />
-              </FormField>
             </div>
           </details>
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={appliquerFiltres}>
               Appliquer les filtres
             </Button>
-            <Button type="button" variant="ghost" onClick={reinitialiserFiltres}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => reinitialiserFiltres()}
+            >
               Réinitialiser
             </Button>
           </div>
         </div>
 
         {cible ? (
-          <div className="flex flex-wrap items-center gap-2 self-start rounded-lg bg-selection py-1.5 pr-1.5 pl-4 text-small text-texte-1">
-            <span>Membre ciblé :</span>
-            <code className="font-mono text-caption break-all">{cible}</code>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={retirerCible}
-            >
-              <X aria-hidden="true" className="size-4" />
-              Retirer ce filtre
-            </Button>
-          </div>
+          <FiltrePose libelle="Membre concerné" surRetrait={retirerCible}>
+            {membres.data?.find((membre) => membre.id === cible)?.email ??
+              "un membre de l'école"}
+          </FiltrePose>
+        ) : null}
+        {ressource ? (
+          <FiltrePose libelle="Un seul élément" surRetrait={retirerRessource}>
+            {premier ? <Cible evenement={premier} /> : "celui de l'événement"}
+          </FiltrePose>
         ) : null}
 
         {erreurFiltres ? (
@@ -900,6 +977,10 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
         <DetailEvenement
           evenement={detail}
           surFermeture={() => setDetail(null)}
+          surElement={(id) => {
+            setDetail(null);
+            reinitialiserFiltres(id);
+          }}
         />
       ) : null}
     </>

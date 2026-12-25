@@ -13,8 +13,9 @@
  * - poser `Cache-Control: no-store` sur toutes les réponses.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
+
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 
 const ENTETES_REPONSE = {
   "Content-Type": "application/json; charset=utf-8",
@@ -37,15 +38,6 @@ function erreur(
     }),
     { status, headers: ENTETES_REPONSE },
   );
-}
-
-function baseApi(): string {
-  const configuree = process.env.API_URL?.trim();
-  const base =
-    configuree && configuree.length > 0
-      ? configuree
-      : "http://127.0.0.1:8081";
-  return base.replace(/\/+$/, "");
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -94,19 +86,10 @@ export async function POST(request: Request): Promise<Response> {
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/reset-password`, {
+    reponseApi = await appelerApi(request, "/api/v1/auth/reset-password", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: relais,
-      cache: "no-store",
-      signal,
     });
   } catch {
     return erreur(

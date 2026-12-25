@@ -29,8 +29,8 @@
 //!   une session ou toutes les autres. Seules les sessions de l'utilisateur
 //!   authentifié sont accessibles ; la révocation prend effet immédiatement
 //!   (statut `revoked`, incrément de version) et est auditée. À la création
-//!   d'une session, l'adresse IP cliente (en-têtes de proxy validés) et
-//!   l'agent utilisateur normalisé sont enregistrés pour identifier l'appareil.
+//!   d'une session, l'adresse du visiteur ([`RequestContext::ip`]) et l'agent
+//!   utilisateur normalisé sont enregistrés pour identifier l'appareil.
 //!
 //! Un tenant non autorisé est refusé (`403 TENANT_NOT_AUTHORIZED`) même avec
 //! un identifiant UUID valide et un ticket ou une session authentique : la
@@ -43,7 +43,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    AccessClaims, SelectionClaims, est_format_jeton_de_rafraichissement_valide, extraire_ip_client,
+    AccessClaims, SelectionClaims, est_format_jeton_de_rafraichissement_valide,
     generate_refresh_token, hash_token, libelle_appareil, normaliser_agent, sign_access_token,
     verify_access_token, verify_selection_ticket,
 };
@@ -54,7 +54,7 @@ use uuid::Uuid;
 use crate::alertes_compte::signaler_appareil;
 use crate::auth::{
     AppartenanceActive, appartenances_en_json, auditer_evenement, charger_appartenances,
-    filtrer_appartenances_actives,
+    filtrer_appartenances_actives, mot_de_passe_inchange,
 };
 use crate::iam::{erreur_interne, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
@@ -84,22 +84,12 @@ type LigneSessionAppareil = (
     bool,
 );
 
-/// Extrait l'adresse IP cliente (en-têtes de proxy `X-Forwarded-For` /
-/// `X-Real-IP`, validée) et l'agent utilisateur normalisé de la requête.
-pub fn appareil_depuis_entetes(headers: &HeaderMap) -> (Option<String>, Option<String>) {
-    let lire = |nom: &str| {
-        headers
-            .get(nom)
-            .and_then(|valeur| valeur.to_str().ok())
-            .map(str::to_string)
-    };
-    let xff = lire("x-forwarded-for");
-    let xri = lire("x-real-ip");
-    let ip = extraire_ip_client(xff.as_deref(), xri.as_deref());
+/// Agent utilisateur normalisé de la requête.
+pub fn agent_depuis_entetes(headers: &HeaderMap) -> Option<String> {
     let agent = headers
         .get(header::USER_AGENT)
         .and_then(|valeur| valeur.to_str().ok());
-    (ip, normaliser_agent(agent))
+    normaliser_agent(agent)
 }
 
 /// Ligne renvoyée par `iam_rafraichir_session` :
@@ -387,7 +377,7 @@ pub async fn selectionner_etablissement(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    let (adresse_ip, agent) = appareil_depuis_entetes(&headers);
+    let (adresse_ip, agent) = (context.ip.clone(), agent_depuis_entetes(&headers));
     let mut details = Vec::new();
     let ticket = match texte_obligatoire(&payload, "selection_ticket") {
         Some(valeur) if !valeur.trim().is_empty() => Some(valeur.trim().to_string()),
@@ -428,11 +418,20 @@ pub async fn selectionner_etablissement(
         );
     };
 
-    let SelectionClaims { sub, jti, .. } =
-        match verify_selection_ticket(state.auth.secret(), &ticket, maintenant_unix()) {
-            Ok(claims) => claims,
-            Err(_) => return reponse_ticket_invalide(&context),
-        };
+    let SelectionClaims {
+        sub,
+        empreinte,
+        jti,
+        ..
+    } = match verify_selection_ticket(state.auth.secret(), &ticket, maintenant_unix()) {
+        Ok(claims) => claims,
+        Err(_) => return reponse_ticket_invalide(&context),
+    };
+    match mot_de_passe_inchange(&state, &context, sub, &empreinte).await {
+        Ok(true) => {}
+        Ok(false) => return reponse_ticket_invalide(&context),
+        Err(reponse) => return reponse,
+    }
 
     let autorisation = match autoriser_acces_tenant(&state, &context, sub, tenant_id).await {
         Ok(autorisation) => autorisation,
@@ -531,7 +530,7 @@ pub async fn basculer_etablissement(
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    let (adresse_ip, agent) = appareil_depuis_entetes(&headers);
+    let (adresse_ip, agent) = (context.ip.clone(), agent_depuis_entetes(&headers));
     let session = match valider_bearer(&state, &context, &headers).await {
         Ok(session) => session,
         Err(reponse) => return reponse,

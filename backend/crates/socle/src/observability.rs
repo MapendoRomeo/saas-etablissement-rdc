@@ -14,7 +14,7 @@ use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
-use iam::libelle_appareil;
+use iam::{extraire_ip_client, libelle_appareil};
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -27,9 +27,9 @@ pub const HEADER_TRACEPARENT: &str = "traceparent";
 pub struct RequestContext {
     pub request_id: String,
     pub trace_id: String,
-    /// Adresse IP cliente validée (en-têtes de proxy ou `ConnectInfo`). Utilisée
-    /// uniquement pour le journal d'audit (US-18-01), jamais journalisée dans
-    /// les logs techniques.
+    /// Adresse du visiteur, la seule retenue pour les limites de débit, les
+    /// appareils et le journal d'audit (US-18-01). Jamais écrite dans les logs
+    /// techniques.
     pub ip: Option<String>,
     /// Libellé d'appareil dérivé de l'agent utilisateur (ex. « Chrome ·
     /// Windows »). Utilisé uniquement pour le journal d'audit (US-18-01).
@@ -119,6 +119,26 @@ pub fn route_label(matched: Option<&MatchedPath>, path: &str) -> String {
     }
 }
 
+/// Adresse écrite par le dernier mandataire de confiance, à défaut celle du pair
+/// TCP.
+fn adresse_du_visiteur(request: &Request, mandataires: usize) -> Option<String> {
+    // Plusieurs lignes d'en-tête forment une seule chaîne. Une ligne illisible y
+    // garde sa place : les rangs se comptent depuis la droite.
+    let chaine = request
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|ligne| String::from_utf8_lossy(ligne.as_bytes()))
+        .collect::<Vec<_>>()
+        .join(",");
+    extraire_ip_client(&chaine, mandataires)
+        .or_else(|| {
+            let pair = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
+            Some(pair.0.ip())
+        })
+        .map(|adresse| adresse.to_canonical().to_string())
+}
+
 /// Middleware unique : identifiants de corrélation, métriques et journal JSON.
 pub async fn observe(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let started = Instant::now();
@@ -139,17 +159,10 @@ pub async fn observe(State(state): State<AppState>, request: Request, next: Next
 
     let route = route_label(request.extensions().get::<MatchedPath>(), &path);
 
-    // Contexte d'appareil destiné au seul journal d'audit (US-18-01) : adresse
-    // IP validée depuis les en-têtes de proxy de confiance, à défaut le pair
-    // TCP (`ConnectInfo`), et libellé d'appareil dérivé de l'agent utilisateur.
-    // Ces valeurs ne sont jamais journalisées dans les logs techniques.
-    let (ip_entetes, agent) = crate::session::appareil_depuis_entetes(request.headers());
-    let ip = ip_entetes.or_else(|| {
-        request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|connect| connect.0.ip().to_string())
-    });
+    // Adresse et appareil du visiteur, jamais journalisés dans les logs
+    // techniques.
+    let ip = adresse_du_visiteur(&request, state.garde_fous.config.mandataires_de_confiance);
+    let agent = crate::session::agent_depuis_entetes(request.headers());
     let appareil = Some(libelle_appareil(agent.as_deref()));
 
     let context = RequestContext {

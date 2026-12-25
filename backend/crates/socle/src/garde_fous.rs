@@ -1,9 +1,13 @@
 //! Garde-fous réseau et sécurité des requêtes HTTP (US-04-05, FR-API-006,
 //! architecture § 9.5, § 13.1).
 //!
-//! * **Limitation de débit** par IP, utilisateur et tenant sur les endpoints
-//!   sensibles : compteur à fenêtre fixe de 60 s dans Redis (`REDIS_URL`) ou,
-//!   à défaut, en mémoire du processus (développement / tests). Les réponses
+//! * **Limitation de débit** : par personne et par établissement avec une
+//!   session, par adresse sans elle. Une école entière, ou les abonnés d'un
+//!   opérateur mobile, peuvent n'avoir qu'une adresse : elle n'est comptée que
+//!   si personne n'est identifié, et seuls les secrets faux (mot de passe, second
+//!   facteur, jeton reçu par e-mail) y rencontrent une petite limite. Compteur à
+//!   fenêtre fixe de 60 s dans Redis (`REDIS_URL`) ou, à défaut, en mémoire du
+//!   processus (développement / tests). Les réponses
 //!   `429 TOO_MANY_REQUESTS` incluent `Retry-After` ; chaque dépassement est
 //!   compté (`rate_limit_exceeded_total{dimension,route}`) et journalisé sans
 //!   identité brute. Si le backend Redis est indisponible, la requête passe
@@ -21,18 +25,17 @@
 //!   appliquée par `DefaultBodyLimit` (réponse `413`).
 //!
 //! Les routes de santé (`/health/*`), `/version` et `/metrics` ne sont pas
-//! limitées en débit. Les dimensions utilisateur et tenant proviennent du jeton
-//! d'accès `Bearer` **vérifié en signature** (sans lecture en base : le
-//! handler revalide ensuite la session) ; sans jeton valide, seule la
-//! dimension IP s'applique.
+//! limitées en débit. La personne et l'établissement viennent du jeton d'accès
+//! `Bearer` **vérifié en signature** (sans lecture en base : le handler revalide
+//! ensuite la session), l'adresse de [`RequestContext::ip`].
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::ops::ControlFlow;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use axum::extract::{ConnectInfo, MatchedPath, Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -40,10 +43,11 @@ use iam::{hash_token, verify_access_token};
 use tenant_db::rate_limit::{
     DecisionDebit, LimiteurRedis, RateLimitError, cle_de_debit_valide, parametres_debit_valides,
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::observability::{RequestContext, route_label};
-use crate::session::{appareil_depuis_entetes, maintenant_unix};
+use crate::session::maintenant_unix;
 use crate::state::AppState;
 
 /// Fenêtre de comptage de la limitation de débit (secondes).
@@ -58,14 +62,25 @@ pub const TAILLE_MAX_CORPS_DEFAUT: usize = 1024 * 1024;
 pub const TAILLE_MAX_CORPS_MAX: usize = 10 * 1024 * 1024;
 /// Capacité maximale du limiteur en mémoire (garde-fou mémoire).
 const ENTREES_MEMOIRE_MAX: usize = 50_000;
+/// Essais d'un secret évalués à la fois pour une adresse. Les suivants attendent
+/// au lieu d'être refusés, et sont jugés d'après les échecs qui les précèdent.
+const ESSAIS_SIMULTANES: usize = 8;
+/// Une école vaut vingt personnes à plein régime : elle ne prend pas tout le
+/// service, mais des centaines de familles ouvrent les bulletins le même soir.
+const PERSONNES_A_LA_FOIS: u32 = 20;
+/// Réponse gardée par le navigateur et revérifiée à chaque lecture.
+const REVALIDATION: &str = "private, no-cache";
 
 const MESSAGE_TROP_DE_REQUETES: &str = "Trop de requêtes. Réessayez dans quelques instants.";
 const MESSAGE_DELAI_DEPASSE: &str = "Le délai de traitement de la requête est dépassé.";
 
 /// Limites de débit par minute pour chaque classe de route et chaque dimension.
+/// `*_ip` ne compte que les demandes sans session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitesDebit {
     pub auth_ip: u32,
+    /// Secrets faux présentés depuis une adresse.
+    pub auth_echecs_ip: u32,
     pub auth_utilisateur: u32,
     pub auth_tenant: u32,
     pub export_ip: u32,
@@ -79,15 +94,16 @@ pub struct LimitesDebit {
 impl Default for LimitesDebit {
     fn default() -> Self {
         Self {
-            auth_ip: 30,
+            auth_ip: 600,
+            auth_echecs_ip: 30,
             auth_utilisateur: 20,
-            auth_tenant: 120,
+            auth_tenant: 600,
             export_ip: 60,
             export_utilisateur: 10,
             export_tenant: 30,
             api_ip: 300,
             api_utilisateur: 300,
-            api_tenant: 600,
+            api_tenant: 6_000,
         }
     }
 }
@@ -100,9 +116,15 @@ impl LimitesDebit {
         let defauts = Self::default();
         let auth = variable_u64(
             "API_RATE_LIMIT_AUTH_PER_MINUTE",
-            u64::from(defauts.auth_ip),
+            u64::from(defauts.auth_echecs_ip),
             1,
             10_000,
+        )? as u32;
+        let auth_ip = variable_u64(
+            "API_RATE_LIMIT_AUTH_IP_PER_MINUTE",
+            u64::from(defauts.auth_ip),
+            1,
+            100_000,
         )? as u32;
         let export = variable_u64(
             "API_RATE_LIMIT_EXPORT_PER_MINUTE",
@@ -117,15 +139,16 @@ impl LimitesDebit {
             100_000,
         )? as u32;
         Ok(Self {
-            auth_ip: auth,
+            auth_ip: auth_ip.max(auth),
+            auth_echecs_ip: auth,
             auth_utilisateur: auth,
-            auth_tenant: auth.saturating_mul(4),
+            auth_tenant: auth.saturating_mul(PERSONNES_A_LA_FOIS),
             export_ip: export.saturating_mul(6),
             export_utilisateur: export,
             export_tenant: export.saturating_mul(3),
             api_ip: api,
             api_utilisateur: api,
-            api_tenant: api.saturating_mul(2),
+            api_tenant: api.saturating_mul(PERSONNES_A_LA_FOIS),
         })
     }
 }
@@ -136,6 +159,10 @@ pub struct ConfigGardeFous {
     pub timeout_requete: Duration,
     pub taille_max_corps: usize,
     pub limites: LimitesDebit,
+    /// Mandataires de confiance devant l'API (`API_TRUSTED_PROXY_HOPS`) : rang,
+    /// depuis la droite de `X-Forwarded-For`, de l'adresse du visiteur. `0` :
+    /// seule compte l'adresse du pair TCP.
+    pub mandataires_de_confiance: usize,
 }
 
 impl Default for ConfigGardeFous {
@@ -144,6 +171,7 @@ impl Default for ConfigGardeFous {
             timeout_requete: Duration::from_secs(TIMEOUT_DEFAUT_SECONDES),
             taille_max_corps: TAILLE_MAX_CORPS_DEFAUT,
             limites: LimitesDebit::default(),
+            mandataires_de_confiance: 0,
         }
     }
 }
@@ -169,6 +197,7 @@ impl ConfigGardeFous {
             timeout_requete: Duration::from_secs(timeout_secondes),
             taille_max_corps,
             limites: LimitesDebit::depuis_env()?,
+            mandataires_de_confiance: variable_u64("API_TRUSTED_PROXY_HOPS", 0, 0, 10)? as usize,
         })
     }
 }
@@ -283,6 +312,35 @@ impl LimiteurMemoire {
             restant: limite - entree.compteur,
         })
     }
+
+    /// Même contrat que [`LimiteurRedis::consulter`].
+    pub async fn consulter(
+        &self,
+        cle: &str,
+        limite: u32,
+        fenetre_secondes: u32,
+    ) -> Result<DecisionDebit, RateLimitError> {
+        if !cle_de_debit_valide(cle) {
+            return Err(RateLimitError::CleInvalide);
+        }
+        if !parametres_debit_valides(limite, fenetre_secondes) {
+            return Err(RateLimitError::ParametreInvalide);
+        }
+        let garde = self.entrees.lock().unwrap_or_else(|p| p.into_inner());
+        let courante = garde.get(cle).and_then(|entree| {
+            let fenetre = Duration::from_secs(u64::from(entree.fenetre_secondes.max(1)));
+            let reste = fenetre.saturating_sub(entree.debut.elapsed());
+            (!reste.is_zero()).then_some((entree.compteur, reste))
+        });
+        Ok(match courante {
+            Some((compteur, reste)) if compteur >= limite => DecisionDebit::Refuse {
+                retry_after_secondes: reste.as_secs_f64().ceil() as u64,
+            },
+            _ => DecisionDebit::Autorise {
+                restant: limite - courante.map_or(0, |(compteur, _)| compteur),
+            },
+        })
+    }
 }
 
 impl Default for LimiteurMemoire {
@@ -309,15 +367,55 @@ impl LimiteurDebit {
             Self::Redis(limiteur) => limiteur.verifier(cle, limite, fenetre_secondes).await,
         }
     }
+
+    pub async fn consulter(
+        &self,
+        cle: &str,
+        limite: u32,
+        fenetre_secondes: u32,
+    ) -> Result<DecisionDebit, RateLimitError> {
+        match self {
+            Self::Memoire(limiteur) => limiteur.consulter(cle, limite, fenetre_secondes).await,
+            Self::Redis(limiteur) => limiteur.consulter(cle, limite, fenetre_secondes).await,
+        }
+    }
+}
+
+/// Files d'attente des essais sans session, une par adresse active.
+#[derive(Default)]
+struct FilesEssais(Mutex<HashMap<String, Arc<Semaphore>>>);
+
+impl FilesEssais {
+    async fn attendre(&self, cle: &str) -> Option<OwnedSemaphorePermit> {
+        let file = {
+            let mut files = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            // Une file inoccupée n'est plus tenue que par cette table.
+            files.retain(|_, file| Arc::strong_count(file) > 1);
+            files
+                .entry(cle.to_string())
+                .or_insert_with(|| Arc::new(Semaphore::new(ESSAIS_SIMULTANES)))
+                .clone()
+        };
+        file.acquire_owned().await.ok()
+    }
 }
 
 /// Ensemble des garde-fous partagés par l'API (configuration + limiteur).
 pub struct GardeFous {
     pub config: ConfigGardeFous,
     pub limiteur: LimiteurDebit,
+    essais: FilesEssais,
 }
 
 impl GardeFous {
+    pub fn nouveau(config: ConfigGardeFous, limiteur: LimiteurDebit) -> Self {
+        Self {
+            config,
+            limiteur,
+            essais: FilesEssais::default(),
+        }
+    }
+
     /// Construit les garde-fous depuis l'environnement : `REDIS_URL` active le
     /// limiteur Redis distribué ; sans lui, un limiteur en mémoire par processus
     /// est utilisé (journalisé) pour le développement local.
@@ -338,15 +436,17 @@ impl GardeFous {
                 LimiteurDebit::Memoire(LimiteurMemoire::new())
             }
         };
-        Ok(Self { config, limiteur })
+        Ok(Self::nouveau(config, limiteur))
     }
 
     /// Garde-fous de test hors ligne : limiteur en mémoire, limites très
-    /// élevées pour ne pas perturber les tests métier existants.
+    /// élevées pour ne pas perturber les tests métier existants, derrière un
+    /// mandataire de confiance.
     #[cfg(any(test, feature = "banc-essai"))]
     pub fn pour_tests() -> Self {
         let limites = LimitesDebit {
             auth_ip: 1_000_000,
+            auth_echecs_ip: 1_000_000,
             auth_utilisateur: 1_000_000,
             auth_tenant: 1_000_000,
             export_ip: 1_000_000,
@@ -356,13 +456,14 @@ impl GardeFous {
             api_utilisateur: 1_000_000,
             api_tenant: 1_000_000,
         };
-        Self {
-            config: ConfigGardeFous {
+        Self::nouveau(
+            ConfigGardeFous {
                 limites,
+                mandataires_de_confiance: 1,
                 ..ConfigGardeFous::default()
             },
-            limiteur: LimiteurDebit::Memoire(LimiteurMemoire::new()),
-        }
+            LimiteurDebit::Memoire(LimiteurMemoire::new()),
+        )
     }
 }
 
@@ -435,6 +536,11 @@ fn cle_ip(ip: &str, classe: ClasseDebit) -> String {
     format!("rl:ip:{}:{}", hash_token(ip), classe.libelle())
 }
 
+/// Clé des secrets faux présentés depuis une adresse.
+fn cle_echecs(ip: &str) -> String {
+    format!("rl:ip:{}:auth-echecs", hash_token(ip))
+}
+
 /// Clé de débit de la dimension utilisateur.
 fn cle_utilisateur(user_id: Uuid, classe: ClasseDebit) -> String {
     format!("rl:user:{user_id}:{}", classe.libelle())
@@ -445,38 +551,23 @@ fn cle_tenant(tenant_id: Uuid, classe: ClasseDebit) -> String {
     format!("rl:tenant:{tenant_id}:{}", classe.libelle())
 }
 
-struct IdentitesDebit {
-    ip: String,
-    utilisateur: Option<Uuid>,
-    tenant: Option<Uuid>,
+/// Personne et établissement du jeton d'accès, s'il est signé et en cours de
+/// validité.
+fn session_presentee(state: &AppState, headers: &HeaderMap) -> Option<(Uuid, Uuid)> {
+    let entete = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let jeton = entete.strip_prefix("Bearer ")?.trim();
+    let claims = verify_access_token(state.auth.secret(), jeton, maintenant_unix()).ok()?;
+    Some((claims.sub, claims.tenant_id.as_uuid()))
 }
 
-fn identites_debit(state: &AppState, request: &Request) -> IdentitesDebit {
-    let ip = appareil_depuis_entetes(request.headers())
-        .0
-        .or_else(|| {
-            request
-                .extensions()
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip().to_string())
-        })
-        .unwrap_or_else(|| "inconnue".to_string());
-
-    let (utilisateur, tenant) = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|valeur| valeur.to_str().ok())
-        .and_then(|entete| entete.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|jeton| !jeton.is_empty())
-        .and_then(|jeton| verify_access_token(state.auth.secret(), jeton, maintenant_unix()).ok())
-        .map(|claims| (Some(claims.sub), Some(claims.tenant_id.as_uuid())))
-        .unwrap_or((None, None));
-
-    IdentitesDebit {
-        ip,
-        utilisateur,
-        tenant,
+/// Statut par lequel une route refuse un secret faux : mot de passe, second
+/// facteur, jeton de réinitialisation ou d'invitation. `None` : la route n'en
+/// essaie aucun.
+fn refus_du_secret(route: &str) -> Option<StatusCode> {
+    match route {
+        "/api/v1/auth/login" | "/api/v1/auth/mfa/verify" => Some(StatusCode::UNAUTHORIZED),
+        "/api/v1/auth/reset-password" | "/api/v1/invitations/accept" => Some(StatusCode::NOT_FOUND),
+        _ => None,
     }
 }
 
@@ -493,7 +584,7 @@ fn requete_https(request: &Request) -> bool {
 }
 
 fn ajouter_entetes_securite(headers: &mut HeaderMap, https: bool) {
-    const ENTETES: [(&str, &str); 6] = [
+    const ENTETES: [(&str, &str); 5] = [
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),
         ("referrer-policy", "no-referrer"),
@@ -505,13 +596,20 @@ fn ajouter_entetes_securite(headers: &mut HeaderMap, https: bool) {
             "permissions-policy",
             "camera=(), microphone=(), geolocation=()",
         ),
-        ("cache-control", "no-store"),
     ];
     for (nom, valeur) in ENTETES {
         headers.insert(
             HeaderName::from_static(nom),
             HeaderValue::from_static(valeur),
         );
+    }
+    // Le logo de l'école se revérifie au lieu de se retélécharger à chaque page.
+    // Toute autre réponse ne se garde pas.
+    if headers
+        .get(header::CACHE_CONTROL)
+        .is_none_or(|valeur| valeur != REVALIDATION)
+    {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     if https {
         headers.insert(
@@ -545,70 +643,132 @@ fn reponse_delai_depasse(context: &RequestContext) -> Response {
     )
 }
 
-/// Vérifie les dimensions applicables ; retourne la réponse `429` au premier
-/// refus, `None` si la requête est autorisée (ou si le backend échoue, échec
-/// ouvert).
-async fn verifier_debit(
-    state: &AppState,
-    context: &RequestContext,
-    identites: IdentitesDebit,
-    route: &str,
+/// Requête soumise aux limites de débit.
+struct Controle<'a> {
+    state: &'a AppState,
+    context: &'a RequestContext,
+    route: &'a str,
     classe: ClasseDebit,
-) -> Option<Response> {
-    let (limite_ip, limite_utilisateur, limite_tenant) =
-        classe.limites(&state.garde_fous.config.limites);
+}
 
-    let mut dimensions: Vec<(&'static str, String, u32)> =
-        vec![("ip", cle_ip(&identites.ip, classe), limite_ip)];
-    if let Some(user_id) = identites.utilisateur {
-        dimensions.push(("user", cle_utilisateur(user_id, classe), limite_utilisateur));
-    }
-    if let Some(tenant_id) = identites.tenant {
-        dimensions.push(("tenant", cle_tenant(tenant_id, classe), limite_tenant));
-    }
+/// Essai d'un secret sans session : la clé de ses échecs et sa place dans la file,
+/// tenue jusqu'à ce que son issue soit comptée.
+struct Essai {
+    cle: String,
+    _place: Option<OwnedSemaphorePermit>,
+}
 
-    for (dimension, cle, limite) in dimensions {
-        match state
-            .garde_fous
-            .limiteur
-            .verifier(&cle, limite, FENETRE_DEBIT_SECONDES)
-            .await
-        {
-            Ok(DecisionDebit::Autorise { .. }) => {}
+impl Controle<'_> {
+    /// `Break(Some(_))` : refus `429`. `Break(None)` : limiteur indisponible, la
+    /// requête passe sans autre contrôle.
+    fn juger(
+        &self,
+        dimension: &'static str,
+        decision: Result<DecisionDebit, RateLimitError>,
+    ) -> ControlFlow<Option<Response>> {
+        match decision {
+            Ok(DecisionDebit::Autorise { .. }) => ControlFlow::Continue(()),
             Ok(DecisionDebit::Refuse {
                 retry_after_secondes,
             }) => {
-                state.metrics.record_rate_limit_exceeded(route, dimension);
+                self.state
+                    .metrics
+                    .record_rate_limit_exceeded(self.route, dimension);
                 tracing::warn!(
-                    request_id = %context.request_id,
-                    trace_id = %context.trace_id,
-                    route = %route,
-                    classe = classe.libelle(),
+                    request_id = %self.context.request_id,
+                    trace_id = %self.context.trace_id,
+                    route = %self.route,
+                    classe = self.classe.libelle(),
                     dimension,
                     retry_after_secondes,
                     "rate_limit_exceeded"
                 );
-                return Some(reponse_trop_de_requetes(context, retry_after_secondes));
+                ControlFlow::Break(Some(reponse_trop_de_requetes(
+                    self.context,
+                    retry_after_secondes,
+                )))
             }
             Err(erreur) => {
-                state
+                self.state
                     .metrics
-                    .record_rate_limit_unavailable(classe.libelle());
+                    .record_rate_limit_unavailable(self.classe.libelle());
                 tracing::warn!(
-                    request_id = %context.request_id,
-                    trace_id = %context.trace_id,
-                    route = %route,
-                    classe = classe.libelle(),
+                    request_id = %self.context.request_id,
+                    trace_id = %self.context.trace_id,
+                    route = %self.route,
+                    classe = self.classe.libelle(),
                     error = %erreur,
                     "rate_limit_unavailable"
                 );
                 // Redis non autoritaire (ADR-005) : échec ouvert pour ne pas
                 // rendre l'API indisponible ; l'incident est observable.
-                return None;
+                ControlFlow::Break(None)
             }
         }
     }
-    None
+
+    /// Compte la demande, puis vérifie que l'adresse d'un essai sans session n'a
+    /// pas épuisé ses échecs. `Continue` rend l'essai à conclure.
+    async fn admettre(
+        &self,
+        session: Option<(Uuid, Uuid)>,
+    ) -> ControlFlow<Option<Response>, Option<Essai>> {
+        let garde_fous = &self.state.garde_fous;
+        let limites = &garde_fous.config.limites;
+        let ip = self.context.ip.as_deref().unwrap_or("inconnue");
+        let (limite_ip, limite_utilisateur, limite_tenant) = self.classe.limites(limites);
+        let dimensions = match session {
+            Some((user_id, tenant_id)) => vec![
+                (
+                    "user",
+                    cle_utilisateur(user_id, self.classe),
+                    limite_utilisateur,
+                ),
+                ("tenant", cle_tenant(tenant_id, self.classe), limite_tenant),
+            ],
+            None => vec![("ip", cle_ip(ip, self.classe), limite_ip)],
+        };
+        for (dimension, cle, limite) in dimensions {
+            let decision = garde_fous
+                .limiteur
+                .verifier(&cle, limite, FENETRE_DEBIT_SECONDES)
+                .await;
+            self.juger(dimension, decision)?;
+        }
+        if session.is_some() || refus_du_secret(self.route).is_none() {
+            return ControlFlow::Continue(None);
+        }
+        let cle = cle_echecs(ip);
+        let place = garde_fous.essais.attendre(&cle).await;
+        let decision = garde_fous
+            .limiteur
+            .consulter(&cle, limites.auth_echecs_ip, FENETRE_DEBIT_SECONDES)
+            .await;
+        self.juger("ip_failures", decision)?;
+        ControlFlow::Continue(Some(Essai { cle, _place: place }))
+    }
+
+    /// Compte un essai raté, frein du compte compris. Au-delà de la limite, le
+    /// refus remplace la réponse.
+    async fn conclure(&self, essai: &Essai, reponse: Response) -> Response {
+        let statut = reponse.status();
+        if Some(statut) != refus_du_secret(self.route) && statut != StatusCode::TOO_MANY_REQUESTS {
+            return reponse;
+        }
+        let garde_fous = &self.state.garde_fous;
+        let decision = garde_fous
+            .limiteur
+            .verifier(
+                &essai.cle,
+                garde_fous.config.limites.auth_echecs_ip,
+                FENETRE_DEBIT_SECONDES,
+            )
+            .await;
+        match self.juger("ip_failures", decision) {
+            ControlFlow::Break(Some(refus)) => refus,
+            _ => reponse,
+        }
+    }
 }
 
 fn contexte_de_la_requete(request: &Request) -> RequestContext {
@@ -631,12 +791,22 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
     let route = route_label(request.extensions().get::<MatchedPath>(), &path);
     let https = requete_https(&request);
 
-    if let Some(classe) = ClasseDebit::depuis_route(&route) {
-        let identites = identites_debit(&state, &request);
-        if let Some(refus) = verifier_debit(&state, &context, identites, &route, classe).await {
-            let mut refus = refus;
-            ajouter_entetes_securite(refus.headers_mut(), https);
-            return refus;
+    let controle = ClasseDebit::depuis_route(&route).map(|classe| Controle {
+        state: &state,
+        context: &context,
+        route: &route,
+        classe,
+    });
+    let mut essai = None;
+    if let Some(controle) = &controle {
+        let session = session_presentee(&state, request.headers());
+        match controle.admettre(session).await {
+            ControlFlow::Continue(en_cours) => essai = en_cours,
+            ControlFlow::Break(None) => {}
+            ControlFlow::Break(Some(mut refus)) => {
+                ajouter_entetes_securite(refus.headers_mut(), https);
+                return refus;
+            }
         }
     }
 
@@ -655,6 +825,9 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
             reponse_delai_depasse(&context)
         }
     };
+    if let (Some(controle), Some(essai)) = (&controle, &essai) {
+        response = controle.conclure(essai, response).await;
+    }
     ajouter_entetes_securite(response.headers_mut(), https);
     response
 }
@@ -727,7 +900,8 @@ mod tests {
     #[test]
     fn les_limites_par_defaut_sont_plus_strictes_sur_auth_et_export() {
         let limites = LimitesDebit::default();
-        assert!(limites.auth_ip < limites.api_ip);
+        assert!(limites.auth_echecs_ip < limites.api_ip);
+        assert!(limites.auth_echecs_ip < limites.auth_ip);
         assert!(limites.export_utilisateur < limites.api_utilisateur);
         assert!(limites.auth_utilisateur < limites.auth_tenant);
         assert!(limites.export_utilisateur < limites.export_tenant);

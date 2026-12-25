@@ -10,7 +10,8 @@
 //! Endpoints, en session authentifiée valide (`valider_bearer`) :
 //! - `GET /api/v1/tenant/education-levels` (`tenant.settings.read`) : niveaux
 //!   actifs, triés dans l'ordre canonique maternelle, primaire, secondaire ;
-//! - `PUT /api/v1/tenant/education-levels` (`tenant.settings.update`) :
+//! - `PUT /api/v1/tenant/education-levels` (`tenant.settings.update`, tenue
+//!   d'un rôle qui vaut pour toute l'école) :
 //!   remplace l'ensemble des niveaux (au moins un, sans doublon). Retirer
 //!   `secondaire` alors qu'un rôle secondaire-only est attribué à un membre est
 //!   refusé (`409 EDUCATION_LEVEL_IN_USE`).
@@ -34,7 +35,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::attributions_roles::charger_catalogue_roles_systeme;
+use crate::attributions_roles::{charger_catalogue_roles_systeme, exiger_permission_partout};
 use crate::iam::{erreur_interne, reponse_erreur};
 use crate::observability::RequestContext;
 use crate::session::{ContexteSession, valider_bearer};
@@ -266,11 +267,12 @@ pub async fn mettre_a_jour_niveaux_enseignement(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
-    if let Err(reponse) = exiger_permission(
+    if let Err(reponse) = exiger_permission_partout(
         &mut tx,
         &context,
         &session,
         PERMISSION_TENANT_SETTINGS_UPDATE,
+        MESSAGE_PERMISSION_REFUSEE,
     )
     .await
     {

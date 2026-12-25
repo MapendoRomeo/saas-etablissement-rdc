@@ -15,15 +15,13 @@
  * - poser `Cache-Control: no-store` sur toutes les réponses.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  baseApi,
-  entetesAppareil,
   reponseErreurBff,
   traiterReponseAuthentification,
 } from "@/lib/auth/bff-session";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 
 function erreur(
   status: number,
@@ -79,20 +77,10 @@ export async function POST(request: Request): Promise<Response> {
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/login`, {
+    reponseApi = await appelerApi(request, "/api/v1/auth/login", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...entetesAppareil(request),
-      },
+      headers: { "Content-Type": "application/json" },
       body: relais,
-      cache: "no-store",
-      signal,
     });
   } catch {
     return erreur(

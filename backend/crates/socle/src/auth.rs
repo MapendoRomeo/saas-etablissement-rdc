@@ -24,8 +24,8 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::{
-    MfaTicketClaims, SelectionClaims, hash_token, login_throttle_key, normalize_email,
-    sign_mfa_challenge_ticket, sign_mfa_enrollment_ticket, sign_selection_ticket,
+    MfaTicketClaims, SelectionClaims, empreinte_mot_de_passe, hash_token, login_throttle_key,
+    normalize_email, sign_mfa_challenge_ticket, sign_mfa_enrollment_ticket, sign_selection_ticket,
     verify_password_or_dummy,
 };
 use kernel::{TenantId, UserId};
@@ -37,7 +37,7 @@ use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoir
 use crate::mfa::charger_etat_mfa;
 use crate::observability::RequestContext;
 use crate::session::{
-    ErreurSession, appareil_depuis_entetes, creer_session, maintenant_unix, payload_session_ouverte,
+    ErreurSession, agent_depuis_entetes, creer_session, maintenant_unix, payload_session_ouverte,
 };
 use crate::state::AppState;
 
@@ -92,6 +92,22 @@ pub async fn charger_appartenances(
     .bind(user_id)
     .fetch_all(state.pool())
     .await
+}
+
+/// `true` si le compte a encore le mot de passe dont le ticket porte l'empreinte.
+/// Un ticket de connexion ne survit pas à un changement de mot de passe.
+pub async fn mot_de_passe_inchange(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    empreinte: &str,
+) -> Result<bool, Response> {
+    let actuelle: Option<String> = sqlx::query_scalar("SELECT iam_empreinte_mot_de_passe($1)")
+        .bind(user_id)
+        .fetch_one(state.pool())
+        .await
+        .map_err(|err| erreur_interne(context, &err))?;
+    Ok(actuelle.as_deref() == Some(empreinte))
 }
 
 /// Ne conserve que les appartenances dont l'établissement est actif.
@@ -386,8 +402,10 @@ pub async fn connecter(
         identifiants.as_ref().map(|(_, _, hash)| hash.as_str()),
     );
 
-    let (user_id, statut) = match identifiants.as_ref() {
-        Some((user_id, statut, _)) => (*user_id, statut.as_str()),
+    let (user_id, statut, empreinte) = match identifiants.as_ref() {
+        Some((user_id, statut, hache)) => {
+            (*user_id, statut.as_str(), empreinte_mot_de_passe(hache))
+        }
         None => {
             return refuser_connexion(
                 &state,
@@ -475,6 +493,7 @@ pub async fn connecter(
         let maintenant = maintenant_unix();
         let claims = MfaTicketClaims {
             sub: user_id,
+            empreinte,
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + state.auth.mfa_challenge_ttl_seconds,
@@ -519,6 +538,7 @@ pub async fn connecter(
         let maintenant = maintenant_unix();
         let claims = MfaTicketClaims {
             sub: user_id,
+            empreinte,
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + state.auth.mfa_enrollment_ttl_seconds,
@@ -543,13 +563,7 @@ pub async fn connecter(
     }
 
     match finaliser_connexion(
-        &state,
-        &context,
-        &headers,
-        user_id,
-        &email,
-        &cle_throttle,
-        None,
+        &state, &context, &headers, user_id, &email, &empreinte, None,
     )
     .await
     {
@@ -602,7 +616,8 @@ async fn refuser_sans_appartenance_active(
 /// `iam.login_succeeded` (avec la méthode MFA le cas échéant), réinitialise la
 /// limitation des tentatives, puis renvoie soit la proposition de choix
 /// d'établissement (plusieurs appartenances actives, ticket de sélection
-/// court), soit une session scopée avec jetons.
+/// court), soit une session scopée avec jetons. `empreinte` est celle du mot de
+/// passe donné au début de la connexion ; le ticket de sélection la porte.
 ///
 /// Retourne `Err(response)` en cas de refus ou de panne ; `Ok(payload)` est le
 /// corps JSON 200 prêt à émettre.
@@ -612,10 +627,11 @@ pub async fn finaliser_connexion(
     headers: &HeaderMap,
     user_id: Uuid,
     email: &str,
-    cle_throttle: &str,
+    empreinte: &str,
     mfa_methode: Option<&'static str>,
 ) -> Result<Value, Response> {
     let email_masked = masquer_email(email);
+    let cle_throttle = login_throttle_key(email);
     let memberships = charger_appartenances(state, user_id)
         .await
         .map_err(|err| erreur_interne(context, &err))?;
@@ -624,7 +640,7 @@ pub async fn finaliser_connexion(
         return Err(refuser_sans_appartenance_active(
             state,
             context,
-            cle_throttle,
+            &cle_throttle,
             user_id,
             &memberships,
             &email_masked,
@@ -652,7 +668,7 @@ pub async fn finaliser_connexion(
         return Err(erreur_interne(context, &err));
     }
     if let Err(err) = sqlx::query("SELECT iam_reinitialiser_throttle_connexion($1)")
-        .bind(cle_throttle)
+        .bind(&cle_throttle)
         .execute(state.pool())
         .await
     {
@@ -665,6 +681,7 @@ pub async fn finaliser_connexion(
         let maintenant = maintenant_unix();
         let claims = SelectionClaims {
             sub: user_id,
+            empreinte: empreinte.to_string(),
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + state.auth.selection_ttl_seconds,
@@ -688,7 +705,7 @@ pub async fn finaliser_connexion(
 
     // Une seule appartenance active : ouverture directe du tenant et émission
     // de la session scopée.
-    let (adresse_ip, agent) = appareil_depuis_entetes(headers);
+    let (adresse_ip, agent) = (context.ip.clone(), agent_depuis_entetes(headers));
     let appartenance = actives[0].clone();
     let (membership_id, tenant_id, _, _) = &appartenance;
     let jetons = match creer_session(

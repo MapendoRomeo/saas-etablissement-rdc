@@ -46,9 +46,6 @@ function LigneRole({ role }: { role: RoleSysteme }) {
           <h2 className="text-headline font-semibold break-words">
             {role.name}
           </h2>
-          <code className="font-mono text-micro break-all text-texte-3">
-            {role.code}
-          </code>
           {role.secondary_only ? (
             <Statut ton="info" icone={School} className="mt-1 text-caption">
               Secondaire uniquement

@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { EcranRubriquesAvances } from "@/features/paie/configuration";
 
 export const metadata: Metadata = {
-  title: "Rubriques et avances",
+  title: "Éléments de paie",
   description: "Primes, retenues, contributions et avances sur salaire.",
 };
 

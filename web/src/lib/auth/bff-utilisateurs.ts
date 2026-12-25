@@ -11,7 +11,8 @@
  * relayé au navigateur : le lien d'activation n'est remis que par e-mail.
  *
  * Une réponse `401` de l'API devient `401 SESSION_INVALID` avec purge des
- * cookies `HttpOnly` ; une panne amont devient `503` générique ; une réponse
+ * cookies `HttpOnly`, sauf `STEP_UP_REQUIRED` (identité à confirmer), relayé tel
+ * quel ; une panne amont devient `503` générique ; une réponse
  * inattendue ou illisible devient `502` générique ; les erreurs métier
  * (`403 FORBIDDEN`, `404 USER_NOT_FOUND`, `409 LAST_ACTIVE_ADMIN`,
  * `409 USER_STATE_INVALID`, `422 VALIDATION_ERROR`) sont relayées telles
@@ -29,9 +30,13 @@
  * `422 VALIDATION_ERROR`) sont relayés tels quels.
  */
 
-import { ROLES_SAAS_RESERVES } from "@/lib/auth/bff-roles-personnalises";
 import {
-  baseApi,
+  ROLES_SAAS_RESERVES,
+  entetesConfirmation,
+  exigeConfirmation,
+} from "@/lib/auth/bff-roles-personnalises";
+import { appelerApi } from "@/lib/auth/appel-api";
+import {
   reponseErreurBff,
   reponseIndisponible,
   reponseJson,
@@ -357,14 +362,6 @@ export function traiterErreurAmont(
   return relayerErreurApi(statusApi, texteApi);
 }
 
-const DELAI_IMPLICITE_MS = 10_000;
-
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
-}
-
 /**
  * Relais serveur vers l'API : lit le cookie `HttpOnly` `saas_access`, appelle
  * `cheminApi` avec `Authorization: Bearer`, puis confie la réponse au
@@ -382,18 +379,17 @@ export async function relayerVersApiUtilisateurs(
     const headers: Record<string, string> = {
       Accept: "application/json",
       Authorization: `Bearer ${accessToken}`,
+      ...entetesConfirmation(request),
     };
     if (init.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
     let reponseApi: Response;
     try {
-      reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
+      reponseApi = await appelerApi(request, cheminApi, {
         method: init.method,
         headers,
         body: init.body,
-        cache: "no-store",
-        signal: signalDelai(),
       });
     } catch {
       return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
@@ -404,7 +400,9 @@ export async function relayerVersApiUtilisateurs(
     } catch {
       return reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
     }
-    return traiter(texte, reponseApi.status);
+    return exigeConfirmation(texte, reponseApi.status)
+      ? relayerErreurApi(reponseApi.status, texte)
+      : traiter(texte, reponseApi.status);
   });
 }
 

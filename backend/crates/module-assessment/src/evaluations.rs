@@ -710,6 +710,8 @@ pub async fn supprimer(
         Some(&json!({
             "title": evaluation.title, "subject": evaluation.subject_name,
             "class": evaluation.class_name, "evaluation_date": evaluation.evaluation_date,
+            // Lu par la synchronisation, pour ne prévenir que les appareils du cours.
+            "class_subject_id": evaluation.class_subject_id,
         })),
         None,
     )

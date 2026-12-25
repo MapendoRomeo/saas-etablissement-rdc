@@ -14,14 +14,14 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::DefaultBodyLimit;
-use axum::http::{Request, StatusCode, header};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use iam::{AccessClaims, sign_access_token};
 use kernel::TenantId;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tenant_db::TenantDb;
 use tenant_db::rate_limit::LimiteurRedis;
@@ -34,6 +34,7 @@ use crate::state::{AppState, AuthConfig, ReadinessConfig};
 
 const TOUTES_LIMITES_ELEVEES: LimitesDebit = LimitesDebit {
     auth_ip: 1_000_000,
+    auth_echecs_ip: 1_000_000,
     auth_utilisateur: 1_000_000,
     auth_tenant: 1_000_000,
     export_ip: 1_000_000,
@@ -44,9 +45,11 @@ const TOUTES_LIMITES_ELEVEES: LimitesDebit = LimitesDebit {
     api_tenant: 1_000_000,
 };
 
+/// Un mandataire de confiance : l'adresse de `X-Forwarded-For` est retenue.
 fn config(limites: LimitesDebit) -> ConfigGardeFous {
     ConfigGardeFous {
         limites,
+        mandataires_de_confiance: 1,
         ..ConfigGardeFous::default()
     }
 }
@@ -63,7 +66,7 @@ fn etat_de_test(config: ConfigGardeFous, limiteur: LimiteurDebit) -> AppState {
         metrics: Arc::new(Metrics::default()),
         mailer: Arc::new(crate::mail::TransportJournal),
         auth: AuthConfig::pour_tests(),
-        garde_fous: Arc::new(GardeFous { config, limiteur }),
+        garde_fous: Arc::new(GardeFous::nouveau(config, limiteur)),
     }
 }
 
@@ -76,6 +79,23 @@ fn etat_memoire(limites: LimitesDebit) -> AppState {
 
 async fn ok() -> impl IntoResponse {
     StatusCode::OK
+}
+
+/// Un corps « faux » tient lieu de mauvais mot de passe.
+async fn connexion(corps: Bytes) -> StatusCode {
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    if corps.as_ref() == b"faux" {
+        StatusCode::UNAUTHORIZED
+    } else {
+        StatusCode::OK
+    }
+}
+
+async fn politique_de_cache(Path(politique): Path<String>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, politique.replace('_', " "))],
+        "corps",
+    )
 }
 
 async fn accepter_corps(corps: Bytes) -> impl IntoResponse {
@@ -91,7 +111,9 @@ fn app_de_test(state: AppState) -> Router {
     let taille_max_corps = state.garde_fous.config.taille_max_corps;
     Router::new()
         .route("/health/live", get(ok))
-        .route("/api/v1/auth/login", post(ok))
+        .route("/api/v1/auth/login", post(connexion))
+        .route("/api/v1/auth/refresh", post(ok))
+        .route("/api/v1/test/cache/{politique}", get(politique_de_cache))
         .route("/api/v1/audit/events/export", get(ok))
         .route("/api/v1/users", get(ok))
         .route("/api/v1/test/corps", post(accepter_corps))
@@ -645,4 +667,275 @@ async fn le_limiteur_redis_applique_le_quota_et_emet_429_avec_retry_after() {
             .render_prometheus()
             .contains("rate_limit_exceeded_total{dimension=\"ip\",route=\"/api/v1/users\"} 1")
     );
+}
+
+/// Lecture reçue d'un pair TCP, avec les en-têtes d'adresse fournis.
+fn requete_du_pair(pair: &str, entetes: &[(&str, &str)]) -> Request<Body> {
+    let mut builder = Request::builder().uri("/api/v1/users");
+    for (nom, valeur) in entetes {
+        builder = builder.header(*nom, *valeur);
+    }
+    let mut requete = builder.body(Body::empty()).expect("requête");
+    let pair: SocketAddr = format!("{pair}:40000").parse().expect("pair TCP");
+    requete.extensions_mut().insert(ConnectInfo(pair));
+    requete
+}
+
+async fn statut(app: &Router, requete: Request<Body>) -> StatusCode {
+    app.clone()
+        .oneshot(requete)
+        .await
+        .expect("réponse")
+        .status()
+}
+
+/// Une seule requête par minute et par adresse.
+fn app_a_une_requete(mandataires_de_confiance: usize) -> Router {
+    app_de_test(etat_de_test(
+        ConfigGardeFous {
+            mandataires_de_confiance,
+            ..config(LimitesDebit {
+                api_ip: 1,
+                ..TOUTES_LIMITES_ELEVEES
+            })
+        },
+        LimiteurDebit::Memoire(LimiteurMemoire::new()),
+    ))
+}
+
+#[tokio::test]
+async fn sans_mandataire_de_confiance_l_adresse_est_celle_du_pair_tcp() {
+    let app = app_a_une_requete(0);
+    let premiere = requete_du_pair("198.51.100.7", &[("x-forwarded-for", "203.0.113.1")]);
+    assert_eq!(statut(&app, premiere).await, StatusCode::OK);
+    for entete in [
+        ("x-forwarded-for", "203.0.113.2"),
+        ("x-real-ip", "203.0.113.3"),
+    ] {
+        assert_eq!(
+            statut(&app, requete_du_pair("198.51.100.7", &[entete])).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{entete:?}"
+        );
+    }
+    let voisin = requete_du_pair("198.51.100.8", &[("x-forwarded-for", "203.0.113.1")]);
+    assert_eq!(statut(&app, voisin).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn l_adresse_retenue_est_ecrite_par_le_dernier_mandataire_de_confiance() {
+    const REPARTITEUR: &str = "10.0.0.1";
+    let app = app_a_une_requete(1);
+    let depuis = |chaines: &[&'static str]| {
+        let entetes: Vec<_> = chaines.iter().map(|c| ("x-forwarded-for", *c)).collect();
+        requete_du_pair(REPARTITEUR, &entetes)
+    };
+    for (chaines, attendu) in [
+        (&["198.51.100.7"][..], StatusCode::OK),
+        (
+            &["203.0.113.1, 198.51.100.7"][..],
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        (
+            &["203.0.113.2", "198.51.100.7"][..],
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        (&["198.51.100.7, 198.51.100.8"][..], StatusCode::OK),
+        // Aucune adresse attestée : celle du pair TCP.
+        (&["203.0.113.3, inconnue"][..], StatusCode::OK),
+        (&[][..], StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        assert_eq!(statut(&app, depuis(chaines)).await, attendu, "{chaines:?}");
+    }
+    let real_ip = requete_du_pair(REPARTITEUR, &[("x-real-ip", "203.0.113.4")]);
+    assert_eq!(statut(&app, real_ip).await, StatusCode::TOO_MANY_REQUESTS);
+
+    // Deux mandataires : l'adresse du visiteur est l'avant-dernière.
+    let app = app_a_une_requete(2);
+    for (chaine, attendu) in [
+        ("198.51.100.7, 10.0.0.2", StatusCode::OK),
+        (
+            "203.0.113.1, 198.51.100.7, 10.0.0.3",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+    ] {
+        let requete = requete_du_pair(REPARTITEUR, &[("x-forwarded-for", chaine)]);
+        assert_eq!(statut(&app, requete).await, attendu, "{chaine}");
+    }
+}
+
+#[tokio::test]
+async fn avec_une_session_on_compte_par_personne_et_jamais_par_adresse() {
+    let limites = LimitesDebit {
+        api_ip: 1,
+        auth_ip: 1,
+        api_utilisateur: 2,
+        ..TOUTES_LIMITES_ELEVEES
+    };
+    let secret = AuthConfig::pour_tests().secret().to_vec();
+    let app = app_de_test(etat_memoire(limites));
+    let adresse = "203.0.113.90";
+    for _ in 0..5 {
+        let jeton = jeton_acces(&secret, Uuid::now_v7(), Uuid::now_v7());
+        let lire = async |chemin, methode| {
+            statut(&app, requete(methode, chemin, adresse, Some(&jeton), None)).await
+        };
+        assert_eq!(lire("/api/v1/users", "GET").await, StatusCode::OK);
+        assert_eq!(lire("/api/v1/users", "GET").await, StatusCode::OK);
+        assert_eq!(
+            lire("/api/v1/users", "GET").await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(lire("/api/v1/auth/login", "POST").await, StatusCode::OK);
+    }
+}
+
+fn connecter(adresse: &str, mot_de_passe: &'static str) -> Request<Body> {
+    requete(
+        "POST",
+        "/api/v1/auth/login",
+        adresse,
+        None,
+        Some(Body::from(mot_de_passe)),
+    )
+}
+
+#[tokio::test]
+async fn cent_connexions_reussies_depuis_une_meme_adresse_passent() {
+    let app = app_de_test(etat_memoire(LimitesDebit::default()));
+    for rang in 1..=100 {
+        assert_eq!(
+            statut(&app, connecter("203.0.113.91", "juste")).await,
+            StatusCode::OK,
+            "connexion {rang}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn le_trente_et_unieme_echec_d_une_adresse_est_refuse() {
+    let app = app_de_test(etat_memoire(LimitesDebit::default()));
+    let adresse = "203.0.113.92";
+    for rang in 1..=30 {
+        assert_eq!(
+            statut(&app, connecter(adresse, "faux")).await,
+            StatusCode::UNAUTHORIZED,
+            "échec {rang}"
+        );
+    }
+    let refus = app
+        .clone()
+        .oneshot(connecter(adresse, "faux"))
+        .await
+        .expect("réponse");
+    let (statut_refus, corps, entetes) = lire_json(refus).await;
+    assert_eq!(statut_refus, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(corps["code"], "TOO_MANY_REQUESTS");
+    let delai = entetes
+        .get(header::RETRY_AFTER)
+        .and_then(|valeur| valeur.to_str().ok()?.parse::<u64>().ok());
+    assert!(delai.is_some_and(|secondes| (1..=60).contains(&secondes)));
+    // Un essai juste attend aussi ; une session ouverte se prolonge toujours.
+    assert_eq!(
+        statut(&app, connecter(adresse, "juste")).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let prolonger = requete("POST", "/api/v1/auth/refresh", adresse, None, None);
+    assert_eq!(statut(&app, prolonger).await, StatusCode::OK);
+    assert_eq!(
+        statut(&app, connecter("203.0.113.93", "faux")).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn des_echecs_simultanes_suivent_la_meme_limite() {
+    let app = app_de_test(etat_memoire(LimitesDebit::default()));
+    let mut essais = tokio::task::JoinSet::new();
+    for _ in 0..80 {
+        let app = app.clone();
+        essais.spawn(async move { statut(&app, connecter("203.0.113.94", "faux")).await });
+    }
+    let recus = essais.join_all().await;
+    let evalues = recus
+        .iter()
+        .filter(|statut| **statut == StatusCode::UNAUTHORIZED)
+        .count();
+    assert_eq!(evalues, 30, "{recus:?}");
+}
+
+#[tokio::test]
+async fn seule_une_reponse_a_reverifier_se_garde() {
+    let app = app_de_test(etat_memoire(TOUTES_LIMITES_ELEVEES));
+    for (politique, attendue) in [
+        ("private,_no-cache", "private, no-cache"),
+        ("private,_max-age=60", "no-store"),
+        ("public", "no-store"),
+        ("no-cache", "no-store"),
+    ] {
+        let chemin = format!("/api/v1/test/cache/{politique}");
+        let reponse = app
+            .clone()
+            .oneshot(requete("GET", &chemin, "203.0.113.95", None, None))
+            .await
+            .expect("réponse");
+        assert_eq!(
+            reponse.headers()[header::CACHE_CONTROL],
+            attendue,
+            "{politique}"
+        );
+    }
+}
+
+/// Les statuts tenus pour un secret faux sont bien ceux des routes réelles.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn chaque_route_qui_essaie_un_secret_compte_ses_refus() {
+    let banc = crate::banc::Banc::nouveau(Router::new()).await;
+    let mut etat = banc.etat.clone();
+    etat.garde_fous = Arc::new(GardeFous::nouveau(
+        config(LimitesDebit {
+            auth_echecs_ip: 1,
+            ..TOUTES_LIMITES_ELEVEES
+        }),
+        LimiteurDebit::Memoire(LimiteurMemoire::new()),
+    ));
+    let app = crate::build_app(etat);
+    let (inconnu, mot_de_passe) = ("0".repeat(64), "MotDePasseEssai2026");
+    for (rang, (chemin, corps, refus)) in [
+        (
+            "/api/v1/auth/login",
+            json!({ "email": "inconnu@exemple.cd", "password": mot_de_passe }),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "/api/v1/auth/mfa/verify",
+            json!({ "mfa_ticket": inconnu, "code": "000000" }),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "/api/v1/auth/reset-password",
+            json!({ "token": inconnu, "password": mot_de_passe }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/v1/invitations/accept",
+            json!({ "token": inconnu, "password": mot_de_passe }),
+            StatusCode::NOT_FOUND,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let adresse = format!("203.0.113.{}", 100 + rang);
+        for attendu in [refus, StatusCode::TOO_MANY_REQUESTS] {
+            let corps = Body::from(corps.to_string());
+            let mut essai = requete("POST", chemin, &adresse, None, Some(corps));
+            essai.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            assert_eq!(statut(&app, essai).await, attendu, "{chemin}");
+        }
+    }
 }

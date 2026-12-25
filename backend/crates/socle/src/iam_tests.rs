@@ -211,13 +211,16 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
             "disabled",
         ),
     ] {
-        sqlx::query("INSERT INTO users (id, email, password_hash, status) VALUES ($1, $2, $3, $4)")
-            .bind(user)
-            .bind(email)
-            .bind(hash)
-            .bind(statut)
-            .execute(&admin)
-            .await?;
+        sqlx::query(
+            "INSERT INTO users (id, email, password_hash, status, email_verified_at)
+             VALUES ($1, $2, $3, $4, now())",
+        )
+        .bind(user)
+        .bind(email)
+        .bind(hash)
+        .bind(statut)
+        .execute(&admin)
+        .await?;
     }
     // owner_a est membre actif du tenant A ; propr_c du tenant C ;
     // existant est membre actif du tenant A (compte global déjà actif,
@@ -604,6 +607,9 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     let session_owner_b =
         ouvrir_session(&state, owner_b, tenant_b.as_uuid(), membership_owner_b).await;
     let (_, bearer_owner_b) = porteur(&session_owner_b);
+    // Inviter un comptable demande une identité confirmée.
+    let confirmee = crate::attributions_roles_tests::confirmation(&bearer_owner_b)
+        .expect("session du propriétaire de B");
 
     let mut reponses_creation = Vec::new();
     let mut jetons_creation = Vec::new();
@@ -612,7 +618,10 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
             app.clone()
                 .oneshot(requete_json(
                     CHEMIN_INVITATIONS,
-                    &[("authorization", &bearer_owner_b)],
+                    &[
+                        ("authorization", &bearer_owner_b),
+                        ("x-step-up-token", &confirmee),
+                    ],
                     json!({ "email": email, "role_code": "COMPTABLE" }),
                 ))
                 .await?,
@@ -664,6 +673,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     .await;
     assert_eq!(status, StatusCode::OK, "corps : {corps}");
     assert_eq!(corps["account_created"], false);
+    assert_eq!(corps["password_set"], false);
     assert_eq!(corps["tenant_id"], tenant_b_txt);
     assert_eq!(corps["user_id"], existant.to_string());
 
@@ -673,7 +683,7 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         .await?;
     assert_eq!(
         hash_apres.0, hash_existant,
-        "le mot de passe d'un compte existant ne doit jamais être modifié par une invitation"
+        "le mot de passe d'un compte vérifié ne doit jamais être modifié par une invitation"
     );
     let appartenances_actives: Vec<Uuid> = sqlx::query_scalar(
         "SELECT tenant_id FROM tenant_memberships
@@ -697,7 +707,10 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
         app.clone()
             .oneshot(requete_json(
                 CHEMIN_INVITATIONS,
-                &[("authorization", &bearer_owner_b)],
+                &[
+                    ("authorization", &bearer_owner_b),
+                    ("x-step-up-token", &confirmee),
+                ],
                 json!({ "email": existant_email, "role_code": "COMPTABLE" }),
             ))
             .await?,
@@ -945,4 +958,196 @@ async fn invitation_et_activation_respectent_les_regles_iam() -> anyhow::Result<
     assert_eq!(hash_desactive_apres, hash_desactive);
 
     Ok(())
+}
+
+/// Invite ce compte dans une seconde école, puis accepte avec ce mot de passe.
+pub(crate) async fn rejoindre_une_autre_ecole(
+    banc: &crate::banc::Banc,
+    compte: &crate::banc::Compte,
+    mot_de_passe: &str,
+) -> (Uuid, Value) {
+    let (ecole, proprietaire) = banc.autre_etablissement().await;
+    let invitation = json!({ "email": compte.email, "role_code": "PARENT" });
+    let (statut, corps) = banc
+        .appeler("POST", CHEMIN_INVITATIONS, &proprietaire, Some(invitation))
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let saisie = json!({ "token": corps["invitation_token"], "password": mot_de_passe });
+    let (statut, _, octets) = banc
+        .appeler_brut("POST", CHEMIN_ACTIVATION, None, Some(saisie), &[])
+        .await;
+    let corps: Value = serde_json::from_slice(&octets).expect("corps JSON");
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["account_created"], false);
+    (ecole, corps)
+}
+
+/// `(mot de passe haché, adresse vérifiée, seconds facteurs, codes de secours)`.
+async fn etat_du_compte(
+    banc: &crate::banc::Banc,
+    compte: &crate::banc::Compte,
+) -> (String, bool, i64, i64) {
+    sqlx::query_as(
+        "SELECT u.password_hash, u.email_verified_at IS NOT NULL,
+                (SELECT count(*) FROM mfa_credentials WHERE user_id = u.id),
+                (SELECT count(*) FROM mfa_recovery_codes WHERE user_id = u.id)
+         FROM users u WHERE u.id = $1",
+    )
+    .bind(compte.user_id)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("compte")
+}
+
+async fn poser_un_second_facteur(banc: &crate::banc::Banc, compte: &crate::banc::Compte) {
+    for sql in [
+        "INSERT INTO mfa_credentials (user_id, secret_encrypted, enabled_at)
+         VALUES ($1, repeat('a', 64), now())",
+        "INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES ($1, repeat('0', 64))",
+        "UPDATE users SET mfa_enabled = true WHERE id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(compte.user_id)
+            .execute(&banc.admin)
+            .await
+            .expect("second facteur");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn a_la_premiere_preuve_de_l_adresse_le_compte_repart_sur_le_choix_du_titulaire() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_un_second_facteur(&banc, &compte).await;
+
+    let choisi = "Fleuve-Congo-2026-titulaire";
+    let (ecole, corps) = rejoindre_une_autre_ecole(&banc, &compte, choisi).await;
+    assert_eq!(corps["password_set"], true);
+    let (hache, verifie, facteurs, codes) = etat_du_compte(&banc, &compte).await;
+    assert!(iam::verify_password(choisi, &hache));
+    assert!(verifie);
+    assert_eq!((facteurs, codes), (0, 0));
+    let (statut, corps) = banc.appeler("GET", "/api/v1/me", &compte, None).await;
+    assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+
+    // Chaque école du compte en garde la trace.
+    assert_eq!(banc.audits("iam.email_verified").await, 1);
+    let trace: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.email_verified'",
+    )
+    .bind(ecole)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("trace dans la seconde école");
+    assert_eq!(trace["method"], "invitation");
+    assert_eq!(trace["sessions_revoked"], 1);
+    assert_eq!(trace["mfa_removed"], true);
+    assert!(!trace.to_string().contains(&compte.email));
+
+    // Le titulaire peut activer un autre second facteur.
+    let entrer = async |chemin: &str, corps: Value| {
+        let (statut, _, octets) = banc
+            .appeler_brut("POST", chemin, None, Some(corps), &[])
+            .await;
+        let corps: Value = serde_json::from_slice(&octets).expect("corps JSON");
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");
+        corps
+    };
+    let identifiants = json!({ "email": compte.email, "password": choisi });
+    let connexion = entrer("/api/v1/auth/login", identifiants).await;
+    let choix = json!({ "selection_ticket": connexion["selection_ticket"], "tenant_id": ecole });
+    let session = entrer("/api/v1/auth/select-tenant", choix).await;
+    let jeton = session["access_token"].as_str().expect("session");
+    let compte = crate::banc::Compte {
+        jeton: format!("Bearer {jeton}"),
+        ..compte
+    };
+    let confirmee = banc.confirmation(&compte);
+    let activer = async |etape: &str, corps: Value| {
+        let chemin = format!("/api/v1/auth/mfa/{etape}");
+        let entete = [("X-Step-Up-Token", confirmee.as_str())];
+        let (statut, corps) = banc
+            .appeler_avec("POST", &chemin, &compte, Some(corps), &entete)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");
+        corps
+    };
+    let prepare = activer("enroll", json!({})).await;
+    let cle = prepare["manual_key"].as_str().expect("clé");
+    let pas = crate::session::maintenant_unix().div_euclid(iam::MFA_TOTP_PERIOD_SECONDS);
+    let code = iam::generer_code_totp(cle, pas).expect("code TOTP");
+    assert_eq!(
+        activer("confirm", json!({ "code": code })).await["enabled"],
+        true
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_preuve_d_une_adresse_n_est_ouverte_qu_a_l_application() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let (application, tous, definisseur): (bool, bool, bool) = sqlx::query_as(
+        "SELECT has_function_privilege('app_rw', p.oid, 'EXECUTE'),
+                EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'),
+                p.prosecdef
+         FROM pg_proc p WHERE p.proname = 'iam_prouver_adresse_par_invitation'",
+    )
+    .fetch_one(&banc.admin)
+    .await
+    .expect("fonction de la migration 0055");
+    assert_eq!((application, tous, definisseur), (true, false, true));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_compte_verifie_garde_son_mot_de_passe_son_second_facteur_et_ses_sessions() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_un_second_facteur(&banc, &compte).await;
+    sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = $1")
+        .bind(compte.user_id)
+        .execute(&banc.admin)
+        .await
+        .expect("adresse vérifiée");
+    let avant = etat_du_compte(&banc, &compte).await;
+
+    let (_, corps) = rejoindre_une_autre_ecole(&banc, &compte, "Fleuve-Congo-2026-ignore").await;
+    assert_eq!(corps["password_set"], false);
+    assert_eq!(etat_du_compte(&banc, &compte).await, avant);
+    let (statut, _) = banc.appeler("GET", "/api/v1/me", &compte, None).await;
+    assert_eq!(statut, StatusCode::OK);
+    assert_eq!(banc.audits("iam.email_verified").await, 0);
+}
+
+/// Les réponses de test portent le jeton d'une invitation : le banc d'essai ne
+/// doit donc entrer dans aucun programme livré.
+#[test]
+fn le_banc_d_essai_reste_une_dependance_de_test() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut lus = 0;
+    for dossier in std::fs::read_dir(&crates).expect("dossier des crates") {
+        let chemin = dossier.expect("crate").path().join("Cargo.toml");
+        let Ok(manifeste) = std::fs::read_to_string(&chemin) else {
+            continue;
+        };
+        lus += 1;
+        let mut section = "";
+        for ligne in manifeste.lines().map(str::trim) {
+            if ligne.starts_with('[') {
+                section = ligne;
+            }
+            let definition = section == "[features]" && ligne.starts_with("banc-essai =");
+            assert!(
+                !ligne.contains("banc-essai") || section == "[dev-dependencies]" || definition,
+                "{} : {ligne}",
+                chemin.display()
+            );
+        }
+    }
+    assert!(lus > 10, "manifestes lus : {lus}");
+    let espace = std::fs::read_to_string(crates.join("../Cargo.toml")).expect("espace de travail");
+    assert!(!espace.contains("banc-essai"));
 }

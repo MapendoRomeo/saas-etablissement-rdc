@@ -3,28 +3,31 @@
  * UX-AUTH-03/04, FR-AUTH-006).
  *
  * Le navigateur appelle `POST /api/auth/mfa/enroll` :
- * - si un cookie de session `saas_access` est présent, le BFF relaie sa valeur
- *   en `Authorization: Bearer` à `POST /api/v1/auth/mfa/enroll` (compte
- *   connecté depuis son espace) ;
- * - sinon, il relaie le ticket d'enrôlement court `enrollment_ticket` (rôle
- *   sensible à la connexion) ;
+ * - avec le ticket d'enrôlement court `enrollment_ticket` (rôle sensible à la
+ *   connexion), le BFF relaie ce ticket : il désigne le compte qui vient de
+ *   donner son mot de passe, même si une autre session est restée ouverte ;
+ * - sinon, avec un cookie de session `saas_access`, il relaie sa valeur en
+ *   `Authorization: Bearer` à `POST /api/v1/auth/mfa/enroll` (compte connecté
+ *   depuis son espace) et la preuve d'une identité confirmée (`saas_stepup`).
+ *   Sans elle, `401 STEP_UP_REQUIRED` est relayé tel quel et la session reste
+ *   ouverte ;
  * - sans cookie ni ticket, `401 SESSION_INVALID` générique sans appel API.
  *
  * Seule la clé manuelle, l'URI `otpauth://`, l'émetteur et le compte sont
  * renvoyés. Le corps n'est jamais journalisé.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
+  COOKIE_STEP_UP,
   MESSAGE_SESSION_INVALIDE,
-  baseApi,
   lireCookie,
   reponseErreurBff,
   traiterReponseEnrolementMfa,
 } from "@/lib/auth/bff-session";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 
 export async function POST(request: Request): Promise<Response> {
   let brut: string;
@@ -67,35 +70,25 @@ export async function POST(request: Request): Promise<Response> {
       ? source.enrollment_ticket
       : "";
   const accessToken = lireCookie(request, COOKIE_ACCES);
+  const stepUp = lireCookie(request, COOKIE_STEP_UP);
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    if (accessToken) {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/enroll`, {
+    if (ticket.trim() !== "") {
+      reponseApi = await appelerApi(request, "/api/v1/auth/mfa/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enrollment_ticket: ticket }),
+      });
+    } else if (accessToken) {
+      reponseApi = await appelerApi(request, "/api/v1/auth/mfa/enroll", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
+          ...(stepUp ? { "X-Step-Up-Token": stepUp } : {}),
         },
         body: JSON.stringify({}),
-        cache: "no-store",
-        signal,
-      });
-    } else if (ticket.trim() !== "") {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/enroll`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({ enrollment_ticket: ticket }),
-        cache: "no-store",
-        signal,
       });
     } else {
       return reponseErreurBff(

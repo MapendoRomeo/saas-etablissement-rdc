@@ -168,6 +168,22 @@ impl Banc {
         .await
     }
 
+    /// Membre actif dont le rôle système ne vaut que pour une classe.
+    pub async fn compte_limite(&self, role: &str, classe: Uuid) -> Compte {
+        let compte = self.compte(role).await;
+        sqlx::query(
+            "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), tenant_id, id, 'class', $2
+             FROM membership_role_assignments WHERE membership_id = $1",
+        )
+        .bind(compte.membership_id)
+        .bind(classe)
+        .execute(&self.admin)
+        .await
+        .expect("portée");
+        compte
+    }
+
     /// Membre actif sans aucun rôle.
     pub async fn compte_sans_role(&self) -> Compte {
         creer_compte(&self.admin, &self.etat, self.tenant, false, None).await
@@ -724,4 +740,43 @@ async fn creer_compte(
         email,
         jeton: format!("Bearer {}", jetons.access_token),
     }
+}
+
+/// Textes imprimés dans un PDF produit par `edition`, dans l'ordre d'écriture :
+/// ce que lit la personne qui le reçoit. Les textes d'essai restent en Latin-1.
+pub fn textes_du_pdf(pdf: &[u8]) -> Vec<String> {
+    let position = |contenu: &[u8], motif: &[u8]| {
+        contenu
+            .windows(motif.len())
+            .position(|fenetre| fenetre == motif)
+    };
+    let mut textes = Vec::new();
+    let mut reste = pdf;
+    while let Some(debut) = position(reste, b"\nstream\n") {
+        let suite = &reste[debut + 8..];
+        let fin = position(suite, b"\nendstream").expect("flux fermé");
+        if let Ok(page) = miniz_oxide::inflate::decompress_to_vec_zlib(&suite[..fin]) {
+            textes.extend(
+                page.split(|octet| *octet == b'\n')
+                    .filter_map(|ligne| ligne.strip_suffix(b" Tj"))
+                    .map(texte_affiche),
+            );
+        }
+        reste = &suite[fin..];
+    }
+    textes
+}
+
+/// Opérande d'un affichage : `(texte)` ou `<hexadécimal>`.
+fn texte_affiche(operande: &[u8]) -> String {
+    let contenu = &operande[1..operande.len() - 1];
+    if operande.starts_with(b"<") {
+        return contenu
+            .chunks(2)
+            .filter_map(|paire| u8::from_str_radix(std::str::from_utf8(paire).ok()?, 16).ok())
+            .map(char::from)
+            .collect();
+    }
+    let sans_echappement = contenu.iter().filter(|octet| **octet != b'\\');
+    sans_echappement.map(|octet| char::from(*octet)).collect()
 }

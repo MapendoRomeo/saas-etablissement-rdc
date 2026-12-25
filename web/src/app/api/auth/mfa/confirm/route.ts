@@ -4,9 +4,11 @@
  *
  * Le navigateur appelle `POST /api/auth/mfa/confirm` avec `{ code }` (et
  * `{ enrollment_ticket }` pour un enrôlement issu de la connexion) :
- * - cookie `saas_access` présent → relais `Bearer` + `{ code }` (compte
- *   connecté) ;
- * - sinon ticket d'enrôlement non vide → relais `{ enrollment_ticket, code }` ;
+ * - ticket d'enrôlement non vide → relais `{ enrollment_ticket, code }`, même si
+ *   une autre session est restée ouverte ;
+ * - sinon cookie `saas_access` → relais `Bearer` + `{ code }` (compte connecté)
+ *   et de la preuve d'une identité confirmée (`saas_stepup`) ; sans elle,
+ *   `401 STEP_UP_REQUIRED` est relayé tel quel et la session reste ouverte ;
  * - sans cookie ni ticket, `401 SESSION_INVALID` sans appel API.
  *
  * La réponse porte les codes de secours (affichés une seule fois) ; dans le
@@ -15,17 +17,17 @@
  * (code TOTP) n'est jamais journalisé ; `Retry-After` est relayé.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
+  COOKIE_STEP_UP,
   MESSAGE_SESSION_INVALIDE,
-  baseApi,
   lireCookie,
   reponseErreurBff,
   traiterReponseConfirmationMfa,
 } from "@/lib/auth/bff-session";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 
 export async function POST(request: Request): Promise<Response> {
   let brut: string;
@@ -69,35 +71,25 @@ export async function POST(request: Request): Promise<Response> {
       ? source.enrollment_ticket
       : "";
   const accessToken = lireCookie(request, COOKIE_ACCES);
+  const stepUp = lireCookie(request, COOKIE_STEP_UP);
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    if (accessToken) {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/confirm`, {
+    if (ticket.trim() !== "") {
+      reponseApi = await appelerApi(request, "/api/v1/auth/mfa/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enrollment_ticket: ticket, code }),
+      });
+    } else if (accessToken) {
+      reponseApi = await appelerApi(request, "/api/v1/auth/mfa/confirm", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
+          ...(stepUp ? { "X-Step-Up-Token": stepUp } : {}),
         },
         body: JSON.stringify({ code }),
-        cache: "no-store",
-        signal,
-      });
-    } else if (ticket.trim() !== "") {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/confirm`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({ enrollment_ticket: ticket, code }),
-        cache: "no-store",
-        signal,
       });
     } else {
       return reponseErreurBff(

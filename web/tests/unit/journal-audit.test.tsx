@@ -13,9 +13,9 @@ import { rendreEcran } from "../aide/ecran";
 /**
  * Écran du journal d'audit (US-03-07, US-18-03, FR-AUD-001..004, UX-IAM-07) :
  * `DataTable` en lecture seule (append-only) avec acteur, résultat, cible,
- * rôle/portée et `request_id`, filtres période, acteur, action, ressource,
- * résultat et dates (plage inversée et UUID invalides refusés), filtre de
- * cible présélectionné par `?cible=` et retirable, panneau de détail avec
+ * rôle/portée et `request_id`, filtres période, acteur choisi par son nom,
+ * action, ressource, résultat et dates (plage inversée refusée), filtres de
+ * cible (`?cible=`) et d'élément (`?ressource=`) retirables, panneau de détail avec
  * valeurs avant/après autorisées, IP, appareil et métadonnées JSON, pagination
  * serveur, export CSV journalisé (succès et refus `EXPORT_TOO_LARGE` /
  * `FORBIDDEN`), session expirée, accès refusé et panne. Aucune donnée réelle ;
@@ -213,7 +213,7 @@ describe("JournalAudit", () => {
       screen.getAllByText("Enseignant · Établissement").length,
     ).toBeGreaterThan(0);
     expect(
-      screen.getAllByText("Aide bibliothèque · Grade").length,
+      screen.getAllByText("Aide bibliothèque · Tous les grades").length,
     ).toBeGreaterThan(0);
     expect(screen.getAllByText("req_audit_1").length).toBeGreaterThan(0);
     expect(screen.getAllByText("req_audit_2").length).toBeGreaterThan(0);
@@ -327,12 +327,37 @@ describe("JournalAudit", () => {
     expect(screen.getByLabelText("Au")).toHaveValue("");
   });
 
-  it("filtre par résultat, acteur et ressource et refuse les identifiants invalides", async () => {
-    const fetchMock = installerFetch((url) =>
-      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
-    );
+  it("filtre par résultat, type de ressource et acteur choisi par son nom", async () => {
+    const fetchMock = installerFetch((url) => {
+      if (url === "/api/users") {
+        return reponse(200, {
+          users: [
+            {
+              id: ACTOR_ID,
+              membership_id: MEMBERSHIP_ID,
+              email: "grace.lumbu@example.rdc",
+              status: "active",
+              is_owner: false,
+              last_login_at: null,
+              joined_at: null,
+              invited_by: null,
+              created_at: "2026-11-01T08:00:00Z",
+              updated_at: "2026-11-01T08:00:00Z",
+            },
+          ],
+          invitations: [],
+        });
+      }
+      return url.startsWith("/api/audit")
+        ? page([EVENEMENT_ASSIGNATION])
+        : undefined;
+    });
+    const appelsJournal = () =>
+      urlsAppelees(fetchMock).filter((url) => url.startsWith("/api/audit"));
     const user = userEvent.setup();
-    rendreEcran(<JournalAudit />);
+    rendreEcran(<JournalAudit />, {
+      session: { permissions: ["audit.read", "user.read"] },
+    });
 
     expect(
       (await screen.findAllByText("Attribution de rôle")).length,
@@ -348,62 +373,45 @@ describe("JournalAudit", () => {
         name: "Appartenance à l'établissement",
       }),
     );
-    fireEvent.change(screen.getByLabelText("Acteur (identifiant)"), {
-      target: { value: "pas-un-uuid" },
-    });
+    // L'adresse se cherche comme le nom.
+    await user.type(screen.getByRole("combobox", { name: "Fait par" }), "lumbu@");
     await user.click(
-      screen.getByRole("button", { name: "Appliquer les filtres" }),
+      await screen.findByRole("option", { name: /grace\.lumbu@example\.rdc/ }),
     );
-    expect(
-      screen.getByText(
-        "L'identifiant de l'acteur doit être un identifiant valide.",
-      ),
-    ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    fireEvent.change(screen.getByLabelText("Acteur (identifiant)"), {
-      target: { value: ACTOR_ID },
-    });
-    fireEvent.change(screen.getByLabelText("Ressource (identifiant)"), {
-      target: { value: "123" },
-    });
-    await user.click(
-      screen.getByRole("button", { name: "Appliquer les filtres" }),
-    );
-    expect(
-      screen.getByText(
-        "L'identifiant de la ressource doit être un identifiant valide.",
-      ),
-    ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    fireEvent.change(screen.getByLabelText("Ressource (identifiant)"), {
-      target: { value: MEMBERSHIP_ID },
-    });
     await user.click(
       screen.getByRole("button", { name: "Appliquer les filtres" }),
     );
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(appelsJournal()).toHaveLength(2);
     });
     const parametres = new URL(
-      urlsAppelees(fetchMock)[1] ?? "",
+      appelsJournal()[1] ?? "",
       "http://localhost",
     ).searchParams;
     expect(parametres.get("result")).toBe("refused");
     expect(parametres.get("actor_user_id")).toBe(ACTOR_ID);
     expect(parametres.get("resource_type")).toBe("tenant_membership");
-    expect(parametres.get("resource_id")).toBe(MEMBERSHIP_ID);
     expect(parametres.get("page")).toBe("1");
     expect(parametres.get("page_size")).toBe("20");
 
     await user.click(screen.getByRole("button", { name: "Réinitialiser" }));
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(appelsJournal()).toHaveLength(3);
     });
-    expect(urlsAppelees(fetchMock)[2]).toBe("/api/audit?page=1&page_size=20");
-    expect(screen.getByLabelText("Acteur (identifiant)")).toHaveValue("");
-    expect(screen.getByLabelText("Ressource (identifiant)")).toHaveValue("");
+    expect(appelsJournal()[2]).toBe("/api/audit?page=1&page_size=20");
+    expect(screen.getByRole("combobox", { name: "Fait par" })).toHaveValue("");
+  });
+
+  it("ne propose personne à qui ne peut pas lire les comptes", async () => {
+    const fetchMock = installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
+    );
+    rendreEcran(<JournalAudit />);
+    await screen.findAllByText("Attribution de rôle");
+    expect(
+      screen.queryByRole("combobox", { name: "Fait par" }),
+    ).not.toBeInTheDocument();
+    expect(urlsAppelees(fetchMock)).toHaveLength(1);
   });
 
   it("présélectionne la cible depuis ?cible= et permet de la retirer", async () => {
@@ -421,17 +429,16 @@ describe("JournalAudit", () => {
       "http://localhost",
     );
     expect(premier.searchParams.get("target_user_id")).toBe(TARGET_ID);
-    expect(screen.getByText("Membre ciblé :")).toBeInTheDocument();
-    expect(screen.getAllByText(TARGET_ID).length).toBeGreaterThan(0);
+    expect(screen.getByText("Membre concerné")).toBeInTheDocument();
+    expect(screen.getByText("un membre de l'école")).toBeInTheDocument();
+    expect(screen.queryByText(TARGET_ID)).not.toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("button", { name: "Retirer ce filtre" }),
-    );
+    await user.click(screen.getByRole("button", { name: /Retirer ce filtre/ }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
     expect(urlsAppelees(fetchMock)[1]).toBe("/api/audit?page=1&page_size=20");
-    expect(screen.queryByText("Membre ciblé :")).not.toBeInTheDocument();
+    expect(screen.queryByText("Membre concerné")).not.toBeInTheDocument();
   });
 
   it("ignore une cible initiale qui n'est pas un identifiant valide", async () => {
@@ -448,7 +455,61 @@ describe("JournalAudit", () => {
       ).length,
     ).toBeGreaterThan(0);
     expect(urlsAppelees(fetchMock)[0]).toBe("/api/audit?page=1&page_size=20");
-    expect(screen.queryByText("Membre ciblé :")).not.toBeInTheDocument();
+    expect(screen.queryByText("Membre concerné")).not.toBeInTheDocument();
+  });
+
+  it("suit un élément depuis un détail ; l'adresse et l'export gardent le filtre", async () => {
+    const fetchMock = installerFetch((url) => {
+      if (url.startsWith("/api/audit/export")) return reponseCsv(CSV_EXPORT);
+      return url.startsWith("/api/audit")
+        ? page([EVENEMENT_ASSIGNATION])
+        : undefined;
+    });
+    const user = userEvent.setup();
+    const ecran = rendreEcran(<JournalAudit />, {
+      url: `/administration/audit?cible=${TARGET_ID}`,
+    });
+    await user.click((await screen.findAllByRole("button", { name: "Détail" }))[0]!);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Voir tout ce qui concerne cet élément",
+      }),
+    );
+
+    expect(await screen.findByText("Un seul élément")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(urlsAppelees(fetchMock)[1]).toBe(
+        `/api/audit?resource_id=${MEMBERSHIP_ID}&page=1&page_size=20`,
+      );
+    });
+    expect(window.location.search).toBe(`?ressource=${MEMBERSHIP_ID}`);
+    // Un filtre posé par un clic ne s'écrit pas en identifiant.
+    expect(screen.queryByText(MEMBERSHIP_ID)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Exporter en CSV" }));
+    await waitFor(() => {
+      expect(urlsAppelees(fetchMock)).toContain(
+        `/api/audit/export?resource_id=${MEMBERSHIP_ID}`,
+      );
+    });
+
+    // Rechargée, la page retrouve le même filtre, puis s'en défait.
+    ecran.unmount();
+    const suivant = installerFetch((url) =>
+      url.startsWith("/api/audit") ? page([EVENEMENT_ASSIGNATION]) : undefined,
+    );
+    rendreEcran(<JournalAudit />);
+    await user.click(
+      await screen.findByRole("button", { name: /Retirer ce filtre/ }),
+    );
+    await waitFor(() => {
+      expect(urlsAppelees(suivant)).toEqual([
+        `/api/audit?resource_id=${MEMBERSHIP_ID}&page=1&page_size=20`,
+        "/api/audit?page=1&page_size=20",
+      ]);
+    });
+    expect(window.location.search).toBe("");
   });
 
   it("ouvre le panneau de détail en lecture seule avec les métadonnées", async () => {

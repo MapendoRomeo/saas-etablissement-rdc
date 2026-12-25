@@ -18,11 +18,11 @@
  */
 
 import { createHash } from "node:crypto";
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
   COOKIE_REFRESH,
   MESSAGE_SESSION_INVALIDE,
-  baseApi,
   cookiesSession,
   lireCookie,
   reponseErreurBff,
@@ -30,7 +30,6 @@ import {
   type JetonsBff,
 } from "@/lib/auth/bff-session";
 
-const DELAI_MS = 10_000;
 /** Laisse finir les requêtes parties avec l'ancien jeton. */
 const GRACE_MS = 30_000;
 /** Durée d'une journée de travail, tant que la réception n'est pas confirmée. */
@@ -41,7 +40,7 @@ const MARGE_ACCES_MS = 60_000;
 export type MotifEchecRafraichissement =
   /** Jeton consommé, révoqué ou compte fermé : reconnexion obligatoire. */
   | "refuse"
-  /** API injoignable ou en panne : la session reste valable, réessayer. */
+  /** API injoignable, en panne ou débit limité : la session reste valable. */
   | "indisponible"
   /** Réponse hors contrat. */
   | "inattendu";
@@ -153,19 +152,17 @@ function lireJetons(texte: string): JetonsBff | null {
   };
 }
 
-async function echanger(jeton: string): Promise<ResultatRafraichissement> {
+async function echanger(
+  request: Request,
+  jeton: string,
+): Promise<ResultatRafraichissement> {
   let statut: number;
   let texte: string;
   try {
-    const reponse = await fetch(`${baseApi()}/api/v1/auth/refresh`, {
+    const reponse = await appelerApi(request, "/api/v1/auth/refresh", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: jeton }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(DELAI_MS),
     });
     statut = reponse.status;
     texte = await reponse.text();
@@ -175,7 +172,8 @@ async function echanger(jeton: string): Promise<ResultatRafraichissement> {
 
   if (statut === 401) return { ok: false, motif: "refuse" };
   if (statut !== 200) {
-    return { ok: false, motif: statut >= 500 ? "indisponible" : "inattendu" };
+    const passager = statut === 429 || statut >= 500;
+    return { ok: false, motif: passager ? "indisponible" : "inattendu" };
   }
   const jetons = lireJetons(texte);
   // L'ancien jeton est déjà consommé : forcer la reconnexion plutôt que de le
@@ -187,6 +185,7 @@ async function echanger(jeton: string): Promise<ResultatRafraichissement> {
 
 /** Échange le jeton une seule fois, même sous des appels simultanés. */
 export async function rafraichirSession(
+  request: Request,
   jeton: string,
 ): Promise<ResultatRafraichissement> {
   const { echanges, origines } = registre();
@@ -197,12 +196,12 @@ export async function rafraichirSession(
     if (!resultat.ok || Date.now() < existant.accesJusqua) return resultat;
     // Réponse perdue il y a longtemps : l'accès émis alors a expiré, mais son
     // jeton de rafraîchissement n'a jamais servi.
-    return rafraichirSession(resultat.jetons.refresh_token);
+    return rafraichirSession(request, resultat.jetons.refresh_token);
   }
 
   const echange: Echange = {
     accesJusqua: Number.POSITIVE_INFINITY,
-    resultat: echanger(jeton).then((resultat) => {
+    resultat: echanger(request, jeton).then((resultat) => {
       if (!resultat.ok) {
         echanges.delete(cle);
         return resultat;
@@ -250,7 +249,7 @@ export async function avecSession(
   if (!jeton) {
     return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
   }
-  const prolongation = await rafraichirSession(jeton);
+  const prolongation = await rafraichirSession(request, jeton);
   if (!prolongation.ok) {
     return reponseEchecRafraichissement(
       prolongation.motif,

@@ -519,7 +519,7 @@ pub async fn creer(
     op.auditer("student.created", "student", Some(id), None, Some(&apres))
         .await?;
     for lien in &liens {
-        tuteurs::rattacher(&mut op, id, lien).await?;
+        tuteurs::rattacher(&mut op, "student.create", id, lien).await?;
     }
     if let Some(classe) = classe {
         inscriptions::inscrire(&mut op, id, &classe, entree).await?;
@@ -820,6 +820,11 @@ pub async fn creer_categorie(
     Corps(saisie): Corps<CategorieSaisie>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "student.update").await?;
+    // Les catégories sont communes à l'école. Pas `ouvrir_etablissement` : le site
+    // en déduirait qu'un rôle limité ne modifie aucun élève (`PERMISSIONS_COMMUNES`).
+    if !op.perimetre("student.update").await?.complet {
+        return Err(ErreurApi::interdit());
+    }
     let mut controle = Controle::default();
     let nom = controle.requis(
         "name",

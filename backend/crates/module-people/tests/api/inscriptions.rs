@@ -588,8 +588,12 @@ async fn un_changement_en_lot_respecte_la_capacite() {
 #[ignore = "PostgreSQL requis"]
 async fn les_frais_applicables_suivent_la_grille() {
     let (banc, ecole) = banc().await;
-    let (minerval, autre) = (Uuid::now_v7(), Uuid::now_v7());
-    for (frais, code, nom) in [(minerval, "MIN", "Minerval"), (autre, "LAB", "Laboratoire")] {
+    let (minerval, autre, sortie) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    for (frais, code, nom) in [
+        (minerval, "MIN", "Minerval"),
+        (autre, "LAB", "Laboratoire"),
+        (sortie, "SOR", "Sortie de la classe B"),
+    ] {
         sqlx::query(
             "INSERT INTO fees (id, tenant_id, academic_year_id, code, name, fee_type, amount_minor, currency)
              VALUES ($1, $2, $3, $4, $5, 'tuition', 15000, 'USD')",
@@ -624,6 +628,21 @@ async fn les_frais_applicables_suivent_la_grille() {
     .execute(&banc.admin)
     .await
     .expect("applicabilité");
+    sqlx::query(
+        "INSERT INTO fee_applicabilities (id, tenant_id, fee_id, class_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(banc.tenant)
+    .bind(sortie)
+    .bind(ecole.classe_b)
+    .execute(&banc.admin)
+    .await
+    .expect("frais de la classe B");
+    let de_la_classe_b = format!("{INSCRIPTIONS}/{}/fees", ecole.eleves_b[0].inscription);
+    let (_, corps) = banc
+        .appeler("GET", &de_la_classe_b, &banc.directeur, None)
+        .await;
+    assert_eq!(corps["items"].as_array().map(Vec::len), Some(2), "{corps}");
     let chemin = format!("{INSCRIPTIONS}/{}/fees", ecole.eleves_a[0].inscription);
     let (statut, corps) = banc.appeler("GET", &chemin, &banc.directeur, None).await;
     assert_eq!(statut, StatusCode::OK, "{corps}");

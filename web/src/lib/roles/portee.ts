@@ -6,7 +6,7 @@
  * (`@/lib/auth/bff-roles-personnalises`). Une liste vide signifie
  * « Établissement » ; sinon chaque cible précise un type parmi les six
  * autorisés et un identifiant facultatif (sans identifiant, tout le type est
- * couvert).
+ * couvert). Le nom des entités visées vient de `features/roles/cibles`.
  */
 
 export const TYPES_PORTEE = [
@@ -33,6 +33,16 @@ export const LIBELLES_TYPE_PORTEE: Record<TypePortee, string> = {
   grade: "Grade",
   section: "Section",
   class: "Classe",
+};
+
+/** Portée sans entité précise : tout le type est couvert. */
+export const LIBELLES_TOUT_TYPE: Record<TypePortee, string> = {
+  school: "Toute l'école",
+  campus: "Tous les campus",
+  education_level: "Tous les niveaux",
+  grade: "Tous les grades",
+  section: "Toutes les sections",
+  class: "Toutes les classes",
 };
 
 const FORMAT_UUID =
@@ -86,16 +96,4 @@ export function normaliserPortees(valeur: unknown): PorteeRole[] | null {
     portees.push({ type: brut.type, id });
   }
   return trierPortees(portees);
-}
-
-/** Libellé français d'une cible : « Grade » ou « Campus (uuid) ». */
-export function libellePortee(portee: PorteeRole): string {
-  const libelle = LIBELLES_TYPE_PORTEE[portee.type];
-  return portee.id ? `${libelle} (${portee.id})` : libelle;
-}
-
-/** Résumé humain de la portée d'un rôle : « Établissement » ou cibles. */
-export function decrirePortee(scopes: PorteeRole[]): string {
-  if (scopes.length === 0) return "Établissement";
-  return trierPortees(scopes).map(libellePortee).join(", ");
 }

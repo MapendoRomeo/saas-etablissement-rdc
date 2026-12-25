@@ -237,3 +237,23 @@ async fn un_parametre_illisible_garde_l_enveloppe_d_erreur() {
         (200, b"lu".as_slice())
     );
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_niveaux_de_l_ecole_se_reglent_avec_un_role_d_ecole_entiere() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let ecole = banc.ecole().await;
+    let chemin = "/api/v1/tenant/education-levels";
+    let niveaux = serde_json::json!({ "levels": ["primaire", "secondaire"] });
+    let limite = banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
+    let (statut, refus) = banc
+        .appeler("PUT", chemin, &limite, Some(niveaux.clone()))
+        .await;
+    assert_eq!(
+        (statut.as_u16(), refus["code"].as_str()),
+        (403, Some("FORBIDDEN"))
+    );
+    let directeur = banc.compte("DIRECTEUR").await;
+    let (statut, corps) = banc.appeler("PUT", chemin, &directeur, Some(niveaux)).await;
+    assert_eq!(statut.as_u16(), 200, "{corps}");
+}

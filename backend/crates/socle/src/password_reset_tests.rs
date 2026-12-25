@@ -14,11 +14,16 @@
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use iam::{PASSWORD_RESET_EXPIRATION_MINUTES, hash_password, hash_token, verify_password};
+use iam::{
+    MFA_TOTP_PERIOD_SECONDS, PASSWORD_RESET_EXPIRATION_MINUTES, generer_code_totp, hash_password,
+    hash_token, verify_password,
+};
 use kernel::TenantId;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -26,9 +31,11 @@ use tenant_db::TenantDb;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::mail::{TransportCapture, TransportEmail};
+use crate::banc::{Banc, Compte};
+use crate::mail::{ErreurTransportEmail, MessageEmail, TransportCapture, TransportEmail};
 use crate::metrics::Metrics;
 use crate::state::{AppState, ReadinessConfig};
+use crate::test_support::attendre;
 
 const CHEMIN_DEMANDE: &str = "/api/v1/auth/request-password-reset";
 const CHEMIN_REINITIALISATION: &str = "/api/v1/auth/reset-password";
@@ -242,6 +249,18 @@ async fn demander(app: &axum::Router, email: &str) -> (StatusCode, Value) {
     lire_json(reponse).await
 }
 
+/// Recule de deux minutes l'émission des liens déjà envoyés à ce compte.
+async fn vieillir_les_liens(admin: &sqlx::PgPool, user_id: Uuid) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE password_reset_tokens SET created_at = created_at - interval '2 minutes'
+         WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(admin)
+    .await?;
+    Ok(())
+}
+
 async fn reinitialiser(app: &axum::Router, jeton: &str, mot_de_passe: &str) -> (StatusCode, Value) {
     let reponse = app
         .clone()
@@ -287,7 +306,7 @@ async fn demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation
     assert_eq!(corps, json!({ "message": MESSAGE_DEMANDE_GENERIQUE }));
     assert!(!corps.to_string().contains(&email));
 
-    let messages = capture.messages();
+    let messages = capture.attendre(1).await;
     assert_eq!(messages.len(), 1, "un e-mail de réinitialisation");
     let message = &messages[0];
     assert_eq!(message.destinataire, email);
@@ -316,11 +335,14 @@ async fn demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation
     assert!(!message.corps_texte.contains(&hache_stocke));
 
     // Audit de la demande : par tenant actif, sans jeton ni e-mail en clair.
-    let evenements = evenements_audit(&admin, tenant.as_uuid(), user_id).await?;
-    let demande_event = evenements
-        .iter()
-        .find(|(action, _)| action == "iam.password_reset_requested")
-        .expect("audit iam.password_reset_requested");
+    let demande_event = attendre(async || {
+        evenements_audit(&admin, tenant.as_uuid(), user_id)
+            .await
+            .expect("journal")
+            .into_iter()
+            .find(|(action, _)| action == "iam.password_reset_requested")
+    })
+    .await;
     assert_eq!(demande_event.1["reason"], "forgot_password");
     assert_eq!(demande_event.1["email_masked"], "r***@example.rdc");
     assert!(!demande_event.1.to_string().contains(&jeton));
@@ -476,12 +498,14 @@ async fn non_enumeration_invalidation_du_jeton_precedent_et_expiration() -> anyh
         "aucun e-mail émis pour un compte inconnu ou désactivé"
     );
 
-    // 2. Deux demandes successives : la seconde invalide le premier jeton.
+    // 2. Passé deux minutes, une nouvelle demande invalide le premier jeton.
     let (status, _) = demander(&app, &email).await;
     assert_eq!(status, StatusCode::ACCEPTED);
+    capture.attendre(nombre_avant + 1).await;
+    vieillir_les_liens(&admin, user_id).await?;
     let (status, _) = demander(&app, &email).await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    let messages = capture.messages();
+    let messages = capture.attendre(nombre_avant + 2).await;
     assert_eq!(messages.len(), nombre_avant + 2);
     let premier_jeton = extraire_jeton(&messages[messages.len() - 2].corps_texte);
     let dernier_jeton = extraire_jeton(&messages[messages.len() - 1].corps_texte);
@@ -578,8 +602,16 @@ async fn la_reinitialisation_revoque_toutes_les_sessions_et_audite_par_tenant() 
 
     let (status, _) = demander(&app, &email).await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    let messages = capture.messages();
-    let jeton = extraire_jeton(&messages[messages.len() - 1].corps_texte);
+    let jeton = extraire_jeton(&capture.attendre(1).await[0].corps_texte);
+    for tenant in [tenant_a, tenant_b] {
+        attendre(async || {
+            evenements_audit(&admin, tenant.as_uuid(), user_id)
+                .await
+                .expect("journal")
+                .pop()
+        })
+        .await;
+    }
 
     let (status, corps) = reinitialiser(&app, &jeton, "MotDePasseNouveau2026").await;
     assert_eq!(status, StatusCode::OK, "réinitialisation : {corps}");
@@ -643,4 +675,223 @@ async fn la_reinitialisation_revoque_toutes_les_sessions_et_audite_par_tenant() 
     );
 
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn des_demandes_rapprochees_n_envoient_qu_un_message_et_gardent_le_premier_lien()
+-> anyhow::Result<()> {
+    let (admin, _app_pool, capture, app) = preparer_contexte().await?;
+    let email = format!("rapproche-{}@example.rdc", Uuid::now_v7().simple());
+    let user_id = creer_utilisateur(&admin, &email, "MotDePasseAncien2026", "active").await?;
+
+    let (premiere, simultanee) = tokio::join!(demander(&app, &email), demander(&app, &email));
+    assert_eq!(premiere.0, StatusCode::ACCEPTED);
+    let jeton = extraire_jeton(&capture.attendre(1).await[0].corps_texte);
+    assert_eq!(simultanee, premiere);
+    assert_eq!(demander(&app, &email).await, premiere);
+    assert_eq!(capture.messages().len(), 1, "un seul message");
+    let liens: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM password_reset_tokens WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&admin)
+            .await?;
+    assert_eq!(liens, 1, "aucun autre lien n'a été préparé");
+
+    let (status, corps) = reinitialiser(&app, &jeton, "MotDePasseNouveau2026").await;
+    assert_eq!(status, StatusCode::OK, "premier lien valable : {corps}");
+    Ok(())
+}
+
+/// Temps que met [`MessagerieLente`] à accepter un message.
+const LENTEUR: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct MessagerieLente(TransportCapture);
+
+impl TransportEmail for MessagerieLente {
+    fn envoyer(&self, message: &MessageEmail) -> Result<(), ErreurTransportEmail> {
+        std::thread::sleep(LENTEUR);
+        self.0.envoyer(message)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn la_reponse_ne_depend_ni_du_compte_ni_de_la_messagerie() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    let messagerie = Arc::new(MessagerieLente::default());
+    let app = crate::build_app(AppState {
+        mailer: messagerie.clone(),
+        ..banc.etat.clone()
+    });
+
+    for (rang, chemin) in [CHEMIN_DEMANDE, "/api/v1/auth/resend-verification"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut reponses = Vec::new();
+        for email in [compte.email.as_str(), "jamais-inscrit@example.rdc"] {
+            let debut = Instant::now();
+            let reponse = app
+                .clone()
+                .oneshot(requete_json(chemin, json!({ "email": email })))
+                .await
+                .expect("réponse");
+            let duree = debut.elapsed();
+            assert!(
+                (Duration::from_millis(300)..LENTEUR).contains(&duree),
+                "{chemin} : {duree:?}"
+            );
+            reponses.push(lire_json(reponse).await);
+        }
+        assert_eq!(reponses[0].0, StatusCode::ACCEPTED);
+        assert_eq!(reponses[0], reponses[1]);
+        let messages = messagerie.0.attendre(rang + 1).await;
+        assert_eq!(messages.len(), rang + 1, "un message, après la réponse");
+        assert_eq!(messages[rang].destinataire, compte.email);
+    }
+}
+
+/// Donne à ce compte du banc un mot de passe connu.
+async fn poser_mot_de_passe(banc: &Banc, compte: &Compte, mot_de_passe: &str) {
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(compte.user_id)
+        .bind(hash_password(mot_de_passe).expect("hachage Argon2id"))
+        .execute(&banc.admin)
+        .await
+        .expect("mot de passe");
+}
+
+/// Change le mot de passe de ce compte par le lien reçu.
+async fn changer_par_le_lien(banc: &Banc, compte: &Compte, mot_de_passe: &str) {
+    let deja = banc.emails.messages().len();
+    demander(&banc.app, &compte.email).await;
+    let recus = banc.emails.attendre(deja + 1).await;
+    let jeton = extraire_jeton(&recus[deja].corps_texte);
+    let (statut, corps) = reinitialiser(&banc.app, &jeton, mot_de_passe).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+async fn poster(banc: &Banc, chemin: &str, corps: Value) -> (StatusCode, Value) {
+    let requete = requete_json(chemin, corps);
+    lire_json(banc.app.clone().oneshot(requete).await.expect("réponse")).await
+}
+
+/// Réponse d'une connexion par mot de passe, avec le ticket de l'étape suivante.
+async fn entrer(banc: &Banc, compte: &Compte, mot_de_passe: &str) -> Value {
+    let identifiants = json!({ "email": compte.email, "password": mot_de_passe });
+    let (statut, corps) = poster(banc, "/api/v1/auth/login", identifiants).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    corps
+}
+
+/// Prépare un second facteur avec le ticket de la connexion.
+async fn preparer(banc: &Banc, ticket: &Value) -> (StatusCode, Value) {
+    let corps = json!({ "enrollment_ticket": ticket });
+    poster(banc, "/api/v1/auth/mfa/enroll", corps).await
+}
+
+/// Active le second facteur préparé avec ce ticket.
+async fn activer(banc: &Banc, ticket: &Value, prepare: &Value) -> (StatusCode, Value) {
+    let pas = crate::session::maintenant_unix().div_euclid(MFA_TOTP_PERIOD_SECONDS);
+    let cle = prepare["manual_key"].as_str().expect("clé");
+    let code = generer_code_totp(cle, pas).expect("code TOTP");
+    let corps = json!({ "enrollment_ticket": ticket, "code": code });
+    poster(banc, "/api/v1/auth/mfa/confirm", corps).await
+}
+
+fn refuse(reponse: (StatusCode, Value), code: &str) {
+    let (statut, corps) = reponse;
+    assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+    assert_eq!(corps["code"], code);
+}
+
+const PREMIER: &str = "PremierFleuve2026";
+const SECOND: &str = "SecondFleuve2026";
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn le_choix_d_ecole_ne_vaut_que_pour_le_mot_de_passe_qui_l_a_ouvert() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+    let (autre, _) = banc.autre_etablissement().await;
+    creer_appartenance(&banc.admin, TenantId::from_uuid(autre), compte.user_id)
+        .await
+        .expect("seconde école");
+
+    let entree = entrer(&banc, &compte, PREMIER).await;
+    let choix = json!({ "selection_ticket": entree["selection_ticket"], "tenant_id": autre });
+    let (statut, corps) = poster(&banc, "/api/v1/auth/select-tenant", choix.clone()).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    changer_par_le_lien(&banc, &compte, SECOND).await;
+    refuse(
+        poster(&banc, "/api/v1/auth/select-tenant", choix).await,
+        "SELECTION_TICKET_INVALID",
+    );
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn l_activation_a_la_connexion_ne_vaut_que_pour_le_mot_de_passe_qui_l_a_ouverte() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("COMPTABLE").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+
+    let ancien = entrer(&banc, &compte, PREMIER).await["mfa_enrollment_ticket"].clone();
+    let (statut, prepare) = preparer(&banc, &ancien).await;
+    assert_eq!(statut, StatusCode::OK, "{prepare}");
+    changer_par_le_lien(&banc, &compte, SECOND).await;
+    let invalide = "MFA_ENROLLMENT_TICKET_INVALID";
+    refuse(activer(&banc, &ancien, &prepare).await, invalide);
+    refuse(preparer(&banc, &ancien).await, invalide);
+
+    let nouveau = entrer(&banc, &compte, SECOND).await["mfa_enrollment_ticket"].clone();
+    let (_, prepare) = preparer(&banc, &nouveau).await;
+    let (statut, corps) = activer(&banc, &nouveau, &prepare).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn le_second_facteur_ne_se_presente_que_pour_le_mot_de_passe_qui_l_a_demande() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("COMPTABLE").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+    let ticket = entrer(&banc, &compte, PREMIER).await["mfa_enrollment_ticket"].clone();
+    let (_, prepare) = preparer(&banc, &ticket).await;
+    let (statut, active) = activer(&banc, &ticket, &prepare).await;
+    assert_eq!(statut, StatusCode::OK, "{active}");
+    let verifier = async |ticket: &Value| {
+        let secours = &active["recovery_codes"][0];
+        let corps = json!({ "mfa_ticket": ticket, "recovery_code": secours });
+        poster(&banc, "/api/v1/auth/mfa/verify", corps).await
+    };
+
+    let ancien = entrer(&banc, &compte, PREMIER).await["mfa_ticket"].clone();
+    changer_par_le_lien(&banc, &compte, SECOND).await;
+    refuse(verifier(&ancien).await, "MFA_TICKET_INVALID");
+
+    // Le refus n'a pas consommé le code de secours.
+    let nouveau = entrer(&banc, &compte, SECOND).await["mfa_ticket"].clone();
+    let (statut, corps) = verifier(&nouveau).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_ticket_de_connexion_ne_survit_pas_a_la_premiere_preuve_de_l_adresse() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("COMPTABLE").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+    let ancien = entrer(&banc, &compte, PREMIER).await["mfa_enrollment_ticket"].clone();
+
+    let (_, corps) = crate::iam_tests::rejoindre_une_autre_ecole(&banc, &compte, SECOND).await;
+    assert_eq!(corps["password_set"], true);
+    refuse(
+        preparer(&banc, &ancien).await,
+        "MFA_ENROLLMENT_TICKET_INVALID",
+    );
 }

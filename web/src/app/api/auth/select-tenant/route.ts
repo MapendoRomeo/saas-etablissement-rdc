@@ -16,17 +16,15 @@
  *   telles quelles.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
-  baseApi,
-  entetesAppareil,
   lireCookie,
   reponseErreurBff,
   traiterReponseAuthentification,
 } from "@/lib/auth/bff-session";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 
 function erreur(
   status: number,
@@ -83,40 +81,25 @@ export async function POST(request: Request): Promise<Response> {
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-
     if (accessToken) {
       // Session déjà ouverte : bascule d'établissement. Le jeton d'accès
       // n'est jamais renvoyé au navigateur ni journalisé.
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/switch-tenant`, {
+      reponseApi = await appelerApi(request, "/api/v1/auth/switch-tenant", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
-          ...entetesAppareil(request),
         },
         body: JSON.stringify({ tenant_id: tenantId }),
-        cache: "no-store",
-        signal,
       });
     } else if (ticket.trim() !== "") {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/select-tenant`, {
+      reponseApi = await appelerApi(request, "/api/v1/auth/select-tenant", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          ...entetesAppareil(request),
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           selection_ticket: ticket,
           tenant_id: tenantId,
         }),
-        cache: "no-store",
-        signal,
       });
     } else {
       return erreur(

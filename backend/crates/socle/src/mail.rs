@@ -10,15 +10,59 @@
 //!   métadonnées (destinataire masqué, sujet), jamais le corps ni le jeton ;
 //! - `TransportCapture` (tests) : conserve les messages en mémoire.
 //!
-//! Ce port est volontairement synchrone : les transports livrés ici ne font
-//! aucune I/O réseau (écriture locale ou journal). Le branchement d'un
-//! fournisseur SMTP/API passera par la file d'outbox et le worker (ADR-004,
-//! US-16-02) ; aucune requête externe n'est faite dans une transaction ouverte
-//! (architecture § 4.3).
+//! Ce port est synchrone ; aucun envoi n'a lieu dans une transaction ouverte
+//! (architecture § 4.3). Les messages demandés sans être connecté (mot de passe
+//! oublié, vérification d'adresse) partent après la réponse, par [`ENVOIS`]. Ils
+//! ne passent pas par la file en base : leur lien porte un jeton que rien ne
+//! garde en clair.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
+
+/// Délai de réponse à une demande de message : le même que l'adresse ait un
+/// compte ou non.
+pub const DELAI_REPONSE: Duration = Duration::from_millis(400);
+
+/// Envois simultanés ; au-delà, une demande est refusée plutôt que gardée en
+/// mémoire.
+const ENVOIS_MAX: u32 = 32;
+
+/// Envois en cours hors d'une requête. Commun au processus : l'arrêt de l'API les
+/// attend.
+pub static ENVOIS: Envois = Envois::nouveau();
+
+pub struct Envois(Semaphore);
+
+impl Envois {
+    const fn nouveau() -> Self {
+        Self(Semaphore::const_new(ENVOIS_MAX as usize))
+    }
+
+    /// Mène `envoi` sans retenir l'appelant. Rend `false`, sans rien lancer, si
+    /// trop d'envois sont déjà en cours.
+    #[must_use]
+    pub fn confier(&'static self, envoi: impl Future<Output = ()> + Send + 'static) -> bool {
+        let Ok(place) = self.0.try_acquire() else {
+            return false;
+        };
+        tokio::spawn(async move {
+            envoi.await;
+            drop(place);
+        });
+        true
+    }
+
+    /// Attend la fin des envois en cours ; `false` si `limite` passe avant.
+    pub async fn terminer(&self, limite: Duration) -> bool {
+        tokio::time::timeout(limite, self.0.acquire_many(ENVOIS_MAX))
+            .await
+            .is_ok()
+    }
+}
 
 /// Message e-mail transactionnel en texte brut.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +87,17 @@ impl std::error::Error for ErreurTransportEmail {}
 /// Port d'envoi des e-mails transactionnels.
 pub trait TransportEmail: Send + Sync {
     fn envoyer(&self, message: &MessageEmail) -> Result<(), ErreurTransportEmail>;
+}
+
+/// Remet un message au transport sans occuper un fil du serveur.
+pub async fn expedier(
+    transport: &Arc<dyn TransportEmail>,
+    message: MessageEmail,
+) -> Result<(), ErreurTransportEmail> {
+    let transport = Arc::clone(transport);
+    tokio::task::spawn_blocking(move || transport.envoyer(&message))
+        .await
+        .unwrap_or_else(|_| Err(ErreurTransportEmail("envoi interrompu".to_string())))
 }
 
 /// Masque une adresse e-mail pour les journaux (`a***@ecole.rdc`).
@@ -140,6 +195,14 @@ impl TransportCapture {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+
+    /// Les messages reçus, dès qu'il y en a `nombre`.
+    pub async fn attendre(&self, nombre: usize) -> Vec<MessageEmail> {
+        crate::test_support::attendre(async || {
+            Some(self.messages()).filter(|recus| recus.len() >= nombre)
+        })
+        .await
+    }
 }
 
 #[cfg(any(test, feature = "banc-essai"))]
@@ -156,6 +219,38 @@ impl TransportEmail for TransportCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn l_arret_attend_les_envois_en_cours_dans_une_limite() {
+        static ESSAI: Envois = Envois::nouveau();
+        let (finir, fin) = tokio::sync::oneshot::channel::<()>();
+        assert!(ESSAI.confier(async {
+            let _ = fin.await;
+        }));
+        assert!(!ESSAI.terminer(Duration::from_millis(20)).await);
+        finir.send(()).expect("envoi en cours");
+        assert!(ESSAI.terminer(Duration::from_secs(5)).await);
+    }
+
+    #[tokio::test]
+    async fn les_envois_en_cours_sont_bornes_et_un_echec_rend_sa_place() {
+        static ESSAI: Envois = Envois::nouveau();
+        let (finir, fin) = tokio::sync::watch::channel(false);
+        let envoi = || {
+            let mut fin = fin.clone();
+            async move {
+                let fini = fin.wait_for(|fini| *fini).await.is_ok();
+                assert!(!fini, "interruption voulue par ce test");
+            }
+        };
+        for _ in 0..ENVOIS_MAX {
+            assert!(ESSAI.confier(envoi()));
+        }
+        assert!(!ESSAI.confier(envoi()));
+        finir.send_replace(true);
+        assert!(ESSAI.terminer(Duration::from_secs(5)).await);
+        assert!(ESSAI.confier(async {}));
+    }
 
     #[test]
     fn le_transport_fichier_ecrit_un_message_lisible() {

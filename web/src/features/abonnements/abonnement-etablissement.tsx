@@ -40,6 +40,7 @@ import {
   type FactureComplete,
   type ModuleCatalogue,
 } from "@/features/abonnements/types";
+import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { formatDate, formatDateHeure } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
@@ -235,6 +236,10 @@ function AccesDuSupport() {
         : "Accès autorisé.",
     apresSucces: () => setAAutoriser(null),
   });
+  const { executer, dialogue } = useConfirmationIdentite(
+    "support.access.approve",
+    "Le support pourra consulter votre établissement pendant la durée demandée.",
+  );
   return (
     <SectionPage
       titre="Accès du support"
@@ -350,9 +355,19 @@ function AccesDuSupport() {
         }
         confirmLabel="Autoriser l'accès"
         loading={autoriser.isPending}
-        error={autoriser.error?.message}
-        onConfirm={() => aAutoriser && autoriser.mutate(aAutoriser)}
+        // La demande d'identité a son propre dialogue : ce n'est pas un échec.
+        error={
+          autoriser.error?.code === "STEP_UP_REQUIRED"
+            ? undefined
+            : autoriser.error?.message
+        }
+        onConfirm={() => {
+          if (!aAutoriser) return;
+          // L'échec s'affiche déjà dans le dialogue.
+          executer(() => autoriser.mutateAsync(aAutoriser)).catch(() => {});
+        }}
       />
+      {dialogue}
       <Sheet
         open={action !== null}
         onOpenChange={(ouvert) => !ouvert && setAction(null)}

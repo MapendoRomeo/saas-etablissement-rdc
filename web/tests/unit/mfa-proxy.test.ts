@@ -363,7 +363,7 @@ describe("BFF — état MFA et enrôlement", () => {
     });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("http://backend.test/api/v1/auth/mfa");
-    expect(init.method).toBe("GET");
+    expect(init.method ?? "GET").toBe("GET");
     expect((init.headers as Record<string, string>).Authorization).toBe(
       "Bearer jeton-acces-cookie",
     );
@@ -400,7 +400,7 @@ describe("BFF — état MFA et enrôlement", () => {
     const reponse = await enrollPOST(
       requete("/api/auth/mfa/enroll", {
         method: "POST",
-        corps: JSON.stringify({ enrollment_ticket: "ticket-ignore" }),
+        corps: JSON.stringify({}),
         cookie: "saas_access=jeton-acces-cookie",
       }),
     );
@@ -622,6 +622,94 @@ describe("BFF — confirmation d'enrôlement", () => {
     expect((await reponse.json()).code).toBe("SESSION_INVALID");
     expect(fetchMock.mock.calls.length).toBe(fetchAvant);
   });
+});
+
+describe("BFF — identité confirmée pour ajouter un second facteur", () => {
+  const ETAPES = [
+    { route: "/api/auth/mfa/enroll", POST: enrollPOST, corps: {} },
+    {
+      route: "/api/auth/mfa/confirm",
+      POST: confirmPOST,
+      corps: { code: "123456" },
+    },
+  ];
+  const A_CONFIRMER = {
+    code: "STEP_UP_REQUIRED",
+    message: "Une réauthentification récente est requise pour cette action.",
+    details: [],
+    request_id: null,
+    trace_id: null,
+  };
+
+  it.each(ETAPES)(
+    "$route présente à l'API la confirmation de la session",
+    async ({ route, POST, corps }) => {
+      const fetchMock = vi.fn().mockResolvedValue(reponseApi(200, "{}"));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await POST(
+        requete(route, {
+          method: "POST",
+          corps: JSON.stringify(corps),
+          cookie: "saas_access=jeton-acces; saas_stepup=jeton-confirmation",
+        }),
+      );
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(new Headers(init.headers).get("X-Step-Up-Token")).toBe(
+        "jeton-confirmation",
+      );
+    },
+  );
+
+  it.each(ETAPES)(
+    "$route laisse passer la demande de confirmation sans toucher à la session",
+    async ({ route, POST, corps }) => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue(reponseApi(401, JSON.stringify(A_CONFIRMER))),
+      );
+
+      const reponse = await POST(
+        requete(route, {
+          method: "POST",
+          corps: JSON.stringify(corps),
+          cookie: "saas_access=jeton-acces",
+        }),
+      );
+
+      expect(reponse.status).toBe(401);
+      expect(await reponse.json()).toEqual(A_CONFIRMER);
+      expect(reponse.headers.getSetCookie()).toEqual([]);
+    },
+  );
+
+  it.each(ETAPES)(
+    "$route suit le ticket de la connexion, même si une autre session est restée ouverte",
+    async ({ route, POST, corps }) => {
+      const fetchMock = vi.fn().mockResolvedValue(reponseApi(200, "{}"));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await POST(
+        requete(route, {
+          method: "POST",
+          corps: JSON.stringify({ ...corps, enrollment_ticket: "ticket" }),
+          cookie: "saas_access=autre-session; saas_stepup=jeton-confirmation",
+        }),
+      );
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const entetes = new Headers(init.headers);
+      expect(entetes.has("Authorization")).toBe(false);
+      expect(entetes.has("X-Step-Up-Token")).toBe(false);
+      expect(JSON.parse(String(init.body))).toEqual({
+        ...corps,
+        enrollment_ticket: "ticket",
+      });
+    },
+  );
 });
 
 describe("BFF — réauthentification (step-up)", () => {

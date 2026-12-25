@@ -20,6 +20,8 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
         categorie: CategorieAudit::ConfigurationSensible,
         actions: &[
             ("school.updated", "Identité de l'école modifiée"),
+            ("school.logo_updated", "Logo de l'école modifié"),
+            ("school.signature_updated", "Signature de l'école modifiée"),
             ("campus.created", "Campus créé"),
             ("campus.updated", "Campus modifié"),
             ("academic_year.created", "Année scolaire créée"),
@@ -193,6 +195,8 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("invoice.issued", "Facture émise"),
             ("invoice.voided", "Facture annulée"),
             ("invoice.downloaded", "Facture téléchargée"),
+            ("credit_note.issued", "Avoir émis"),
+            ("credit_note.downloaded", "Avoir téléchargé"),
         ],
     },
     ActionsModule {
@@ -239,6 +243,8 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("payroll.advance_requested", "Avance demandée"),
             ("payroll.advance_approved", "Avance approuvée"),
             ("payroll.advance_cancelled", "Avance annulée"),
+            ("payroll.variable_saved", "Absence ou heures enregistrées"),
+            ("payroll.variable_deleted", "Absence ou heures retirées"),
             ("payroll.run_created", "Cycle de paie créé"),
             ("payroll.run_calculated", "Paie calculée"),
             ("payroll.run_approved", "Paie approuvée"),
@@ -272,7 +278,11 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
     ActionsModule {
         module: "module-reporting",
         categorie: CategorieAudit::JournalAudit,
-        actions: &[("report.exported", "Rapport exporté")],
+        actions: &[
+            ("report.exported", "Rapport exporté"),
+            ("report.export_requested", "Export demandé"),
+            ("report.export_downloaded", "Export téléchargé"),
+        ],
     },
     ActionsModule {
         module: "module-platform",

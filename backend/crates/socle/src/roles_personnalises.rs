@@ -29,7 +29,9 @@
 //! Anti-escalade (US-03-04, FR-IAM-006, architecture § 7.3) : à la création
 //! comme à la modification, le rôle résultant ne peut contenir que des
 //! permissions détenues par l'acteur et sa portée ne peut pas dépasser celle
-//! de l'acteur (`iam::escalade::verifier_attribution`). Un refus renvoie `403
+//! de l'acteur (`iam::escalade::verifier_attribution`). Un rôle existant ne se
+//! modifie, ne se désactive, ne se réactive ni ne se supprime que par qui
+//! pourrait l'accorder tel qu'il est. Un refus renvoie `403
 //! PRIVILEGE_ESCALATION` avec un message générique (seuls les champs en cause
 //! sont signalés, sans détailler les droits détenus) et est audité
 //! (`iam.privilege_escalation_refused`). Les droits de l'acteur sont résolus
@@ -38,6 +40,10 @@
 //! détient les 91 permissions de tenant en portée Établissement ; un autre
 //! membre détient l'union des permissions de ses rôles attribués, dans les
 //! portées effectives de ces rôles.
+//!
+//! Modifier ou réactiver un rôle sensible change d'un coup les droits de ceux
+//! qui le portent : l'identité doit être confirmée (`401 STEP_UP_REQUIRED`,
+//! architecture § 7.4). Le créer ne le demande pas : personne ne le porte encore.
 //!
 //! Toutes les lectures et écritures passent par `TenantDb` (RLS, US-04-01) :
 //! un rôle d'un autre tenant est introuvable (`404 ROLE_NOT_FOUND`). Chaque
@@ -76,7 +82,7 @@ use uuid::Uuid;
 use crate::alertes_compte::role_modifie;
 use crate::attributions_roles::{
     PERMISSION_ROLE_CREATE, PERMISSION_ROLE_DELETE, PERMISSION_ROLE_READ, PERMISSION_ROLE_UPDATE,
-    charger_droits_acteur, exiger_permission,
+    charger_droits_acteur, confirmer_octroi, exiger_permission,
 };
 use crate::iam::{erreur_interne, est_violation_unique, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
@@ -90,6 +96,8 @@ const MESSAGE_ROLE_UTILISE: &str =
 const MESSAGE_CODE_PRIS: &str = "Un rôle personnalisé de l'établissement utilise déjà ce code.";
 const MESSAGE_PERMISSION_REFUSEE: &str =
     "Vous n'avez pas la permission requise pour gérer les rôles de cet établissement.";
+const MESSAGE_ROLE_HORS_DROITS: &str = "Ce rôle donne des droits que vous ne détenez pas, ou au-delà de votre portée : vous ne pouvez pas \
+     le changer.";
 const MESSAGE_ESCALADE: &str =
     "Vous ne pouvez attribuer que des droits que vous détenez, dans une portée au moins égale.";
 
@@ -401,6 +409,7 @@ async fn refuser_escalade(
     permissions: &[String],
     scopes: &[PorteeCible],
     ecart: &EcartEscalade,
+    role_existant: bool,
 ) -> Response {
     let metadata = json!({
         "code": code,
@@ -432,6 +441,15 @@ async fn refuser_escalade(
     if let Err(err) = tx.commit().await {
         return erreur_interne(context, &err);
     }
+    if role_existant {
+        return reponse_erreur(
+            context,
+            StatusCode::FORBIDDEN,
+            "PRIVILEGE_ESCALATION",
+            MESSAGE_ROLE_HORS_DROITS,
+            vec![],
+        );
+    }
     let mut details = Vec::new();
     if !ecart.permissions_manquantes.is_empty() {
         details.push(
@@ -452,6 +470,18 @@ async fn refuser_escalade(
         MESSAGE_ESCALADE,
         details,
     )
+}
+
+/// Écart entre les droits de l'acteur et ceux que ce rôle donne aujourd'hui ;
+/// `None` s'il pourrait l'accorder tel quel, donc aussi le changer.
+async fn ecart_sur_role(
+    conn: &mut PgConnection,
+    session: &ContexteSession,
+    permissions: &[String],
+    portees: &[PorteeCible],
+) -> Result<Option<EcartEscalade>, sqlx::Error> {
+    let droits = charger_droits_acteur(conn, session.tenant_id, session.user_id).await?;
+    Ok(verifier_attribution(&droits, None, permissions, portees).err())
 }
 
 /// Valide le code d'un rôle à la création (format, réservations système et
@@ -996,7 +1026,7 @@ pub async fn creer_role_personnalise(
             return erreur_interne(&context, &err);
         }
     };
-    if let Err(ecart) = verifier_attribution(&droits, &saisie.permissions, &saisie.scopes) {
+    if let Err(ecart) = verifier_attribution(&droits, None, &saisie.permissions, &saisie.scopes) {
         return refuser_escalade(
             tx,
             &context,
@@ -1007,6 +1037,7 @@ pub async fn creer_role_personnalise(
             &saisie.permissions,
             &saisie.scopes,
             &ecart,
+            false,
         )
         .await;
     }
@@ -1212,7 +1243,7 @@ pub async fn modifier_role_personnalise(
             return erreur_interne(&context, &err);
         }
     };
-    if let Err(ecart) = verifier_attribution(&droits, &saisie.permissions, &saisie.scopes) {
+    if let Err(ecart) = verifier_attribution(&droits, None, &saisie.permissions, &saisie.scopes) {
         return refuser_escalade(
             tx,
             &context,
@@ -1223,6 +1254,7 @@ pub async fn modifier_role_personnalise(
             &saisie.permissions,
             &saisie.scopes,
             &ecart,
+            false,
         )
         .await;
     }
@@ -1261,6 +1293,27 @@ pub async fn modifier_role_personnalise(
             return erreur_interne(&context, &err);
         }
     };
+    if let Err(ecart) = verifier_attribution(&droits, None, &anciennes, &anciennes_portees) {
+        return refuser_escalade(
+            tx,
+            &context,
+            &session,
+            Some(role_id),
+            &code_actuel,
+            &nom_actuel,
+            &anciennes,
+            &anciennes_portees,
+            &ecart,
+            true,
+        )
+        .await;
+    }
+    if let Err(reponse) =
+        confirmer_octroi(&state, &context, &headers, &session, &saisie.permissions)
+    {
+        let _ = tx.rollback().await;
+        return reponse;
+    }
     let anciennes_portees_ensemble: BTreeSet<PorteeCible> =
         anciennes_portees.iter().copied().collect();
     let nouvelles_portees_ensemble: BTreeSet<PorteeCible> = saisie.scopes.iter().copied().collect();
@@ -1495,6 +1548,46 @@ async fn basculer_activation(
     };
 
     if etat_actuel != actif {
+        let (permissions, portees) = match charger_role(&mut tx, role_id).await {
+            Ok(Some(role)) => (role.permissions, role.scopes),
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                return reponse_role_introuvable(context);
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return erreur_interne(context, &err);
+            }
+        };
+        match ecart_sur_role(&mut tx, &session, &permissions, &portees).await {
+            Ok(None) => {}
+            Ok(Some(ecart)) => {
+                return refuser_escalade(
+                    tx,
+                    context,
+                    &session,
+                    Some(role_id),
+                    &code,
+                    &name,
+                    &permissions,
+                    &portees,
+                    &ecart,
+                    true,
+                )
+                .await;
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return erreur_interne(context, &err);
+            }
+        }
+        // Réactiver rend d'un coup ses droits à tous ceux qui portent le rôle.
+        if actif
+            && let Err(reponse) = confirmer_octroi(state, context, headers, &session, &permissions)
+        {
+            let _ = tx.rollback().await;
+            return reponse;
+        }
         if let Err(err) = sqlx::query(
             "UPDATE custom_roles
              SET active = $2,
@@ -1706,6 +1799,28 @@ pub async fn supprimer_role_personnalise(
             return erreur_interne(&context, &err);
         }
     };
+    match ecart_sur_role(&mut tx, &session, &permissions, &portees).await {
+        Ok(None) => {}
+        Ok(Some(ecart)) => {
+            return refuser_escalade(
+                tx,
+                &context,
+                &session,
+                Some(role_id),
+                &code,
+                &name,
+                &permissions,
+                &portees,
+                &ecart,
+                true,
+            )
+            .await;
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    }
 
     let metadata = json!({
         "code": code,

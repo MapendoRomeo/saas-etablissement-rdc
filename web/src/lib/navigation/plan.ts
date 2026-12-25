@@ -201,7 +201,7 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
       },
       {
         href: "/personnel/paie/rubriques",
-        libelle: "Rubriques et avances",
+        libelle: "Éléments de paie",
         permissions: ["payroll.read"],
         module: "payroll",
       },

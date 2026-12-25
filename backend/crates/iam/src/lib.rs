@@ -29,7 +29,7 @@ pub use email_verification::{
     EMAIL_VERIFICATION_EXPIRATION_HOURS, generate_email_verification_token,
 };
 pub use escalade::{
-    DroitsActeur, EcartEscalade, portee_acteur_couvre_cible, portee_couvre_attribution,
+    DroitsActeur, EcartEscalade, RoleDetenu, portee_acteur_couvre_cible, portee_couvre_attribution,
     verifier_attribution,
 };
 pub use invitation::{
@@ -45,8 +45,8 @@ pub use mfa::{
     verifier_code_totp,
 };
 pub use password::{
-    MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordViolation, hash_password, validate_password,
-    verify_password, verify_password_or_dummy,
+    MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordViolation, empreinte_mot_de_passe,
+    hash_password, validate_password, verify_password, verify_password_or_dummy,
 };
 pub use password_reset::{PASSWORD_RESET_EXPIRATION_MINUTES, generate_password_reset_token};
 pub use portee::{
@@ -54,7 +54,7 @@ pub use portee::{
 };
 pub use rbac::{
     PERMISSIONS_PRD, PREFIXE_DOMAINE_SAAS, ROLES_SAAS, ROLES_SYSTEME, est_permission_saas,
-    est_permission_valide, est_role_saas_reserve, est_role_systeme,
+    est_permission_valide, est_role_saas_reserve, est_role_systeme, octroi_sensible,
 };
 pub use session::{
     ACCESS_TOKEN_TTL_SECONDS, AccessClaims, MFA_CHALLENGE_TTL_SECONDS, MFA_ENROLLMENT_TTL_SECONDS,

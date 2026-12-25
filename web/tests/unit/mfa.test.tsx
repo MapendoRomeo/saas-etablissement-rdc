@@ -722,6 +722,120 @@ describe("ConfigurationMfa", () => {
     ).not.toBeInTheDocument();
   });
 
+  const ETAT_SANS_MFA = {
+    mfa_enabled: false,
+    mfa_required: false,
+    recovery_codes_remaining: 0,
+  };
+
+  async function ouvrirConfiguration(
+    user: ReturnType<typeof userEvent.setup>,
+  ) {
+    render(<ConfigurationMfa />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Configurer l'authentification multifacteur",
+      }),
+    );
+  }
+
+  async function confirmerIdentite(user: ReturnType<typeof userEvent.setup>) {
+    const dialogue = await screen.findByRole("dialog", {
+      name: "Confirmer votre identité",
+    });
+    await user.type(
+      within(dialogue).getByLabelText(/^Mot de passe/),
+      "MotDePasse2026!",
+    );
+    await user.click(within(dialogue).getByRole("button", { name: "Confirmer" }));
+  }
+
+  it("fait confirmer l'identité avant de préparer le second facteur, puis reprend", async () => {
+    const fetchMock = installerFetch(
+      reponse(200, ETAT_SANS_MFA),
+      erreurApi(401, "STEP_UP_REQUIRED"),
+      reponse(200, { verified: true, expires_in: 300 }),
+      reponse(200, ENROLEMENT),
+    );
+    const user = userEvent.setup();
+    await ouvrirConfiguration(user);
+
+    // Sans second facteur actif, seul le mot de passe peut confirmer.
+    const dialogue = await screen.findByRole("dialog", {
+      name: "Confirmer votre identité",
+    });
+    expect(
+      within(dialogue).queryByRole("button", {
+        name: "Utiliser un code d'authentification",
+      }),
+    ).not.toBeInTheDocument();
+    await confirmerIdentite(user);
+
+    expect(
+      await screen.findByRole("img", {
+        name: `Code QR d'enrôlement pour ${EMAIL}`,
+      }),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/auth/mfa",
+      "/api/auth/mfa/enroll",
+      "/api/auth/step-up",
+      "/api/auth/mfa/enroll",
+    ]);
+    expect(corpsAppel(fetchMock, 2)).toEqual({
+      password: "MotDePasse2026!",
+      action: "mfa.enroll",
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("redemande la confirmation si elle a expiré au moment d'activer, avec le même code", async () => {
+    const fetchMock = installerFetch(
+      reponse(200, ETAT_SANS_MFA),
+      reponse(200, ENROLEMENT),
+      erreurApi(401, "STEP_UP_REQUIRED"),
+      reponse(200, { verified: true, expires_in: 300 }),
+      reponse(200, { enabled: true, recovery_codes: CODES_SECOURS }),
+    );
+    const user = userEvent.setup();
+    await ouvrirConfiguration(user);
+    await user.type(await screen.findByLabelText(/^Code à 6 chiffres/), "123456");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Activer l'authentification multifacteur",
+      }),
+    );
+    await confirmerIdentite(user);
+
+    expect(
+      await screen.findByText("Authentification multifacteur activée."),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls[4]?.[0]).toBe("/api/auth/mfa/confirm");
+    expect(corpsAppel(fetchMock, 4)).toEqual({ code: "123456" });
+  });
+
+  it("ne prépare rien si l'identité n'est pas confirmée", async () => {
+    const fetchMock = installerFetch(
+      reponse(200, ETAT_SANS_MFA),
+      erreurApi(401, "STEP_UP_REQUIRED"),
+    );
+    const user = userEvent.setup();
+    await ouvrirConfiguration(user);
+
+    await user.click(await screen.findByRole("button", { name: "Annuler" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Configurer l'authentification multifacteur",
+      }),
+    ).toBeEnabled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(naviguerMock).not.toHaveBeenCalled();
+  });
+
   it("signale l'expiration du ticket d'enrôlement et efface le ticket", async () => {
     enregistrerEnrolementMfa({
       mfa_enrollment_ticket: "ticket-enrolement-expire",
@@ -970,6 +1084,39 @@ describe("StepUpDialog", () => {
     expect(await screen.findByRole("button", { name: "Réessayer" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(onVerified).not.toHaveBeenCalled();
+  });
+});
+
+describe("StepUpDialog — application d'authentification tout juste ajoutée", () => {
+  it("demande le mot de passe tant qu'elle n'a pas servi à se connecter", async () => {
+    const fetchMock = installerFetch(
+      erreurApi(409, "MFA_FIRST_LOGIN_REQUIRED"),
+      reponse(200, { verified: true, expires_in: 300 }),
+    );
+    const onVerified = vi.fn();
+    const user = userEvent.setup();
+    render(<StepUpDialog open onOpenChange={vi.fn()} onVerified={onVerified} />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Utiliser un code d'authentification",
+      }),
+    );
+    await user.type(screen.getByLabelText(/^Code à 6 chiffres/), "123456");
+    await user.click(screen.getByRole("button", { name: "Confirmer" }));
+
+    expect(
+      await screen.findByText(
+        "Le code d'authentification servira ici après votre prochaine connexion.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Confirmez avec votre mot de passe."),
+    ).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/^Mot de passe/), "MotDePasse2026!");
+    await user.click(screen.getByRole("button", { name: "Confirmer" }));
+    await waitFor(() => expect(onVerified).toHaveBeenCalledTimes(1));
+    expect(corpsAppel(fetchMock, 1)).toEqual({ password: "MotDePasse2026!" });
   });
 });
 

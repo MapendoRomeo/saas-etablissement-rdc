@@ -165,14 +165,16 @@ const TOUS: [Flux; FLUX] = [
          WHERE n.tenant_id = $1 AND v.academic_year_id = $2
            AND ($5 OR v.class_subject_id = ANY($6))"
     ),
-    // Une évaluation supprimée ne laisse de trace que dans le journal d'audit.
+    // Une évaluation supprimée ne laisse de trace que dans le journal d'audit. Une
+    // trace qui ne dit pas son cours est livrée à tous : ce n'est qu'un identifiant.
     flux!(
         "deleted",
         "SELECT a.id, a.created_at AS maj,
                 jsonb_build_object('type', 'evaluation', 'id', a.resource_id) AS corps
          FROM audit_events a
          WHERE a.tenant_id = $1 AND a.action = 'evaluation.deleted'
-           AND a.resource_id IS NOT NULL"
+           AND a.resource_id IS NOT NULL
+           AND ($5 OR coalesce((a.before_data->>'class_subject_id')::uuid = ANY($6), true))"
     ),
 ];
 const SUPPRESSIONS: usize = FLUX - 1;

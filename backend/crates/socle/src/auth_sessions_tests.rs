@@ -309,7 +309,7 @@ async fn la_liste_affiche_les_sessions_de_l_utilisateur_avec_appareil_et_activit
         &email_a,
         mot_de_passe,
         Some(AGENT_CHROME_WINDOWS),
-        Some("203.0.113.10, 10.0.0.1"),
+        Some("192.0.2.99, 203.0.113.10"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "corps : {connexion_a1}");
@@ -732,7 +732,7 @@ async fn les_entetes_d_appareil_sont_bornes_et_les_valeurs_invalides_ignorees() 
     assert_eq!(inconnue["agent"], Value::Null);
     assert_eq!(inconnue["ip_address"], Value::Null);
 
-    // Un X-Real-IP valide sert de repli quand X-Forwarded-For est absent.
+    // X-Real-IP n'est jamais retenu : aucun mandataire ne l'atteste.
     let builder = Request::builder()
         .method("POST")
         .uri(CHEMIN_CONNEXION)
@@ -757,7 +757,7 @@ async fn les_entetes_d_appareil_sont_bornes_et_les_valeurs_invalides_ignorees() 
         .iter()
         .find(|session| session["current"] == true)
         .expect("session courante");
-    assert_eq!(courante["ip_address"], "198.51.100.44");
+    assert_eq!(courante["ip_address"], Value::Null);
 
     Ok(())
 }

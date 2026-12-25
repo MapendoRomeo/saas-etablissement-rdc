@@ -9,36 +9,20 @@
  * appel API ; un `401` de l'API purge les cookies de session.
  */
 
-import {
-  baseApi,
-  reponseErreurBff,
-} from "@/lib/auth/bff-session";
+import { appelerApi } from "@/lib/auth/appel-api";
+import { reponseErreurBff } from "@/lib/auth/bff-session";
 import { avecSession } from "@/lib/auth/rafraichissement";
 import {
   MESSAGE_ROLES_INDISPONIBLE,
   traiterReponseRolesSysteme,
 } from "@/lib/auth/bff-roles";
 
-const DELAI_IMPLICITE_MS = 10_000;
-
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
-}
-
 export async function GET(request: Request): Promise<Response> {
   return avecSession(request, MESSAGE_ROLES_INDISPONIBLE, async (accessToken) => {
     let reponseApi: Response;
     try {
-      reponseApi = await fetch(`${baseApi()}/api/v1/roles`, {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        cache: "no-store",
-        signal: signalDelai(),
+      reponseApi = await appelerApi(request, "/api/v1/roles", {
+        headers: { Authorization: `Bearer ${accessToken}` },
       });
     } catch {
       return reponseErreurBff(

@@ -478,6 +478,30 @@ describe("BFF — rôles personnalisés", () => {
     verifierPurge(reponse.headers.getSetCookie());
   });
 
+  it("transmet la preuve d'identité et la redemande sans fermer la session", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        reponseApi(401, JSON.stringify({ code: "STEP_UP_REQUIRED" })),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await roleActivatePOST(
+      requete(`/api/roles/custom/${ROLE_ID}/activate`, {
+        method: "POST",
+        cookie: `${COOKIE_ACCES}; saas_stepup=preuve-recente`,
+      }),
+      contexte(ROLE_ID),
+    );
+    expect(reponse.status).toBe(401);
+    expect((await reponse.json()).code).toBe("STEP_UP_REQUIRED");
+    expect(reponse.headers.getSetCookie()).toEqual([]);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).get("X-Step-Up-Token")).toBe(
+      "preuve-recente",
+    );
+  });
+
   it("refuse un identifiant qui n'est pas un UUID sans appeler l'API", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

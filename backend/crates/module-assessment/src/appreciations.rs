@@ -138,7 +138,7 @@ pub async fn remplacer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieEchelle>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let nouvelles = verifier_echelle(&saisie.items)?;
     let tenant = acteur.tenant_id();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('appreciations:' || $1::text, 0))")

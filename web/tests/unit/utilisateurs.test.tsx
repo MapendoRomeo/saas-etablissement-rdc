@@ -1,5 +1,5 @@
 import * as React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FicheUtilisateur } from "@/features/utilisateurs/fiche-utilisateur";
@@ -149,6 +149,18 @@ const ROLE_PERSONNALISE_RESTREINT = {
   updated_at: "2026-12-20T10:00:00Z",
 };
 
+const CLASSE_A = {
+  id: "0195f000-0000-7000-8000-000000000070",
+  display_name: "6e A",
+  status: "active",
+  campus: null,
+};
+const CLASSE_B = {
+  ...CLASSE_A,
+  id: "0195f000-0000-7000-8000-000000000071",
+  display_name: "6e B",
+};
+
 const ROLE_DIRECTEUR = {
   id: "0195f000-0000-7000-8000-000000000060",
   kind: "system",
@@ -210,12 +222,10 @@ const ROLE_ANCIEN_DESACTIVE = {
 };
 
 function reponse(status: number, corps: unknown): Response {
-  return {
-    ok: status >= 200 && status < 300,
+  return new Response(status === 204 ? null : JSON.stringify(corps), {
     status,
-    headers: new Headers(),
-    json: async () => corps,
-  } as Response;
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 function erreurApi(
@@ -453,7 +463,7 @@ describe("FormulaireInvitation", () => {
       }),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FormulaireInvitation />);
+    rendreEcran(<FormulaireInvitation />);
 
     const champEmail = await screen.findByLabelText(/Adresse e-mail/);
     await user.click(champEmail);
@@ -462,17 +472,17 @@ describe("FormulaireInvitation", () => {
     // Les rôles système et le rôle personnalisé actif sont proposés ; le
     // rôle personnalisé désactivé est exclu.
     await user.click(screen.getByRole("combobox", { name: /^Rôle/ }));
-    expect(await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Surveillant (SURVEILLANT)" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Aide bibliothèque (BIBLIO_AIDE)" })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "Directeur" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Surveillant" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Aide bibliothèque" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Ancien rôle/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("option", { name: "Directeur (DIRECTEUR)" }));
+    await user.click(screen.getByRole("option", { name: "Directeur" }));
 
     // Aperçu avant envoi.
     expect(
       screen.getByRole("heading", { name: "Aperçu de l'invitation" }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("Directeur (DIRECTEUR)").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Directeur").length).toBeGreaterThan(0);
     expect(screen.getAllByText("72 heures (3 jours)").length).toBeGreaterThan(0);
 
     await user.click(
@@ -509,6 +519,47 @@ describe("FormulaireInvitation", () => {
     expect(naviguerMock).toHaveBeenCalledWith("/administration/utilisateurs");
   });
 
+  it("fait confirmer l'identité pour un rôle sensible, puis envoie l'invitation", async () => {
+    const fetchMock = installerFetch(
+      ...reponsesRoles(),
+      erreurApi(401, "STEP_UP_REQUIRED"),
+      reponse(200, { verified: true, expires_in: 300 }),
+      reponse(201, {
+        invitation: { ...INVITATION, status: "pending" },
+        invitation_email_sent: true,
+      }),
+    );
+    const user = userEvent.setup({ delay: null });
+    rendreEcran(<FormulaireInvitation />);
+
+    await user.click(await screen.findByLabelText(/Adresse e-mail/));
+    await user.paste("invite@example.rdc");
+    await user.click(screen.getByRole("combobox", { name: /^Rôle/ }));
+    await user.click(await screen.findByRole("option", { name: "Directeur" }));
+    await user.click(
+      screen.getByRole("button", { name: "Envoyer l'invitation" }),
+    );
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Confirmer votre identité",
+    });
+    await user.type(
+      within(confirmation).getByLabelText(/Mot de passe/),
+      "secret-de-test",
+    );
+    await user.click(
+      within(confirmation).getByRole("button", { name: /Confirmer/ }),
+    );
+
+    expect(
+      await screen.findByText("Invitation enregistrée"),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls.slice(2).map(([url]) => url)).toEqual([
+      "/api/invitations",
+      "/api/auth/step-up",
+      "/api/invitations",
+    ]);
+  });
+
   it("signale un enregistrement sans envoi d'e-mail", async () => {
     installerFetch(
       ...reponsesRoles(),
@@ -518,13 +569,13 @@ describe("FormulaireInvitation", () => {
       }),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FormulaireInvitation />);
+    rendreEcran(<FormulaireInvitation />);
 
     await user.click(await screen.findByLabelText(/Adresse e-mail/));
     await user.paste("invite@example.rdc");
     await user.click(screen.getByRole("combobox", { name: /^Rôle/ }));
     await user.click(
-      await screen.findByRole("option", { name: "Surveillant (SURVEILLANT)" }),
+      await screen.findByRole("option", { name: "Surveillant" }),
     );
     await user.click(
       screen.getByRole("button", { name: "Envoyer l'invitation" }),
@@ -539,7 +590,7 @@ describe("FormulaireInvitation", () => {
   it("bloque l'envoi sur une saisie invalide sans appeler l'API", async () => {
     const fetchMock = installerFetch(...reponsesRoles());
     const user = userEvent.setup({ delay: null });
-    render(<FormulaireInvitation />);
+    rendreEcran(<FormulaireInvitation />);
 
     const champEmail = await screen.findByLabelText(/Adresse e-mail/);
     await user.click(
@@ -569,13 +620,13 @@ describe("FormulaireInvitation", () => {
       erreurApi(422, "VALIDATION_ERROR"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FormulaireInvitation />);
+    rendreEcran(<FormulaireInvitation />);
 
     await user.click(await screen.findByLabelText(/Adresse e-mail/));
     await user.paste("invite@example.rdc");
     await user.click(screen.getByRole("combobox", { name: /^Rôle/ }));
     await user.click(
-      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+      await screen.findByRole("option", { name: "Directeur" }),
     );
     await user.click(
       screen.getByRole("button", { name: "Envoyer l'invitation" }),
@@ -595,18 +646,18 @@ describe("FormulaireInvitation", () => {
       erreurApi(503, "SERVICE_UNAVAILABLE"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FormulaireInvitation />);
+    rendreEcran(<FormulaireInvitation />);
 
     await user.click(await screen.findByRole("combobox", { name: /^Rôle/ }));
     expect(
-      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+      await screen.findByRole("option", { name: "Directeur" }),
     ).toBeInTheDocument();
   });
 
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup({ delay: null });
-    render(<FormulaireInvitation />);
+    rendreEcran(<FormulaireInvitation />);
 
     expect(
       await screen.findByText("Votre session n'est pas valide."),
@@ -658,7 +709,7 @@ describe("FicheUtilisateur", () => {
       reponseRolesMembre([ROLE_DIRECTEUR, ROLE_BIBLIO_RESTREINT]),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     expect(
       await screen.findByRole("heading", { name: MEMBRE.email }),
@@ -687,7 +738,7 @@ describe("FicheUtilisateur", () => {
     const panneauRoles = screen.getByRole("tabpanel");
     expect(panneauRoles.textContent).toContain("Directeur");
     expect(panneauRoles.textContent).toContain("Aide bibliothèque");
-    expect(panneauRoles.textContent).toContain("Grade");
+    expect(panneauRoles.textContent).toContain("Tous les grades");
     expect(panneauRoles.textContent).toContain(OWNER_ID);
 
     // Onglet Audit : lien vers le journal d'audit filtré sur ce membre (US-03-07).
@@ -717,7 +768,7 @@ describe("FicheUtilisateur", () => {
       }),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(
@@ -756,7 +807,7 @@ describe("FicheUtilisateur", () => {
       erreurApi(409, "LAST_ACTIVE_ADMIN"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={OWNER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={OWNER_ID} />);
 
     await screen.findByRole("heading", { name: OWNER.email });
     await user.click(
@@ -784,7 +835,7 @@ describe("FicheUtilisateur", () => {
       }),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(
@@ -825,7 +876,7 @@ describe("FicheUtilisateur", () => {
       reponse(200, { sessions: [] }),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(
@@ -858,7 +909,7 @@ describe("FicheUtilisateur", () => {
       erreurApi(401, "SESSION_INVALID"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(
@@ -879,7 +930,7 @@ describe("FicheUtilisateur", () => {
   it("affiche un état introuvable pour un utilisateur inconnu ou d'un autre établissement", async () => {
     installerFetch(erreurApi(404, "USER_NOT_FOUND"));
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     expect(
       await screen.findByText("Utilisateur introuvable"),
@@ -897,7 +948,7 @@ describe("FicheUtilisateur", () => {
 
   it("explique un refus de permission et propose de réessayer après une panne", async () => {
     installerFetch(erreurApi(403, "FORBIDDEN"));
-    const premier = render(<FicheUtilisateur userId={USER_ID} />);
+    const premier = rendreEcran(<FicheUtilisateur userId={USER_ID} />);
     expect(await screen.findByText("Accès non autorisé")).toBeInTheDocument();
     premier.unmount();
 
@@ -906,7 +957,7 @@ describe("FicheUtilisateur", () => {
       ...reponsesFiche(),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     expect(await screen.findByText("req_fiche_1")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Réessayer" }));
@@ -938,7 +989,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ]),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -949,7 +1000,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
     expect(screen.getAllByText("Rôle personnalisé").length).toBeGreaterThan(0);
     expect(screen.getByText("Secondaire uniquement")).toBeInTheDocument();
     expect(screen.getByText("Rôle désactivé")).toBeInTheDocument();
-    expect(screen.getAllByText("Grade").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Tous les grades").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Établissement").length).toBeGreaterThan(0);
     expect(
       screen.getAllByText(
@@ -963,7 +1014,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
     // Retrait : confirmation explicite, effet immédiat et audit annoncés.
     await user.click(
       screen.getByRole("button", {
-        name: "Retirer le rôle Directeur (DIRECTEUR)",
+        name: "Retirer le rôle Directeur",
       }),
     );
     const dialogue = await screen.findByRole("alertdialog");
@@ -1005,7 +1056,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       reponseRolesMembre([ROLE_BIBLIO_RESTREINT]),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -1023,7 +1074,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
     await user.click(selectRole);
     await user.click(
       await screen.findByRole("option", {
-        name: "Professeur de 6e (PROF_6E)",
+        name: "Professeur de 6e",
       }),
     );
     expect(
@@ -1033,8 +1084,10 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
     expect(
       screen.getByRole("heading", { name: "Portée de l'attribution" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Portée du rôle : Grade/)).toBeInTheDocument();
-    const caseGrade = screen.getByRole("checkbox", { name: "Grade" });
+    expect(
+      screen.getByText(/Portée du rôle : Tous les grades/),
+    ).toBeInTheDocument();
+    const caseGrade = screen.getByRole("checkbox", { name: "Tous les grades" });
     expect(caseGrade).toBeChecked();
 
     // Au moins une cible est exigée pour un rôle à portée restreinte.
@@ -1081,47 +1134,69 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
     ).toBeInTheDocument();
   });
 
-  it("attribue un rôle système avec une portée restreinte saisie", async () => {
-    const fetchMock = installerFetch(
-      ...reponsesFiche({ ...MEMBRE, status: "active" }, []),
-      reponseRolesMembre([]),
-      ...reponsesCatalogue(),
-      reponse(201, {
-        assignment: {
-          ...ROLE_DIRECTEUR,
-          id: "0195f000-0000-7000-8000-000000000064",
-          scope: "restricted",
-          scopes: [{ type: "education_level", id: null }],
-        },
-      }),
-      reponseRolesMembre([
-        {
-          ...ROLE_DIRECTEUR,
-          id: "0195f000-0000-7000-8000-000000000064",
-          scope: "restricted",
-          scopes: [{ type: "education_level", id: null }],
-        },
-      ]),
-    );
-    const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+  /** Fiche d'un membre actif sans rôle ; `attribution` répond au `POST`. */
+  function routesFiche(attribution: (init: RequestInit) => Response) {
+    return installerFetchRoutes((url, init) => {
+      if (url === `/api/users/${USER_ID}`) {
+        return reponse(200, { user: { ...MEMBRE, status: "active" } });
+      }
+      if (url === `/api/users/${USER_ID}/sessions`) {
+        return reponse(200, { sessions: [] });
+      }
+      if (url === `/api/users/${USER_ID}/roles`) {
+        return init?.method === "POST"
+          ? attribution(init)
+          : reponseRolesMembre([]);
+      }
+      if (url === "/api/roles") return reponse(200, { roles: ROLES_SYSTEME });
+      if (url === "/api/roles/custom") return reponse(200, { roles: [] });
+      if (url === "/api/auth/step-up") {
+        return reponse(200, { verified: true, expires_in: 300 });
+      }
+      if (url.startsWith("/api/v1/academics/classes?")) {
+        return reponse(200, { items: [CLASSE_A, CLASSE_B] });
+      }
+      if (url === `/api/v1/academics/classes/${CLASSE_B.id}`) {
+        return reponse(200, CLASSE_B);
+      }
+      return undefined;
+    });
+  }
 
+  async function ouvrirAttribution(
+    user: ReturnType<typeof userEvent.setup>,
+    permissions: string[] = [],
+  ) {
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />, {
+      session: { permissions },
+    });
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
     await screen.findByText("Aucun rôle attribué");
-    await user.click(
-      screen.getByRole("button", { name: "Attribuer un rôle" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Attribuer un rôle" }));
     const dialogue = await screen.findByRole("dialog");
     await user.click(
       await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
     );
-    await user.click(
-      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
-    );
+    await user.click(await screen.findByRole("option", { name: "Directeur" }));
+    return dialogue;
+  }
 
-    // Portée Établissement par défaut, puis bascule vers une portée restreinte.
-    expect(screen.getAllByText("Établissement").length).toBeGreaterThan(0);
+  it("limite un rôle à une classe choisie par son nom", async () => {
+    let envoye: unknown = null;
+    routesFiche((init) => {
+      envoye = JSON.parse(String(init.body));
+      return reponse(201, {
+        assignment: {
+          ...ROLE_DIRECTEUR,
+          scope: "restricted",
+          scopes: [{ type: "class", id: CLASSE_B.id }],
+        },
+      });
+    });
+    const user = userEvent.setup({ delay: null });
+    const dialogue = await ouvrirAttribution(user, ["academic.class.read"]);
+
     await user.click(
       within(dialogue).getByRole("combobox", { name: /^Portée/ }),
     );
@@ -1130,47 +1205,139 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
         name: "Portée restreinte (type de cible)",
       }),
     );
-
-    const champId = await screen.findByLabelText(
-      "Identifiant de la cible (facultatif)",
+    // Sans choix, tout le type est couvert, et l'écran le dit.
+    const champ = await within(dialogue).findByLabelText("Classe visée");
+    expect(champ).toHaveAttribute("placeholder", "Toutes les classes");
+    expect(dialogue.textContent).toContain(
+      "Portée attribuée :Toutes les classes",
     );
-    await user.type(champId, "pas-un-uuid");
+
+    await user.type(champ, "6e b");
+    await user.click(await screen.findByRole("option", { name: /6e B/ }));
+    expect(champ).toHaveValue("6e B");
+    await waitFor(() => {
+      expect(dialogue.textContent).toContain("Portée attribuée :Classe 6e B");
+    });
+    expect(dialogue.textContent).not.toContain(CLASSE_B.id);
+
     await user.click(
       within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
     );
-    expect(
-      await screen.findByText(
-        "Saisissez un identifiant UUID ou laissez vide pour cibler tout le type.",
-      ),
-    ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(5);
-
-    await user.clear(champId);
-    await user.click(
-      within(dialogue).getByRole("combobox", { name: /^Type de cible/ }),
-    );
-    await user.click(await screen.findByRole("option", { name: "Niveau" }));
-    expect(screen.getAllByText("Niveau").length).toBeGreaterThan(0);
-    await user.click(
-      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
-    );
-
     expect(
       await screen.findByText(
         "Rôle « Directeur » attribué. L'attribution prend effet immédiatement.",
       ),
     ).toBeInTheDocument();
-
-    const [urlPost, initPost] = fetchMock.mock.calls[5] as [
-      string,
-      RequestInit,
-    ];
-    expect(urlPost).toBe(`/api/users/${USER_ID}/roles`);
-    expect(initPost.method).toBe("POST");
-    expect(JSON.parse(String(initPost.body))).toEqual({
+    expect(envoye).toEqual({
       role_code: "DIRECTEUR",
-      scopes: [{ type: "education_level", id: null }],
+      scopes: [{ type: "class", id: CLASSE_B.id }],
     });
+  });
+
+  it("change de type sans garder l'ancienne cible, et n'en demande pas pour l'école", async () => {
+    let envoye: unknown = null;
+    routesFiche((init) => {
+      envoye = JSON.parse(String(init.body));
+      return reponse(201, { assignment: ROLE_DIRECTEUR });
+    });
+    const user = userEvent.setup({ delay: null });
+    const dialogue = await ouvrirAttribution(user, ["academic.class.read"]);
+    await user.click(
+      within(dialogue).getByRole("combobox", { name: /^Portée/ }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Portée restreinte (type de cible)",
+      }),
+    );
+    await user.click(await within(dialogue).findByLabelText("Classe visée"));
+    await user.click(await screen.findByRole("option", { name: /6e A/ }));
+
+    await user.click(
+      within(dialogue).getByRole("combobox", { name: /^Type de cible/ }),
+    );
+    await user.click(await screen.findByRole("option", { name: "École" }));
+    expect(within(dialogue).queryByLabelText(/visée/)).not.toBeInTheDocument();
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+    await waitFor(() => {
+      expect(envoye).toEqual({
+        role_code: "DIRECTEUR",
+        scopes: [{ type: "school", id: null }],
+      });
+    });
+  });
+
+  it("fait confirmer l'identité pour un rôle sensible, puis attribue sans rien ressaisir", async () => {
+    let essais = 0;
+    const fetchMock = routesFiche(() => {
+      essais += 1;
+      return essais === 1
+        ? erreurApi(401, "STEP_UP_REQUIRED")
+        : reponse(201, { assignment: ROLE_DIRECTEUR });
+    });
+    const user = userEvent.setup({ delay: null });
+    const dialogue = await ouvrirAttribution(user);
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Confirmer votre identité",
+    });
+    await user.type(
+      within(confirmation).getByLabelText(/Mot de passe/),
+      "secret-de-test",
+    );
+    await user.click(
+      within(confirmation).getByRole("button", { name: /Confirmer/ }),
+    );
+    expect(
+      await screen.findByText(
+        "Rôle « Directeur » attribué. L'attribution prend effet immédiatement.",
+      ),
+    ).toBeInTheDocument();
+    expect(naviguerMock).not.toHaveBeenCalled();
+
+    const corps = fetchMock.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+    expect(corps).toEqual([
+      [`/api/users/${USER_ID}/roles`, { role_code: "DIRECTEUR" }],
+      [
+        "/api/auth/step-up",
+        { password: "secret-de-test", action: "role.assign" },
+      ],
+      [`/api/users/${USER_ID}/roles`, { role_code: "DIRECTEUR" }],
+    ]);
+  });
+
+  it("n'attribue rien si l'identité n'est pas confirmée", async () => {
+    const fetchMock = routesFiche(() => erreurApi(401, "STEP_UP_REQUIRED"));
+    const user = userEvent.setup({ delay: null });
+    const dialogue = await ouvrirAttribution(user);
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
+    );
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Confirmer votre identité",
+    });
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Annuler" }),
+    );
+    expect(
+      await screen.findByText(
+        "Votre identité n'a pas été confirmée : le rôle n'a pas été attribué.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+    // La saisie est restée en place.
+    expect(
+      within(dialogue).getByRole("combobox", { name: /^Rôle/ }),
+    ).toHaveTextContent("Directeur");
   });
 
   it("traduit un refus d'escalade de privilèges sans message brut serveur", async () => {
@@ -1181,7 +1348,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       erreurApi(403, "PRIVILEGE_ESCALATION"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -1194,7 +1361,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
     );
     await user.click(
-      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+      await screen.findByRole("option", { name: "Directeur" }),
     );
     await user.click(
       within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
@@ -1217,7 +1384,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       erreurApi(422, "ROLE_NOT_APPLICABLE"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -1230,7 +1397,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
     );
     await user.click(
-      await screen.findByRole("option", { name: "Surveillant (SURVEILLANT)" }),
+      await screen.findByRole("option", { name: "Surveillant" }),
     );
     expect(
       within(dialogue).getByText(/Rôle réservé au secondaire/),
@@ -1254,7 +1421,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       erreurApi(401, "SESSION_INVALID"),
     );
     const user = userEvent.setup({ delay: null });
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
 
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
@@ -1267,7 +1434,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       await within(dialogue).findByRole("combobox", { name: /^Rôle/ }),
     );
     await user.click(
-      await screen.findByRole("option", { name: "Directeur (DIRECTEUR)" }),
+      await screen.findByRole("option", { name: "Directeur" }),
     );
     await user.click(
       within(dialogue).getByRole("button", { name: "Attribuer le rôle" }),
@@ -1286,7 +1453,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       erreurApi(403, "FORBIDDEN"),
     );
     const user = userEvent.setup({ delay: null });
-    const premier = render(<FicheUtilisateur userId={USER_ID} />);
+    const premier = rendreEcran(<FicheUtilisateur userId={USER_ID} />);
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
     expect(
@@ -1301,7 +1468,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       erreurApi(503, "SERVICE_UNAVAILABLE", "req_roles_1"),
       reponseRolesMembre([ROLE_DIRECTEUR]),
     );
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
     expect(await screen.findByText("req_roles_1")).toBeInTheDocument();
@@ -1318,7 +1485,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       reponseRolesMembre([], true),
     );
     const user = userEvent.setup({ delay: null });
-    const premier = render(<FicheUtilisateur userId={OWNER_ID} />);
+    const premier = rendreEcran(<FicheUtilisateur userId={OWNER_ID} />);
     await screen.findByRole("heading", { name: OWNER.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
     expect(
@@ -1333,7 +1500,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       ...reponsesFiche({ ...MEMBRE, status: "suspended" }, []),
       reponseRolesMembre([ROLE_ANCIEN_DESACTIVE]),
     );
-    render(<FicheUtilisateur userId={USER_ID} />);
+    rendreEcran(<FicheUtilisateur userId={USER_ID} />);
     await screen.findByRole("heading", { name: MEMBRE.email });
     await user.click(screen.getByRole("tab", { name: "Rôles" }));
     expect(await screen.findByText("Rôle désactivé")).toBeInTheDocument();
@@ -1367,7 +1534,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       return undefined;
     });
     const user = userEvent.setup({ delay: null });
-    render(
+    rendreEcran(
       <FicheUtilisateur userId={USER_ID} roleInitial="SURVEILLANT" />,
     );
 
@@ -1385,7 +1552,7 @@ describe("FicheUtilisateur — rôles (US-03-06)", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      within(dialogue).getAllByText("Surveillant (SURVEILLANT)").length,
+      within(dialogue).getAllByText("Surveillant").length,
     ).toBeGreaterThan(0);
     expect(
       within(dialogue).getByText(/Rôle réservé au secondaire/),

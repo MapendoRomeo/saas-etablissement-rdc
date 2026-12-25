@@ -34,6 +34,7 @@ use tenant_db::TenantDb;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::banc::{Banc, Compte};
 use crate::metrics::Metrics;
 use crate::observability::RequestContext;
 use crate::session::ContexteSession;
@@ -158,6 +159,36 @@ async fn appel(
     envoyer(app, requete_json(method, uri, bearer, corps)).await
 }
 
+/// Confirme par mot de passe l'identité de cette session et rend le jeton remis.
+async fn confirmer_identite(app: &axum::Router, session: &str, mot_de_passe: &str) -> String {
+    let (status, corps, _) = appel(
+        app,
+        "POST",
+        CHEMIN_STEP_UP,
+        Some(session),
+        Some(json!({ "password": mot_de_passe })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "confirmation d'identité : {corps}");
+    corps["step_up_token"]
+        .as_str()
+        .expect("step_up_token")
+        .to_string()
+}
+
+/// Appel d'une session dont l'identité vient d'être confirmée.
+async fn appel_confirme(
+    app: &axum::Router,
+    uri: &str,
+    session: &str,
+    confirmation: &str,
+    corps: Value,
+) -> (StatusCode, Value, HeaderMap) {
+    let mut requete = requete_json("POST", uri, Some(session), Some(corps));
+    requete.headers_mut().extend(entetes_step_up(confirmation));
+    envoyer(app, requete).await
+}
+
 fn code_sqlstate(err: &sqlx::Error) -> Option<String> {
     match err {
         sqlx::Error::Database(db) => db.code().map(|code| code.to_string()),
@@ -201,12 +232,13 @@ async fn activer_mfa(
         .as_str()
         .expect("access_token avant activation")
         .to_string();
-    let (status, enrolement, _) = appel(
+    let confirmation = confirmer_identite(app, &access_token, mot_de_passe).await;
+    let (status, enrolement, _) = appel_confirme(
         app,
-        "POST",
         CHEMIN_ENROLEMENT,
-        Some(&access_token),
-        Some(json!({})),
+        &access_token,
+        &confirmation,
+        json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "enrôlement : {enrolement}");
@@ -214,12 +246,12 @@ async fn activer_mfa(
         .as_str()
         .expect("manual_key")
         .to_string();
-    let (status, confirmation, _) = appel(
+    let (status, confirmation, _) = appel_confirme(
         app,
-        "POST",
         CHEMIN_CONFIRMATION,
-        Some(&access_token),
-        Some(json!({ "code": code_totp(&manual_key, 0) })),
+        &access_token,
+        &confirmation,
+        json!({ "code": code_totp(&manual_key, 0) }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "confirmation : {confirmation}");
@@ -634,12 +666,13 @@ async fn enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et
     );
 
     // 2. Enrôlement : clé manuelle Base32 de 32 caractères + URI otpauth complète.
-    let (status, enrolement, _) = appel(
+    let confirmee = confirmer_identite(&ctx.app, &access_token, mot_de_passe).await;
+    let (status, enrolement, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_ENROLEMENT,
-        Some(&access_token),
-        Some(json!({})),
+        &access_token,
+        &confirmee,
+        json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "enrôlement : {enrolement}");
@@ -688,23 +721,23 @@ async fn enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et
     assert!(!active, "enrôlement non confirmé");
 
     // 3. Confirmation refusée : code mal formé puis code hors fenêtre (±1 pas).
-    let (status, corps, _) = appel(
+    let (status, corps, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_CONFIRMATION,
-        Some(&access_token),
-        Some(json!({ "code": "12ab" })),
+        &access_token,
+        &confirmee,
+        json!({ "code": "12ab" }),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "code mal formé : {corps}");
     assert_eq!(corps["code"], "MFA_CODE_INVALID");
     let code_hors_fenetre = code_totp(&manual_key, 10);
-    let (status, corps, _) = appel(
+    let (status, corps, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_CONFIRMATION,
-        Some(&access_token),
-        Some(json!({ "code": code_hors_fenetre })),
+        &access_token,
+        &confirmee,
+        json!({ "code": code_hors_fenetre }),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "code expiré : {corps}");
@@ -725,12 +758,12 @@ async fn enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et
 
     // 4. Confirmation valide : MFA activé, codes de secours affichés une fois.
     let code_confirme = code_totp(&manual_key, 0);
-    let (status, confirmation, _) = appel(
+    let (status, confirmation, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_CONFIRMATION,
-        Some(&access_token),
-        Some(json!({ "code": code_confirme })),
+        &access_token,
+        &confirmee,
+        json!({ "code": code_confirme }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "confirmation : {confirmation}");
@@ -857,22 +890,22 @@ async fn enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et
             "recovery_codes_remaining": MFA_RECOVERY_CODE_COUNT
         })
     );
-    let (status, corps, _) = appel(
+    let (status, corps, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_ENROLEMENT,
-        Some(&access_token),
-        Some(json!({})),
+        &access_token,
+        &confirmee,
+        json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(corps["code"], "MFA_ALREADY_ENABLED");
-    let (status, corps, _) = appel(
+    let (status, corps, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_CONFIRMATION,
-        Some(&access_token),
-        Some(json!({ "code": code_totp(&manual_key, 0) })),
+        &access_token,
+        &confirmee,
+        json!({ "code": code_totp(&manual_key, 0) }),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -1018,6 +1051,7 @@ async fn connexion_mfa_verifie_code_totp_ou_code_de_secours_et_consomme_le_defi(
         ctx.state.auth.secret(),
         &MfaTicketClaims {
             sub: Uuid::now_v7(),
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + 300,
@@ -1615,23 +1649,24 @@ async fn limitation_des_tentatives_mfa_et_refus_sans_cle_de_chiffrement() -> any
         .as_str()
         .expect("access_token")
         .to_string();
-    let (status, _, _) = appel(
+    let confirmee2 = confirmer_identite(&ctx.app, &access_token2, mot_de_passe).await;
+    let (status, _, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_ENROLEMENT,
-        Some(&access_token2),
-        Some(json!({})),
+        &access_token2,
+        &confirmee2,
+        json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let mut confirme_verrou = false;
     for tentative in 1..=6 {
-        let (status, corps, headers) = appel(
+        let (status, corps, headers) = appel_confirme(
             &ctx.app,
-            "POST",
             CHEMIN_CONFIRMATION,
-            Some(&access_token2),
-            Some(json!({ "code": "12ab" })),
+            &access_token2,
+            &confirmee2,
+            json!({ "code": "12ab" }),
         )
         .await;
         if status == StatusCode::TOO_MANY_REQUESTS {
@@ -1681,12 +1716,13 @@ async fn limitation_des_tentatives_mfa_et_refus_sans_cle_de_chiffrement() -> any
     let (status, etat, _) =
         appel(&app_sans_cle, "GET", CHEMIN_MFA, Some(&access_token3), None).await;
     assert_eq!(status, StatusCode::OK, "état MFA lisible sans clé : {etat}");
-    let (status, corps, _) = appel(
+    let confirmee3 = confirmer_identite(&app_sans_cle, &access_token3, mot_de_passe).await;
+    let (status, corps, _) = appel_confirme(
         &app_sans_cle,
-        "POST",
         CHEMIN_ENROLEMENT,
-        Some(&access_token3),
-        Some(json!({})),
+        &access_token3,
+        &confirmee3,
+        json!({}),
     )
     .await;
     assert_eq!(
@@ -1699,12 +1735,12 @@ async fn limitation_des_tentatives_mfa_et_refus_sans_cle_de_chiffrement() -> any
         !corps.to_string().contains("manual_key"),
         "aucun secret émis sans clé"
     );
-    let (status, corps, _) = appel(
+    let (status, corps, _) = appel_confirme(
         &ctx.app,
-        "POST",
         CHEMIN_ENROLEMENT,
-        Some(&access_token3),
-        Some(json!({})),
+        &access_token3,
+        &confirmee3,
+        json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1712,12 +1748,12 @@ async fn limitation_des_tentatives_mfa_et_refus_sans_cle_de_chiffrement() -> any
         .as_str()
         .expect("manual_key")
         .to_string();
-    let (status, corps, _) = appel(
+    let (status, corps, _) = appel_confirme(
         &app_sans_cle,
-        "POST",
         CHEMIN_CONFIRMATION,
-        Some(&access_token3),
-        Some(json!({ "code": code_totp(&cle3, 0) })),
+        &access_token3,
+        &confirmee3,
+        json!({ "code": code_totp(&cle3, 0) }),
     )
     .await;
     assert_eq!(
@@ -2011,4 +2047,238 @@ async fn step_up_accepte_mot_de_passe_totp_ou_code_de_secours_et_audite() -> any
     assert!(!audite.contains(&manual_key));
 
     Ok(())
+}
+
+const MOT_DE_PASSE_BANC: &str = "MotDePasseBanc2026";
+
+/// Compte du banc portant `role`, avec un mot de passe connu.
+async fn compte_du_banc(banc: &Banc, role: &str) -> Compte {
+    let compte = banc.compte(role).await;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(compte.user_id)
+        .bind(hash_password(MOT_DE_PASSE_BANC).expect("hachage Argon2id"))
+        .execute(&banc.admin)
+        .await
+        .expect("mot de passe");
+    compte
+}
+
+async fn second_facteur_prepare(banc: &Banc, compte: &Compte) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mfa_credentials WHERE user_id = $1)")
+        .bind(compte.user_id)
+        .fetch_one(&banc.admin)
+        .await
+        .expect("lecture du second facteur")
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn ajouter_un_second_facteur_depuis_une_session_demande_de_confirmer_son_identite() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let compte = compte_du_banc(&banc, "DIRECTEUR").await;
+    let session = compte.jeton.trim_start_matches("Bearer ");
+    let etrangere = banc.confirmation(&banc.directeur);
+    let confirmee = confirmer_identite(&banc.app, session, MOT_DE_PASSE_BANC).await;
+
+    let refuser = async |chemin: &str, corps: Value| {
+        let (sans, reponse, _) = appel(
+            &banc.app,
+            "POST",
+            chemin,
+            Some(session),
+            Some(corps.clone()),
+        )
+        .await;
+        assert_eq!(sans, StatusCode::UNAUTHORIZED, "{chemin} : {reponse}");
+        assert_eq!(reponse["code"], "STEP_UP_REQUIRED");
+        let (dun_autre, reponse, _) =
+            appel_confirme(&banc.app, chemin, session, &etrangere, corps).await;
+        assert_eq!(dun_autre, StatusCode::UNAUTHORIZED, "{chemin} : {reponse}");
+        assert_eq!(reponse["code"], "STEP_UP_REQUIRED");
+    };
+
+    refuser(CHEMIN_ENROLEMENT, json!({})).await;
+    assert!(!second_facteur_prepare(&banc, &compte).await);
+    let (status, enrolement, _) =
+        appel_confirme(&banc.app, CHEMIN_ENROLEMENT, session, &confirmee, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{enrolement}");
+
+    // Un second facteur préparé mais pas encore activé ne confirme rien.
+    let code = code_totp(enrolement["manual_key"].as_str().expect("clé"), 0);
+    let (status, reponse, _) = appel(
+        &banc.app,
+        "POST",
+        CHEMIN_STEP_UP,
+        Some(session),
+        Some(json!({ "code": code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(reponse["code"], "MFA_NOT_ENABLED");
+
+    refuser(CHEMIN_CONFIRMATION, json!({ "code": code })).await;
+    let (_, etat) = banc.appeler("GET", CHEMIN_MFA, &compte, None).await;
+    assert_eq!(etat["mfa_enabled"], false);
+    let (status, reponse, _) = appel_confirme(
+        &banc.app,
+        CHEMIN_CONFIRMATION,
+        session,
+        &confirmee,
+        json!({ "code": code }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reponse}");
+    assert_eq!(reponse["enabled"], true);
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_second_facteur_confirme_une_identite_des_la_connexion_qui_l_a_utilise() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let compte = compte_du_banc(&banc, "DIRECTEUR").await;
+    let session = compte.jeton.trim_start_matches("Bearer ");
+    let (cle, codes) = activer_mfa(&banc.app, &compte.email, MOT_DE_PASSE_BANC)
+        .await
+        .expect("second facteur");
+    let confirmer = async |session: &str, moyen: Value| {
+        let (status, corps, _) = appel(
+            &banc.app,
+            "POST",
+            CHEMIN_STEP_UP,
+            Some(session),
+            Some(moyen),
+        )
+        .await;
+        (status, corps["code"].as_str().unwrap_or("").to_string())
+    };
+
+    // Activé depuis une session ouverte, il n'a encore servi à aucune connexion.
+    let refus = (StatusCode::CONFLICT, "MFA_FIRST_LOGIN_REQUIRED".to_string());
+    assert_eq!(
+        confirmer(session, json!({ "code": code_totp(&cle, 1) })).await,
+        refus
+    );
+    assert_eq!(
+        confirmer(session, json!({ "recovery_code": codes[0] })).await,
+        refus
+    );
+    let accord = (StatusCode::OK, String::new());
+    assert_eq!(
+        confirmer(session, json!({ "password": MOT_DE_PASSE_BANC })).await,
+        accord
+    );
+
+    // Le refus n'a consommé ni le code de secours ni le code à six chiffres.
+    let (_, reponse) = connexion(&banc.app, &compte.email, MOT_DE_PASSE_BANC).await;
+    let (status, ouverte, _) = appel(
+        &banc.app,
+        "POST",
+        CHEMIN_VERIFICATION,
+        None,
+        Some(json!({ "mfa_ticket": reponse["mfa_ticket"], "recovery_code": codes[0] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ouverte}");
+    let nouvelle = ouverte["access_token"].as_str().expect("session");
+    assert_eq!(
+        confirmer(nouvelle, json!({ "code": code_totp(&cle, 1) })).await,
+        accord
+    );
+    assert_eq!(
+        confirmer(session, json!({ "recovery_code": codes[1] })).await,
+        accord
+    );
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_comptable_active_son_second_facteur_a_sa_prochaine_connexion() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let comptable = compte_du_banc(&banc, "COMPTABLE").await;
+    let exige = async |compte: &Compte| {
+        let (_, etat) = banc.appeler("GET", CHEMIN_MFA, compte, None).await;
+        etat["mfa_required"].as_bool().expect("mfa_required")
+    };
+
+    let (status, reponse) = connexion(&banc.app, &comptable.email, MOT_DE_PASSE_BANC).await;
+    assert_eq!(status, StatusCode::OK, "{reponse}");
+    assert_eq!(reponse["mfa_enrollment_required"], true, "{reponse}");
+    assert!(reponse.get("access_token").is_none());
+
+    // La session déjà ouverte reste valable.
+    assert!(exige(&comptable).await);
+    let (status, _) = banc
+        .appeler("GET", "/api/v1/auth/session", &comptable, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Le ticket de la connexion suffit : le mot de passe vient d'être donné.
+    let ticket = &reponse["mfa_enrollment_ticket"];
+    let (status, enrolement, _) = appel(
+        &banc.app,
+        "POST",
+        CHEMIN_ENROLEMENT,
+        None,
+        Some(json!({ "enrollment_ticket": ticket })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{enrolement}");
+    let cle = enrolement["manual_key"].as_str().expect("clé");
+    let (status, ouverte, _) = appel(
+        &banc.app,
+        "POST",
+        CHEMIN_CONFIRMATION,
+        None,
+        Some(json!({ "enrollment_ticket": ticket, "code": code_totp(cle, 0) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ouverte}");
+    let (status, _, _) = appel(
+        &banc.app,
+        "POST",
+        CHEMIN_STEP_UP,
+        ouverte["access_token"].as_str(),
+        Some(json!({ "code": code_totp(cle, 1) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "cette connexion l'a déjà utilisé");
+
+    // Le promoteur aussi, même s'il ne possède pas l'école. Ni les autres rôles,
+    // ni un rôle de comptable qui n'a plus cours.
+    assert!(exige(&banc.compte("PROMOTEUR").await).await);
+    assert!(!exige(&banc.compte("DIRECTEUR").await).await);
+    let (autre, _) = banc.autre_etablissement().await;
+    let ailleurs = compte_du_banc(&banc, "ENSEIGNANT").await;
+    sqlx::query(
+        "WITH appartenance AS (
+             INSERT INTO tenant_memberships (id, tenant_id, user_id, status, joined_at)
+             VALUES (gen_random_uuid(), $1, $2, 'active', now()) RETURNING id)
+         INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         SELECT gen_random_uuid(), $1, id, 'system', 'COMPTABLE', $2 FROM appartenance",
+    )
+    .bind(autre)
+    .bind(ailleurs.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("comptable d'une autre école");
+    assert!(exige(&ailleurs).await);
+    for (changement, encore) in [
+        (
+            "UPDATE tenants SET status = 'suspended' WHERE id = $1",
+            false,
+        ),
+        ("UPDATE tenants SET status = 'active' WHERE id = $1", true),
+        (
+            "UPDATE tenant_memberships SET status = 'suspended' WHERE tenant_id = $1",
+            false,
+        ),
+    ] {
+        sqlx::query(changement)
+            .bind(autre)
+            .execute(&banc.admin)
+            .await
+            .expect("changement de statut");
+        assert_eq!(exige(&ailleurs).await, encore, "{changement}");
+    }
 }

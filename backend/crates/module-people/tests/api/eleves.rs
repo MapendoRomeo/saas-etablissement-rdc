@@ -866,3 +866,30 @@ async fn un_role_limite_a_une_classe_n_agit_que_sur_elle() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_categorie_d_eleves_se_cree_avec_un_role_d_ecole_entiere() {
+    let (banc, ecole) = banc().await;
+    let adjoint = banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
+    let directeur = banc.compte("DIRECTEUR").await;
+    let chemin = "/api/v1/students/categories";
+    let saisie = json!({ "code": "BOURSE", "name": "Boursiers" });
+    refuse(
+        &banc,
+        "POST",
+        chemin,
+        &adjoint,
+        Some(saisie.clone()),
+        (StatusCode::FORBIDDEN, "FORBIDDEN"),
+    )
+    .await;
+    let (statut, corps) = banc.appeler("POST", chemin, &directeur, Some(saisie)).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    // La liste reste lisible : l'adjoint classe ses propres élèves.
+    let (statut, liste) = banc.appeler("GET", chemin, &adjoint, None).await;
+    assert_eq!(
+        (statut, liste["items"].as_array().map(Vec::len)),
+        (StatusCode::OK, Some(1))
+    );
+}

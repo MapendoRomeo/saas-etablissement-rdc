@@ -7,14 +7,13 @@
 //!   établissement actif de l'utilisateur.
 //! - `POST /api/v1/auth/resend-verification` : réémet un jeton pour un compte
 //!   actif non vérifié et renvoie l'e-mail de vérification. La réponse est
-//!   toujours identique (202, message générique) que l'adresse corresponde ou
-//!   non à un compte : aucune énumération de comptes.
+//!   toujours identique (202, message générique) et rendue dans le même délai,
+//!   que l'adresse corresponde ou non à un compte ; le message part après elle.
+//!   Dans les deux minutes, une nouvelle demande n'envoie rien et laisse valable
+//!   le lien déjà parti.
 //!
-//! L'e-mail de vérification est aussi émis à l'activation d'une invitation
-//! (voir `iam::accepter_invitation` → `emettre_verification_email`) lorsque le
-//! compte n'est pas encore vérifié. Aucune écriture dans une transaction
-//! ouverte : l'émission et l'envoi ont lieu après le commit (architecture
-//! § 4.3) ; un échec d'envoi est journalisé et n'annule pas l'activation.
+//! Accepter une invitation vérifie déjà l'adresse (migration 0055) : aucun
+//! message de vérification ne part alors.
 
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -25,11 +24,12 @@ use iam::{
     normalize_email,
 };
 use serde_json::{Value, json};
+use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
 use crate::auth::{AppartenanceActive, auditer_evenement, charger_appartenances};
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
-use crate::mail::MessageEmail;
+use crate::mail::{DELAI_REPONSE, ENVOIS, MessageEmail, expedier};
 use crate::observability::RequestContext;
 use crate::state::AppState;
 
@@ -102,15 +102,14 @@ pub async fn auditer_dans_tenants_actifs(
 
 /// Émet un jeton de vérification (si l'utilisateur est actif et non vérifié),
 /// envoie l'e-mail et audite `iam.email_verification_sent` dans les
-/// établissements actifs. Retourne `true` si le message a été remis au
-/// transport. À appeler hors transaction ouverte.
-pub async fn emettre_verification_email(
+/// établissements actifs. Ne fait rien si un lien vient de partir. À appeler hors
+/// transaction ouverte.
+async fn emettre_verification_email(
     state: &AppState,
     context: &RequestContext,
     user_id: Uuid,
     email: &str,
-    raison: &'static str,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let (jeton, jeton_hache) = generate_email_verification_token();
     let prepare: bool = sqlx::query_scalar("SELECT iam_preparer_verification_email($1, $2, $3)")
         .bind(user_id)
@@ -120,18 +119,17 @@ pub async fn emettre_verification_email(
         .await
         .map_err(|err| err.to_string())?;
     if !prepare {
-        return Ok(false);
+        return Ok(());
     }
 
     let message = construire_message_verification(email, &jeton);
-    if let Err(err) = state.mailer.envoyer(&message) {
+    if let Err(err) = expedier(&state.mailer, message).await {
         tracing::warn!(
             request_id = %context.request_id,
-            raison,
             error = %err,
             "iam_email_verification_send_failed"
         );
-        return Ok(false);
+        return Ok(());
     }
 
     let memberships = charger_appartenances(state, user_id)
@@ -140,7 +138,7 @@ pub async fn emettre_verification_email(
     let metadata = json!({
         "user_id": user_id,
         "email_masked": masquer_email(email),
-        "reason": raison,
+        "reason": "resend",
     });
     if let Err(err) = auditer_dans_tenants_actifs(
         state,
@@ -153,15 +151,14 @@ pub async fn emettre_verification_email(
     .await
     {
         // L'e-mail est déjà remis au transport : l'échec d'audit est
-        // journalisé sans faire échouer la réponse (activation déjà commitée
-        // ou renvoi générique).
+        // journalisé sans faire échouer la réponse générique.
         tracing::error!(
             request_id = %context.request_id,
             error = %err,
             "iam_email_verification_audit_failed"
         );
     }
-    Ok(true)
+    Ok(())
 }
 
 /// `POST /api/v1/auth/verify-email` — vérifie l'adresse e-mail au moyen du
@@ -243,13 +240,14 @@ pub async fn verifier(
 }
 
 /// `POST /api/v1/auth/resend-verification` — renvoie l'e-mail de vérification
-/// à une adresse non vérifiée. Réponse toujours identique (202) : aucune
-/// énumération de comptes.
+/// à une adresse non vérifiée. Même réponse (202), dans le même délai, pour toute
+/// adresse ; le message part après elle.
 pub async fn renvoyer(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let debut = Instant::now();
     let mut details = Vec::new();
     let email = match texte_obligatoire(&payload, "email") {
         Some(brut) => match normalize_email(&brut) {
@@ -288,38 +286,32 @@ pub async fn renvoyer(
             .bind(&email)
             .fetch_optional(state.pool())
             .await;
-    let (user_id, statut) = match utilisateur {
-        Ok(Some((user_id, statut))) => (user_id, statut),
-        Ok(None) => {
-            tracing::info!(
-                request_id = %context.request_id,
-                "iam_email_verification_renvoi_sans_compte"
-            );
-            return (
-                StatusCode::ACCEPTED,
-                Json(json!({ "message": MESSAGE_RENVOI_GENERIQUE })),
-            )
-                .into_response();
+    match utilisateur {
+        Ok(Some((user_id, statut))) if statut == "active" => {
+            let request_id = context.request_id.clone();
+            let confie = ENVOIS.confier(async move {
+                if let Err(err) =
+                    emettre_verification_email(&state, &context, user_id, &email).await
+                {
+                    tracing::error!(
+                        request_id = %context.request_id,
+                        error = %err,
+                        "iam_email_verification_emission_failed"
+                    );
+                }
+            });
+            if !confie {
+                tracing::error!(%request_id, "iam_email_verification_envois_satures");
+            }
         }
-        Err(err) => return erreur_interne(&context, &err),
-    };
-    if statut != "active" {
-        tracing::info!(
+        Ok(_) => tracing::info!(
             request_id = %context.request_id,
             "iam_email_verification_renvoi_sans_compte"
-        );
-        return (
-            StatusCode::ACCEPTED,
-            Json(json!({ "message": MESSAGE_RENVOI_GENERIQUE })),
-        )
-            .into_response();
+        ),
+        Err(err) => return erreur_interne(&context, &err),
     }
 
-    if let Err(err) = emettre_verification_email(&state, &context, user_id, &email, "resend").await
-    {
-        return erreur_interne(&context, &err);
-    }
-
+    sleep_until(debut + DELAI_REPONSE).await;
     (
         StatusCode::ACCEPTED,
         Json(json!({ "message": MESSAGE_RENVOI_GENERIQUE })),

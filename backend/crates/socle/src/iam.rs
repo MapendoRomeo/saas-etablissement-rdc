@@ -8,15 +8,16 @@
 //!   remis par e-mail après le commit (jeton brut jamais journalisé). La
 //!   réponse est identique que l'e-mail corresponde ou non à un compte existant
 //!   (aucune énumération de comptes) ; seul le hachage SHA-256 du jeton est
-//!   stocké. Le jeton brut reste renvoyé à l'API appelante (administration,
-//!   tests) mais le BFF web ne le relaie jamais au navigateur. Le rôle prévu
+//!   stocké et le jeton brut ne part que dans l'e-mail. Le rôle prévu
 //!   doit exister (rôle système ou rôle personnalisé du tenant), être actif et
 //!   applicable (`422 VALIDATION_ERROR` : code inconnu, rôle désactivé, rôle
 //!   `secondary_only` sans niveau `secondaire` activé — FR-IAM-007), et ne pas
 //!   dépasser les droits de l'acteur (`403 PRIVILEGE_ESCALATION` audité,
-//!   FR-IAM-006).
+//!   FR-IAM-006). Un rôle sensible demande une identité confirmée à l'instant
+//!   (`401 STEP_UP_REQUIRED`, architecture § 7.4).
 //! - `POST /api/v1/invitations/accept` : active l'invitation, crée ou réactive
-//!   le compte global avec un mot de passe conforme (Argon2id) et crée ou
+//!   le compte global avec un mot de passe conforme (Argon2id), tient l'adresse
+//!   pour vérifiée (le lien n'est parti que là, migration 0055) et crée ou
 //!   réactive l'appartenance au tenant, puis attribue le rôle prévu en portée
 //!   Établissement (US-03-06 ; auteur = inviteur, repli : le nouvel
 //!   utilisateur) si le rôle est encore résolvable et applicable. Un
@@ -42,7 +43,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::attributions_roles::{
-    RoleResolu, charger_droits_acteur, resoudre_role_par_code, tenant_a_secondaire,
+    RoleResolu, charger_droits_acteur, confirmer_octroi, resoudre_role_par_code,
+    tenant_a_secondaire,
 };
 use crate::mail::MessageEmail;
 use crate::observability::RequestContext;
@@ -324,7 +326,8 @@ pub async fn creer_invitation(
             return erreur_interne(&context, &err);
         }
     };
-    if let Err(ecart) = verifier_attribution(&droits, role.permissions(), &[]) {
+    if let Err(ecart) = verifier_attribution(&droits, role.code_systeme(), role.permissions(), &[])
+    {
         let details = details_escalade_invitation(&ecart);
         let metadata = json!({
             "email_masked": masquer_email(&email),
@@ -365,6 +368,11 @@ pub async fn creer_invitation(
             MESSAGE_ESCALADE,
             details,
         );
+    }
+    if let Err(reponse) = confirmer_octroi(&state, &context, &headers, &session, role.permissions())
+    {
+        let _ = tx.rollback().await;
+        return reponse;
     }
 
     // Une seule invitation active par e-mail et par tenant : les invitations
@@ -464,24 +472,51 @@ pub async fn creer_invitation(
         }
     };
 
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "invitation": {
-                "id": invitation_id,
-                "tenant_id": tenant,
-                "email": email,
-                "role_code": role_code,
-                "expires_at": expires_at,
-                "status": "pending",
-            },
-            // Conservé côté API (administration, tests) ; le BFF web ne relaie
-            // jamais le jeton au navigateur — le lien est remis par e-mail.
-            "invitation_token": jeton,
-            "invitation_email_sent": invitation_email_sent,
-        })),
+    let corps = json!({
+        "invitation": {
+            "id": invitation_id,
+            "tenant_id": tenant,
+            "email": email,
+            "role_code": role_code,
+            "expires_at": expires_at,
+            "status": "pending",
+        },
+        "invitation_email_sent": invitation_email_sent,
+    });
+    (StatusCode::CREATED, Json(avec_jeton_de_test(corps, &jeton))).into_response()
+}
+
+async fn auditer_adresse_prouvee(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    metadata: &Value,
+) -> Result<(), String> {
+    let appartenances = crate::auth::charger_appartenances(state, user_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    crate::email_verification::auditer_dans_tenants_actifs(
+        state,
+        context,
+        user_id,
+        &appartenances,
+        crate::audit_matrice::ACTION_EMAIL_VERIFIED,
+        metadata,
     )
-        .into_response()
+    .await
+}
+
+/// Le jeton d'une invitation ne part que par e-mail. Seuls les tests, qui n'ont
+/// pas de boîte à relever, le reçoivent aussi dans la réponse.
+#[cfg(any(test, feature = "banc-essai"))]
+pub(crate) fn avec_jeton_de_test(mut corps: Value, jeton: &str) -> Value {
+    corps["invitation_token"] = json!(jeton);
+    corps
+}
+
+#[cfg(not(any(test, feature = "banc-essai")))]
+pub(crate) fn avec_jeton_de_test(corps: Value, _: &str) -> Value {
+    corps
 }
 
 /// Construit le message e-mail d'invitation (lien `/activation?token=…`).
@@ -669,9 +704,8 @@ pub async fn accepter_invitation(
     }
 
     // Compte global : création (nouvel e-mail), activation (statut `invited`)
-    // ou réutilisation d'un compte actif existant (le mot de passe existant
-    // n'est jamais modifié dans ce cas — un utilisateur global peut cumuler
-    // plusieurs appartenances).
+    // ou réutilisation d'un compte actif existant — un utilisateur global peut
+    // cumuler plusieurs appartenances.
     let utilisateur_existant: Result<Option<(Uuid, String)>, sqlx::Error> =
         sqlx::query_as("SELECT user_id, statut FROM iam_trouver_utilisateur($1)")
             .bind(&email)
@@ -739,6 +773,29 @@ pub async fn accepter_invitation(
                     return erreur_interne(&context, &err);
                 }
             }
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
+
+    // Le lien n'est parti qu'à cette adresse : la voici prouvée. À la première
+    // preuve, le compte repart sur le mot de passe choisi ici ; un compte déjà
+    // vérifié ne change en rien.
+    let preuve: Result<Option<(bool, i32, bool)>, sqlx::Error> = sqlx::query_as(
+        "SELECT premiere_preuve, sessions_fermees, second_facteur_retire
+         FROM iam_prouver_adresse_par_invitation($1, $2)",
+    )
+    .bind(&jeton_hache)
+    .bind(&mot_de_passe_hache)
+    .fetch_optional(&mut *tx)
+    .await;
+    let (premiere_preuve, sessions_fermees, second_facteur_retire) = match preuve {
+        Ok(Some(preuve)) => preuve,
+        Ok(None) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &"adresse d'une invitation valable non prouvée");
         }
         Err(err) => {
             let _ = tx.rollback().await;
@@ -895,6 +952,9 @@ pub async fn accepter_invitation(
         "membership_id": membership_id,
         "role_code": role_code,
         "account_created": account_created,
+        "password_set": premiere_preuve,
+        "sessions_revoked": sessions_fermees,
+        "mfa_removed": second_facteur_retire,
         "role_assigned": role_assignment_id.is_some(),
         "role_assignment_id": role_assignment_id,
         "is_initial_admin": administrateur_initial,
@@ -936,29 +996,24 @@ pub async fn accepter_invitation(
         return erreur_interne(&context, &err);
     }
 
-    // US-02-03 : e-mail de vérification émis après le commit (aucun appel
-    // externe dans une transaction ouverte, architecture § 4.3). Un compte
-    // déjà vérifié ou un échec d'envoi n'annule pas l'activation : le renvoi
-    // reste possible depuis `/verifier-email`.
-    let verification_email_sent = match crate::email_verification::emettre_verification_email(
-        &state,
-        &context,
-        user_id,
-        &email,
-        "activation",
-    )
-    .await
-    {
-        Ok(envoye) => envoye,
-        Err(err) => {
+    // Un compte est commun à toutes ses écoles : chacune en garde la trace. Un
+    // échec du journal n'annule pas une activation déjà enregistrée.
+    if premiere_preuve {
+        let metadata = json!({
+            "user_id": user_id,
+            "email_masked": masquer_email(&email),
+            "method": "invitation",
+            "sessions_revoked": sessions_fermees,
+            "mfa_removed": second_facteur_retire,
+        });
+        if let Err(err) = auditer_adresse_prouvee(&state, &context, user_id, &metadata).await {
             tracing::error!(
                 request_id = %context.request_id,
                 error = %err,
-                "iam_email_verification_post_activation_error"
+                "iam_invitation_email_verified_audit_failed"
             );
-            false
         }
-    };
+    }
 
     (
         StatusCode::OK,
@@ -969,7 +1024,8 @@ pub async fn accepter_invitation(
             "role_code": role_code,
             "role_assigned": role_assignment_id.is_some(),
             "account_created": account_created,
-            "verification_email_sent": verification_email_sent,
+            // Faux : le compte existait déjà et garde son mot de passe.
+            "password_set": premiere_preuve,
         })),
     )
         .into_response()

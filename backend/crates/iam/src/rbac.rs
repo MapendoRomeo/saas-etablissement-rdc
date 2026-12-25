@@ -147,6 +147,36 @@ pub const ROLES_SYSTEME: &[&str] = &[
     "SURVEILLANT",
 ];
 
+/// Domaines où tout ce qui n'est pas une lecture engage l'argent, les comptes ou
+/// les droits d'autrui.
+const DOMAINES_SENSIBLES: &[&str] = &[
+    "contract",
+    "exchange_rate",
+    "expense",
+    "fee",
+    "invoice",
+    "payment",
+    "payroll",
+    "role",
+    "salary",
+    "tenant",
+    "user",
+];
+
+/// Lectures confidentielles à elles seules.
+const LECTURES_SENSIBLES: &[&str] = &["audit.read", "salary.read", "student.medical.read"];
+
+/// Donner ces permissions exige une identité confirmée à l'instant (architecture
+/// § 7.4) : une session laissée ouverte ne doit pas suffire à faire d'un compte
+/// un comptable ou un directeur.
+pub fn octroi_sensible(permissions: &[String]) -> bool {
+    permissions.iter().any(|code| {
+        let domaine = code.split('.').next().unwrap_or_default();
+        LECTURES_SENSIBLES.contains(&code.as_str())
+            || (DOMAINES_SENSIBLES.contains(&domaine) && !code.ends_with(".read"))
+    })
+}
+
 /// Valide le format d'une permission (`domaine.action`, segments en
 /// minuscules, `[a-z][a-z0-9_]*`, 100 caractères au plus).
 ///
@@ -260,6 +290,59 @@ mod tests {
                 "accepté à tort : {invalide:?}"
             );
         }
+    }
+
+    #[test]
+    fn seules_les_permissions_d_argent_de_comptes_et_de_droits_rendent_un_octroi_sensible() {
+        let sensibles: Vec<&str> = PERMISSIONS_PRD
+            .iter()
+            .copied()
+            .filter(|code| octroi_sensible(&[(*code).to_string()]))
+            .collect();
+        assert_eq!(
+            sensibles,
+            [
+                "audit.read",
+                "contract.create",
+                "contract.update",
+                "exchange_rate.manage",
+                "expense.manage",
+                "fee.manage",
+                "invoice.create",
+                "invoice.update",
+                "invoice.void",
+                "payment.create",
+                "payment.refund",
+                "payment.update",
+                "payroll.approve",
+                "payroll.create",
+                "payroll.pay",
+                "role.assign",
+                "role.create",
+                "role.delete",
+                "role.update",
+                "salary.manage",
+                "salary.read",
+                "student.medical.read",
+                "tenant.settings.update",
+                "user.create",
+                "user.disable",
+                "user.session.revoke",
+                "user.update",
+            ]
+        );
+
+        // Une seule suffit, au milieu de lectures ordinaires.
+        let demandees = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert!(!octroi_sensible(&[]));
+        assert!(!octroi_sensible(&demandees(&[
+            "payment.read",
+            "grade.update"
+        ])));
+        assert!(octroi_sensible(&demandees(&[
+            "payment.read",
+            "payment.refund"
+        ])));
     }
 
     #[test]

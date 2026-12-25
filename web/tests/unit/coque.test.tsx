@@ -83,6 +83,33 @@ describe("coque de l'application", () => {
     ).toHaveAttribute("href", "#contenu");
   });
 
+  it("situe une fiche dans sa section et ramène à l'écran parent", async () => {
+    simulerApi({
+      "GET /me": { corps: DIRECTEUR },
+      "GET /academics/years": ANNEES,
+    });
+    allerA("/administration/utilisateurs/u-9");
+    render(
+      <Coque>
+        <CorpsPage>
+          <EntetePage
+            titre="Grâce Kalala"
+            parent={{ href: "/administration/utilisateurs", libelle: "Utilisateurs" }}
+          />
+        </CorpsPage>
+      </Coque>,
+    );
+    const fil = await screen.findByRole("navigation", { name: "Fil d'Ariane" });
+    expect(within(fil).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Administration",
+      "Utilisateurs",
+    ]);
+    expect(within(fil).getByRole("link", { name: "Utilisateurs" })).toHaveAttribute(
+      "href",
+      "/administration/utilisateurs",
+    );
+  });
+
   it("ouvre chaque écran à neuf, mais le garde quand seuls ses filtres changent", async () => {
     const user = userEvent.setup();
     simulerApi({

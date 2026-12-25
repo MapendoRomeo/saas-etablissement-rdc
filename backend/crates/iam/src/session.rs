@@ -12,6 +12,9 @@
 //!   ils tournent à chaque rafraîchissement et la réutilisation d'un ancien
 //!   jeton révoque la famille (`iam_rafraichir_session`, US-02-05).
 //!
+//! Un ticket porte l'empreinte du mot de passe qui l'a obtenu : l'API le refuse
+//! dès que le compte en a un autre.
+//!
 //! La signature est vérifiée en temps constant avant toute lecture des
 //! claims ; le type de jeton empêche d'utiliser un ticket de sélection comme
 //! jeton d'accès (et inversement). La présence de `sid`/`ver` permet au
@@ -69,6 +72,8 @@ pub struct AccessClaims {
 pub struct SelectionClaims {
     /// Identifiant de l'utilisateur (`sub`).
     pub sub: Uuid,
+    /// Empreinte du mot de passe qui a obtenu le ticket (`cred`).
+    pub empreinte: String,
     /// Identifiant unique du ticket (`jti`).
     pub jti: Uuid,
     /// Émission (secondes Unix).
@@ -85,6 +90,8 @@ pub struct SelectionClaims {
 pub struct MfaTicketClaims {
     /// Identifiant de l'utilisateur (`sub`).
     pub sub: Uuid,
+    /// Empreinte du mot de passe qui a obtenu le ticket (`cred`).
+    pub empreinte: String,
     /// Identifiant unique du ticket (`jti`).
     pub jti: Uuid,
     /// Émission (secondes Unix).
@@ -272,6 +279,14 @@ fn uuid_champ(charge: &Value, cle: &str) -> Result<Uuid, TokenError> {
         .ok_or(TokenError::Format)
 }
 
+fn empreinte_champ(charge: &Value) -> Result<String, TokenError> {
+    charge
+        .get("cred")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or(TokenError::Format)
+}
+
 /// Signe un jeton d'accès JWT HS256 pour le tenant et la session donnés.
 pub fn sign_access_token(secret: &[u8], claims: &AccessClaims) -> String {
     let payload = json!({
@@ -327,6 +342,7 @@ pub fn sign_selection_ticket(secret: &[u8], claims: &SelectionClaims) -> String 
     let payload = json!({
         "typ": "tenant_selection",
         "sub": claims.sub.to_string(),
+        "cred": claims.empreinte,
         "jti": claims.jti.to_string(),
         "iat": claims.iat,
         "exp": claims.exp,
@@ -351,13 +367,20 @@ pub fn verify_selection_ticket(
         .get("exp")
         .and_then(Value::as_i64)
         .ok_or(TokenError::Format)?;
-    Ok(SelectionClaims { sub, jti, iat, exp })
+    Ok(SelectionClaims {
+        sub,
+        empreinte: empreinte_champ(&charge)?,
+        jti,
+        iat,
+        exp,
+    })
 }
 
 fn sign_mfa_ticket(secret: &[u8], type_ticket: &str, claims: &MfaTicketClaims) -> String {
     let payload = json!({
         "typ": type_ticket,
         "sub": claims.sub.to_string(),
+        "cred": claims.empreinte,
         "jti": claims.jti.to_string(),
         "iat": claims.iat,
         "exp": claims.exp,
@@ -382,7 +405,13 @@ fn verify_mfa_ticket(
         .get("exp")
         .and_then(Value::as_i64)
         .ok_or(TokenError::Format)?;
-    Ok(MfaTicketClaims { sub, jti, iat, exp })
+    Ok(MfaTicketClaims {
+        sub,
+        empreinte: empreinte_champ(&charge)?,
+        jti,
+        iat,
+        exp,
+    })
 }
 
 /// Signe un ticket de défi MFA (`typ = mfa_challenge`) émis après mot de passe
@@ -501,6 +530,7 @@ mod tests {
     fn claims_selection() -> SelectionClaims {
         SelectionClaims {
             sub: Uuid::from_u128(1),
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::from_u128(5),
             iat: 1_800_000_000,
             exp: 1_800_000_300,
@@ -623,6 +653,7 @@ mod tests {
     fn claims_mfa() -> MfaTicketClaims {
         MfaTicketClaims {
             sub: Uuid::from_u128(1),
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::from_u128(6),
             iat: 1_800_000_000,
             exp: 1_800_000_300,
@@ -638,6 +669,32 @@ mod tests {
             iat: 1_800_000_000,
             exp: 1_800_000_300,
         }
+    }
+
+    #[test]
+    fn un_ticket_sans_empreinte_est_refuse() {
+        let ticket = |typ: &str| {
+            let charge = json!({
+                "typ": typ,
+                "sub": Uuid::from_u128(1).to_string(),
+                "jti": Uuid::from_u128(5).to_string(),
+                "iat": 1_800_000_000,
+                "exp": 1_800_000_300,
+            });
+            signer(SECRET, &charge)
+        };
+        assert_eq!(
+            verify_selection_ticket(SECRET, &ticket("tenant_selection"), 1_800_000_100),
+            Err(TokenError::Format)
+        );
+        assert_eq!(
+            verify_mfa_challenge_ticket(SECRET, &ticket("mfa_challenge"), 1_800_000_100),
+            Err(TokenError::Format)
+        );
+        assert_eq!(
+            verify_mfa_enrollment_ticket(SECRET, &ticket("mfa_enrollment"), 1_800_000_100),
+            Err(TokenError::Format)
+        );
     }
 
     #[test]

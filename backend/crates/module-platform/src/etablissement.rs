@@ -3,9 +3,11 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Pagination, Resultat};
 use uuid::Uuid;
 
@@ -69,14 +71,16 @@ pub struct Decision {
     note: Option<String>,
 }
 
-/// `approve`, `refuse` ou `revoke`.
+/// `approve`, `refuse` ou `revoke`. Seule l'ouverture demande de confirmer son
+/// identité : fermer l'accès doit rester immédiat.
 pub async fn decider(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path((id, decision)): Path<(Uuid, String)>,
+    entetes: HeaderMap,
     Corps(saisie): Corps<Decision>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, DECISION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, DECISION).await?;
     let mut anomalies = Anomalies::default();
     let note = anomalies.texte_facultatif("note", saisie.note.as_deref(), 500);
     let autoriser = match decision.as_str() {
@@ -92,6 +96,9 @@ pub async fn decider(
         _ => return Err(ErreurApi::introuvable("Cette action n'existe pas.")),
     };
     anomalies.verifier()?;
+    if autoriser {
+        exiger_confirmation(&op, &etat, &entetes)?;
+    }
     let requete = if decision == "revoke" {
         sqlx::query_scalar("SELECT support_revoquer_acces($1, $2, $3)")
             .bind(acteur.user_id())

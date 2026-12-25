@@ -15,10 +15,10 @@
  * cookies. Sans aucun cookie, `401 SESSION_INVALID` sans appeler l'API.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
   MESSAGE_SESSION_INVALIDE,
-  baseApi,
   cookiesSession,
   lireCookie,
   reponseErreurBff,
@@ -34,27 +34,16 @@ import {
 const MESSAGE_INDISPONIBLE =
   "Le service de session est momentanément indisponible.";
 
-const DELAI_IMPLICITE_MS = 10_000;
-
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
-}
-
 type ResultatAppel = { reponseApi: Response; texte: string } | { reponse: Response };
 
-async function appelerSession(accessToken: string): Promise<ResultatAppel> {
+async function appelerSession(
+  request: Request,
+  accessToken: string,
+): Promise<ResultatAppel> {
   let reponseApi: Response;
   try {
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/session`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      cache: "no-store",
-      signal: signalDelai(),
+    reponseApi = await appelerApi(request, "/api/v1/auth/session", {
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
   } catch {
     return {
@@ -89,7 +78,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   if (accessToken) {
-    const resultat = await appelerSession(accessToken);
+    const resultat = await appelerSession(request, accessToken);
     if ("reponse" in resultat) return resultat.reponse;
     if (resultat.reponseApi.status !== 401 || !refreshToken) {
       return traiterReponseSessionCourante(
@@ -105,13 +94,16 @@ export async function GET(request: Request): Promise<Response> {
     return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
   }
 
-  const rafraichi = await rafraichirSession(refreshToken);
+  const rafraichi = await rafraichirSession(request, refreshToken);
   if (!rafraichi.ok) {
     return reponseEchecRafraichissement(rafraichi.motif, MESSAGE_INDISPONIBLE);
   }
   const cookies = cookiesSession(rafraichi.jetons);
 
-  const resultat = await appelerSession(rafraichi.jetons.access_token);
+  const resultat = await appelerSession(
+    request,
+    rafraichi.jetons.access_token,
+  );
   if ("reponse" in resultat) {
     for (const cookie of cookies) {
       resultat.reponse.headers.append("Set-Cookie", cookie);

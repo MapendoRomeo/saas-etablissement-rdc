@@ -30,8 +30,7 @@ import { demanderStepUp, type MoyenStepUp } from "@/lib/api/auth";
  * défaut) ou, si le MFA est actif, par un code à 6 chiffres ou un code de
  * secours. Un échec affiche un message générique ; la limitation progressive
  * (429) affiche le délai `Retry-After` ; aucune saisie n'est journalisée ni
- * conservée après la fermeture. Aucune action de production n'utilise encore
- * ce dialogue : il est prêt pour les épopées métier suivantes.
+ * conservée après la fermeture.
  */
 
 type Mode = "password" | "totp" | "recovery";
@@ -45,6 +44,8 @@ export type StepUpDialogProps = {
   description?: string;
   /** Identifiant d'action transmis à l'audit (ex. « factures.annuler »). */
   action?: string;
+  /** Le compte n'a pas encore de second facteur : aucun code n'est proposé. */
+  motDePasseSeul?: boolean;
   /** Appelé après une réauthentification acceptée (le dialogue est fermé). */
   onVerified: () => void;
 };
@@ -64,6 +65,7 @@ export function StepUpDialog({
   titre = TITRE_DEFAUT,
   description = DESCRIPTION_DEFAUT,
   action,
+  motDePasseSeul = false,
   onVerified,
 }: StepUpDialogProps) {
   const enEnvoiRef = React.useRef(false);
@@ -83,6 +85,7 @@ export function StepUpDialog({
         </DialogHeader>
         <FormulaireStepUp
           action={action}
+          motDePasseSeul={motDePasseSeul}
           enEnvoiRef={enEnvoiRef}
           onFermer={() => onOpenChange(false)}
           onReussi={() => {
@@ -97,11 +100,13 @@ export function StepUpDialog({
 
 function FormulaireStepUp({
   action,
+  motDePasseSeul,
   enEnvoiRef,
   onFermer,
   onReussi,
 }: {
   action?: string;
+  motDePasseSeul: boolean;
   enEnvoiRef: { current: boolean };
   onFermer: () => void;
   onReussi: () => void;
@@ -180,6 +185,16 @@ function FormulaireStepUp({
       setBanniere({
         titre:
           "L'authentification multifacteur n'est pas active sur ce compte.",
+        description: "Confirmez avec votre mot de passe.",
+      });
+      return;
+    }
+
+    if (resultat.code === "MFA_FIRST_LOGIN_REQUIRED") {
+      changerMode("password");
+      setBanniere({
+        titre:
+          "Le code d'authentification servira ici après votre prochaine connexion.",
         description: "Confirmez avec votre mot de passe.",
       });
       return;
@@ -279,7 +294,7 @@ function FormulaireStepUp({
             )}
           </FormField>
 
-          {mode === "password" ? (
+          {motDePasseSeul ? null : mode === "password" ? (
             <Button
               variant="ghost"
               size="sm"

@@ -10,8 +10,8 @@
  * erreurs métier (`404 SESSION_NOT_FOUND`…) relayées telles quelles.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  baseApi,
   reponseErreurBff,
   reponseIndisponible,
   reponseSessionInvalideAvecPurge,
@@ -21,13 +21,6 @@ import { avecSession } from "@/lib/auth/rafraichissement";
 import { MESSAGE_SESSIONS_INDISPONIBLE } from "@/lib/auth/bff-sessions";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
-
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
-}
 
 export async function POST(request: Request): Promise<Response> {
   let brut: string;
@@ -77,16 +70,12 @@ export async function POST(request: Request): Promise<Response> {
   return avecSession(request, MESSAGE_SESSIONS_INDISPONIBLE, async (accessToken) => {
     let reponseApi: Response;
     try {
-      reponseApi = await fetch(
-        `${baseApi()}/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`,
+      reponseApi = await appelerApi(
+        request,
+        `/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`,
         {
           method: "DELETE",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${accessToken}`,
-          },
-          cache: "no-store",
-          signal: signalDelai(),
+          headers: { Authorization: `Bearer ${accessToken}` },
         },
       );
     } catch {

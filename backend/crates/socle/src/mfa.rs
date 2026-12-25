@@ -4,15 +4,16 @@
 //! - `GET /api/v1/auth/mfa` : état MFA du compte connecté (`mfa_enabled`,
 //!   `mfa_required`, codes de secours restants).
 //! - `POST /api/v1/auth/mfa/enroll` : démarre (ou redémarre) l'enrôlement —
-//!   session authentifiée ou ticket d'enrôlement remis après mot de passe pour
-//!   un rôle sensible sans MFA. Retourne la clé manuelle (Base32) et l'URI
-//!   `otpauth://` (rendue en QR code côté client). Le secret n'est chiffré
-//!   (AES-256-GCM) et stocké qu'en attente de confirmation.
-//! - `POST /api/v1/auth/mfa/confirm` : exige un code TOTP valide (fenêtre
-//!   ±1 pas, anti-rejeu), active le MFA, génère 10 codes de secours hachés
-//!   SHA-256 et affiche les codes en clair **une seule fois**. Depuis un
-//!   ticket d'enrôlement, la connexion se poursuit dans la même réponse
-//!   (session scopée ou sélection d'établissement).
+//!   session dont l'identité vient d'être confirmée (`401 STEP_UP_REQUIRED`
+//!   sinon) ou ticket d'enrôlement remis après mot de passe pour un rôle
+//!   sensible sans MFA. Retourne la clé manuelle (Base32) et l'URI `otpauth://`
+//!   (rendue en QR code côté client). Le secret n'est chiffré (AES-256-GCM) et
+//!   stocké qu'en attente de confirmation.
+//! - `POST /api/v1/auth/mfa/confirm` : exige la même identité confirmée et un
+//!   code TOTP valide (fenêtre ±1 pas, anti-rejeu), active le MFA, génère 10
+//!   codes de secours hachés SHA-256 et affiche les codes en clair **une seule
+//!   fois**. Depuis un ticket d'enrôlement, la connexion se poursuit dans la
+//!   même réponse (session scopée ou sélection d'établissement).
 //! - `POST /api/v1/auth/mfa/verify` : vérifie le second facteur d'une
 //!   connexion (code TOTP ou code de secours à usage unique) contre le défi
 //!   serveur à usage unique (`mfa_challenges`), puis ouvre la session ou la
@@ -20,7 +21,8 @@
 //! - `POST /api/v1/auth/step-up` : réauthentification (mot de passe, code TOTP
 //!   ou code de secours) pour une action sensible ; retourne un jeton de
 //!   step-up court (5 minutes) lié à la session, vérifié par
-//!   [`valider_jeton_step_up`] sur les endpoints sensibles futurs.
+//!   [`valider_jeton_step_up`]. Les codes n'y servent qu'après une connexion qui
+//!   les a demandés ; d'ici là, le mot de passe fait foi.
 //!
 //! Les codes TOTP, codes de secours, secrets, tickets et jetons ne sont
 //! jamais journalisés ; les échecs sont limités progressivement (clé hachée
@@ -34,9 +36,8 @@ use axum::response::{IntoResponse, Response};
 use iam::{
     MFA_ISSUER, StepUpClaims, chiffrer_secret, construire_uri_otpauth, dechiffrer_secret,
     est_format_code_totp, generer_codes_secours, generer_secret_totp, hacher_code_secours,
-    hash_token, login_throttle_key, sign_step_up_token, verifier_code_totp,
-    verify_mfa_challenge_ticket, verify_mfa_enrollment_ticket, verify_password_or_dummy,
-    verify_step_up_token,
+    hash_token, sign_step_up_token, verifier_code_totp, verify_mfa_challenge_ticket,
+    verify_mfa_enrollment_ticket, verify_password_or_dummy, verify_step_up_token,
 };
 use kernel::TenantId;
 use serde_json::{Value, json};
@@ -45,7 +46,7 @@ use uuid::Uuid;
 use crate::alertes_compte::{Alerte, alerter};
 use crate::auth::{
     auditer_evenement, charger_appartenances, charger_identifiants, finaliser_connexion,
-    reponse_trop_de_tentatives,
+    mot_de_passe_inchange, reponse_trop_de_tentatives,
 };
 use crate::email_verification::auditer_dans_tenants_actifs;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
@@ -66,6 +67,7 @@ const MESSAGE_STEP_UP_REFUSE: &str = "Réauthentification refusée.";
 const MESSAGE_STEP_UP_REQUIS: &str =
     "Une réauthentification récente est requise pour cette action.";
 const MESSAGE_MFA_NON_ACTIF: &str = "L'authentification multifacteur n'est pas active sur ce compte. Confirmez avec votre mot de passe.";
+const MESSAGE_MFA_PREMIERE_CONNEXION: &str = "Votre second facteur servira ici après votre prochaine connexion. Confirmez avec votre mot de passe.";
 const HEADER_STEP_UP: &str = "x-step-up-token";
 const LONGUEUR_MAX_ACTION_STEP_UP: usize = 64;
 const METHODE_TOTP: &str = "totp";
@@ -80,6 +82,8 @@ pub struct EtatMfa {
     pub email: String,
     pub mfa_active: bool,
     pub mfa_requis: bool,
+    /// Le second facteur a servi à une connexion depuis son activation.
+    pub mfa_eprouve: bool,
     pub codes_secours_restants: i32,
 }
 
@@ -150,9 +154,9 @@ pub async fn charger_etat_mfa(
     context: &RequestContext,
     user_id: Uuid,
 ) -> Result<Option<EtatMfa>, Response> {
-    type LigneEtat = (String, bool, bool, i32);
+    type LigneEtat = (String, bool, bool, bool, i32);
     let ligne: Option<LigneEtat> = sqlx::query_as(
-        "SELECT email, mfa_active, mfa_requis, codes_secours_restants
+        "SELECT email, mfa_active, mfa_requis, mfa_eprouve, codes_secours_restants
          FROM iam_etat_mfa_utilisateur($1)",
     )
     .bind(user_id)
@@ -160,10 +164,11 @@ pub async fn charger_etat_mfa(
     .await
     .map_err(|err| erreur_interne(context, &err))?;
     Ok(ligne.map(
-        |(email, mfa_active, mfa_requis, codes_secours_restants)| EtatMfa {
+        |(email, mfa_active, mfa_requis, mfa_eprouve, codes_secours_restants)| EtatMfa {
             email,
             mfa_active,
             mfa_requis,
+            mfa_eprouve,
             codes_secours_restants,
         },
     ))
@@ -298,13 +303,15 @@ async fn refuser_code_mfa(
     reponse_erreur(context, status, code, message, vec![])
 }
 
-/// Identité résolue pour l'enrôlement / la confirmation : session authentifiée
-/// (`origine = "session"`) ou ticket d'enrôlement remis après mot de passe
-/// (`origine = "login"`).
+/// Identité résolue pour l'enrôlement / la confirmation : session dont l'identité
+/// vient d'être confirmée (`origine = "session"`) ou ticket d'enrôlement remis
+/// après mot de passe (`origine = "login"`).
 struct IdentiteEnrolement {
     user_id: Uuid,
     email: String,
     origine: &'static str,
+    /// Connexion à poursuivre : empreinte du mot de passe portée par le ticket.
+    connexion: Option<String>,
 }
 
 async fn resoudre_identite_enrolement(
@@ -318,14 +325,14 @@ async fn resoudre_identite_enrolement(
         .and_then(|valeur| valeur.to_str().ok())
         .unwrap_or("");
     if !entete_auth.trim().is_empty() {
-        let session = match valider_bearer(state, context, headers).await {
-            Ok(session) => session,
-            Err(reponse) => return Err(reponse),
-        };
+        let session = valider_bearer(state, context, headers).await?;
+        // Un second facteur engage le compte bien après cette session.
+        valider_jeton_step_up(state, context, headers, &session)?;
         return Ok(IdentiteEnrolement {
             user_id: session.user_id,
             email: session.email,
             origine: CONTEXTE_SESSION,
+            connexion: None,
         });
     }
 
@@ -350,6 +357,9 @@ async fn resoudre_identite_enrolement(
         Ok(claims) => claims,
         Err(_) => return Err(reponse_ticket_enrolement_invalide(context)),
     };
+    if !mot_de_passe_inchange(state, context, claims.sub, &claims.empreinte).await? {
+        return Err(reponse_ticket_enrolement_invalide(context));
+    }
     let etat = match charger_etat_mfa(state, context, claims.sub).await {
         Ok(Some(etat)) => etat,
         Ok(None) => return Err(reponse_ticket_enrolement_invalide(context)),
@@ -359,6 +369,7 @@ async fn resoudre_identite_enrolement(
         user_id: claims.sub,
         email: etat.email,
         origine: CONTEXTE_CONNEXION,
+        connexion: Some(claims.empreinte),
     })
 }
 
@@ -691,15 +702,14 @@ pub async fn confirmer_enrolement(
         "enabled": true,
         "recovery_codes": codes_secours,
     });
-    if identite.origine == CONTEXTE_CONNEXION {
-        let cle_connexion = login_throttle_key(&identite.email);
+    if let Some(empreinte) = &identite.connexion {
         match finaliser_connexion(
             &state,
             &context,
             &headers,
             identite.user_id,
             &identite.email,
-            &cle_connexion,
+            empreinte,
             Some(METHODE_TOTP),
         )
         .await
@@ -774,6 +784,11 @@ pub async fn verifier_mfa(
     };
     if !defi_valide {
         return reponse_ticket_mfa_invalide(&context);
+    }
+    match mot_de_passe_inchange(&state, &context, user_id, &claims.empreinte).await {
+        Ok(true) => {}
+        Ok(false) => return reponse_ticket_mfa_invalide(&context),
+        Err(reponse) => return reponse,
     }
 
     let etat = match charger_etat_mfa(&state, &context, user_id).await {
@@ -939,14 +954,13 @@ pub async fn verifier_mfa(
         "iam_mfa_verified"
     );
 
-    let cle_connexion = login_throttle_key(&etat.email);
     match finaliser_connexion(
         &state,
         &context,
         &headers,
         user_id,
         &etat.email,
-        &cle_connexion,
+        &claims.empreinte,
         Some(methode),
     )
     .await
@@ -1051,19 +1065,18 @@ pub async fn step_up(
     }
 
     if mot_de_passe.is_none() {
-        // Confirmations MFA : le MFA doit être actif sur le compte.
-        match charger_identifiants_mfa(&state, &context, session.user_id).await {
+        // Un second facteur ne prouve l'identité qu'après une connexion, qui
+        // demande aussi le mot de passe.
+        let refus = match charger_etat_mfa(&state, &context, session.user_id).await {
             Err(reponse) => return reponse,
-            Ok(None) | Ok(Some((_, false, _, _))) => {
-                return reponse_erreur(
-                    &context,
-                    StatusCode::CONFLICT,
-                    "MFA_NOT_ENABLED",
-                    MESSAGE_MFA_NON_ACTIF,
-                    vec![],
-                );
+            Ok(Some(etat)) if etat.mfa_eprouve => None,
+            Ok(Some(etat)) if etat.mfa_active => {
+                Some(("MFA_FIRST_LOGIN_REQUIRED", MESSAGE_MFA_PREMIERE_CONNEXION))
             }
-            Ok(Some(_)) => {}
+            Ok(_) => Some(("MFA_NOT_ENABLED", MESSAGE_MFA_NON_ACTIF)),
+        };
+        if let Some((code, message)) = refus {
+            return reponse_erreur(&context, StatusCode::CONFLICT, code, message, vec![]);
         }
     }
 

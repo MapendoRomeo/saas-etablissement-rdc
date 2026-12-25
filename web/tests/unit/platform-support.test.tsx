@@ -186,15 +186,26 @@ describe("abonnement vu par l'établissement", () => {
     },
   };
 
-  it("autorise une demande après avoir dit ce qui sera visible", async () => {
+  it("autorise une demande après avoir dit ce qui sera visible et confirmé l'identité", async () => {
     const user = userEvent.setup();
     let acces: AccesSupport[] = [DEMANDE];
+    let confirme = false;
     const appels = simulerApi({
       ...sansAbonnement,
       "GET /subscriptions/support": () => ({ corps: { items: acces } }),
       "POST /subscriptions/support/s-1/approve": () => {
+        if (!confirme) {
+          return {
+            statut: 401,
+            corps: { code: "STEP_UP_REQUIRED", message: "Confirmez.", details: [], request_id: "r" },
+          };
+        }
         acces = [{ ...EN_COURS, id: "s-1" }];
         return { corps: acces[0] };
+      },
+      "POST /api/auth/step-up": () => {
+        confirme = true;
+        return { corps: { verified: true, expires_in: 300 } };
       },
     });
     rendreEcran(<AbonnementEtablissement />, {
@@ -210,10 +221,16 @@ describe("abonnement vu par l'établissement", () => {
     expect(dialogue).toHaveTextContent("pendant 1 heure, en lecture seule");
     expect(dialogue).toHaveTextContent("sans nom d'élève, note ni montant");
     await user.click(within(dialogue).getByRole("button", { name: "Autoriser l'accès" }));
+    const identite = await screen.findByRole("dialog", { name: "Confirmer votre identité" });
+    expect(screen.queryByText("Confirmez.")).toBeNull();
+    await user.type(
+      within(identite).getByLabelText(/Mot de passe/),
+      "mot-de-passe-de-test{Enter}",
+    );
     expect((await screen.findAllByText("En cours")).length).toBeGreaterThan(0);
     expect(
-      appels.mock.calls.some(([appel]) => appel.chemin.endsWith("/s-1/approve")),
-    ).toBe(true);
+      appels.mock.calls.filter(([appel]) => appel.chemin.endsWith("/s-1/approve")),
+    ).toHaveLength(2);
   });
 
   it("révoque un accès en cours avec un motif", async () => {

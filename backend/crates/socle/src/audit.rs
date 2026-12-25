@@ -46,6 +46,7 @@ use axum::Json;
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use kernel::texte::champ_csv;
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -803,38 +804,20 @@ fn construire_csv(lignes: &[LigneEvenement], emails: &HashMap<Uuid, Option<Strin
             request_id.clone().unwrap_or_default(),
             metadata_texte.clone(),
         ];
-        let ligne: Vec<String> = champs.iter().map(|champ| echapper_csv(champ)).collect();
+        let ligne: Vec<String> = champs.iter().map(|champ| champ_csv(champ, ',')).collect();
         sortie.push_str(&ligne.join(","));
         sortie.push('\n');
     }
     sortie
 }
 
-/// Échappe un champ CSV (RFC 4180) et neutralise les formules tableur
-/// (`=`, `+`, `-`, `@`) en préfixant un apostrophe.
-fn echapper_csv(valeur: &str) -> String {
-    let commence_par_formule = valeur
-        .chars()
-        .next()
-        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'));
-    let neutralisee = if commence_par_formule {
-        format!("'{valeur}")
-    } else {
-        valeur.to_string()
-    };
-    let a_echapper = neutralisee
-        .chars()
-        .any(|c| matches!(c, ',' | '"' | '\n' | '\r'));
-    if a_echapper {
-        format!("\"{}\"", neutralisee.replace('"', "\"\""))
-    } else {
-        neutralisee
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{code_valide, date_valide, echapper_csv, resultat_action};
+    use std::collections::HashMap;
+
+    use uuid::Uuid;
+
+    use super::{code_valide, construire_csv, date_valide, resultat_action};
 
     #[test]
     fn les_codes_d_action_et_de_ressource_suivent_la_contrainte_sql() {
@@ -893,23 +876,28 @@ mod tests {
     }
 
     #[test]
-    fn les_champs_csv_sont_echappes_et_neutralises() {
-        assert_eq!(echapper_csv("simple"), "simple");
-        assert_eq!(echapper_csv("iam.role_assigned"), "iam.role_assigned");
-        assert_eq!(echapper_csv("a,b"), "\"a,b\"");
-        assert_eq!(echapper_csv("il a dit \"non\""), "\"il a dit \"\"non\"\"\"");
-        assert_eq!(echapper_csv("ligne1\nligne2"), "\"ligne1\nligne2\"");
-        // Neutralisation des formules tableur.
-        assert_eq!(echapper_csv("=1+1"), "'=1+1");
-        assert_eq!(echapper_csv("+33600000000"), "'+33600000000");
-        assert_eq!(echapper_csv("-5"), "'-5");
-        assert_eq!(echapper_csv("@SUM(A1)"), "'@SUM(A1)");
-        assert_eq!(echapper_csv("=CMD(),x"), "\"'=CMD(),x\"");
-        // Les métadonnées JSON (guillemets, virgules) restent un champ unique.
-        let json = "{\"role_name\":\"Enseignant\",\"scope\":\"tenant\"}";
-        assert_eq!(
-            echapper_csv(json),
-            "\"{\"\"role_name\"\":\"\"Enseignant\"\",\"\"scope\"\":\"\"tenant\"\"}\""
-        );
+    fn le_journal_exporte_ne_contient_aucune_formule() {
+        let ligne = |appareil: &str| {
+            let evenement = (
+                Uuid::nil(),
+                "2026-12-21T08:00:00Z".to_string(),
+                None,
+                "audit.exported".to_string(),
+                "audit_journal".to_string(),
+                None,
+                None,
+                "{}".to_string(),
+                None,
+                None,
+                None,
+                Some(appareil.to_string()),
+            );
+            construire_csv(&[evenement], &HashMap::new())
+        };
+        assert!(ligne("Chrome · Windows").contains(",Chrome · Windows,"));
+        for formule in ["=1+1", "  =1+1", "＝1+1", " ＋1", "\n=1+1"] {
+            let csv = ligne(formule);
+            assert!(csv.contains(&format!("'{formule}")), "{csv:?}");
+        }
     }
 }

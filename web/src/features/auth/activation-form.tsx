@@ -46,24 +46,20 @@ const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   },
 };
 
-function issueSucces(
-  compteCree: boolean,
-  verificationEmailEnvoye: boolean,
-): IssueFinale {
-  if (!compteCree) {
+function issueSucces(motDePasseChoisi: boolean): IssueFinale {
+  if (!motDePasseChoisi) {
     return {
       ton: "succes",
       titre: "Votre accès à cet établissement est activé.",
       description:
-        "Votre compte existant est conservé : votre mot de passe reste inchangé. Vous pouvez vous connecter avec vos identifiants habituels.",
+        "Vous avez déjà un compte : connectez-vous avec votre mot de passe actuel. Celui que vous venez de saisir n'a pas été retenu.",
     };
   }
   return {
     ton: "succes",
     titre: "Votre compte est activé.",
-    description: verificationEmailEnvoye
-      ? "Un e-mail de vérification vous a été envoyé : ouvrez le lien qu'il contient pour vérifier votre adresse e-mail. Vous pouvez déjà vous connecter avec votre adresse e-mail et le mot de passe que vous venez de définir."
-      : "Vous pouvez maintenant vous connecter avec votre adresse e-mail et le mot de passe que vous venez de définir.",
+    description:
+      "Vous pouvez maintenant vous connecter avec votre adresse e-mail et le mot de passe que vous venez de définir.",
   };
 }
 
@@ -127,10 +123,7 @@ export function ActivationForm({ token }: ActivationFormProps) {
         setMotDePasse("");
         setEtat({
           phase: "final",
-          issue: issueSucces(
-            resultat.donnees.account_created,
-            resultat.donnees.verification_email_sent === true,
-          ),
+          issue: issueSucces(resultat.donnees.password_set),
         });
         return;
       }

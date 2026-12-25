@@ -11,6 +11,7 @@ import { EnteteEtape } from "@/features/auth/cadre";
 import { ChampCode } from "@/features/auth/champ-code";
 import { EnCours } from "@/features/auth/en-cours";
 import { Issue } from "@/features/auth/issue";
+import { StepUpDialog } from "@/features/auth/step-up-dialog";
 import {
   chargerEtatMfa,
   confirmerEnrolementMfa,
@@ -32,7 +33,8 @@ import { naviguerVers } from "@/lib/navigation";
  *
  * Deux points d'entrée :
  * - compte connecté (cookie de session, depuis l'espace) : l'état MFA est lu
- *   côté serveur, puis l'enrôlement démarre par la session ;
+ *   côté serveur, puis l'enrôlement démarre par la session, une fois l'identité
+ *   confirmée par le mot de passe ;
  * - rôle sensible à la connexion : un ticket d'enrôlement court (10 minutes)
  *   est lu depuis `sessionStorage` et remplace la session jusqu'à la
  *   confirmation, qui ouvre alors la session scopée (cookies `HttpOnly`) ou le
@@ -127,6 +129,7 @@ export function ConfigurationMfa() {
     requestId?: string;
   } | null>(null);
   const [enEnvoi, setEnEnvoi] = React.useState(false);
+  const [identiteAConfirmer, setIdentiteAConfirmer] = React.useState(false);
   const enCoursRef = React.useRef(false);
   const lanceRef = React.useRef(false);
 
@@ -184,6 +187,10 @@ export function ConfigurationMfa() {
       setEtat({ phase: "enrolement", cle: resultat.donnees });
       return;
     }
+    if (resultat.code === "STEP_UP_REQUIRED") {
+      setIdentiteAConfirmer(true);
+      return;
+    }
     if (resultat.code === "MFA_ALREADY_ENABLED") {
       setEtat({ phase: "deja_active" });
       return;
@@ -228,6 +235,10 @@ export function ConfigurationMfa() {
     }
     if (resultat.code === "MFA_CODE_INVALID") {
       setErreurCode("Code de vérification invalide ou expiré.");
+      return;
+    }
+    if (resultat.code === "STEP_UP_REQUIRED") {
+      setIdentiteAConfirmer(true);
       return;
     }
     if (resultat.code === "MFA_ALREADY_ENABLED") {
@@ -292,6 +303,20 @@ export function ConfigurationMfa() {
     }
     naviguerVers("/espace");
   }
+
+  // L'étape interrompue reprend seule ; un code déjà saisi est conservé.
+  const dialogueIdentite = (
+    <StepUpDialog
+      open={identiteAConfirmer}
+      onOpenChange={setIdentiteAConfirmer}
+      action="mfa.enroll"
+      description="Pour protéger votre compte, confirmez que c'est bien vous."
+      motDePasseSeul
+      onVerified={() => {
+        void (etat.phase === "intro" ? demarrer() : confirmer());
+      }}
+    />
+  );
 
   if (etat.phase === "initialisation") {
     return (
@@ -403,6 +428,7 @@ export function ConfigurationMfa() {
         >
           Configurer l&apos;authentification multifacteur
         </BoutonEtape>
+        {dialogueIdentite}
       </div>
     );
   }
@@ -497,6 +523,7 @@ export function ConfigurationMfa() {
             Activer l&apos;authentification multifacteur
           </BoutonEtape>
         </form>
+        {dialogueIdentite}
       </div>
     );
   }

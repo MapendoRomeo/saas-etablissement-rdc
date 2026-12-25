@@ -187,31 +187,32 @@ pub async fn doublons(
 }
 
 /// Crée le tuteur si besoin et le lien, non vérifié. Un lien terminé est
-/// rouvert, à vérifier de nouveau.
+/// rouvert, à vérifier de nouveau. Un tuteur existant doit être visible avec
+/// `permission` : le lien ouvre sa fiche.
 pub async fn rattacher(
     op: &mut Operation<'_>,
+    permission: &str,
     eleve: Uuid,
     lien: &Lien,
 ) -> Result<Uuid, ErreurApi> {
     let tenant = op.acteur.tenant_id();
     let tuteur = match &lien.source {
         Source::Existant(id) => {
-            let statut: Option<String> =
-                sqlx::query_scalar("SELECT status FROM guardians WHERE tenant_id = $1 AND id = $2")
-                    .bind(tenant)
-                    .bind(id)
-                    .fetch_optional(&mut **op)
-                    .await?;
-            match statut.as_deref() {
-                Some("active") => *id,
-                Some(_) => {
-                    return Err(ErreurApi::conflit(
-                        "GUARDIAN_INACTIVE",
-                        "Cette fiche de tuteur est désactivée.",
-                    ));
-                }
-                None => return Err(ErreurApi::introuvable("Tuteur introuvable.")),
+            exiger_tuteur_visible(op, permission, *id).await?;
+            let actif: bool = sqlx::query_scalar(
+                "SELECT status = 'active' FROM guardians WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(tenant)
+            .bind(id)
+            .fetch_one(&mut **op)
+            .await?;
+            if !actif {
+                return Err(ErreurApi::conflit(
+                    "GUARDIAN_INACTIVE",
+                    "Cette fiche de tuteur est désactivée.",
+                ));
             }
+            *id
         }
         Source::Nouveau {
             identite,
@@ -456,7 +457,7 @@ pub async fn ajouter(
             .avec_donnees(json!({ "duplicates": [], "guardian_duplicates": doublons })));
         }
     }
-    let id = rattacher(&mut op, eleve, &nouveau).await?;
+    let id = rattacher(&mut op, "parent.link.manage", eleve, &nouveau).await?;
     let corps = lien(&mut op, id).await?.json();
     op.valider().await?;
     Ok((StatusCode::CREATED, Json(corps)).into_response())

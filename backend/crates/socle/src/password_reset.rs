@@ -4,18 +4,20 @@
 //! - `POST /api/v1/auth/request-password-reset` : émet un jeton à usage unique
 //!   (haché SHA-256 en base, expirant au bout de 60 minutes) pour un compte
 //!   actif et envoie l'e-mail de réinitialisation. La réponse est toujours
-//!   identique (202, message générique) que l'adresse corresponde ou non à un
-//!   compte : aucune énumération de comptes.
+//!   identique (202, message générique) et rendue dans le même délai, que
+//!   l'adresse corresponde ou non à un compte ; le message part après elle. Dans
+//!   les deux minutes, une nouvelle demande n'envoie rien et laisse valable le
+//!   lien déjà parti.
 //! - `POST /api/v1/auth/reset-password` : consomme le jeton de façon atomique,
 //!   applique la politique de mot de passe (Argon2id), révoque toutes les
 //!   sessions actives du compte (raison « password_reset », toutes
 //!   appartenances) et audite `iam.password_reset_completed` ainsi que
 //!   `iam.session_revoked` dans les établissements concernés.
 //!
-//! Aucune écriture dans une transaction ouverte côté API : l'émission, l'envoi
-//! et la consommation sont portés par les fonctions `SECURITY DEFINER` de la
-//! migration 0010 ; un échec d'envoi ou d'audit après émission est journalisé
-//! et ne révèle rien au client.
+//! Aucune écriture dans une transaction ouverte côté API : l'émission et la
+//! consommation sont portées par les fonctions `SECURITY DEFINER` des migrations
+//! 0010 et 0054 ; un échec d'envoi ou d'audit après émission est journalisé et ne
+//! révèle rien au client.
 
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -27,13 +29,14 @@ use iam::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
 use crate::alertes_compte::{Alerte, alerter};
 use crate::auth::{auditer_evenement, charger_appartenances};
 use crate::email_verification::{auditer_dans_tenants_actifs, url_web_publique};
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
-use crate::mail::MessageEmail;
+use crate::mail::{DELAI_REPONSE, ENVOIS, MessageEmail, expedier};
 use crate::observability::RequestContext;
 use crate::state::AppState;
 
@@ -76,15 +79,14 @@ pub fn construire_message_reinitialisation(destinataire: &str, jeton: &str) -> M
 }
 
 /// Émet un jeton de réinitialisation pour un compte actif, envoie l'e-mail et
-/// audite `iam.password_reset_requested` dans les établissements actifs.
-/// Retourne `true` si le message a été remis au transport. À appeler hors
-/// transaction ouverte.
+/// audite `iam.password_reset_requested` dans les établissements actifs. Ne fait
+/// rien si un lien vient de partir. À appeler hors transaction ouverte.
 async fn emettre_reinitialisation(
     state: &AppState,
     context: &RequestContext,
     user_id: Uuid,
     email: &str,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let (jeton, jeton_hache) = generate_password_reset_token();
     let prepare: bool =
         sqlx::query_scalar("SELECT iam_preparer_reinitialisation_mot_de_passe($1, $2, $3)")
@@ -95,17 +97,17 @@ async fn emettre_reinitialisation(
             .await
             .map_err(|err| err.to_string())?;
     if !prepare {
-        return Ok(false);
+        return Ok(());
     }
 
     let message = construire_message_reinitialisation(email, &jeton);
-    if let Err(err) = state.mailer.envoyer(&message) {
+    if let Err(err) = expedier(&state.mailer, message).await {
         tracing::warn!(
             request_id = %context.request_id,
             error = %err,
             "iam_password_reset_send_failed"
         );
-        return Ok(false);
+        return Ok(());
     }
 
     let memberships = charger_appartenances(state, user_id)
@@ -134,7 +136,7 @@ async fn emettre_reinitialisation(
             "iam_password_reset_audit_failed"
         );
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Réponse générique 202 de la demande de réinitialisation (identique que
@@ -149,13 +151,14 @@ fn reponse_demande_generique() -> Response {
 }
 
 /// `POST /api/v1/auth/request-password-reset` — demande d'envoi d'un lien de
-/// réinitialisation. Réponse toujours identique (202) : aucune énumération de
-/// comptes.
+/// réinitialisation. Même réponse (202), dans le même délai, pour toute adresse ;
+/// le message part après elle.
 pub async fn demander_reinitialisation(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let debut = Instant::now();
     let mut details = Vec::new();
     let email = match texte_obligatoire(&payload, "email") {
         Some(brut) => match normalize_email(&brut) {
@@ -194,35 +197,31 @@ pub async fn demander_reinitialisation(
             .bind(&email)
             .fetch_optional(state.pool())
             .await;
-    let (user_id, statut) = match utilisateur {
-        Ok(Some((user_id, statut))) => (user_id, statut),
-        Ok(None) => {
-            tracing::info!(
-                request_id = %context.request_id,
-                "iam_password_reset_demande_sans_compte"
-            );
-            return reponse_demande_generique();
+    match utilisateur {
+        Ok(Some((user_id, statut))) if statut == "active" => {
+            let request_id = context.request_id.clone();
+            let confie = ENVOIS.confier(async move {
+                if let Err(err) = emettre_reinitialisation(&state, &context, user_id, &email).await
+                {
+                    tracing::error!(
+                        request_id = %context.request_id,
+                        error = %err,
+                        "iam_password_reset_emission_failed"
+                    );
+                }
+            });
+            if !confie {
+                tracing::error!(%request_id, "iam_password_reset_envois_satures");
+            }
         }
-        Err(err) => return erreur_interne(&context, &err),
-    };
-    if statut != "active" {
-        tracing::info!(
+        Ok(_) => tracing::info!(
             request_id = %context.request_id,
             "iam_password_reset_demande_sans_compte"
-        );
-        return reponse_demande_generique();
+        ),
+        Err(err) => return erreur_interne(&context, &err),
     }
 
-    // Un échec d'envoi ou d'émission après le contrôle du compte ne doit pas
-    // révéler l'existence de l'adresse : la réponse reste générique.
-    if let Err(err) = emettre_reinitialisation(&state, &context, user_id, &email).await {
-        tracing::error!(
-            request_id = %context.request_id,
-            error = %err,
-            "iam_password_reset_emission_failed"
-        );
-    }
-
+    sleep_until(debut + DELAI_REPONSE).await;
     reponse_demande_generique()
 }
 

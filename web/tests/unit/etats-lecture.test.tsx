@@ -1,16 +1,25 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import * as React from "react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ActionsFormulaire,
   ChampMontant,
+  ChampTexte,
   Formulaire,
   texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
 import { z } from "zod";
 import { TableauListe, useListe } from "@/components/patterns/liste";
+import { MenuActions } from "@/components/patterns/menu-actions";
 import { RechercheGlobale } from "@/components/shell/recherche-globale";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ErreurApi, useInvalider } from "@/lib/api/requetes";
 import { rendreEcran, simulerApi } from "../aide/ecran";
 
@@ -107,6 +116,47 @@ describe("recherche globale", () => {
     expect(
       await within(dialogue).findByText(/Aucun résultat pour « zzz »/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("menu d'actions", () => {
+  function Ecran() {
+    const [ouvert, setOuvert] = React.useState(false);
+    const formulaire = useFormulaire({
+      schema: z.object({ reason: texteRequis("Indiquez un motif.") }),
+      valeurs: { reason: "" },
+    });
+    return (
+      <>
+        <MenuActions
+          libelle="Autres actions"
+          actions={[{ libelle: "Refuser", surChoix: () => setOuvert(true) }]}
+        />
+        <Dialog open={ouvert} onOpenChange={setOuvert}>
+          <DialogContent>
+            <DialogTitle>Refuser la demande</DialogTitle>
+            <DialogDescription>Le demandeur lira ce motif.</DialogDescription>
+            <Formulaire formulaire={formulaire} surEnvoi={() => undefined}>
+              <ChampTexte nom="reason" libelle="Motif" />
+            </Formulaire>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
+  it("laisse le focus au formulaire qu'il vient d'ouvrir, sans erreur d'avance", async () => {
+    const user = userEvent.setup();
+    simulerApi({});
+    rendreEcran(<Ecran />);
+    await user.click(await screen.findByRole("button", { name: "Autres actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Refuser" }));
+    const motif = await screen.findByLabelText("Motif");
+    await act(() => new Promise((suite) => setTimeout(suite, 50)));
+    expect(screen.queryByText("Indiquez un motif.")).not.toBeInTheDocument();
+    expect(motif.closest('[role="dialog"]')).toContainElement(
+      document.activeElement as HTMLElement,
+    );
   });
 });
 

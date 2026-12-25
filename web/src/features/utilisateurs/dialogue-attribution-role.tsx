@@ -15,7 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -34,10 +33,13 @@ import {
   type Utilisateur,
 } from "@/lib/api/utilisateurs";
 import {
-  decrirePortee,
-  estIdentifiantUuid,
+  ChoixCible,
+  LIBELLES_CIBLE,
+  PorteeNommee,
+} from "@/features/roles/cibles";
+import { useConfirmationRole } from "@/features/roles/confirmation";
+import {
   LIBELLES_TYPE_PORTEE,
-  libellePortee,
   TYPES_PORTEE,
   type PorteeRole,
   type TypePortee,
@@ -51,11 +53,13 @@ import { messageErreurAttributionRole } from "@/features/utilisateurs/messages-u
  * Le catalogue propose les rôles système et les rôles personnalisés actifs de
  * l'établissement. Pour un rôle de portée Établissement, la portée attribuée
  * est soit « Établissement », soit restreinte à un type de cible (école,
- * campus, niveau, grade, section, classe) avec identifiant UUID facultatif.
+ * campus, niveau, grade, section, classe), avec une entité choisie par son nom.
  * Pour un rôle personnalisé à portée restreinte, seules les cibles couvertes
  * par le rôle sont proposées (au moins une). L'API reste seule juge de
  * l'anti-escalade, de l'applicabilité au secondaire et des doublons ; les
  * codes d'erreur stables sont traduits localement, sans message brut serveur.
+ * Un rôle sensible demande de confirmer son identité ; l'attribution reprend
+ * ensuite d'elle-même.
  * Le dialogue se remonte à chaque ouverture : la saisie repart à zéro et le
  * catalogue est rechargé.
  */
@@ -83,7 +87,6 @@ type ModePortee = "etablissement" | "restreinte";
 type Erreurs = {
   role?: string;
   scopes?: string;
-  idCible?: string;
   general?: string;
 };
 
@@ -156,13 +159,14 @@ function FormulaireAttribution({
   const [modePortee, setModePortee] =
     React.useState<ModePortee>("etablissement");
   const [typeCible, setTypeCible] = React.useState<TypePortee>("class");
-  const [idCible, setIdCible] = React.useState("");
+  const [idCible, setIdCible] = React.useState<string | null>(null);
   const [scopesSelectionnees, setScopesSelectionnees] = React.useState<
     string[]
   >([]);
   const [erreurs, setErreurs] = React.useState<Erreurs>({});
   const [envoi, setEnvoi] = React.useState(false);
   const lanceRef = React.useRef(false);
+  const { confirmer, dialogue } = useConfirmationRole("role.assign");
 
   const chargerCatalogue = React.useCallback(async () => {
     setEtatCatalogue({ phase: "chargement" });
@@ -252,12 +256,11 @@ function FormulaireAttribution({
         : [],
     );
     setModePortee("etablissement");
-    setIdCible("");
+    setIdCible(null);
     setErreurs((precedent) => ({
       ...precedent,
       role: undefined,
       scopes: undefined,
-      idCible: undefined,
       general: undefined,
     }));
   }
@@ -277,29 +280,14 @@ function FormulaireAttribution({
     }));
   }
 
-  const idCibleNettoye = idCible.trim();
-  const idCibleValide =
-    idCibleNettoye === "" || estIdentifiantUuid(idCibleNettoye);
-  let porteeAnnoncee = "—";
-  if (roleChoisi) {
-    if (roleChoisi.scopesRole.length > 0) {
-      const retenues = roleChoisi.scopesRole.filter((portee) =>
-        scopesSelectionnees.includes(clePortee(portee)),
-      );
-      porteeAnnoncee =
-        retenues.length > 0
-          ? decrirePortee(retenues)
-          : "Aucune cible sélectionnée";
-    } else if (modePortee === "etablissement") {
-      porteeAnnoncee = "Établissement";
-    } else {
-      porteeAnnoncee = decrirePortee([
-        {
-          type: typeCible,
-          id: idCibleValide && idCibleNettoye !== "" ? idCibleNettoye : null,
-        },
-      ]);
-    }
+  const roleRestreint = (roleChoisi?.scopesRole.length ?? 0) > 0;
+  let scopes: PorteeRole[] = [];
+  if (roleChoisi && roleRestreint) {
+    scopes = roleChoisi.scopesRole.filter((portee) =>
+      scopesSelectionnees.includes(clePortee(portee)),
+    );
+  } else if (modePortee === "restreinte") {
+    scopes = [{ type: typeCible, id: idCible }];
   }
 
   async function soumettre(evenement: React.FormEvent<HTMLFormElement>) {
@@ -309,29 +297,9 @@ function FormulaireAttribution({
     if (!roleChoisi) {
       prochaines.role = "Choisissez un rôle à attribuer.";
     }
-    let scopes: PorteeRole[] = [];
-    if (roleChoisi) {
-      if (roleChoisi.scopesRole.length > 0) {
-        scopes = roleChoisi.scopesRole.filter((portee) =>
-          scopesSelectionnees.includes(clePortee(portee)),
-        );
-        if (scopes.length === 0) {
-          prochaines.scopes =
-            "Sélectionnez au moins une cible couverte par le rôle.";
-        }
-      } else if (modePortee === "restreinte") {
-        if (!idCibleValide) {
-          prochaines.idCible =
-            "Saisissez un identifiant UUID ou laissez vide pour cibler tout le type.";
-        } else {
-          scopes = [
-            {
-              type: typeCible,
-              id: idCibleNettoye === "" ? null : idCibleNettoye,
-            },
-          ];
-        }
-      }
+    if (roleRestreint && scopes.length === 0) {
+      prochaines.scopes =
+        "Sélectionnez au moins une cible couverte par le rôle.";
     }
     setErreurs(prochaines);
     if (Object.keys(prochaines).length > 0 || !roleChoisi) return;
@@ -347,7 +315,9 @@ function FormulaireAttribution({
 
     setEnvoi(true);
     try {
-      const resultat = await attribuerRoleUtilisateur(utilisateur.id, saisie);
+      const resultat = await confirmer(() =>
+        attribuerRoleUtilisateur(utilisateur.id, saisie),
+      );
       if (resultat.ok) {
         onAttribution(resultat.attribution);
         return;
@@ -416,262 +386,272 @@ function FormulaireAttribution({
   const { options } = etatCatalogue;
 
   return (
-    <form
-      noValidate
-      onSubmit={(evenement) => {
-        void soumettre(evenement);
-      }}
-      className="flex flex-col gap-4"
-    >
-      <FormField
-        id="attribution-role"
-        label="Rôle"
-        required
-        error={erreurs.role}
-        help="Rôles système et rôles personnalisés actifs de l'établissement."
+    <>
+      <form
+        noValidate
+        onSubmit={(evenement) => {
+          void soumettre(evenement);
+        }}
+        className="flex flex-col gap-4"
       >
-        {(controlProps) => (
-          <Select
-            value={cleRole === "" ? undefined : cleRole}
-            onValueChange={choisirRole}
-          >
-            <SelectTrigger
-              id={controlProps.id}
-              aria-invalid={controlProps["aria-invalid"]}
-              aria-describedby={controlProps["aria-describedby"]}
-              aria-required={controlProps["aria-required"]}
-            >
-              <SelectValue placeholder="Choisir un rôle" />
-            </SelectTrigger>
-            <SelectContent>
-              {options.map((option) => (
-                <SelectItem key={option.cle} value={option.cle}>
-                  {option.name} ({option.code})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </FormField>
-
-      {roleChoisi ? (
-        <section
-          aria-labelledby="attribution-portee-titre"
-          className="flex flex-col gap-4 rounded-xl bg-structure p-5"
+        <FormField
+          id="attribution-role"
+          label="Rôle"
+          required
+          error={erreurs.role}
+          help="Rôles système et rôles personnalisés actifs de l'établissement."
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="attribution-portee-titre"
-              className="text-headline font-semibold text-texte-1"
+          {(controlProps) => (
+            <Select
+              value={cleRole === "" ? undefined : cleRole}
+              onValueChange={choisirRole}
             >
-              Portée de l&apos;attribution
-            </h2>
-            <StatusBadge tone="info" icon={Shield}>
-              Portée du rôle : {decrirePortee(roleChoisi.scopesRole)}
-            </StatusBadge>
-          </div>
-          <p className="text-caption text-texte-2">
-            {roleChoisi.description}
-          </p>
-          {roleChoisi.secondaryOnly ? (
-            <p className="text-caption text-alerte">
-              Rôle réservé au secondaire : l&apos;attribution est refusée tant
-              que l&apos;établissement n&apos;a pas de niveau secondaire
-              activé.
-            </p>
-          ) : null}
-
-          {roleChoisi.scopesRole.length > 0 ? (
-            <fieldset className="flex flex-col gap-2">
-              <legend className="text-small font-medium text-texte-2">
-                Cibles couvertes (dans la limite de la portée du rôle)
-              </legend>
-              <ul className="flex flex-col gap-2">
-                {roleChoisi.scopesRole.map((portee) => {
-                  const cle = clePortee(portee);
-                  const idCase = `attribution-scope-${portee.type}-${portee.id ?? "tout"}`;
-                  return (
-                    <li key={cle} className="flex items-start gap-3">
-                      <Checkbox
-                        id={idCase}
-                        checked={scopesSelectionnees.includes(cle)}
-                        onCheckedChange={(valeur) =>
-                          basculerScope(portee, valeur === true)
-                        }
-                      />
-                      <label
-                        htmlFor={idCase}
-                        className="text-small font-medium text-texte-1"
-                      >
-                        {libellePortee(portee)}
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-              {erreurs.scopes ? (
-                <p
-                  role="alert"
-                  className="flex items-start gap-1 text-caption text-danger"
-                >
-                  <CircleAlert
-                    aria-hidden="true"
-                    className="size-4 shrink-0"
-                  />
-                  <span>{erreurs.scopes}</span>
-                </p>
-              ) : null}
-            </fieldset>
-          ) : (
-            <>
-              <FormField
-                id="attribution-mode-portee"
-                label="Portée"
-                required
-                help="Par défaut, le rôle couvre tout l'établissement ; une portée restreinte limite l'attribution à un type de cible, éventuellement une entité précise."
+              <SelectTrigger
+                id={controlProps.id}
+                aria-invalid={controlProps["aria-invalid"]}
+                aria-describedby={controlProps["aria-describedby"]}
+                aria-required={controlProps["aria-required"]}
               >
-                {(controlProps) => (
-                  <Select
-                    value={modePortee}
-                    onValueChange={(valeur) => {
-                      setModePortee(valeur as ModePortee);
-                      setIdCible("");
-                      setErreurs((precedent) => ({
-                        ...precedent,
-                        idCible: undefined,
-                        general: undefined,
-                      }));
-                    }}
-                  >
-                    <SelectTrigger
-                      id={controlProps.id}
-                      aria-invalid={controlProps["aria-invalid"]}
-                      aria-describedby={controlProps["aria-describedby"]}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="etablissement">
-                        Établissement (toute l&apos;école)
-                      </SelectItem>
-                      <SelectItem value="restreinte">
-                        Portée restreinte (type de cible)
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                )}
-              </FormField>
-              {modePortee === "restreinte" ? (
-                <>
-                  <FormField
-                    id="attribution-type-cible"
-                    label="Type de cible"
-                    required
-                  >
-                    {(controlProps) => (
-                      <Select
-                        value={typeCible}
-                        onValueChange={(valeur) => {
-                          setTypeCible(valeur as TypePortee);
-                          setErreurs((precedent) => ({
-                            ...precedent,
-                            general: undefined,
-                          }));
-                        }}
-                      >
-                        <SelectTrigger
-                          id={controlProps.id}
-                          aria-invalid={controlProps["aria-invalid"]}
-                          aria-describedby={controlProps["aria-describedby"]}
+                <SelectValue placeholder="Choisir un rôle" />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.cle} value={option.cle}>
+                    {option.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </FormField>
+
+        {roleChoisi ? (
+          <section
+            aria-labelledby="attribution-portee-titre"
+            className="flex flex-col gap-4 rounded-xl bg-structure p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="attribution-portee-titre"
+                className="text-headline font-semibold text-texte-1"
+              >
+                Portée de l&apos;attribution
+              </h2>
+              <StatusBadge tone="info" icon={Shield}>
+                Portée du rôle : <PorteeNommee scopes={roleChoisi.scopesRole} />
+              </StatusBadge>
+            </div>
+            <p className="text-caption text-texte-2">
+              {roleChoisi.description}
+            </p>
+            {roleChoisi.secondaryOnly ? (
+              <p className="text-caption text-alerte">
+                Rôle réservé au secondaire : l&apos;attribution est refusée tant
+                que l&apos;établissement n&apos;a pas de niveau secondaire
+                activé.
+              </p>
+            ) : null}
+
+            {roleRestreint ? (
+              <fieldset className="flex flex-col gap-2">
+                <legend className="text-small font-medium text-texte-2">
+                  Cibles couvertes (dans la limite de la portée du rôle)
+                </legend>
+                <ul className="flex flex-col gap-2">
+                  {roleChoisi.scopesRole.map((portee) => {
+                    const cle = clePortee(portee);
+                    const idCase = `attribution-scope-${portee.type}-${portee.id ?? "tout"}`;
+                    return (
+                      <li key={cle} className="flex items-start gap-3">
+                        <Checkbox
+                          id={idCase}
+                          checked={scopesSelectionnees.includes(cle)}
+                          onCheckedChange={(valeur) =>
+                            basculerScope(portee, valeur === true)
+                          }
+                        />
+                        <label
+                          htmlFor={idCase}
+                          className="text-small font-medium text-texte-1"
                         >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {TYPES_PORTEE.map((type) => (
-                            <SelectItem key={type} value={type}>
-                              {LIBELLES_TYPE_PORTEE[type]}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </FormField>
-                  <FormField
-                    id="attribution-id-cible"
-                    label="Identifiant de la cible (facultatif)"
-                    error={erreurs.idCible}
-                    help="Laissez vide pour cibler toutes les entités de ce type ; sinon saisissez l'identifiant UUID de l'entité."
+                          <PorteeNommee scopes={[portee]} />
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {erreurs.scopes ? (
+                  <p
+                    role="alert"
+                    className="flex items-start gap-1 text-caption text-danger"
                   >
-                    <Input
-                      value={idCible}
-                      onChange={(evenement) => {
-                        setIdCible(evenement.target.value);
+                    <CircleAlert
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                    <span>{erreurs.scopes}</span>
+                  </p>
+                ) : null}
+              </fieldset>
+            ) : (
+              <>
+                <FormField
+                  id="attribution-mode-portee"
+                  label="Portée"
+                  required
+                  help="Par défaut, le rôle vaut dans tout l'établissement. Vous pouvez le limiter à un campus, un niveau, un grade, une section ou une classe."
+                >
+                  {(controlProps) => (
+                    <Select
+                      value={modePortee}
+                      onValueChange={(valeur) => {
+                        setModePortee(valeur as ModePortee);
+                        setIdCible(null);
                         setErreurs((precedent) => ({
                           ...precedent,
-                          idCible: undefined,
                           general: undefined,
                         }));
                       }}
-                      autoComplete="off"
-                      placeholder="Laisser vide pour tout le type"
-                    />
-                  </FormField>
-                </>
-              ) : null}
-            </>
-          )}
+                    >
+                      <SelectTrigger
+                        id={controlProps.id}
+                        aria-invalid={controlProps["aria-invalid"]}
+                        aria-describedby={controlProps["aria-describedby"]}
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="etablissement">
+                          Établissement (toute l&apos;école)
+                        </SelectItem>
+                        <SelectItem value="restreinte">
+                          Portée restreinte (type de cible)
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                </FormField>
+                {modePortee === "restreinte" ? (
+                  <>
+                    <FormField
+                      id="attribution-type-cible"
+                      label="Type de cible"
+                      required
+                    >
+                      {(controlProps) => (
+                        <Select
+                          value={typeCible}
+                          onValueChange={(valeur) => {
+                            setTypeCible(valeur as TypePortee);
+                            setIdCible(null);
+                            setErreurs((precedent) => ({
+                              ...precedent,
+                              general: undefined,
+                            }));
+                          }}
+                        >
+                          <SelectTrigger
+                            id={controlProps.id}
+                            aria-invalid={controlProps["aria-invalid"]}
+                            aria-describedby={controlProps["aria-describedby"]}
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {TYPES_PORTEE.map((type) => (
+                              <SelectItem key={type} value={type}>
+                                {LIBELLES_TYPE_PORTEE[type]}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </FormField>
+                    {/* Un compte ne gère qu'un établissement : rien à choisir. */}
+                    {typeCible === "school" ? null : (
+                      <FormField
+                        id="attribution-cible"
+                        label={LIBELLES_CIBLE[typeCible]}
+                      >
+                        {(controlProps) => (
+                          <ChoixCible
+                            {...controlProps}
+                            type={typeCible}
+                            valeur={idCible}
+                            surChangement={(id) => {
+                              setIdCible(id);
+                              setErreurs((precedent) => ({
+                                ...precedent,
+                                general: undefined,
+                              }));
+                            }}
+                          />
+                        )}
+                      </FormField>
+                    )}
+                  </>
+                ) : null}
+              </>
+            )}
 
-          <dl className="flex flex-col gap-1 text-caption text-texte-2">
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-texte-1">Bénéficiaire :</dt>
-              <dd className="break-words">{utilisateur.email}</dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-texte-1">Rôle :</dt>
-              <dd>
-                {roleChoisi.name} ({roleChoisi.code})
-              </dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-texte-1">
-                Portée attribuée :
-              </dt>
-              <dd>{porteeAnnoncee}</dd>
-            </div>
-          </dl>
-          <p className="text-caption text-texte-2">
-            Effet immédiat : le membre accède aux nouveaux droits sans attendre
-            l&apos;expiration de son jeton. L&apos;attribution est enregistrée
-            dans le journal d&apos;audit avec l&apos;auteur, le rôle et la
-            portée.
+            <dl className="flex flex-col gap-1 text-caption text-texte-2">
+              <div className="flex flex-wrap gap-1">
+                <dt className="font-medium text-texte-1">Bénéficiaire :</dt>
+                <dd className="break-words">{utilisateur.email}</dd>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <dt className="font-medium text-texte-1">Rôle :</dt>
+                <dd>{roleChoisi.name}</dd>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <dt className="font-medium text-texte-1">
+                  Portée attribuée :
+                </dt>
+                <dd>
+                  {roleRestreint && scopes.length === 0 ? (
+                    "Aucune cible sélectionnée"
+                  ) : (
+                    <PorteeNommee scopes={scopes} />
+                  )}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-caption text-texte-2">
+              Effet immédiat : le membre accède aux nouveaux droits sans attendre
+              l&apos;expiration de son jeton. L&apos;attribution est enregistrée
+              dans le journal d&apos;audit avec l&apos;auteur, le rôle et la
+              portée.
+            </p>
+          </section>
+        ) : null}
+
+        {erreurs.general ? (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-md bg-danger-fond px-3 py-2 text-small text-danger"
+          >
+            <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <span>{erreurs.general}</span>
           </p>
-        </section>
-      ) : null}
+        ) : null}
 
-      {erreurs.general ? (
-        <p
-          role="alert"
-          className="flex items-start gap-2 rounded-md bg-danger-fond px-3 py-2 text-small text-danger"
-        >
-          <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          <span>{erreurs.general}</span>
-        </p>
-      ) : null}
-
-      <DialogFooter>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={onAnnuler}
-          disabled={envoi}
-        >
-          Annuler
-        </Button>
-        <Button type="submit" loading={envoi} loadingText="Attribution…">
-          <UserPlus aria-hidden="true" className="size-4" />
-          Attribuer le rôle
-        </Button>
-      </DialogFooter>
-    </form>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={onAnnuler}
+            disabled={envoi}
+          >
+            Annuler
+          </Button>
+          <Button type="submit" loading={envoi} loadingText="Attribution…">
+            <UserPlus aria-hidden="true" className="size-4" />
+            Attribuer le rôle
+          </Button>
+        </DialogFooter>
+      </form>
+      {/* Hors du formulaire : confirmer son identité ne doit pas le soumettre. */}
+      {dialogue}
+    </>
   );
 }

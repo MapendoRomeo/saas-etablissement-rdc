@@ -91,6 +91,7 @@ async fn sans_jeton_valide_les_endpoints_proteges_refusent_401_generique() {
         &secret,
         &SelectionClaims {
             sub: Uuid::now_v7(),
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + 300,
@@ -194,6 +195,7 @@ async fn la_validation_des_corps_precede_toute_base_et_les_tickets_invalides_son
         autre_secret,
         &SelectionClaims {
             sub: Uuid::now_v7(),
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + 300,
@@ -203,6 +205,7 @@ async fn la_validation_des_corps_precede_toute_base_et_les_tickets_invalides_son
         &secret,
         &SelectionClaims {
             sub: Uuid::now_v7(),
+            empreinte: "0123456789abcdef".to_string(),
             jti: Uuid::now_v7(),
             iat: maintenant - 600,
             exp: maintenant - 300,

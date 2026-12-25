@@ -34,7 +34,7 @@ impl Plateforme {
         note: Value,
     ) -> (StatusCode, Value) {
         self.banc
-            .appeler(
+            .appeler_avec(
                 "POST",
                 &format!(
                     "/api/v1/subscriptions/support/{}/{decision}",
@@ -42,6 +42,7 @@ impl Plateforme {
                 ),
                 compte,
                 Some(json!({ "note": note })),
+                &[("X-Step-Up-Token", &self.banc.confirmation(compte))],
             )
             .await
     }
@@ -405,4 +406,77 @@ async fn app_rw_n_atteint_ces_donnees_que_par_les_fonctions_prevues() {
         .await
         .expect("contrôle");
     assert!(!valide);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_ecole_s_ouvre_au_support_avec_un_role_d_ecole_entiere() {
+    let p = Plateforme::nouvelle().await;
+    let ecole = p.banc.ecole().await;
+    let client = Client {
+        id: p.banc.tenant,
+        direction: p.banc.compte("DIRECTEUR").await,
+    };
+    let limite = p.banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
+    let (statut, acces) = p.demander(&client, &p.admin).await;
+    assert_eq!(statut, StatusCode::CREATED, "{acces}");
+    for decision in ["approve", "refuse", "revoke"] {
+        let (statut, corps) = p
+            .decider_acces(&limite, &acces, decision, json!("Motif du test"))
+            .await;
+        assert_eq!(
+            (statut, texte(&corps["code"])),
+            (StatusCode::FORBIDDEN, "FORBIDDEN"),
+            "{decision}"
+        );
+    }
+    let (statut, corps) = p
+        .decider_acces(&client.direction, &acces, "approve", json!(null))
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn ouvrir_l_ecole_au_support_demande_de_confirmer_son_identite() {
+    let p = Plateforme::nouvelle().await;
+    let client = Client {
+        id: p.banc.tenant,
+        direction: p.banc.compte("DIRECTEUR").await,
+    };
+    let (statut, acces) = p.demander(&client, &p.admin).await;
+    assert_eq!(statut, StatusCode::CREATED, "{acces}");
+    let decider = |decision: &str| {
+        format!(
+            "/api/v1/subscriptions/support/{}/{decision}",
+            texte(&acces["id"])
+        )
+    };
+    let (statut, corps) = p
+        .banc
+        .appeler(
+            "POST",
+            &decider("approve"),
+            &client.direction,
+            Some(json!({ "note": null })),
+        )
+        .await;
+    assert_eq!(
+        (statut, texte(&corps["code"])),
+        (StatusCode::UNAUTHORIZED, "STEP_UP_REQUIRED")
+    );
+    assert_eq!(p.audits(&client, "support.access_granted").await, 0);
+    let (statut, _) = p.diagnostiquer(&p.admin, &acces).await;
+    assert_ne!(statut, StatusCode::OK, "rien ne s'est ouvert");
+    // Fermer reste immédiat, avec ou sans confirmation.
+    let (statut, corps) = p
+        .banc
+        .appeler(
+            "POST",
+            &decider("refuse"),
+            &client.direction,
+            Some(json!({ "note": "Pas aujourd'hui" })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
 }

@@ -330,14 +330,14 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         categorie: CategorieAudit::Authentification,
         libelle: "Envoi d'un e-mail de vérification",
         fichier_test: "backend/crates/socle/src/email_verification_tests.rs",
-        test: "activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant",
+        test: "le_lien_de_verification_est_a_usage_unique_hashe_et_expirant",
     },
     ActionAudit {
         code: ACTION_EMAIL_VERIFIED,
         categorie: CategorieAudit::Authentification,
         libelle: "Adresse e-mail vérifiée",
         fichier_test: "backend/crates/socle/src/email_verification_tests.rs",
-        test: "activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant",
+        test: "le_lien_de_verification_est_a_usage_unique_hashe_et_expirant",
     },
     ActionAudit {
         code: ACTION_PASSWORD_RESET_REQUESTED,

@@ -82,8 +82,11 @@ describe.each(RELAIS)("relais %s", (_nom, relais, chemin, donnees) => {
     }
   });
 
-  it("garde la session si l'API est en panne", async () => {
-    installerApi(donnees, () => json({}, 503));
+  it.each([
+    ["est en panne", 503],
+    ["limite le débit", 429],
+  ])("garde la session si l'API %s", async (_cas, statut) => {
+    installerApi(donnees, () => json({ code: "REFUS" }, statut));
     const reponse = await relais(requete(chemin, "saas_refresh=r-1"));
     expect(reponse.status).toBe(503);
     expect(reponse.headers.getSetCookie()).toEqual([]);
