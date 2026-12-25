@@ -455,7 +455,7 @@ export function DataTable<TData extends RowData>({
                     "w-auto max-w-full gap-1.5 rounded-full border-transparent bg-survol pr-3.5 pl-4 text-small font-medium hover:border-transparent hover:bg-selection md:h-10",
                     typeof currentValue === "string" &&
                       currentValue !== "" &&
-                      "bg-encre text-sur-encre hover:bg-encre [&>svg]:text-current",
+                      "bg-encre text-sur-encre hover:bg-encre focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-sur-encre [&>svg]:text-current",
                   )}
                 >
                   <SelectValue />

@@ -19,7 +19,7 @@ export function Checkbox({
       className={cn(
         [
           // Le pseudo-élément porte la cible à 44 px sans agrandir la case.
-          "group relative size-5.5 shrink-0 rounded-[7px] border-[1.5px] border-bordure-champ bg-fond text-sur-bouton after:absolute after:-inset-3",
+          "group relative size-5.5 shrink-0 rounded-sm border-[1.5px] border-bordure-champ bg-fond text-sur-bouton after:absolute after:-inset-3",
           "hover:border-action disabled:cursor-not-allowed disabled:opacity-50",
           "data-[state=checked]:border-bouton data-[state=checked]:bg-bouton",
           "data-[state=indeterminate]:border-bouton data-[state=indeterminate]:bg-bouton",

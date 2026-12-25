@@ -29,7 +29,7 @@ import { MenuActions } from "@/components/patterns/menu-actions";
 import { SectionPage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
-import { Tableau } from "@/components/patterns/tableau";
+import { SOUS_LE_NOM, Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
@@ -213,6 +213,7 @@ export function Salles() {
         {({ items }) => (
           <Tableau
             legende="Salles de l'établissement"
+            className={SOUS_LE_NOM}
             lignes={items}
             cle={(s) => s.id}
             actions={
@@ -254,6 +255,7 @@ export function Salles() {
                 cle: "capacity",
                 titre: "Places",
                 alignement: "droite",
+                mobile: "precision",
                 rendu: (s) => s.capacity ?? "—",
               },
               {
@@ -261,6 +263,8 @@ export function Salles() {
                 titre: "Séances publiées",
                 alignement: "droite",
                 mobile: "masquee",
+                // Sur deux lignes, l'en-tête tient à 768 px.
+                className: "whitespace-normal",
                 rendu: (s) => s.planned_sessions,
               },
               {

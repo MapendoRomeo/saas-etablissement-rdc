@@ -19,9 +19,14 @@ const TOKENS = {
   "--normal-border-hover": "transparent",
   "--normal-text": "var(--sur-encre)",
   // Une ligne donne une capsule ; plusieurs, des coins très ronds.
-  "--border-radius": "26px",
+  "--border-radius": "var(--rayon-notification)",
   fontFamily: "inherit",
 } as React.CSSProperties;
+
+/* La bibliothèque retire le contour de focus. Autour de la capsule, il est posé
+ * sur la page ; dedans, sur l'encre, où la sarcelle ne donnerait que 2,1 pour 1. */
+const FOCUS_CAPSULE = "focus-visible:outline-3! focus-visible:outline-action!";
+const FOCUS_BOUTON = "focus-visible:outline-3! focus-visible:outline-sur-encre!";
 
 /** Pastille d'état ; son signe se trace à l'arrivée. */
 function Signe({ className, trace }: { className: string; trace: string }) {
@@ -75,17 +80,13 @@ export function Toaster({
         closeButtonAriaLabel: "Fermer la notification",
         ...toastOptions,
         classNames: {
-          toast:
-            "inset-x-0! mx-auto! w-fit! max-w-full! min-h-13 gap-3! py-3! pr-3! pl-3.5! text-small! shadow-menu!",
+          toast: `${FOCUS_CAPSULE} inset-x-0! mx-auto! w-fit! max-w-full! min-h-13 gap-3! py-3! pr-3! pl-3.5! text-small! shadow-menu!`,
           icon: "m-0! size-6!",
           title: "text-small font-semibold!",
           description: "text-caption text-sur-encre! opacity-80",
-          actionButton:
-            "h-8! rounded-full! bg-sur-encre! px-3.5! text-small! font-semibold! text-encre! hover:opacity-90",
-          cancelButton:
-            "h-8! rounded-full! bg-sur-encre/15! px-3.5! text-small! font-semibold! text-sur-encre! hover:bg-sur-encre/25!",
-          closeButton:
-            "static! order-last! size-8! shrink-0 transform-none! border-0! bg-transparent! text-sur-encre! opacity-70 hover:bg-sur-encre/15! hover:opacity-100",
+          actionButton: `${FOCUS_BOUTON} h-8! rounded-full! bg-sur-encre! px-3.5! text-small! font-semibold! text-encre! hover:opacity-90`,
+          cancelButton: `${FOCUS_BOUTON} h-8! rounded-full! bg-sur-encre/15! px-3.5! text-small! font-semibold! text-sur-encre! hover:bg-sur-encre/25!`,
+          closeButton: `${FOCUS_BOUTON} static! order-last! size-8! shrink-0 transform-none! border-0! bg-transparent! text-sur-encre! opacity-70 hover:bg-sur-encre/15! hover:opacity-100 focus-visible:opacity-100`,
           ...toastOptions?.classNames,
         },
       }}

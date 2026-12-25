@@ -13,7 +13,9 @@
 > la typographie, les hauteurs, les rayons, le mouvement et les états,
 > [`direction-artistique.md`](direction-artistique.md) et
 > [`design-system-states.md`](design-system-states.md) font foi ; les valeurs
-> visuelles des § B.2, B.3 et B.10 ci-dessous décrivent la première version.
+> visuelles des § B.1, B.2, B.3 et B.10 ci-dessous décrivent la première version :
+> leurs noms (`bg-brand-700`, `text-neutral-700`, `shadow-elevation-1`…) n'existent
+> plus dans `globals.css`.
 
 > **Règle de dérivation.** Ce guide **ne définit aucune fonctionnalité nouvelle**.
 > Il traduit en décisions techniques directement exploitables ce qui est déjà
@@ -341,8 +343,8 @@ Fichier `web/src/app/globals.css` — **contenu de référence** (Tailwind CSS v
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      transition-duration: 0.01ms !important;
+      animation-duration: 0s !important;
+      transition-duration: 0s !important;
       scroll-behavior: auto !important;
     }
   }

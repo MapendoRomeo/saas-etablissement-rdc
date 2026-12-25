@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 import { CircleCheck, Laptop, Smartphone } from "lucide-react";
 import { StatusBadge } from "@/components/patterns/status-badge";
-import { Tableau, type Colonne } from "@/components/patterns/tableau";
+import {
+  SOUS_LE_NOM,
+  Tableau,
+  type Colonne,
+} from "@/components/patterns/tableau";
 import { formatDate, formatTime } from "@/lib/format";
 
 export type AppareilConnecte = {
@@ -19,10 +23,10 @@ export type AppareilConnecte = {
 
 const TELEPHONE = /android|ios|iphone|ipad|mobile/i;
 
-function Appareil({ device, agent, current }: AppareilConnecte) {
+function Appareil({ device, agent, current, ip_address }: AppareilConnecte) {
   const Icone = TELEPHONE.test(device) ? Smartphone : Laptop;
   return (
-    <span className="flex min-w-0 items-center gap-3.5">
+    <span className="flex min-w-0 items-center gap-2 md:gap-3.5">
       <span
         aria-hidden="true"
         className="inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-toile text-encre-toile"
@@ -44,11 +48,16 @@ function Appareil({ device, agent, current }: AppareilConnecte) {
           // Sans largeur propre : il prend la place qui reste, jamais plus.
           <span
             title={agent}
-            className="hidden w-0 min-w-full truncate text-caption font-normal text-texte-3 md:block"
+            className="block w-0 min-w-full truncate text-caption font-normal text-texte-3"
           >
             {agent}
           </span>
         ) : null}
+        {/* Avant 1280 px, l'adresse n'a pas sa colonne : les dates et la commande
+            ont besoin de la place. */}
+        <span className="hidden text-caption font-normal text-texte-2 tabular md:max-xl:block">
+          Adresse IP : {ip_address ?? "inconnue"}
+        </span>
       </span>
     </span>
   );
@@ -100,7 +109,6 @@ export function TableauAppareils<T extends AppareilConnecte>({
     colonnes.push({
       cle: "tenant",
       titre: "Établissement",
-      secondaire: true,
       rendu: ({ tenant }) => tenant?.tenant_name ?? "Inconnu",
     });
   }
@@ -108,7 +116,7 @@ export function TableauAppareils<T extends AppareilConnecte>({
     {
       cle: "ip_address",
       titre: "Adresse IP",
-      // À partir de 1280 px : avant, les dates et la commande ont besoin de la place.
+      mobile: "precision",
       className: "hidden xl:table-cell",
       rendu: ({ ip_address }) => (
         <span className="tabular">{ip_address ?? "Inconnue"}</span>
@@ -117,12 +125,13 @@ export function TableauAppareils<T extends AppareilConnecte>({
     {
       cle: "created_at",
       titre: "Connecté depuis",
-      mobile: "masquee",
+      mobile: "precision",
       rendu: ({ created_at }) => <Moment iso={created_at} />,
     },
     {
       cle: "last_activity_at",
       titre: "Dernière activité",
+      mobile: "precision",
       rendu: ({ last_activity_at }) => <Moment iso={last_activity_at} />,
     },
   );
@@ -130,14 +139,14 @@ export function TableauAppareils<T extends AppareilConnecte>({
     colonnes.push({
       cle: "expires_at",
       titre: "Expire le",
-      mobile: "masquee",
-      secondaire: true,
+      mobile: "precision",
       rendu: ({ expires_at }) => <Moment iso={expires_at} />,
     });
   }
   return (
     <Tableau
       legende={legende}
+      className={SOUS_LE_NOM}
       colonnes={colonnes}
       lignes={ordonnerAppareils(appareils)}
       cle={({ id }) => id}

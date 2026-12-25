@@ -250,7 +250,7 @@ function Panneau({ surFermeture }: { surFermeture: () => void }) {
                     onClick={() => ouvrir(resultat)}
                     className={cn(
                       "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-small",
-                      index === actif && "bg-selection",
+                      index === actif && "trait-actif bg-selection",
                     )}
                   >
                     <span className="truncate font-medium">

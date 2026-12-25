@@ -36,14 +36,21 @@ import { usePermissions } from "@/lib/session";
 export const DESCRIPTION_INVITATION_TUTEUR =
   "Le tuteur recevra un lien pour créer son compte. Il verra les notes publiées, les présences et les frais des enfants dont le lien est vérifié.";
 
-export function EtatVerification({ verifie }: { verifie: boolean }) {
+export function EtatVerification({
+  verifie,
+  court = false,
+}: {
+  verifie: boolean;
+  /** Sous un titre « Lien », qui dit déjà de quoi il s'agit. */
+  court?: boolean;
+}) {
   return verifie ? (
     <Statut ton="success" icone={CircleCheck}>
-      Lien vérifié
+      {court ? "Vérifié" : "Lien vérifié"}
     </Statut>
   ) : (
     <Statut ton="warning" icone={CircleAlert}>
-      Lien à vérifier
+      {court ? "À vérifier" : "Lien à vérifier"}
     </Statut>
   );
 }

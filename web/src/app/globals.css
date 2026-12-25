@@ -1,8 +1,9 @@
 @import "tailwindcss";
 
-/* Tokens de docs/ux/direction-artistique.md (§ 3 à 6). Aucun composant ne code
- * une couleur en dur. Le sombre suit le système ; `data-theme` porte le choix
- * explicite de l'utilisateur (menu du compte). */
+/* Tokens de docs/ux/direction-artistique.md (§ 3 à 6). Aucun composant n'écrit
+ * une couleur, une taille de texte, un rayon ou une ombre ailleurs qu'ici :
+ * `tests/unit/jetons.test.ts` le refuse. Le sombre suit le système ;
+ * `data-theme` porte le choix explicite de l'utilisateur (menu du compte). */
 
 :root {
   color-scheme: light;
@@ -31,6 +32,11 @@
   /* Encre : pastille choisie d'une bande de jours, notification brève. */
   --encre: #10262c;
   --sur-encre: #ffffff;
+  /* Blancs dans les deux thèmes. Papier : un document, un logo, un code QR se
+   * montre comme il s'imprime. Pouce : la pastille d'un interrupteur, posée sur
+   * `bouton` ou `bordure-champ`. */
+  --papier: #ffffff;
+  --pouce: #ffffff;
   --succes: #17693f;
   --succes-fond: #dcf2e5;
   --alerte: #8a4b00;
@@ -69,6 +75,8 @@
   --interligne-chiffre: 38px;
   --hauteur-barre-outils: 52px;
   --rayon-feuille: 24px;
+  /* Une ligne (52 px) donne une capsule ; plusieurs, des coins très ronds. */
+  --rayon-notification: 26px;
 }
 
 @media (width >= 768px) {
@@ -229,6 +237,13 @@
 }
 
 @theme inline {
+  /* Rien que nos tokens : sans ces lignes, `bg-red-500`, `text-sm`, `rounded-2xl`
+   * ou `shadow-lg`, livrés par Tailwind, marcheraient aussi. */
+  --color-*: initial;
+  --text-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+
   /* Fonds */
   --color-toile: var(--toile);
   --color-encre-toile: var(--encre-toile);
@@ -252,6 +267,10 @@
   --color-sur-bouton: var(--sur-bouton);
   --color-encre: var(--encre);
   --color-sur-encre: var(--sur-encre);
+
+  /* Blancs fixes */
+  --color-papier: var(--papier);
+  --color-pouce: var(--pouce);
 
   /* Aplats et leurs encres : `bg-menthe text-encre-menthe` */
   --color-sarcelle: var(--sarcelle);
@@ -288,34 +307,12 @@
   --color-info-fond: var(--info-fond);
   --color-focus: var(--action);
 
-  /* Anciens noms, gardés pour les écrans pas encore repris : ils pointent vers
-   * les tokens ci-dessus, donc suivent aussi le mode sombre. */
-  --color-neutral-950: var(--texte-1);
-  --color-neutral-700: var(--texte-2);
-  --color-neutral-500: var(--texte-3);
-  --color-neutral-200: var(--separateur);
-  --color-neutral-100: var(--survol);
-  --color-neutral-50: var(--structure);
-  --color-surface: var(--fond);
-  --text-color-surface: var(--sur-bouton);
-  --color-brand-700: var(--action);
-  --color-brand-600: var(--bouton-survol);
-  --color-brand-50: var(--selection);
-  --background-color-brand-700: var(--bouton);
-  --color-success-600: var(--succes);
-  --color-success-bg: var(--succes-fond);
-  --color-warning-600: var(--alerte);
-  --color-warning-bg: var(--alerte-fond);
-  --color-danger-600: var(--danger);
-  --color-danger-bg: var(--danger-fond);
-  --background-color-danger-600: var(--bouton-danger);
-  --color-info-600: var(--info);
-  --color-info-bg: var(--info-fond);
-
   /* Typographie : au plus trois tailles et deux graisses par écran */
   --font-sans: var(--police), "Segoe UI", Roboto, Arial, sans-serif;
   /* Numéros et références : la même police, chiffres alignés (`.font-mono`). */
   --font-mono: var(--police), "Segoe UI", Roboto, Arial, sans-serif;
+  --text-etiquette: 11px; /* initiales ou nombre dans une pastille, jamais une phrase */
+  --text-etiquette--line-height: 16px;
   --text-micro: 12px; /* en-tête de colonne, groupe de navigation */
   --text-micro--line-height: 16px;
   --text-caption: 13px; /* aide, erreur, métadonnée */
@@ -340,19 +337,37 @@
   --text-mono: 14px;
   --text-mono--line-height: 20px;
 
+  /* La taille suit la place : un long montant ne déborde pas. `cqi` demande un
+   * `@container` autour. */
+  --text-chiffre: clamp(1.375rem, 15cqi, var(--taille-chiffre)); /* dans une tuile */
+  --text-chiffre--line-height: 1.1;
+  --text-chiffre--letter-spacing: -0.035em;
+  --text-solde: clamp(1.75rem, 14cqi, 3.75rem); /* reste à payer d'une famille */
+  --text-solde--line-height: 1.1;
+  --text-solde--letter-spacing: -0.035em;
+  --text-encaisse: clamp(2.75rem, 14cqi, 5.25rem); /* montant reçu, au guichet */
+  --text-taux: clamp(3rem, 7vw, 5.5rem); /* taux de change en vigueur */
+  --text-filigrane: clamp(3rem, 13vw, 8rem); /* en travers d'un bulletin */
+
+  /* Unité d'un chiffre : une part de sa taille */
+  --text-unite: 0.5em;
+  --text-unite-ligne: 0.6em; /* dans une ligne, où la moitié ne se lirait plus */
+  --text-unite-saisie: 0.42em; /* devise du montant reçu */
+
   /* Rayons : intérieur = extérieur − marge */
+  --radius-case: 4px; /* case d'un registre, siège d'une classe */
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 18px;
   --radius-xl: 24px;
   --radius-feuille: var(--rayon-feuille);
 
-  /* L'ombre est réservée à ce qui flotte ; `posee` à la pastille choisie. */
+  /* L'ombre est réservée à ce qui flotte ; `posee` à la pastille choisie, `halo`
+   * au champ où l'on écrit. */
   --shadow-posee: var(--ombre-posee);
   --shadow-menu: var(--ombre-menu);
   --shadow-dialogue: var(--ombre-dialogue);
-  --shadow-elevation-1: 0 0 #0000;
-  --shadow-elevation-2: var(--ombre-menu);
+  --shadow-halo: 0 0 0 4px var(--selection);
 
   /* Mouvement : court, interruptible, une seule courbe avec léger ressort */
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
@@ -517,6 +532,21 @@
   );
 }
 
+/* Option active d'un menu, d'une liste ou d'une recherche, au clavier comme à la
+ * souris : un trait plein à gauche, car le fond pâle seul ne se voit pas (1,1
+ * pour 1, il faut 3). Une bordure, pas un fond : elle reste en contraste forcé. */
+@utility trait-actif {
+  position: relative;
+  &::before {
+    position: absolute;
+    inset-block: 10px;
+    left: 4px;
+    border-left: 3px solid var(--action);
+    border-radius: 3px;
+    content: "";
+  }
+}
+
 /* Papier Seyès des cahiers : lignes fines, une ligne forte sur quatre. Réservé
  * à la connexion et aux grilles vides de l'emploi du temps. */
 @utility seyes {
@@ -567,7 +597,10 @@
     *::before,
     *::after {
       animation-name: none !important;
-      transition-duration: 0.01ms !important;
+      /* Zéro, pas « presque zéro » : une couleur héritée passerait sinon d'un
+         niveau au suivant, une image à la fois. */
+      transition-duration: 0s !important;
+      transition-delay: 0s !important;
       scroll-behavior: auto !important;
     }
   }
@@ -580,7 +613,7 @@
  */
 .papier {
   color-scheme: light;
-  --fond: #ffffff;
+  --fond: var(--papier);
   --structure: #e9eeee;
   --separateur: #586a70;
   --texte-1: #10262c;
@@ -598,9 +631,9 @@
   :root:not([data-theme="clair"]),
   :root[data-theme="sombre"] {
     color-scheme: light;
-    --toile: #ffffff;
-    --fond: #ffffff;
-    --structure: #ffffff;
+    --toile: var(--papier);
+    --fond: var(--papier);
+    --structure: var(--papier);
     --texte-1: #000000;
     --texte-2: #333333;
     --texte-3: #333333;

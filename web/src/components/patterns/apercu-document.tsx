@@ -99,8 +99,9 @@ export function ApercuDocument({
             cadre.current?.contentWindow?.focus();
             cadre.current?.contentWindow?.print();
           }}
-          // Les téléphones n'affichent pas toujours un PDF intégré.
-          className="max-md:hidden"
+          // Les téléphones n'affichent pas toujours un PDF intégré. Un ordinateur
+          // agrandi à 200 %, aussi étroit qu'eux, garde le bouton.
+          className="max-md:pointer-coarse:hidden"
         >
           <Printer aria-hidden="true" className="size-4.5" />
           Imprimer
@@ -113,7 +114,7 @@ export function ApercuDocument({
           ref={cadre}
           src={etat.url}
           title={titre}
-          className="h-[75dvh] w-full rounded-lg bg-white ring-1 ring-separateur"
+          className="h-[75dvh] w-full rounded-lg bg-papier ring-1 ring-separateur"
         />
       ) : (
         <div

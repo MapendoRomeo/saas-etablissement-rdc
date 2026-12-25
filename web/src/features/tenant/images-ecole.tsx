@@ -151,7 +151,7 @@ function LigneImage({
         className={cn(
           "flex h-24 w-40 shrink-0 items-center justify-center rounded-lg p-2",
           // Une feuille blanche, même en sombre : l'aperçu de l'impression.
-          id ? "bg-white ring-1 ring-separateur" : "hachure text-texte-3 opacity-45",
+          id ? "bg-papier ring-1 ring-separateur" : "hachure text-texte-3 opacity-45",
         )}
       >
         {id ? (

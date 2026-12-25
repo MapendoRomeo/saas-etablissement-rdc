@@ -43,7 +43,7 @@ export function ChampCode({
                   disabled
                     ? "border-separateur bg-structure text-texte-2"
                     : "group-hover/code:border-texte-2",
-                  "group-focus-within/code:data-attendue:border-action group-focus-within/code:data-attendue:shadow-[0_0_0_4px_var(--selection)] group-focus-within/code:data-attendue:outline-2 group-focus-within/code:data-attendue:-outline-offset-1 group-focus-within/code:data-attendue:outline-action",
+                  "group-focus-within/code:data-attendue:border-action group-focus-within/code:data-attendue:shadow-halo group-focus-within/code:data-attendue:outline-2 group-focus-within/code:data-attendue:-outline-offset-1 group-focus-within/code:data-attendue:outline-action",
                 )}
               >
                 {valeur[rang] ?? ""}

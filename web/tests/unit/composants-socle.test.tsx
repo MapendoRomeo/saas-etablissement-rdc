@@ -196,6 +196,21 @@ describe("Onglets", () => {
     await user.keyboard("{ArrowRight}");
     expect(window.location.search).toBe("?annee=a-1&onglet=notes");
   });
+
+  it("écrit l'effectif aussi lisiblement que le libellé", () => {
+    allerA("/eleves/1");
+    render(
+      <Onglets
+        libelle="Dossier"
+        onglets={[
+          { cle: "identite", libelle: "Identité", contenu: "" },
+          { cle: "notes", libelle: "Notes", nombre: 3, contenu: "" },
+        ]}
+      />,
+    );
+    // Estompé, il tombait à 3,8 pour 1 sur un onglet fermé ; il en faut 4,5.
+    expect(screen.getByText("3").className).not.toContain("opacity");
+  });
 });
 
 describe("MenuActions", () => {
@@ -258,6 +273,77 @@ describe("Tableau", () => {
     expect(
       within(tableau).getByRole("row", { name: "Total de la page 50 USD" }),
     ).toBeInTheDocument();
+  });
+
+  type Cloture = { id: string; caisse: string; par: string | null; attendu: string };
+
+  /** Une clôture de caisse, avec ou sans fiche à ouvrir. */
+  function Clotures({ fiche = false, par = "Ruth Kabeya" as string | null }) {
+    return (
+      <Tableau<Cloture>
+        legende="Clôtures"
+        cle={(c) => c.id}
+        href={fiche ? (c) => `/clotures/${c.id}` : undefined}
+        lignes={[{ id: "1", caisse: "Accueil", par, attendu: "62 USD" }]}
+        colonnes={[
+          { cle: "caisse", titre: "Caisse", rendu: (c) => c.caisse },
+          {
+            cle: "par",
+            titre: "Par",
+            secondaire: true,
+            mobile: "masquee",
+            rendu: (c) => c.par ?? "—",
+          },
+          {
+            cle: "attendu",
+            titre: "Attendu",
+            mobile: "precision",
+            rendu: (c) => c.attendu,
+          },
+        ]}
+        total={{
+          libelle: "Total",
+          cellules: { par: "1 personne", attendu: "62 USD" },
+        }}
+      />
+    );
+  }
+  const auTelephone = () =>
+    within(screen.getByRole("list", { name: "Clôtures" })).getAllByRole("listitem");
+  /** Cachée entre 768 et 1023 px : le seul cas où une colonne disparaît. */
+  const cachees = () =>
+    screen
+      .getAllByRole("columnheader")
+      .filter((titre) => titre.classList.contains("hidden"))
+      .map((titre) => titre.textContent);
+
+  it("sans fiche, ne cache rien : le téléphone écrit « Libellé : valeur »", () => {
+    render(<Clotures />);
+    expect(auTelephone()[0]).toHaveTextContent(
+      "AccueilPar : Ruth KabeyaAttendu : 62 USD",
+    );
+    expect(cachees()).toEqual([]);
+  });
+
+  it("avec une fiche, y renvoie ce qu'elle donne et garde le reste", () => {
+    render(<Clotures fiche />);
+    expect(auTelephone()[0]).toHaveTextContent("AccueilAttendu : 62 USD");
+    expect(auTelephone()[0]).not.toHaveTextContent("Ruth Kabeya");
+    expect(cachees()).toEqual(["Par"]);
+  });
+
+  it("n'écrit pas une case vide au téléphone", () => {
+    render(<Clotures par={null} />);
+    expect(auTelephone()[0]).not.toHaveTextContent("Par");
+  });
+
+  it("nomme chaque somme d'un total qui en a plusieurs", () => {
+    render(<Clotures />);
+    const [, total] = auTelephone();
+    expect(total).toHaveTextContent("TotalPar : 1 personneAttendu : 62 USD");
+    for (const libelle of ["Par :", "Attendu :"]) {
+      expect(within(total!).getByText(libelle)).not.toHaveClass("sr-only");
+    }
   });
 });
 

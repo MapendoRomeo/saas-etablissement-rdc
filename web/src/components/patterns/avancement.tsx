@@ -94,7 +94,7 @@ export function Registre({ fait, total, libelle, className }: AvancementProps) {
         <span
           key={rang}
           className={cn(
-            "size-3.5 rounded-[4px]",
+            "size-3.5 rounded-case",
             rang < fait ? "bg-current" : "hachure opacity-45",
           )}
         />

@@ -112,6 +112,7 @@ export function SectionCampus() {
                 cle: "class_count",
                 titre: "Classes",
                 alignement: "droite",
+                mobile: "precision",
                 rendu: (c) => c.class_count,
               },
               {

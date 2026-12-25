@@ -271,18 +271,21 @@ const COLONNES_ELEVES: Colonne<AssiduiteClasse["items"][number]>[] = [
     cle: "absent",
     titre: "Absences",
     alignement: "droite",
+    mobile: "precision",
     rendu: (l) => l.summary.absent,
   },
   {
     cle: "justified",
     titre: "Justifiées",
     alignement: "droite",
+    mobile: "precision",
     rendu: (l) => l.summary.justified,
   },
   {
     cle: "late",
     titre: "Retards",
     alignement: "droite",
+    mobile: "precision",
     rendu: (l) => l.summary.late,
   },
   {
@@ -313,8 +316,7 @@ const COLONNES_FEUILLES: Colonne<FeuillePassee>[] = [
   {
     cle: "auteur",
     titre: "Appel fait par",
-    secondaire: true,
-    mobile: "masquee",
+    mobile: "precision",
     rendu: (f) => f.taken_by?.label ?? "",
   },
   {

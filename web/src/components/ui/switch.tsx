@@ -22,7 +22,7 @@ export function Switch({
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block size-5.5 translate-x-0.75 rounded-full bg-white shadow-posee transition-transform duration-200 ease-ressort data-[state=checked]:translate-x-5.75" />
+      <SwitchPrimitive.Thumb className="pointer-events-none block size-5.5 translate-x-0.75 rounded-full bg-pouce shadow-posee transition-transform duration-200 ease-ressort data-[state=checked]:translate-x-5.75" />
     </SwitchPrimitive.Root>
   );
 }

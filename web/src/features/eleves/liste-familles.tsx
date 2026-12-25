@@ -53,29 +53,26 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
     cle: "name",
     titre: "Tuteur",
     className: "font-semibold",
-    // Au téléphone, le numéro se lit sous le nom, prêt à être appelé.
-    rendu: (t) => (
-      <>
-        <Personne nom={t.person.display_name} />
-        {t.phone ? (
-          <LienTelephone
-            numero={t.phone}
-            className="relative inline-flex min-h-8 items-center text-small text-action after:absolute after:-inset-x-2 after:-inset-y-1.5 md:hidden"
-          />
-        ) : null}
-      </>
-    ),
+    rendu: (t) => <Personne nom={t.person.display_name} />,
   },
   {
     cle: "phone",
     titre: "Téléphone",
-    mobile: "masquee",
+    // Au téléphone, le numéro se lit sous le nom, prêt à être appelé.
+    mobile: "titre",
     className: "whitespace-nowrap",
     rendu: (t) =>
       t.phone ? (
-        <LienTelephone numero={t.phone} />
+        <LienTelephone
+          numero={t.phone}
+          className="max-md:relative max-md:inline-flex max-md:min-h-8 max-md:items-center max-md:text-small max-md:text-action max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-1.5"
+        />
       ) : (
-        <span className="text-texte-3">Aucun</span>
+        <span className="text-texte-3 max-md:text-small max-md:font-normal">
+          Aucun
+          {/* Au téléphone, la colonne n'a plus de titre. */}
+          <span className="md:hidden"> numéro</span>
+        </span>
       ),
   },
   {
@@ -112,6 +109,7 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
     rendu: (t) =>
       t.children.length > 0 ? (
         <EtatVerification
+          court
           verifie={t.children.every((enfant) => enfant.verified)}
         />
       ) : null,
@@ -119,15 +117,8 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
   {
     cle: "account",
     titre: "Accès",
-    mobile: "valeur",
-    // Au téléphone, seuls l'invitation et l'accès actif sont signalés.
-    rendu: (t) => (
-      <span
-        className={t.account.status === "none" ? "max-md:sr-only" : undefined}
-      >
-        <EtatCompte compte={t.account} />
-      </span>
-    ),
+    mobile: "precision",
+    rendu: (t) => <EtatCompte compte={t.account} />,
   },
 ];
 

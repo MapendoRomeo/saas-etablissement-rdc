@@ -250,9 +250,14 @@ function Elaboration({
           vue.entries.find((cours) => cours.id === id)?.slot_id
         }
       />
-      <p className="text-small text-texte-2 max-md:hidden">
-        Choisissez une case pour y placer un cours. Au clavier : flèches pour
-        vous déplacer, Entrée pour ouvrir, Suppr pour retirer.
+      <p className="text-small text-texte-2">
+        Choisissez une case pour y placer un cours.
+        {/* Sous 768 px, un jour à la fois : pas de grille où se déplacer. */}
+        <span className="max-md:hidden">
+          {" "}
+          Au clavier : flèches pour vous déplacer, Entrée pour ouvrir, Suppr
+          pour retirer.
+        </span>
       </p>
       <Semaine
         vue={vue}

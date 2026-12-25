@@ -196,7 +196,7 @@ export function MenuFiltre({
           className={cn(
             "w-auto max-w-full gap-1.5 rounded-full border-transparent bg-survol pr-3.5 pl-4 hover:border-transparent hover:bg-selection md:h-10",
             choisie &&
-              "bg-encre pr-11 text-sur-encre hover:bg-encre [&>svg]:hidden",
+              "bg-encre pr-11 text-sur-encre hover:bg-encre focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-sur-encre [&>svg]:hidden",
           )}
         >
           <span className="truncate text-small font-medium">
@@ -224,7 +224,7 @@ export function MenuFiltre({
             // La croix disparaît : le focus revient au filtre.
             declencheur.current?.focus();
           }}
-          className="group/retirer absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-full text-sur-encre"
+          className="group/retirer absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-full text-sur-encre focus-visible:-outline-offset-3 focus-visible:outline-sur-encre"
         >
           <span className="inline-flex size-6 items-center justify-center rounded-full bg-sur-encre/15 transition-colors group-hover/retirer:bg-sur-encre/30">
             <X aria-hidden="true" strokeWidth={2.25} className="size-3.5" />

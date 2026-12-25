@@ -214,7 +214,8 @@ function CaseEtape({
           variant={suivante ? "primary" : "secondary"}
           className={cn(
             "self-start",
-            suivante && "bg-fond text-texte-1 hover:bg-survol",
+            suivante &&
+              "bg-fond text-texte-1 hover:bg-survol focus-visible:outline-sur-encre",
           )}
         >
           <Link href={etape.href}>

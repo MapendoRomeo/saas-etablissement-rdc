@@ -25,7 +25,7 @@ export function GrandChiffre({
   return (
     <span
       className={cn(
-        "text-[length:clamp(1.375rem,15cqi,var(--taille-chiffre))] leading-[1.1] font-semibold tracking-[-0.035em] whitespace-nowrap tabular",
+        "text-chiffre font-semibold whitespace-nowrap tabular",
         className,
       )}
     >
@@ -35,7 +35,7 @@ export function GrandChiffre({
           <span className="sr-only">{children}</span>
           <span aria-hidden="true">
             {nombre}
-            <span className="text-[0.5em] font-medium tracking-normal">
+            <span className="text-unite font-medium tracking-normal">
               {"\u00a0"}
               {unite}
             </span>

@@ -72,7 +72,7 @@ export function Onglets({
           >
             {onglet.libelle}
             {onglet.nombre !== undefined ? (
-              <span className="text-caption font-medium tabular opacity-75">
+              <span className="text-caption font-medium tabular">
                 {onglet.nombre}
               </span>
             ) : null}

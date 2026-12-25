@@ -6,6 +6,9 @@
  * alternés à partir de huit colonnes ; jamais les deux. Sous 768 px, chaque
  * ligne devient une ligne de liste, jamais une carte.
  *
+ * À l'étroit, une colonne ne se cache que si la ligne mène à une fiche, qui la
+ * donne aussi. Sans fiche, rien ne disparaît : le téléphone l'écrit en petit.
+ *
  * Pour une liste paginée par le serveur, voir `TableauListe`.
  */
 
@@ -25,15 +28,25 @@ export type Colonne<T> = {
   /** `droite` pour les nombres et montants. */
   alignement?: "gauche" | "droite";
   triable?: boolean;
-  /** Masquée entre 768 et 1023 px, pour garder les colonnes utiles. */
+  /** La fiche la donne : cachée entre 768 et 1023 px. Sans fiche, elle reste. */
   secondaire?: boolean;
   /**
    * Place sous 768 px. Par défaut, la première colonne est le titre et les
    * autres le détail ; `valeur` se place à droite (montant, statut).
+   * `precision` s'écrit en petit, « Libellé : valeur » : un nombre ou un nom
+   * seul ne dirait rien. `masquee` se lit dans la fiche ; sans fiche, c'est une
+   * précision.
    */
-  mobile?: "titre" | "detail" | "valeur" | "masquee";
+  mobile?: "titre" | "detail" | "valeur" | "precision" | "masquee";
   className?: string;
 };
+
+/**
+ * À poser sur le tableau quand le titre de ses lignes porte une pastille : au
+ * téléphone, ce qui suit s'aligne sur le nom, pas sous la pastille.
+ */
+export const SOUS_LE_NOM =
+  "max-md:[&_li>div:first-child>div:not(:first-child)]:pl-12";
 
 export type TriTableau = { cle: string; sens: "asc" | "desc" };
 
@@ -62,6 +75,11 @@ export type TableauProps<T> = {
   total?: TotalTableau | readonly TotalTableau[];
   className?: string;
 };
+
+/** Une case vide ou un tiret : au téléphone, rien à écrire. */
+function sansContenu(contenu: React.ReactNode): boolean {
+  return contenu == null || contenu === false || contenu === "" || contenu === "—";
+}
 
 function TitreColonne<T>({
   colonne,
@@ -111,11 +129,13 @@ export function Tableau<T>({
   const alternance = colonnes.length >= COLONNES_ALTERNANCE;
   const totaux: readonly TotalTableau[] =
     total === undefined ? [] : "libelle" in total ? [total] : total;
+  const cachee = (colonne: Colonne<T>) =>
+    href && colonne.secondaire ? "hidden lg:table-cell" : undefined;
   const parPlace = (place: NonNullable<Colonne<T>["mobile"]>) =>
-    colonnes.filter(
-      (colonne, index) =>
-        (colonne.mobile ?? (index === 0 ? "titre" : "detail")) === place,
-    );
+    colonnes.filter((colonne, index) => {
+      const voulue = colonne.mobile ?? (index === 0 ? "titre" : "detail");
+      return (voulue === "masquee" && !href ? "precision" : voulue) === place;
+    });
 
   return (
     <div data-slot="tableau" className={className}>
@@ -139,7 +159,7 @@ export function Tableau<T>({
                 className={cn(
                   "sticky top-13 z-10 h-10 border-b border-separateur bg-fond px-3 text-left text-caption font-medium whitespace-nowrap text-texte-2",
                   colonne.alignement === "droite" && "text-right",
-                  colonne.secondaire && "hidden lg:table-cell",
+                  cachee(colonne),
                   colonne.className,
                 )}
               >
@@ -181,7 +201,7 @@ export function Tableau<T>({
                         : "group-hover/ligne:first:rounded-l-lg group-hover/ligne:last:rounded-r-lg",
                       colonne.alignement === "droite" &&
                         "text-right whitespace-nowrap tabular",
-                      colonne.secondaire && "hidden lg:table-cell",
+                      cachee(colonne),
                       colonne.className,
                     )}
                   >
@@ -226,7 +246,7 @@ export function Tableau<T>({
                       hauteur,
                       "px-3 first:rounded-l-lg last:rounded-r-lg",
                       colonne.alignement === "droite" && "text-right tabular",
-                      colonne.secondaire && "hidden lg:table-cell",
+                      cachee(colonne),
                     )}
                   >
                     {index === 0
@@ -246,7 +266,16 @@ export function Tableau<T>({
           const titre = parPlace("titre").map((c) => (
             <React.Fragment key={c.cle}>{c.rendu(ligne)}</React.Fragment>
           ));
-          const details = parPlace("detail");
+          const remplies = (place: "detail" | "precision") =>
+            parPlace(place)
+              .map(({ cle: id, titre: libelle, rendu }) => ({
+                id,
+                libelle,
+                contenu: rendu(ligne),
+              }))
+              .filter(({ contenu }) => !sansContenu(contenu));
+          const details = remplies("detail");
+          const precisions = remplies("precision");
           const valeurs = parPlace("valeur");
           return (
             <li
@@ -268,14 +297,24 @@ export function Tableau<T>({
                 </div>
                 {details.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-x-1.5 text-small text-texte-2">
-                    {details.map((colonne, index) => (
-                      <React.Fragment key={colonne.cle}>
+                    {details.map(({ id, libelle, contenu }, index) => (
+                      <React.Fragment key={id}>
                         {index > 0 ? <span aria-hidden="true">·</span> : null}
                         <span>
-                          <span className="sr-only">{colonne.titre} : </span>
-                          {colonne.rendu(ligne)}
+                          <span className="sr-only">{libelle} : </span>
+                          {contenu}
                         </span>
                       </React.Fragment>
+                    ))}
+                  </div>
+                ) : null}
+                {precisions.length > 0 ? (
+                  <div className="flex flex-wrap gap-x-3 text-caption text-texte-2">
+                    {precisions.map(({ id, libelle, contenu }) => (
+                      <span key={id} className="flex max-w-full gap-x-1">
+                        <span className="shrink-0">{libelle} : </span>
+                        <span className="min-w-0 break-words">{contenu}</span>
+                      </span>
                     ))}
                   </div>
                 ) : null}
@@ -301,24 +340,32 @@ export function Tableau<T>({
             </li>
           );
         })}
-        {totaux.map((ligneTotal) => (
-          <li
-            key={ligneTotal.libelle}
-            className="flex min-h-12 items-center justify-between gap-3 rounded-lg bg-structure px-3 text-small font-semibold"
-          >
-            <span>{ligneTotal.libelle}</span>
-            <span className="flex flex-col items-end tabular">
-              {colonnes.map((colonne) =>
-                ligneTotal.cellules[colonne.cle] ? (
+        {totaux.map((ligneTotal) => {
+          const sommes = colonnes.filter(({ cle: id }) => ligneTotal.cellules[id]);
+          return (
+            <li
+              key={ligneTotal.libelle}
+              className="flex min-h-12 items-center justify-between gap-3 rounded-lg bg-structure px-3 py-2 text-small font-semibold"
+            >
+              <span>{ligneTotal.libelle}</span>
+              <span className="flex flex-col items-end text-right tabular">
+                {sommes.map((colonne) => (
                   <span key={colonne.cle}>
-                    <span className="sr-only">{colonne.titre} : </span>
+                    {/* Seule, une somme se comprend ; à plusieurs, chacune se nomme. */}
+                    <span
+                      className={
+                        sommes.length > 1 ? "font-normal text-texte-2" : "sr-only"
+                      }
+                    >
+                      {colonne.titre} :{" "}
+                    </span>
                     {ligneTotal.cellules[colonne.cle]}
                   </span>
-                ) : null,
-              )}
-            </span>
-          </li>
-        ))}
+                ))}
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

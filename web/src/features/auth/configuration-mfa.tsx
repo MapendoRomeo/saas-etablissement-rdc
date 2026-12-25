@@ -458,7 +458,7 @@ export function ConfigurationMfa() {
               role="img"
               aria-label={`Code QR d'enrôlement pour ${cle.account_name}`}
               data-slot="qr-mfa"
-              className="aspect-square w-full max-w-52 rounded-lg bg-sur-bouton p-2 [&_svg]:size-full"
+              className="aspect-square w-full max-w-52 rounded-lg bg-papier p-2 [&_svg]:size-full"
               dangerouslySetInnerHTML={{ __html: svgQr }}
             />
           </div>

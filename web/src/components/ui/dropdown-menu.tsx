@@ -47,7 +47,7 @@ export function DropdownMenuContent({
 
 const classesEntree = [
   "relative flex min-h-11 cursor-pointer select-none items-center gap-3 rounded-md px-3 py-1.5 text-small font-medium outline-none md:min-h-10 pointer-coarse:min-h-11",
-  "data-[highlighted]:bg-survol",
+  "data-[highlighted]:trait-actif data-[highlighted]:bg-survol",
   "data-[disabled]:pointer-events-none data-[disabled]:text-texte-3",
   "[&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-texte-2",
 ].join(" ");
@@ -63,7 +63,7 @@ export function DropdownMenuItem({
       className={cn(
         classesEntree,
         destructif &&
-          "text-danger data-[highlighted]:bg-danger-fond [&_svg]:text-danger",
+          "text-danger data-[highlighted]:bg-danger-fond data-[highlighted]:before:border-danger [&_svg]:text-danger",
         className,
       )}
       {...props}

@@ -5,6 +5,7 @@ import { render } from "@testing-library/react";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { Coque } from "@/components/shell/coque";
 import { initiales } from "@/components/shell/menu-compte";
+import { NomEcole } from "@/components/shell/nom-ecole";
 import { EVENEMENT_SESSION_EXPIREE } from "@/lib/api/client";
 import { naviguerVers } from "@/lib/navigation";
 import { useAnnee, useSession } from "@/lib/session";
@@ -409,6 +410,158 @@ describe("coque de l'application", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
+  });
+});
+
+describe("nom de l'école", () => {
+  const ecole = () =>
+    document.querySelector('[data-coque="outils"] [data-slot="ecole"]');
+
+  it("reste dans la barre d'outils sur une fiche, titre défilé ou non", async () => {
+    // Le navigateur dit quand le titre quitte l'écran.
+    let titreQuitteLEcran = () => {};
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(surChangement: IntersectionObserverCallback) {
+          titreQuitteLEcran = () =>
+            surChangement(
+              [{ isIntersecting: false } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    simulerApi({
+      "GET /me": { corps: DIRECTEUR },
+      "GET /academics/years": ANNEES,
+    });
+    allerA("/administration/utilisateurs/u-9");
+    render(
+      <Coque>
+        <CorpsPage>
+          <EntetePage
+            titre="Grâce Kalala"
+            parent={{ href: "/administration/utilisateurs", libelle: "Utilisateurs" }}
+          />
+        </CorpsPage>
+      </Coque>,
+    );
+    const outils = await waitFor(() => {
+      expect(ecole()).toHaveTextContent(/^Institut Lumière$/);
+      return ecole()!.closest<HTMLElement>('[data-coque="outils"]')!;
+    });
+    // Au téléphone, aucune classe ne la retire ; `07-telephone` la voit à l'écran.
+    expect(ecole()!.className).not.toMatch(/max-md:(hidden|sr-only)/);
+    expect(within(outils).queryByText("Grâce Kalala")).toBeNull();
+
+    act(() => titreQuitteLEcran());
+    expect(within(outils).getByText("Grâce Kalala")).toBeInTheDocument();
+    expect(ecole()).toHaveTextContent(/^Institut Lumière$/);
+    expect(ecole()!.className).not.toMatch(/max-md:(hidden|sr-only)/);
+    expect(
+      within(outils).getByRole("link", { name: "Utilisateurs" }),
+    ).toHaveAttribute("href", "/administration/utilisateurs");
+  });
+
+  it("se coupe avant son dernier mot, qui distingue deux écoles d'un réseau", () => {
+    const { container, rerender } = render(
+      <NomEcole nom="Complexe scolaire La Référence Limete" />,
+    );
+    expect(container).toHaveTextContent("Complexe scolaire La Référence Limete");
+    const [debut, fin] = container.querySelectorAll("[data-slot='ecole'] > span");
+    expect(fin).toHaveTextContent(/^Limete$/);
+    expect(debut).toHaveClass("shrink-[9999]");
+    rerender(<NomEcole nom="Lumière" />);
+    expect(container).toHaveTextContent(/^Lumière$/);
+  });
+});
+
+describe("au clavier", () => {
+  async function ouvrir() {
+    simulerApi({
+      "GET /me": { corps: DIRECTEUR },
+      "GET /academics/years": ANNEES,
+    });
+    render(
+      <Coque>
+        <Ecran />
+      </Coque>,
+    );
+    await screen.findByText(/écriture/);
+    return userEvent.setup();
+  }
+
+  /** Avance à la tabulation jusqu'à l'élément voulu ; dit ce qui a été traversé. */
+  async function allerJusqua(
+    user: ReturnType<typeof userEvent.setup>,
+    cible: HTMLElement,
+  ) {
+    const arrets: string[] = [];
+    for (let pas = 0; pas < 40; pas += 1) {
+      await user.tab();
+      const actif = document.activeElement!;
+      arrets.push(actif.getAttribute("aria-label") ?? actif.textContent!);
+      if (actif === cible) return arrets;
+    }
+    throw new Error(`Jamais atteint au clavier. Arrêts : ${arrets.join(" | ")}`);
+  }
+
+  it("parcourt la navigation, replie une section et ouvre un écran", async () => {
+    const user = await ouvrir();
+    const navigation = screen.getByRole("navigation", {
+      name: "Navigation principale",
+    });
+    const section = within(navigation).getByRole("button", {
+      name: "Administration",
+    });
+    const arrets = await allerJusqua(user, section);
+    // Le lien d'évitement d'abord, l'école et l'année ensuite.
+    expect(arrets[0]).toBe("Aller au contenu");
+    expect(arrets[1]).toMatch(/^Contexte de travail : Institut Lumière/);
+
+    // Ouverte sur l'écran en cours : repliée, ses liens quittent le parcours.
+    const audit = within(navigation).getByRole("link", { name: /audit/i });
+    await user.keyboard("{Enter}");
+    expect(section).toHaveAttribute("aria-expanded", "false");
+    expect(audit).not.toBeVisible();
+    await user.keyboard(" ");
+    expect(section).toHaveAttribute("aria-expanded", "true");
+
+    await allerJusqua(user, audit);
+    expect(audit).toHaveFocus();
+    expect(audit).toHaveAttribute("href", "/administration/audit");
+  });
+
+  it("ouvre le menu du compte, le parcourt, le ferme par Échap et choisit", async () => {
+    const user = await ouvrir();
+    const compte = screen.getByRole("button", { name: /^Compte de Jean Mukendi/ });
+    await allerJusqua(user, compte);
+    await user.keyboard("{Enter}");
+    const menu = await screen.findByRole("menu");
+    const entrees = within(menu).getAllByRole("menuitem");
+    await waitFor(() => expect(entrees[0]).toHaveFocus());
+    await user.keyboard("{ArrowDown}");
+    expect(entrees[1]).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(
+      within(menu).getByRole("menuitem", { name: "Se déconnecter" }),
+    ).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(compte).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    const rouvert = await screen.findByRole("menu");
+    const appareils = within(rouvert).getByRole("menuitem", { name: /appareils/i });
+    // Une lettre mène à l'entrée qui commence par elle.
+    await user.keyboard(appareils.textContent!.trim().charAt(0).toLowerCase());
+    await waitFor(() => expect(appareils).toHaveFocus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(window.location.pathname).toBe("/compte/sessions"));
   });
 });
 

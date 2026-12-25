@@ -40,7 +40,7 @@ export function RegistreClasse({
         <span
           key={rang}
           className={cn(
-            "max-w-4 min-w-0 flex-1 rounded-[4px]",
+            "max-w-4 min-w-0 flex-1 rounded-case",
             haut ? "h-6" : "h-4",
             statut ? CASES[statut] : "hachure text-texte-3/55",
           )}

@@ -110,7 +110,7 @@ export function SelectItem({
         [
           "relative flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 rounded-md px-3 py-1.5 pr-10 text-small text-texte-1 outline-none md:min-h-10 pointer-coarse:min-h-11",
           "data-[disabled]:pointer-events-none data-[disabled]:text-texte-3",
-          "data-[highlighted]:bg-survol data-[state=checked]:bg-selection data-[state=checked]:font-semibold data-[state=checked]:text-sur-selection",
+          "data-[highlighted]:trait-actif data-[highlighted]:bg-survol data-[state=checked]:bg-selection data-[state=checked]:font-semibold data-[state=checked]:text-sur-selection",
         ].join(" "),
         className,
       )}

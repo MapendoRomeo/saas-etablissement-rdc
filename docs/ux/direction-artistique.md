@@ -61,6 +61,8 @@ Le parti pris s'arrête là. Tout le reste est calme : un seul bouton plein, pas
 Les couvertures reprennent ces couleurs, plus `sarcelle`. Sur une couverture, `texte-1`, `texte-2` et `encre-toile` seulement, jamais `texte-3`.
 `aplatMatiere(nom)` donne la couleur d'une matière, `aplatDe(cle)` celle d'une personne ou d'un objet ; elles ne changent jamais d'un écran à l'autre.
 
+Les autres tokens (papier, petite étiquette, case d'un registre, chiffres qui suivent la largeur, trait de l'option active) et la règle qui refuse toute valeur écrite ailleurs : [design-system-states.md](design-system-states.md#jetons--une-seule-source).
+
 **Contrastes calculés (WCAG 2)** — texte sur la feuille : 15,7 / 7,6 / 5,7 en clair, 15,5 / 9,4 / 6,8 en sombre ; texte discret sur la sélection, le cas le plus faible : 4,6 et 4,9 ; blanc sur bouton : 7,6 et 4,8 ; encre sur son aplat : 7,4 à 8,4 en clair, 8,5 à 9,2 en sombre ; contour de champ : 3,5 et 4,5 (minimum 3).
 
 ## 4. Typographie

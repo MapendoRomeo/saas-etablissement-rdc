@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { NomEcole } from "@/components/shell/nom-ecole";
 import type { Ecole } from "@/features/tenant/types";
 import { urlApi } from "@/lib/api/client";
 import { useLecture } from "@/lib/api/requetes";
@@ -54,7 +55,7 @@ function ImageLogo({ version }: { version?: string }) {
       hidden={etat === "attente"}
       onLoad={() => setEtat("pret")}
       onError={() => setEtat("absent")}
-      className="size-9 shrink-0 rounded-sm bg-white object-contain"
+      className="size-9 shrink-0 rounded-sm bg-papier object-contain"
     />
   );
 }
@@ -74,9 +75,10 @@ export function SelecteurContexte() {
           className="flex w-full items-center gap-2 rounded-lg bg-selection-nav px-3.5 py-2.5 text-left shadow-posee transition-transform duration-150 ease-out active:scale-[0.985]"
         >
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-[15px] leading-5 font-semibold tracking-[-0.01em]">
-              {tenant.name}
-            </span>
+            <NomEcole
+              nom={tenant.name}
+              className="text-small font-semibold"
+            />
             {/* Une espace, invisible ici : sans elle, les deux lignes se lisent en
                 un seul mot et ne correspondent plus au nom du bouton. */}
             {" "}

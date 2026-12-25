@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
 /** Comptes de l'école de démonstration (`scripts/db/jeu-demo.sql`). */
 export type Compte =
@@ -23,7 +23,7 @@ const AVEC_SECOND_FACTEUR: ReadonlySet<Compte> = new Set([
   "supercomptable",
 ]);
 
-function motDePasse(): string {
+export function motDePasse(): string {
   const valeur = process.env.E2E_MOT_DE_PASSE;
   if (!valeur) {
     throw new Error("Lancez les parcours par scripts/e2e/pile.sh, qui prépare la base et les comptes.");
@@ -67,16 +67,21 @@ const FENETRE_MS = 30_000;
 
 type SecondFacteur = { cle: string; fenetre: number };
 
-function lireSecondsFacteurs(): Partial<Record<Compte, SecondFacteur>> {
+function lireSecondsFacteurs(): Record<string, SecondFacteur | undefined> {
   return existsSync(FICHIER_CLES) ? JSON.parse(readFileSync(FICHIER_CLES, "utf8")) : {};
 }
 
-function retenir(compte: Compte, facteur: SecondFacteur): void {
+function retenir(compte: string, facteur: SecondFacteur): void {
   writeFileSync(FICHIER_CLES, JSON.stringify({ ...lireSecondsFacteurs(), [compte]: facteur }));
 }
 
+/** Clé d'un compte créé pendant le parcours, à donner à `prochainCode`. */
+export function retenirCle(compte: string, cle: string): void {
+  retenir(compte, { cle, fenetre: 0 });
+}
+
 /** Un code qui n'a pas encore servi, dès que le serveur l'accepte. */
-export async function prochainCode(page: Page, compte: Compte): Promise<string> {
+export async function prochainCode(page: Page, compte: string): Promise<string> {
   const { cle, fenetre: derniere } = lireSecondsFacteurs()[compte]!;
   const fenetre = Math.max(derniere + 1, Math.floor(Date.now() / FENETRE_MS));
   const attente = (fenetre - 1) * FENETRE_MS - Date.now();
@@ -96,7 +101,7 @@ async function passerSecondFacteur(page: Page, compte: Compte): Promise<void> {
   await expect(page).toHaveURL(/\/mfa\/configuration/);
   await page.getByRole("button", { name: "Configurer l'authentification multifacteur" }).click();
   const cle = await page.locator('[data-slot="cle-manuelle"]').innerText();
-  retenir(compte, { cle, fenetre: 0 });
+  retenirCle(compte, cle);
   await page.getByLabel("Code à 6 chiffres").fill(await prochainCode(page, compte));
   await page.getByRole("button", { name: "Activer l'authentification multifacteur" }).click();
   await expect(page.getByRole("list", { name: "Codes de secours" })).toBeVisible();
@@ -178,6 +183,123 @@ export async function auditer(page: Page, chemins: readonly string[]): Promise<s
     }
   }
   return releves;
+}
+
+type RepereFocus = {
+  /** De quoi reconnaître l'élément dans un message d'échec. */
+  nom: string;
+  largeur: number;
+  /** Contraste du repère sur ce qui est peint dessous, au plus faible de ses côtés. */
+  contraste: number;
+  aLEcran: boolean;
+};
+
+/**
+ * Repère de l'élément qui a le focus, lu dans les styles calculés : son contour,
+ * ou le trait à gauche de l'option active d'un menu.
+ */
+async function lireRepere(page: Page): Promise<RepereFocus | null> {
+  return page.evaluate(() => {
+    const actif = document.activeElement;
+    if (!actif || actif === document.body) return null;
+
+    // Le navigateur sait lire toutes les écritures d'une couleur : on la peint.
+    const pinceau = Object.assign(document.createElement("canvas"), { width: 1, height: 1 })
+      .getContext("2d", { willReadFrequently: true })!;
+    const luminance = (couches: string[]) => {
+      for (const couche of ["white", ...couches]) {
+        pinceau.fillStyle = couche;
+        pinceau.fillRect(0, 0, 1, 1);
+      }
+      const [r = 0, v = 0, b = 0] = [...pinceau.getImageData(0, 0, 1, 1).data].map((canal) => {
+        const part = canal / 255;
+        return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * v + 0.0722 * b;
+    };
+    /** Fonds peints sous l'élément en ce point, du plus profond au plus proche. */
+    const fonds = (x: number, y: number) => {
+      const pile = document.elementsFromPoint(x, y);
+      return pile
+        .slice(Math.max(0, pile.indexOf(actif)))
+        .map((element) => getComputedStyle(element))
+        .filter(({ opacity }) => opacity !== "0")
+        .map(({ backgroundColor }) => backgroundColor)
+        .toReversed();
+    };
+
+    const style = getComputedStyle(actif);
+    const trait = getComputedStyle(actif, "::before");
+    const cadre = actif.getBoundingClientRect();
+    const [milieuX, milieuY] = [cadre.x + cadre.width / 2, cadre.y + cadre.height / 2];
+    const contour = style.outlineStyle === "none" ? 0 : Number.parseFloat(style.outlineWidth);
+    const enTrait = !contour && trait.content !== "none" && trait.borderLeftStyle !== "none";
+    const largeur = enTrait ? Number.parseFloat(trait.borderLeftWidth) : contour;
+    const couleur = enTrait ? trait.borderLeftColor : style.outlineColor;
+    // Du bord de l'élément au milieu du contour, vers l'extérieur.
+    const ecart = Number.parseFloat(style.outlineOffset) + contour / 2;
+    const points = enTrait
+      ? [[cadre.left + Number.parseFloat(trait.left) + largeur / 2, milieuY]]
+      : [
+          [cadre.left - ecart, milieuY],
+          [cadre.right + ecart, milieuY],
+          [milieuX, cadre.top - ecart],
+          [milieuX, cadre.bottom + ecart],
+        ];
+
+    // Un décor « transparent au pointeur » compte aussi : la pastille d'un onglet.
+    const visibles = document.head.appendChild(document.createElement("style"));
+    visibles.textContent = "* { pointer-events: auto !important }";
+    const contrastes = points
+      .filter(([x = 0, y = 0]) => x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)
+      .map(([x = 0, y = 0]) => {
+        const dessous = fonds(x, y);
+        const [clair = 0, sombre = 0] = [luminance([...dessous, couleur]), luminance(dessous)].toSorted(
+          (a, b) => b - a,
+        );
+        return (clair + 0.05) / (sombre + 0.05);
+      });
+    visibles.remove();
+    return {
+      nom:
+        (actif.getAttribute("aria-label") ?? actif.textContent?.trim() ?? "").slice(0, 80) ||
+        actif.outerHTML.slice(0, 80),
+      largeur,
+      contraste: contrastes.length > 0 ? Math.min(...contrastes) : 0,
+      aLEcran:
+        cadre.width > 0 &&
+        cadre.bottom > 0 &&
+        cadre.right > 0 &&
+        cadre.top < window.innerHeight &&
+        cadre.left < window.innerWidth,
+    };
+  });
+}
+
+/**
+ * Le focus se voit : à l'écran, un repère d'au moins 2 px, à 3 pour 1 sur son
+ * fond (WCAG 2.4.7 et 1.4.11). Rend le nom de l'élément.
+ */
+export async function focusVisible(page: Page): Promise<string> {
+  const repere = await lireRepere(page);
+  expect(repere, "un élément a le focus").not.toBeNull();
+  const { nom, largeur, contraste, aLEcran } = repere!;
+  expect(aLEcran, `« ${nom} » a le focus à l'écran`).toBe(true);
+  expect(largeur, `largeur du repère de focus de « ${nom} »`).toBeGreaterThanOrEqual(2);
+  expect(contraste, `contraste du repère de focus de « ${nom} »`).toBeGreaterThanOrEqual(3);
+  return nom;
+}
+
+/** Avance à la tabulation jusqu'à `cible` ; le focus se voit à chaque arrêt. */
+export async function tabulerJusqua(page: Page, cible: Locator): Promise<string[]> {
+  await expect(cible).toBeVisible();
+  const arrets: string[] = [];
+  while (arrets.length < 60) {
+    await page.keyboard.press("Tab");
+    arrets.push(await focusVisible(page));
+    if (await cible.evaluate((element) => element === document.activeElement)) return arrets;
+  }
+  throw new Error(`Jamais atteint à la tabulation. Arrêts : ${arrets.join(" | ")}`);
 }
 
 /** Échoue si la page a écrit une erreur pendant le parcours. */

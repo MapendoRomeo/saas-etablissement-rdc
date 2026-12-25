@@ -2,9 +2,9 @@ import { APLATS, aplatDe } from "@/components/patterns/aplats";
 import { cn } from "@/lib/utils";
 
 const TAILLES = {
-  sm: "size-7 text-[11px]",
+  sm: "size-7 text-etiquette",
   md: "size-9 text-caption",
-  lg: "size-16 text-[22px] tracking-tight",
+  lg: "size-16 text-title tracking-tight",
 } as const;
 
 export type InitialesProps = {

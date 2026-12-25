@@ -5,6 +5,10 @@
  * recherche, puis notifications et compte. Posée sur la couverture ; le contenu
  * défile dessous, dans sa feuille. Sous 1024 px, le fil se réduit au retour vers
  * l'écran parent.
+ *
+ * L'école est toujours nommée : dans la barre latérale quand elle est là, sinon
+ * ici. Au téléphone, elle passe au-dessus du retour et du titre, sur la ligne
+ * qu'une feuille modale ouverte laisse encore voir.
  */
 
 import * as React from "react";
@@ -13,6 +17,7 @@ import { usePathname } from "next/navigation";
 import { ChevronLeft, ChevronRight, Menu, PanelLeft } from "lucide-react";
 import { useEnteteCourant } from "@/components/shell/entete-contexte";
 import { MenuCompte } from "@/components/shell/menu-compte";
+import { NomEcole } from "@/components/shell/nom-ecole";
 import { RechercheGlobale } from "@/components/shell/recherche-globale";
 import { Cloche } from "@/features/notifications/cloche";
 import {
@@ -71,61 +76,70 @@ export function BarreOutils({
         <PanelLeft aria-hidden="true" strokeWidth={1.75} className="size-5" />
       </button>
 
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        {parent ? (
-          <nav aria-label="Fil d'Ariane" className="min-w-0 shrink-0">
-            <ol className="flex items-center text-small">
-              {section ? (
-                <li className="hidden items-center gap-0.5 pl-1.5 text-texte-2 lg:flex">
-                  {section}
-                  <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
-                </li>
-              ) : null}
-              <li>
-                <Link
-                  href={parent.href}
-                  className={cn(
-                    "inline-flex min-h-11 min-w-0 items-center gap-0.5 rounded-full pr-3 pl-1.5 font-medium text-texte-1 transition-colors hover:bg-selection-nav/55 lg:min-h-9",
-                    section && "lg:pl-2.5",
-                  )}
-                >
-                  <ChevronLeft
-                    aria-hidden="true"
-                    className={cn("size-4.5 shrink-0", section && "lg:hidden")}
-                  />
-                  <span
-                    // Au téléphone, le titre rappelé passe avant le nom du parent.
-                    className={cn("truncate", rappel && "max-md:sr-only")}
-                  >
-                    {parent.libelle}
-                  </span>
-                </Link>
-              </li>
-            </ol>
-          </nav>
+      <div className="flex min-w-0 flex-1 max-md:flex-col-reverse md:items-center md:gap-2">
+        {parent || rappel ? (
+          <div className="flex min-w-0 items-center gap-1 md:contents">
+            {parent ? (
+              <nav
+                aria-label="Fil d'Ariane"
+                className={cn("min-w-0 md:shrink-0", rappel && "shrink-0")}
+              >
+                <ol className="flex items-center text-small">
+                  {section ? (
+                    <li className="hidden items-center gap-0.5 pl-1.5 text-texte-2 lg:flex">
+                      {section}
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="size-4 shrink-0"
+                      />
+                    </li>
+                  ) : null}
+                  <li className="min-w-0">
+                    <Link
+                      href={parent.href}
+                      className={cn(
+                        "relative inline-flex max-w-full min-w-0 items-center gap-0.5 rounded-full font-medium text-texte-1 transition-colors md:min-h-11 md:pr-3 md:pl-1.5 md:hover:bg-selection-nav/55 lg:min-h-9",
+                        // Au téléphone, le doigt garde 44 px autour du retour.
+                        "max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-top-4 max-md:after:-bottom-2 max-md:after:min-w-11",
+                        section && "lg:pl-2.5",
+                      )}
+                    >
+                      <ChevronLeft
+                        aria-hidden="true"
+                        className={cn("size-4.5 shrink-0", section && "lg:hidden")}
+                      />
+                      <span
+                        // Au téléphone, le titre rappelé passe avant le parent.
+                        className={cn("truncate", rappel && "max-md:sr-only")}
+                      >
+                        {parent.libelle}
+                      </span>
+                    </Link>
+                  </li>
+                </ol>
+              </nav>
+            ) : null}
+            {rappel ? (
+              // Le `h1` de la page reste la référence des lecteurs d'écran.
+              <span
+                aria-hidden="true"
+                className="animate-page truncate text-small font-semibold"
+              >
+                {rappel}
+              </span>
+            ) : null}
+          </div>
         ) : null}
-        {rappel ? (
-          // Le `h1` de la page reste la référence des lecteurs d'écran.
-          <span
-            aria-hidden="true"
-            className="animate-page truncate text-small font-semibold"
-          >
-            {rappel}
-          </span>
-        ) : null}
-        {/* L'école reste nommée quand la barre latérale n'est pas là pour le
-            faire ; au téléphone, le lien de retour et le titre passent avant. */}
-        <span
+        <NomEcole
+          nom={session.tenant.name}
           className={cn(
-            "min-w-0 truncate text-small",
+            "text-small",
             parent || rappel
-              ? "text-texte-2 max-md:hidden"
+              ? "max-md:text-micro max-md:font-medium max-md:text-encre-toile md:text-texte-2"
               : "font-semibold",
             barreVisible && "lg:hidden",
           )}
-        >
-          {session.tenant.name}
-        </span>
+        />
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">

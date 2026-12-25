@@ -81,6 +81,20 @@ describe("lectures", () => {
     );
   });
 
+  it("montre où est le focus sur un filtre choisi, à l'encre", async () => {
+    simulerApi({ "GET /students": page([{ id: "e-1", nom: "KABEYA" }]) });
+    rendreEcran(<Liste />, { url: "/eleves?status=active" });
+    for (const commande of [
+      await screen.findByRole("combobox", { name: "Statut" }),
+      screen.getByRole("button", { name: "Retirer le filtre Statut" }),
+    ]) {
+      expect(commande).toHaveClass(
+        "focus-visible:-outline-offset-3",
+        "focus-visible:outline-sur-encre",
+      );
+    }
+  });
+
   it("rend le focus au filtre quand on le retire", async () => {
     const user = userEvent.setup();
     simulerApi({ "GET /students": page([{ id: "e-1", nom: "KABEYA" }]) });

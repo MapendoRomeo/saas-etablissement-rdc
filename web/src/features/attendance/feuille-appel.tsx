@@ -367,7 +367,7 @@ function Contenu({ feuille }: { feuille: Feuille }) {
       ) : saisissable ? (
         <div className="flex flex-col gap-3">
           <div className="flex max-w-4xl items-center justify-between gap-4">
-            <p className="hidden text-caption text-texte-2 md:block">
+            <p className="text-caption text-texte-2 pointer-coarse:hidden">
               Au clavier : P, A, R ou J (absence justifiée) note l&apos;élève et
               passe au suivant ; les flèches ↑ et ↓ changent d&apos;élève.
             </p>
@@ -660,15 +660,7 @@ function TableauPresences({ feuille }: { feuille: Feuille }) {
           rendu: (ligne) => (
             <span className="flex items-center gap-3">
               <Initiales nom={ligne.student.display_name} taille="sm" />
-              <span className="min-w-0">
-                {ligne.student.display_name}
-                {/* Au téléphone, une remarque n'occupe une ligne que s'il y en a une. */}
-                {ligne.note ? (
-                  <span className="block text-small font-normal text-texte-2 md:hidden">
-                    {ligne.note}
-                  </span>
-                ) : null}
-              </span>
+              <span className="min-w-0">{ligne.student.display_name}</span>
             </span>
           ),
         },
@@ -688,14 +680,13 @@ function TableauPresences({ feuille }: { feuille: Feuille }) {
         {
           cle: "note",
           titre: "Remarque",
-          mobile: "masquee",
-          rendu: (ligne) => ligne.note ?? <span className="text-texte-3">—</span>,
+          mobile: "precision",
+          rendu: (ligne) => ligne.note ?? "—",
         },
         {
           cle: "auteur",
           titre: "Saisi par",
-          secondaire: true,
-          mobile: "masquee",
+          mobile: "precision",
           rendu: (ligne) =>
             ligne.recorded_by && ligne.recorded_at
               ? `${ligne.recorded_by.label}, ${formatDateHeure(ligne.recorded_at)}`

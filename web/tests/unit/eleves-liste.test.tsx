@@ -91,7 +91,8 @@ describe("familles", () => {
     expect(
       within(tableau).getByRole("link", { name: "Kabila Aline" }),
     ).toHaveAttribute("href", "/eleves/e-1");
-    expect(within(tableau).getByText("Lien à vérifier")).toBeInTheDocument();
+    // Le titre de la colonne dit déjà « Lien ».
+    expect(within(tableau).getByText("À vérifier")).toBeInTheDocument();
     expect(within(tableau).getByText("Sans accès")).toBeInTheDocument();
 
     await user.click(
