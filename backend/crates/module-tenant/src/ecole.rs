@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use kernel::Devise;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Resultat};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -39,6 +39,10 @@ pub struct Ecole {
     pub base_currency: String,
     /// `false` dès qu'une écriture financière existe.
     pub base_currency_editable: bool,
+    /// `{id, width, height}`, l'image elle-même se lit par `images::lire`.
+    pub logo: Option<Value>,
+    /// `{id, signatory_name, signatory_title}`.
+    pub signature: Option<Value>,
     pub version: i64,
 }
 
@@ -64,9 +68,15 @@ pub async fn charger(conn: &mut PgConnection) -> Result<Ecole, sqlx::Error> {
                 s.approval_number, s.education_province, s.district, s.commune, s.address,
                 s.phone, s.email, s.motto, t.base_currency,
                 tenant_devise_modifiable() AS base_currency_editable,
+                CASE WHEN l.id IS NOT NULL THEN jsonb_build_object(
+                    'id', l.id, 'width', l.width, 'height', l.height) END AS logo,
+                CASE WHEN s.signature_image_id IS NOT NULL THEN jsonb_build_object(
+                    'id', s.signature_image_id, 'signatory_name', s.signatory_name,
+                    'signatory_title', s.signatory_title) END AS signature,
                 coalesce(s.version, 0) AS version
          FROM tenant_courant() t
-         LEFT JOIN schools s ON s.tenant_id = t.id",
+         LEFT JOIN schools s ON s.tenant_id = t.id
+         LEFT JOIN school_images l ON l.tenant_id = s.tenant_id AND l.id = s.logo_image_id",
     )
     .fetch_one(conn)
     .await

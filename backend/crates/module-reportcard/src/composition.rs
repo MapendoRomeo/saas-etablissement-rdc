@@ -295,29 +295,43 @@ fn assembler(
             rule: regle.clone(),
         }
     });
+    let ecole = &dossier.etablissement;
     let titulaire = dossier.classe.titulaire();
+    // Une signature enregistrée porte le nom et le titre de qui a signé, jamais
+    // ceux du modèle de bulletin.
+    let direction = match ecole.signature_image_id {
+        Some(image) => Signature {
+            title: ecole.signatory_title.clone().unwrap_or_default(),
+            name: ecole.signatory_name.clone(),
+            image_id: Some(image),
+        },
+        None => Signature {
+            title: reglages.head_title.clone(),
+            name: reglages.head_name.clone(),
+            image_id: None,
+        },
+    };
     let mut signatures = vec![
         Signature {
             title: "Le Titulaire".to_owned(),
             name: titulaire.clone(),
+            image_id: None,
         },
-        Signature {
-            title: reglages.head_title.clone(),
-            name: reglages.head_name.clone(),
-        },
+        direction,
     ];
     if reglages.parent_signature {
         signatures.push(Signature {
             title: "Le Parent ou Tuteur".to_owned(),
             name: None,
+            image_id: None,
         });
     }
     signatures.push(Signature {
         title: "Sceau de l'établissement".to_owned(),
         name: None,
+        image_id: None,
     });
 
-    let ecole = &dossier.etablissement;
     let c = &dossier.classe;
     Instantane {
         schema: SCHEMA,
@@ -343,6 +357,7 @@ fn assembler(
             phone: ecole.phone.clone(),
             email: ecole.email.clone(),
             motto: ecole.motto.clone(),
+            logo_image_id: ecole.logo_image_id,
         },
         year: Reference {
             id: c.academic_year_id,

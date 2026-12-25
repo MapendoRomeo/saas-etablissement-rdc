@@ -26,7 +26,7 @@ struct TypeDocument {
 
 const REMPLISSAGE_PAR_DEFAUT: i32 = 5;
 
-const TYPES: [TypeDocument; 10] = [
+const TYPES: [TypeDocument; 11] = [
     TypeDocument {
         code: "student",
         libelle: "Matricules des élèves",
@@ -55,6 +55,12 @@ const TYPES: [TypeDocument; 10] = [
         code: "invoice",
         libelle: "Factures",
         prefixe: "FAC",
+        par_an: true,
+    },
+    TypeDocument {
+        code: "credit_note",
+        libelle: "Avoirs",
+        prefixe: "AV",
         par_an: true,
     },
     TypeDocument {

@@ -342,6 +342,31 @@ impl Document {
         self.y += hauteur;
     }
 
+    /// Comme [`Self::colonnes`], à droite d'un logo s'il y en a un : en-tête commun
+    /// à tous les documents de l'école. Le logo garde ses proportions dans
+    /// `largeur_max` × 18 mm, et la suite part sous le plus haut des deux.
+    pub fn colonnes_avec_logo(
+        &mut self,
+        logo: Option<IdImage>,
+        largeur_max: f64,
+        gouttiere: f64,
+        mut blocs: Vec<Bloc>,
+    ) {
+        const HAUTEUR_MAX: f64 = 18.0;
+        let mut bas = self.y;
+        if let Some(logo) = logo {
+            let (largeur, hauteur) =
+                self.poser_image(logo, self.marges.gauche, bas, largeur_max, HAUTEUR_MAX);
+            // Un bloc vide, large comme le logo, décale les autres.
+            let parts: f64 = blocs.iter().map(|bloc| bloc.part).sum();
+            let reste = self.largeur() - gouttiere * blocs.len() as f64 - largeur;
+            blocs.insert(0, Bloc::nouveau(largeur * parts / reste));
+            bas += hauteur;
+        }
+        self.colonnes(gouttiere, &blocs);
+        self.y = self.y.max(bas);
+    }
+
     /// Grille de couples libellé et valeur, remplie ligne par ligne :
     /// libellés en gris, valeurs en gras, alignées dans chaque colonne.
     pub fn champs(&mut self, nombre_de_colonnes: usize, champs: &[(&str, &str)], style: &Style) {

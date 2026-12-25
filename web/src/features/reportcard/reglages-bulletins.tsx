@@ -171,6 +171,7 @@ function FormulaireModele({ modele }: { modele: Modele }) {
           <ChampTexte
             nom="settings.head_name"
             libelle="Nom du signataire"
+            aide="Si l'école a enregistré sa signature, le nom et la fonction qui l'accompagnent remplacent ceux-ci."
             facultatif
             maxLength={100}
           />

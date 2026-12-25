@@ -2,7 +2,7 @@
 
 use axum::http::{StatusCode, header};
 use serde_json::{Value, json};
-use socle::banc::Compte;
+use socle::banc::{Banc, Compte, textes_du_pdf};
 use uuid::Uuid;
 
 use crate::jeu::{Jeu, chemin};
@@ -336,11 +336,173 @@ async fn le_pdf_se_regenere_a_l_identique_et_refuse_un_contenu_altere() {
     assert_eq!(pdf(&jeu, directeur, &ids[0]).await.0, StatusCode::CONFLICT);
 }
 
+const LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==";
+const AUTRE_LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAJElEQVR42mM4YSMyIIhh1OJRi0ctHrV41OJRi0ctHrV45FgMAOxqay6PteVSAAAAAElFTkSuQmCC";
+/// Avec transparence : l'image et son masque, deux objets dans le fichier.
+const SIGNATURE: &str = "iVBORw0KGgoAAAANSUhEUgAAADwAAAAUCAYAAADRA14pAAAAMklEQVR42u3PQREAAAQAMBGk8NK/HjmcPRZgkdXzSQgLCwsLCwsLCwsLCwsLCwsLXw8vWbZ3C1PnEB4AAAAASUVORK5CYII=";
+
+/// Images contenues dans un fichier PDF.
+fn images(pdf: &[u8]) -> usize {
+    let motif = b"/Subtype /Image";
+    pdf.windows(motif.len())
+        .filter(|fenetre| fenetre == motif)
+        .count()
+}
+
+/// Enregistre un logo et une signature, comme le ferait le module École. Le nom
+/// tient sur deux lignes.
+async fn illustrer(banc: &Banc, logo: &str) {
+    sqlx::query(
+        "WITH logo AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'logo', 'image/png', decode($2, 'base64'), '-', 40,
+                     40, $4)
+             RETURNING id),
+         signature AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'signature', 'image/png', decode($3, 'base64'), '-',
+                     60, 20, $4)
+             RETURNING id)
+         INSERT INTO schools (id, tenant_id, name, logo_image_id, signature_image_id,
+                              signatory_name, signatory_title)
+         SELECT gen_random_uuid(), $1, 'Institut Lumière', logo.id, signature.id,
+                'Mukendi wa Kabongo Jean-Baptiste Emmanuel', 'Préfet des études'
+         FROM logo, signature
+         ON CONFLICT (tenant_id) DO UPDATE
+         SET logo_image_id = excluded.logo_image_id,
+             signature_image_id = excluded.signature_image_id,
+             signatory_name = excluded.signatory_name, signatory_title = excluded.signatory_title",
+    )
+    .bind(banc.tenant)
+    .bind(logo)
+    .bind(SIGNATURE)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("logo et signature");
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
-async fn la_liste_exige_une_classe_ou_un_eleve() {
+async fn un_bulletin_porte_le_nom_l_adresse_et_les_contacts_de_l_ecole() {
+    let jeu = Jeu::complet().await;
+    sqlx::query(
+        "INSERT INTO schools (id, tenant_id, name, address, commune, phone, email)
+         VALUES (gen_random_uuid(), $1, 'Institut du Fleuve', '12, avenue des Palmiers',
+                 'Limete', '+243 810 000 000', 'contact@fleuve.test')
+         ON CONFLICT (tenant_id) DO UPDATE
+         SET name = excluded.name, address = excluded.address, commune = excluded.commune,
+             phone = excluded.phone, email = excluded.email",
+    )
+    .bind(jeu.banc.tenant)
+    .execute(&jeu.banc.admin)
+    .await
+    .expect("identité de l'école");
+    let ids = jeu.tout_publier().await;
+    let (statut, fichier) = pdf(&jeu, &jeu.banc.directeur, &ids[0]).await;
+    assert_eq!(statut, StatusCode::OK);
+    let imprime = textes_du_pdf(&fichier).join(" ");
+    for attendu in [
+        "Institut du Fleuve",
+        "12, avenue des Palmiers",
+        "Limete",
+        "+243 810 000 000",
+        "contact@fleuve.test",
+    ] {
+        assert!(imprime.contains(attendu), "{attendu} absent de : {imprime}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_bulletin_publie_garde_le_logo_et_la_signature_du_jour() {
+    let jeu = Jeu::complet().await;
+    let directeur = &jeu.banc.directeur;
+    jeu.generer().await;
+    let ids = jeu.ids().await;
+    assert_eq!(images(&pdf(&jeu, directeur, &ids[0]).await.1), 0);
+
+    // L'identité a changé : le bulletin déjà généré se régénère.
+    illustrer(&jeu.banc, LOGO).await;
+    assert_eq!(jeu.generer().await["updated"], 4);
+    let (_, brouillon) = pdf(&jeu, directeur, &ids[0]).await;
+    assert_eq!(images(&brouillon), 1, "un brouillon n'est pas signé");
+    jeu.publier(&ids).await;
+    let (_, publie) = pdf(&jeu, directeur, &ids[0]).await;
+    assert_eq!(images(&publie), 3, "logo, signature et son masque");
+    if let Ok(dossier) = std::env::var("DOSSIER_BULLETINS") {
+        std::fs::write(format!("{dossier}/bulletin-signe.pdf"), &publie).expect("copie");
+    }
+
+    // L'instantané cite les images, sans leurs octets, avec qui a signé.
+    let detail = jeu.reussir("GET", &chemin(&ids[0]), None).await;
+    let instantane = &detail["snapshot"];
+    assert!(instantane["school"]["logo_image_id"].is_string());
+    let signature = &instantane["signatures"][1];
+    assert_eq!(
+        (&signature["name"], &signature["title"]),
+        (
+            &json!("Mukendi wa Kabongo Jean-Baptiste Emmanuel"),
+            &json!("Préfet des études")
+        )
+    );
+    assert!(!instantane.to_string().contains("iVBOR"));
+
+    // Un nouveau logo, puis plus aucune image : le bulletin émis ne bouge pas.
+    illustrer(&jeu.banc, AUTRE_LOGO).await;
+    assert_eq!(pdf(&jeu, directeur, &ids[0]).await.1, publie);
+    sqlx::query(
+        "UPDATE schools SET logo_image_id = NULL, signature_image_id = NULL,
+                signatory_name = NULL, signatory_title = NULL WHERE tenant_id = $1",
+    )
+    .bind(jeu.banc.tenant)
+    .execute(&jeu.banc.admin)
+    .await
+    .expect("retrait");
+    assert_eq!(pdf(&jeu, directeur, &ids[0]).await.1, publie);
+
+    // Toute la classe : chaque image n'est écrite qu'une fois.
+    let (_, _, classe) = jeu
+        .banc
+        .appeler_brut(
+            "GET",
+            &format!("/api/v1/report-cards/pdf{}", jeu.cible()),
+            Some(directeur),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(images(&classe), 3);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_bulletin_publie_avant_le_logo_se_reimprime_sans() {
+    let jeu = Jeu::complet().await;
+    let directeur = &jeu.banc.directeur;
+    let ids = jeu.tout_publier().await;
+    let (_, publie) = pdf(&jeu, directeur, &ids[0]).await;
+    let detail = jeu.reussir("GET", &chemin(&ids[0]), None).await;
+    assert!(detail["snapshot"]["school"].get("logo_image_id").is_none());
+    assert!(
+        detail["snapshot"]["signatures"][1]
+            .get("image_id")
+            .is_none()
+    );
+    illustrer(&jeu.banc, LOGO).await;
+    assert_eq!(pdf(&jeu, directeur, &ids[0]).await.1, publie);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_liste_exige_un_eleve_ou_une_classe_et_une_periode() {
     let jeu = Jeu::nouveau().await;
     jeu.refuser("GET", "", None, (422, "VALIDATION_ERROR"))
+        .await;
+    let toute_l_annee = format!("?class_id={}", jeu.ecole.classe_a);
+    jeu.refuser("GET", &toute_l_annee, None, (422, "VALIDATION_ERROR"))
         .await;
     let cible = format!("{}&type=final", jeu.cible());
     jeu.refuser("GET", &cible, None, (422, "VALIDATION_ERROR"))

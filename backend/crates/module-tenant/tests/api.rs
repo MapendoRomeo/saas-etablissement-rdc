@@ -1,6 +1,8 @@
 //! Tests d'intégration du module École et calendrier (contrats § 4.1 et § 6).
 
 use axum::http::StatusCode;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use socle::banc::{Banc, Compte, Ecole};
 use sqlx::types::Uuid;
@@ -179,6 +181,286 @@ async fn une_identite_invalide_est_refusee_champ_par_champ() {
         .collect();
     assert_eq!(champs, ["name", "phone", "email", "base_currency"]);
     assert_eq!(banc.audits("school.updated").await, 0);
+}
+
+const LOGO: &str = "/api/v1/school/images/logo";
+const SIGNATURE: &str = "/api/v1/school/images/signature";
+/// PNG d'un aplat : 40 × 40, 40 × 20, et 60 × 20 avec transparence.
+const PNG_CARRE: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==";
+const PNG_LARGE: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAJElEQVR42mM4YSMyIIhh1OJRi0ctHrV41OJRi0ctHrV45FgMAOxqay6PteVSAAAAAElFTkSuQmCC";
+const PNG_SIGNATURE: &str = "iVBORw0KGgoAAAANSUhEUgAAADwAAAAUCAYAAADRA14pAAAAMklEQVR42u3PQREAAAQAMBGk8NK/HjmcPRZgkdXzSQgLCwsLCwsLCwsLCwsLCwsLXw8vWbZ3C1PnEB4AAAAASUVORK5CYII=";
+
+fn signature(contenu: Option<&str>, titre: &str) -> Value {
+    json!({
+        "content_base64": contenu, "signatory_name": "Joseph Mbuyi", "signatory_title": titre,
+    })
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_logo_se_depose_se_relit_se_remplace_et_se_retire() {
+    let banc = banc().await;
+    let depot = |contenu: &str| Some(json!({ "content_base64": contenu }));
+    // Sans fiche d'école, il n'y a rien à illustrer.
+    refus(
+        &banc,
+        "PUT",
+        LOGO,
+        depot(PNG_CARRE),
+        (409, "SCHOOL_IDENTITY_MISSING"),
+    )
+    .await;
+    ok(&banc, "PUT", "/api/v1/school", Some(identite(0))).await;
+    let vide = ok(&banc, "GET", "/api/v1/school", None).await;
+    assert_eq!(
+        (&vide["logo"], &vide["signature"]),
+        (&json!(null), &json!(null))
+    );
+    let lire = |entetes: Vec<(&'static str, String)>| {
+        let banc = &banc;
+        async move {
+            let entetes: Vec<(&str, &str)> = entetes
+                .iter()
+                .map(|(nom, valeur)| (*nom, valeur.as_str()))
+                .collect();
+            banc.appeler_brut("GET", LOGO, Some(&banc.directeur), None, &entetes)
+                .await
+        }
+    };
+    assert_eq!(lire(vec![]).await.0, StatusCode::NO_CONTENT, "aucun logo");
+
+    let ecole = ok(&banc, "PUT", LOGO, depot(PNG_CARRE)).await;
+    let premier = ecole["logo"]["id"].clone();
+    assert_eq!(
+        (&ecole["logo"]["width"], &ecole["logo"]["height"]),
+        (&json!(40), &json!(40))
+    );
+    // Un formulaire d'identité déjà ouvert reste enregistrable.
+    assert_eq!(ecole["version"], 1);
+    let (statut, entetes, octets) = lire(vec![]).await;
+    assert_eq!(statut, StatusCode::OK);
+    assert_eq!(entetes["content-type"], "image/png");
+    assert_eq!(entetes["cache-control"], "private, no-cache");
+    assert_eq!(octets, STANDARD.decode(PNG_CARRE).expect("PNG"));
+    let etag = entetes["etag"].to_str().expect("ETag").to_string();
+    let (statut, _, octets) = lire(vec![("if-none-match", etag.clone())]).await;
+    assert_eq!((statut, octets.len()), (StatusCode::NOT_MODIFIED, 0));
+
+    // Le même fichier renvoyé n'écrit rien.
+    let identique = ok(&banc, "PUT", LOGO, depot(PNG_CARRE)).await;
+    assert_eq!(identique["logo"]["id"], premier);
+    assert_eq!(banc.audits("school.logo_updated").await, 1);
+
+    let remplace = ok(&banc, "PUT", LOGO, depot(PNG_LARGE)).await;
+    assert_ne!(remplace["logo"]["id"], premier);
+    assert_eq!(remplace["logo"]["height"], 20);
+    let (statut, _, _) = lire(vec![("if-none-match", etag)]).await;
+    assert_eq!(statut, StatusCode::OK, "l'ancienne copie est périmée");
+    let (statut, _) = banc.appeler("DELETE", LOGO, &banc.directeur, None).await;
+    assert_eq!(statut, StatusCode::NO_CONTENT);
+    let (statut, _) = banc.appeler("DELETE", LOGO, &banc.directeur, None).await;
+    assert_eq!(statut, StatusCode::NO_CONTENT, "déjà retiré");
+    assert_eq!(lire(vec![]).await.0, StatusCode::NO_CONTENT);
+    let ecole = ok(&banc, "GET", "/api/v1/school", None).await;
+    assert_eq!(ecole["logo"], Value::Null);
+
+    // Les documents émis citent encore ces images : aucune n'est effacée.
+    let gardees: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM school_images WHERE tenant_id = $1")
+            .bind(banc.tenant)
+            .fetch_one(&banc.admin)
+            .await
+            .expect("images");
+    assert_eq!(gardees, 2);
+    let traces: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as(
+        "SELECT before_data, after_data FROM audit_events
+         WHERE tenant_id = $1 AND action = 'school.logo_updated' ORDER BY created_at",
+    )
+    .bind(banc.tenant)
+    .fetch_all(&banc.admin)
+    .await
+    .expect("audit");
+    assert_eq!(traces.len(), 3, "dépôt, remplacement, retrait");
+    let remplacement = (&traces[1].0, &traces[1].1);
+    let hauteur = |cote: &Option<Value>| cote.as_ref().map(|image| image["height"].clone());
+    assert_eq!(
+        (hauteur(remplacement.0), hauteur(remplacement.1)),
+        (Some(json!(40)), Some(json!(20)))
+    );
+    assert!(!json!(traces).to_string().contains("iVBOR"), "aucun octet");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_signature_porte_un_nom_et_un_titre_et_ne_se_telecharge_pas_par_tous() {
+    let banc = banc().await;
+    ok(&banc, "PUT", "/api/v1/school", Some(identite(0))).await;
+    let reponse = refus(
+        &banc,
+        "PUT",
+        SIGNATURE,
+        Some(json!({})),
+        (422, "VALIDATION_ERROR"),
+    )
+    .await;
+    let champs: Vec<&str> = details(&reponse)
+        .iter()
+        .filter_map(|detail| detail.split(" : ").next())
+        .collect();
+    assert_eq!(
+        champs,
+        ["content_base64", "signatory_name", "signatory_title"]
+    );
+
+    let ecole = ok(
+        &banc,
+        "PUT",
+        SIGNATURE,
+        Some(signature(Some(PNG_SIGNATURE), "Préfet des études")),
+    )
+    .await;
+    let image = ecole["signature"]["id"].clone();
+    assert_eq!(ecole["signature"]["signatory_name"], "Joseph Mbuyi");
+    assert_eq!(ecole["signature"]["signatory_title"], "Préfet des études");
+    assert_eq!(ecole["logo"], Value::Null, "le logo n'a pas bougé");
+    // Corriger un titre ne redemande pas le fichier.
+    let corrigee = ok(
+        &banc,
+        "PUT",
+        SIGNATURE,
+        Some(signature(None, "Chef d'établissement")),
+    )
+    .await;
+    assert_eq!(corrigee["signature"]["id"], image);
+    assert_eq!(
+        corrigee["signature"]["signatory_title"],
+        "Chef d'établissement"
+    );
+    assert_eq!(banc.audits("school.signature_updated").await, 2);
+
+    ok(
+        &banc,
+        "PUT",
+        LOGO,
+        Some(json!({ "content_base64": PNG_CARRE })),
+    )
+    .await;
+    let enseignant = banc.compte("ENSEIGNANT").await;
+    for (compte, chemin, attendu) in [
+        (&enseignant, LOGO, StatusCode::OK),
+        (&enseignant, SIGNATURE, StatusCode::FORBIDDEN),
+        (&banc.directeur, SIGNATURE, StatusCode::OK),
+    ] {
+        let (statut, _, _) = banc
+            .appeler_brut("GET", chemin, Some(compte), None, &[])
+            .await;
+        assert_eq!(statut, attendu, "{chemin}");
+    }
+    let (statut, _, _) = banc.appeler_brut("GET", LOGO, None, None, &[]).await;
+    assert_eq!(statut, StatusCode::UNAUTHORIZED, "sans session");
+
+    let (statut, _) = banc
+        .appeler("DELETE", SIGNATURE, &banc.directeur, None)
+        .await;
+    assert_eq!(statut, StatusCode::NO_CONTENT);
+    let ecole = ok(&banc, "GET", "/api/v1/school", None).await;
+    assert_eq!(ecole["signature"], Value::Null);
+    assert_eq!(banc.audits("school.signature_updated").await, 3);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_image_inutilisable_est_refusee_avec_son_motif() {
+    let banc = banc().await;
+    ok(&banc, "PUT", "/api/v1/school", Some(identite(0))).await;
+    // En-tête PNG juste, mais 3 000 pixels de large.
+    let mut geante = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    geante.extend([0, 0, 0x0B, 0xB8, 0, 0, 0, 10, 8, 2, 0, 0, 0]);
+    for (octets, motif) in [
+        (b"<svg onload='alert(1)'/>".to_vec(), "PNG ou JPEG"),
+        (b"%PDF-1.7".to_vec(), "PNG ou JPEG"),
+        (vec![0; 512 * 1024 + 1], "512 Ko au plus"),
+        (geante, "3000 × 10 pixels"),
+        (Vec::new(), "Choisissez une image."),
+    ] {
+        let reponse = refus(
+            &banc,
+            "PUT",
+            LOGO,
+            Some(json!({ "content_base64": STANDARD.encode(octets) })),
+            (422, "VALIDATION_ERROR"),
+        )
+        .await;
+        let detail = details(&reponse)[0].to_string();
+        assert!(
+            detail.starts_with("content_base64 : ") && detail.contains(motif),
+            "{detail}"
+        );
+    }
+    refus(
+        &banc,
+        "PUT",
+        "/api/v1/school/images/cachet",
+        Some(json!({ "content_base64": PNG_CARRE })),
+        (404, "NOT_FOUND"),
+    )
+    .await;
+    assert_eq!(banc.audits("school.logo_updated").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_images_d_une_ecole_restent_les_siennes() {
+    let banc = banc().await;
+    ok(&banc, "PUT", "/api/v1/school", Some(identite(0))).await;
+    ok(
+        &banc,
+        "PUT",
+        LOGO,
+        Some(json!({ "content_base64": PNG_CARRE })),
+    )
+    .await;
+    let comptable = banc.compte("COMPTABLE").await;
+    for (methode, corps) in [
+        ("PUT", Some(json!({ "content_base64": PNG_LARGE }))),
+        ("DELETE", None),
+    ] {
+        let (statut, _) = banc.appeler(methode, LOGO, &comptable, corps).await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{methode} sans permission");
+    }
+    let (autre, voisin) = banc.autre_etablissement().await;
+    let (statut, _, octets) = banc
+        .appeler_brut("GET", LOGO, Some(&voisin), None, &[])
+        .await;
+    assert_eq!((statut, octets.len()), (StatusCode::NO_CONTENT, 0));
+    // Même par la base, une école ne peut pas citer l'image d'une autre.
+    let emprunt = sqlx::query(
+        "INSERT INTO schools (id, tenant_id, name, logo_image_id)
+         SELECT gen_random_uuid(), $1, 'Voisine', id FROM school_images WHERE tenant_id = $2",
+    )
+    .bind(autre)
+    .bind(banc.tenant)
+    .execute(&banc.admin)
+    .await
+    .expect_err("image d'une autre école");
+    assert!(emprunt.to_string().contains("schools_logo_image_fk"));
+    // Ni la modifier, ni l'effacer : un document émis la cite peut-être.
+    for ordre in [
+        "UPDATE school_images SET content = '\\x00'",
+        "DELETE FROM school_images",
+    ] {
+        let mut tx = banc
+            .etat
+            .tenant_db
+            .begin(kernel::TenantId::from_uuid(banc.tenant), None)
+            .await
+            .expect("transaction applicative");
+        let refus = sqlx::query(ordre)
+            .execute(&mut *tx)
+            .await
+            .expect_err("table en ajout seul");
+        assert!(refus.to_string().contains("permission denied"), "{refus}");
+    }
 }
 
 #[tokio::test]
@@ -378,7 +660,7 @@ async fn les_formats_proposes_sont_ceux_de_la_base() {
     let banc = banc().await;
     let liste = ok(&banc, "GET", "/api/v1/school/numbering", None).await;
     let items = liste["items"].as_array().expect("numérotations").clone();
-    assert_eq!(items.len(), 10);
+    assert_eq!(items.len(), 11);
     let mut op = banc
         .etat
         .tenant_db
@@ -1133,6 +1415,39 @@ async fn evaluation(banc: &Banc, ecole: &Ecole) {
     .execute(&banc.admin)
     .await
     .expect("évaluation");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_periode_garde_son_emploi_du_temps() {
+    let banc = banc().await;
+    let ecole = banc.ecole().await;
+    let chemin = format!("{PERIODES}/{}", ecole.periodes[3]);
+    let emploi = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO timetables (id, tenant_id, academic_year_id, class_id, academic_period_id,
+                                 revision, created_by)
+         VALUES ($1, $2, $3, $4, $5, 1, $6)",
+    )
+    .bind(emploi)
+    .bind(banc.tenant)
+    .bind(ecole.annee)
+    .bind(ecole.classe_a)
+    .bind(ecole.periodes[3])
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("brouillon d'emploi du temps");
+    let reponse = refus(&banc, "DELETE", &chemin, None, (409, "PERIOD_IN_USE")).await;
+    assert_eq!(reponse["data"]["timetable_drafts"], 1);
+
+    sqlx::query("DELETE FROM timetables WHERE tenant_id = $1 AND id = $2")
+        .bind(banc.tenant)
+        .bind(emploi)
+        .execute(&banc.admin)
+        .await
+        .expect("brouillon abandonné");
+    ok(&banc, "DELETE", &chemin, None).await;
 }
 
 #[tokio::test]

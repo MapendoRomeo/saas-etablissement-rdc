@@ -25,6 +25,8 @@ const ECOLE: Ecole = {
   motto: "Savoir et servir",
   base_currency: "USD",
   base_currency_editable: true,
+  logo: null,
+  signature: null,
   version: 3,
 };
 

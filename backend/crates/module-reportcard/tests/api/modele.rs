@@ -185,3 +185,25 @@ async fn la_conduite_suit_l_echelle_et_remet_le_bulletin_a_relire() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_modele_de_l_ecole_se_regle_avec_un_role_d_ecole_entiere() {
+    let jeu = Jeu::nouveau().await;
+    let modele = jeu.reussir("GET", "/template", None).await;
+    let limite = jeu
+        .banc
+        .compte_limite("PREFET_ETUDES", jeu.ecole.classe_a)
+        .await;
+    let prefet = jeu.banc.compte("PREFET_ETUDES").await;
+    let corps = saisie(&modele, json!({ "head_title": "Le Préfet" }));
+    let (statut, refus) = jeu
+        .appeler("PUT", "/template", &limite, corps.clone())
+        .await;
+    assert_eq!(
+        (statut.as_u16(), &refus["code"]),
+        (403, &json!("FORBIDDEN"))
+    );
+    let (statut, enregistre) = jeu.appeler("PUT", "/template", &prefet, corps).await;
+    assert_eq!(statut.as_u16(), 200, "{enregistre}");
+}

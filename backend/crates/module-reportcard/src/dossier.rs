@@ -30,6 +30,10 @@ pub struct Etablissement {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub motto: Option<String>,
+    pub logo_image_id: Option<Uuid>,
+    pub signature_image_id: Option<Uuid>,
+    pub signatory_name: Option<String>,
+    pub signatory_title: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -291,7 +295,8 @@ impl Dossier {
         let etablissement: Etablissement = sqlx::query_as(
             "SELECT t.name AS nom_tenant, (now() AT TIME ZONE t.timezone)::date AS jour,
                     s.name, s.school_code, s.approval_number, s.education_province, s.district,
-                    s.commune, s.address, s.phone, s.email, s.motto
+                    s.commune, s.address, s.phone, s.email, s.motto, s.logo_image_id,
+                    s.signature_image_id, s.signatory_name, s.signatory_title
              FROM tenant_courant() t LEFT JOIN schools s ON s.tenant_id = $1",
         )
         .bind(tenant)

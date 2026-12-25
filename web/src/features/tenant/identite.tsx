@@ -25,6 +25,7 @@ import {
 } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { AccesRefuse } from "@/components/shell/acces-refuse";
+import { SectionImages } from "@/features/tenant/images-ecole";
 import { MONNAIES } from "@/features/tenant/libelles";
 import type { Ecole } from "@/features/tenant/types";
 import { VersionPerimee } from "@/features/tenant/version-perimee";
@@ -56,9 +57,17 @@ export function EcranIdentite() {
 
 function PageIdentite() {
   const lecture = useLecture<Ecole>("/school");
+  const nouvelle = lecture.data?.id === null;
   return (
     <CorpsPage largeur="formulaire">
-      <EntetePage titre="Identité de l'établissement" />
+      <EntetePage
+        titre="Identité de l'établissement"
+        contexte={
+          nouvelle
+            ? "Le logo et la signature s'ajouteront une fois l'identité enregistrée."
+            : undefined
+        }
+      />
       <EtatLecture
         lecture={lecture}
         titreErreur="L'identité n'a pas pu être chargée."
@@ -67,11 +76,14 @@ function PageIdentite() {
         }
       >
         {(ecole) => (
-          <FormulaireIdentite
-            key={ecole.version}
-            ecole={ecole}
-            surRechargement={() => void lecture.refetch()}
-          />
+          <>
+            {ecole.id ? <SectionImages ecole={ecole} /> : null}
+            <FormulaireIdentite
+              key={ecole.version}
+              ecole={ecole}
+              surRechargement={() => void lecture.refetch()}
+            />
+          </>
         )}
       </EtatLecture>
     </CorpsPage>

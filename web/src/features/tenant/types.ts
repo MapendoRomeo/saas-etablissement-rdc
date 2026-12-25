@@ -20,6 +20,13 @@ export type Ecole = {
   base_currency: Currency;
   /** `false` dès qu'une opération financière existe. */
   base_currency_editable: boolean;
+  /** Imprimés sur les prochains documents ; un document émis garde les siens. */
+  logo: { id: string; width: number; height: number } | null;
+  signature: {
+    id: string;
+    signatory_name: string;
+    signatory_title: string;
+  } | null;
   version: number;
 };
 

@@ -105,6 +105,10 @@ pub struct Ecole {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub motto: Option<String>,
+    /// Logo du jour de l'émission. Absent, il ne s'écrit pas : l'empreinte d'un
+    /// bulletin émis sans logo reste la même.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_image_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +275,9 @@ pub struct Assiduite {
 pub struct Signature {
     pub title: String,
     pub name: Option<String>,
+    /// Signature enregistrée par l'école, absente si l'on signe à la main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

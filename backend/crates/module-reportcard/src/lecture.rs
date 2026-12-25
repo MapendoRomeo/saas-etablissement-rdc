@@ -154,6 +154,16 @@ pub async fn lister(
             "class_id : choisissez une classe ou un élève.".to_owned(),
         ]));
     }
+    // Une classe et une période, c'est un bulletin par élève. Toute l'année d'une
+    // classe serait coupée sans le dire à la 500e ligne.
+    if filtres.student_id.is_none()
+        && filtres.period_id.is_none()
+        && filtres.genre.as_deref() != Some(Genre::Annual.code())
+    {
+        return Err(ErreurApi::validation(vec![
+            "period_id : choisissez une période, ou les bulletins annuels.".to_owned(),
+        ]));
+    }
     if filtres
         .genre
         .as_deref()

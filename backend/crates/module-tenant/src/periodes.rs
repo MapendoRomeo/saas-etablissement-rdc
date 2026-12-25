@@ -91,7 +91,7 @@ pub async fn modifier(
 }
 
 /// Supprime une période restée sans usage ; sinon elle appartient à
-/// l'historique des notes et des bulletins.
+/// l'historique des notes, des bulletins et des emplois du temps.
 pub async fn supprimer(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -112,15 +112,20 @@ pub async fn supprimer(
             "Supprimez d'abord les périodes que contient ce semestre.",
         ));
     }
-    let (evaluations, resultats, bulletins): (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM evaluations WHERE tenant_id = $1 AND period_id = $2),
+    let (evaluations, resultats, bulletins, publies, brouillons): (i64, i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM evaluations WHERE tenant_id = $1 AND period_id = $2),
                 (SELECT count(*) FROM subject_results WHERE tenant_id = $1 AND period_id = $2),
-                (SELECT count(*) FROM report_cards WHERE tenant_id = $1 AND period_id = $2)",
-    )
-    .bind(tenant_id)
-    .bind(id)
-    .fetch_one(&mut *op)
-    .await?;
+                (SELECT count(*) FROM report_cards WHERE tenant_id = $1 AND period_id = $2),
+                (SELECT count(*) FROM timetables WHERE tenant_id = $1
+                    AND academic_period_id = $2 AND status <> 'draft'),
+                (SELECT count(*) FROM timetables WHERE tenant_id = $1
+                    AND academic_period_id = $2 AND status = 'draft')",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_one(&mut *op)
+        .await?;
     if evaluations + resultats + bulletins > 0 {
         return Err(ErreurApi::conflit(
             "PERIOD_IN_USE",
@@ -129,6 +134,15 @@ pub async fn supprimer(
         .avec_donnees(json!({
             "evaluations": evaluations, "results": resultats, "report_cards": bulletins,
         })));
+    }
+    if publies + brouillons > 0 {
+        let message = if publies > 0 {
+            "Cette période a son propre emploi du temps : elle ne se supprime plus."
+        } else {
+            "Un emploi du temps se prépare pour cette période. Abandonnez ce brouillon, puis supprimez-la."
+        };
+        return Err(ErreurApi::conflit("PERIOD_IN_USE", message)
+            .avec_donnees(json!({ "timetables": publies, "timetable_drafts": brouillons })));
     }
     if matches!(periode.status.as_str(), "closed" | "locked") {
         return Err(ErreurApi::conflit(

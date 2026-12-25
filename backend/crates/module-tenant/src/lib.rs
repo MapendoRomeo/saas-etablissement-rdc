@@ -8,6 +8,7 @@ mod annees;
 mod calendrier;
 mod campus;
 mod ecole;
+mod images;
 mod mise_en_service;
 mod modele;
 mod numerotation;
@@ -18,6 +19,12 @@ mod saisie;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/school", get(ecole::lire).put(ecole::enregistrer))
+        .route(
+            "/api/v1/school/images/{genre}",
+            get(images::lire)
+                .put(images::enregistrer)
+                .delete(images::retirer),
+        )
         .route("/api/v1/school/setup", get(mise_en_service::lire))
         .route(
             "/api/v1/school/campuses",

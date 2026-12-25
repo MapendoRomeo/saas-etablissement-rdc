@@ -291,7 +291,9 @@ pub async fn enregistrer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieModele>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "reportcard.template.manage").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "reportcard.template.manage")
+        .await?;
     let version = saisie.version;
     let (nom, regle_annuelle, reglages) = verifier(saisie)?;
     let actuel = Modele::charger(&mut op).await?;

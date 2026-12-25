@@ -249,6 +249,42 @@ fn les_blocs_cote_a_cote_descendent_au_plus_bas() {
 }
 
 #[test]
+fn un_en_tete_se_place_a_droite_du_logo_et_descend_sous_lui() {
+    let en_tete = |avec_logo: bool| {
+        let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(12.0));
+        let depart = doc.position();
+        let logo = avec_logo.then(|| {
+            let image = Image::lire(&png(png::ColorType::Rgba, &[200; 16])).expect("PNG");
+            doc.ajouter_image(image)
+        });
+        let blocs = vec![
+            Bloc::nouveau(3.0).ligne("École", Style::corps()),
+            Bloc::nouveau(2.0).ligne("FACTURE", Style::corps()),
+        ];
+        doc.colonnes_avec_logo(logo, 36.0, 8.0, blocs);
+        let descente = doc.position() - depart;
+        (descente, pages(&doc.terminer())[0].clone())
+    };
+    // Abscisse du premier texte, en points.
+    let abscisse = |page: &[u8]| -> f64 {
+        let deplacement = page
+            .split(|octet| *octet == b'\n')
+            .find_map(|ligne| ligne.strip_suffix(b" Td"))
+            .expect("position du texte");
+        let deplacement = std::str::from_utf8(deplacement).expect("nombres");
+        let x = deplacement.split(' ').next().expect("abscisse");
+        x.parse().expect("nombre")
+    };
+    let (sans, page_sans) = en_tete(false);
+    let (avec, page_avec) = en_tete(true);
+    assert!((sans - Document::hauteur("x", &Style::corps(), 50.0)).abs() < 0.001);
+    assert!((avec - 18.0).abs() < 0.001, "un logo carré fait 18 mm");
+    // 18 mm de logo et 8 mm de gouttière.
+    let decalage = (abscisse(&page_avec) - abscisse(&page_sans)) * 25.4 / 72.0;
+    assert!((decalage - 26.0).abs() < 0.05, "{decalage} mm");
+}
+
+#[test]
 fn les_cellules_fusionnees_et_les_lignes_incompletes_sont_admises() {
     let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(12.0));
     let mut tableau = Tableau::nouveau(vec![

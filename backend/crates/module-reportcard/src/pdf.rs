@@ -1,22 +1,24 @@
 //! Impression du bulletin `RDC-REF-V1`, uniquement depuis son instantané : le
 //! même bulletin redonne toujours le même fichier.
 
+use std::collections::{BTreeSet, HashMap};
+
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use chrono::NaiveDate;
 use edition::{
-    Alignement, Bloc as BlocPdf, Cadre, Cellule, Colonne as ColonnePdf, Document, Format, Marges,
-    Quadrillage, Style, Tableau,
+    Alignement, Bloc as BlocPdf, Cadre, Cellule, Colonne as ColonnePdf, Document, Format, IdImage,
+    Image, Marges, Quadrillage, Style, Tableau,
 };
 use serde::Deserialize;
 use serde_json::Value;
-use socle::{Acteur, AppState, ErreurApi, Resultat};
+use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::acces::{Acces, bulletin_introuvable, de_sa_famille};
 use crate::calcul::{afficher, afficher_court};
-use crate::instantane::{Bloc, Case, Colonne, Genre, Instantane, Ligne, empreinte};
+use crate::instantane::{Bloc, Case, Colonne, Genre, Instantane, Ligne, Signature, empreinte};
 
 const PAYS: &str = "RÉPUBLIQUE DÉMOCRATIQUE DU CONGO";
 const ABSENT: &str = "—";
@@ -47,9 +49,66 @@ pub struct Impression<'a> {
     pub etat: Etat,
 }
 
+impl Impression<'_> {
+    fn logo(&self) -> Option<Uuid> {
+        self.bulletin.school.logo_image_id
+    }
+
+    /// Un brouillon n'est pas signé : seule la publication engage l'école.
+    fn signature(&self, signature: &Signature) -> Option<Uuid> {
+        signature.image_id.filter(|_| self.etat != Etat::Brouillon)
+    }
+}
+
+/// Image citée par un bulletin, avec le rapport de sa largeur à sa hauteur.
+pub struct ImageCitee {
+    id: Uuid,
+    image: Image,
+    rapport: f64,
+}
+
+/// Lit une seule fois chaque image des bulletins à imprimer, dans un ordre
+/// stable : le fichier garde les mêmes octets.
+pub async fn charger_images(
+    op: &mut Operation<'_>,
+    impressions: &[Impression<'_>],
+) -> Result<Vec<ImageCitee>, ErreurApi> {
+    let citees: BTreeSet<Uuid> = impressions
+        .iter()
+        .flat_map(|impression| {
+            let signatures = impression.bulletin.signatures.iter();
+            signatures
+                .filter_map(|signature| impression.signature(signature))
+                .chain(impression.logo())
+        })
+        .collect();
+    let mut images = Vec::with_capacity(citees.len());
+    for id in citees {
+        let (contenu, largeur, hauteur): (Vec<u8>, i32, i32) = sqlx::query_as(
+            "SELECT content, width, height FROM school_images WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(op.acteur.tenant_id())
+        .bind(id)
+        .fetch_one(&mut **op)
+        .await?;
+        images.push(ImageCitee {
+            id,
+            image: Image::lire(&contenu).map_err(|err| ErreurApi::interne(&err))?,
+            rapport: f64::from(largeur) / f64::from(hauteur),
+        });
+    }
+    Ok(images)
+}
+
+type Images = HashMap<Uuid, (IdImage, f64)>;
+
 /// Un fichier pour un ou plusieurs bulletins, chacun avec sa pagination.
-pub fn composer(impressions: &[Impression<'_>]) -> Vec<u8> {
+pub fn composer(impressions: &[Impression<'_>], images: Vec<ImageCitee>) -> Vec<u8> {
     let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(11.0));
+    let images: Images = images
+        .into_iter()
+        .map(|citee| (citee.id, (doc.ajouter_image(citee.image), citee.rapport)))
+        .collect();
     if let [impression] = impressions {
         let bulletin = impression.bulletin;
         doc.titre(format!("Bulletin {}", bulletin.number));
@@ -70,7 +129,7 @@ pub fn composer(impressions: &[Impression<'_>]) -> Vec<u8> {
         doc.cree_le(date);
     }
     for impression in impressions {
-        imprimer_bulletin(&mut doc, impression);
+        imprimer_bulletin(&mut doc, impression, &images);
     }
     doc.terminer()
 }
@@ -139,7 +198,7 @@ fn absences(bulletin: &Instantane) -> String {
     )
 }
 
-fn imprimer_bulletin(doc: &mut Document, impression: &Impression<'_>) {
+fn imprimer_bulletin(doc: &mut Document, impression: &Impression<'_>, images: &Images) {
     let bulletin = impression.bulletin;
     let court = impression
         .empreinte
@@ -171,7 +230,8 @@ fn imprimer_bulletin(doc: &mut Document, impression: &Impression<'_>) {
         }
         Etat::Publie => {}
     }
-    en_tete(doc, bulletin);
+    let logo = impression.logo().and_then(|id| images.get(&id));
+    en_tete(doc, bulletin, logo.map(|(image, _)| *image));
     identite(doc, bulletin);
     for bloc in &bulletin.blocks {
         tableau_de_notes(doc, bloc, bulletin.blocks.len() > 1);
@@ -187,10 +247,18 @@ fn imprimer_bulletin(doc: &mut Document, impression: &Impression<'_>) {
         synthese_annuelle(doc, bulletin);
     }
     conclusion(doc, bulletin);
-    signatures(doc, bulletin);
+    let cases: Vec<_> = bulletin
+        .signatures
+        .iter()
+        .map(|signature| {
+            let image = impression.signature(signature);
+            (signature, image.and_then(|id| images.get(&id)).copied())
+        })
+        .collect();
+    signatures(doc, &cases);
 }
 
-fn en_tete(doc: &mut Document, bulletin: &Instantane) {
+fn en_tete(doc: &mut Document, bulletin: &Instantane, logo: Option<IdImage>) {
     let ecole = &bulletin.school;
     let adresse = joindre(&[
         ecole.address.as_deref(),
@@ -217,7 +285,7 @@ fn en_tete(doc: &mut Document, bulletin: &Instantane) {
             droite = droite.ligne(format!("{libelle} : {valeur}"), petit.droite());
         }
     }
-    doc.colonnes(6.0, &[gauche, droite]);
+    doc.colonnes_avec_logo(logo, 36.0, 6.0, vec![gauche, droite]);
     doc.espace(2.0);
     doc.filet(0.8);
     doc.espace(2.5);
@@ -301,8 +369,24 @@ fn maximum_commun(bloc: &Bloc, rang: usize) -> Option<rust_decimal::Decimal> {
     maxima.all(|case| case.max == premier).then_some(premier)
 }
 
+/// Corps et marge intérieure du tableau de notes.
+const CORPS_NOTES: f64 = 8.0;
+const AIR_NOTES: f64 = 1.2;
+
+/// Largeur d'une colonne de notes : le plus long mot de son titre ne se coupe
+/// pas (« EXAME / N »), sauf si les noms des cours en manquaient de place.
+fn largeur_de_note(titre: &str, plafond: f64) -> f64 {
+    let style = Style::corps().taille(CORPS_NOTES).gras();
+    let mot = titre
+        .split_whitespace()
+        .map(|mot| Document::mesurer(mot, &style))
+        .fold(0.0, f64::max);
+    (mot + 2.0 * AIR_NOTES + 0.2).min(plafond).max(14.0)
+}
+
 fn tableau_de_notes(doc: &mut Document, bloc: &Bloc, titre: bool) {
-    const NOTE: f64 = 14.0;
+    // Les autres colonnes fixes font 87 mm ; les cours en gardent au moins 40.
+    let plafond = (doc.largeur() - 127.0) / bloc.columns.len().max(1) as f64;
     let maxima: Vec<_> = (0..bloc.columns.len())
         .map(|rang| maximum_commun(bloc, rang))
         .collect();
@@ -311,7 +395,9 @@ fn tableau_de_notes(doc: &mut Document, bloc: &Bloc, titre: bool) {
         ColonnePdf::fixe("MAX", 11.0).a_droite(),
     ];
     for (colonne, maximum) in bloc.columns.iter().zip(&maxima) {
-        colonnes.push(ColonnePdf::fixe(titre_de_colonne(colonne, *maximum), NOTE).a_droite());
+        let titre = titre_de_colonne(colonne, *maximum);
+        let largeur = largeur_de_note(&titre, plafond);
+        colonnes.push(ColonnePdf::fixe(titre, largeur).a_droite());
     }
     colonnes.extend([
         ColonnePdf::fixe("TOTAL", 18.0).a_droite(),
@@ -322,8 +408,8 @@ fn tableau_de_notes(doc: &mut Document, bloc: &Bloc, titre: bool) {
     ]);
     let mut tableau = Tableau::nouveau(colonnes)
         .quadrillage(Quadrillage::Complet)
-        .taille(8.0)
-        .air(1.2, 0.55)
+        .taille(CORPS_NOTES)
+        .air(AIR_NOTES, 0.55)
         .centrer_verticalement();
     for ligne in &bloc.subjects {
         tableau.ligne(cellules(ligne, &maxima));
@@ -491,28 +577,67 @@ fn conclusion(doc: &mut Document, bulletin: &Instantane) {
     doc.espace(3.0);
 }
 
-fn signatures(doc: &mut Document, bulletin: &Instantane) {
-    const HAUTEUR: f64 = 27.0;
-    let nombre = bulletin.signatures.len().max(1) as f64;
-    doc.reserver(HAUTEUR);
+/// Ce qu'un titre de plus de deux lignes et un nom de plus d'une ligne ajoutent
+/// à la hauteur d'une case.
+fn debords(signature: &Signature, largeur: f64) -> (f64, f64) {
+    let style = Style::corps().taille(8.5);
+    let au_dela = |texte: &str, style: Style, admis: &str| {
+        let hauteur = |texte: &str| Document::hauteur(texte, &style, largeur);
+        (hauteur(texte) - hauteur(admis)).max(0.0)
+    };
+    let nom = signature.name.as_deref().unwrap_or_default();
+    (
+        au_dela(&signature.title, style.gras(), "\n"),
+        au_dela(nom, style, ""),
+    )
+}
+
+/// Une case par signataire, avec sa signature imprimée s'il y en a une et le
+/// rapport de sa largeur à sa hauteur.
+fn signatures(doc: &mut Document, cases: &[(&Signature, Option<(IdImage, f64)>)]) {
+    let nombre = cases.len().max(1) as f64;
     let largeur = doc.largeur() / nombre;
+    let interieur = largeur - 4.0;
+    // Une signature imprimée ne recouvre aucun texte et un nom long reste dans
+    // le cadre, qui grandit. Sans elle, rien ne change : un bulletin déjà remis
+    // se réimprime tel quel.
+    let imprimee = cases.iter().any(|(_, image)| image.is_some());
+    let debords: Vec<(f64, f64)> = cases
+        .iter()
+        .map(|(signature, _)| {
+            if imprimee {
+                debords(signature, interieur)
+            } else {
+                (0.0, 0.0)
+            }
+        })
+        .collect();
+    let ajouts = debords.iter().map(|(titre, nom)| titre + nom);
+    let hauteur_du_cadre = 27.0 + ajouts.fold(0.0, f64::max);
+    doc.reserver(hauteur_du_cadre);
     let y = doc.position();
-    for (rang, signature) in bulletin.signatures.iter().enumerate() {
+    for (rang, ((signature, image), (_, debord))) in cases.iter().zip(debords).enumerate() {
         let x = doc.gauche() + rang as f64 * largeur;
         let cadre = Cadre {
             trait_pt: Some(0.4),
             fond: None,
         };
-        doc.rectangle(x, y, largeur, HAUTEUR, cadre);
-        let interieur = largeur - 4.0;
+        doc.rectangle(x, y, largeur, hauteur_du_cadre, cadre);
         let titre = Style::corps().taille(8.5).gras().centre();
         doc.texte_dans(x + 2.0, y + 1.5, interieur, &signature.title, &titre);
+        let haut_du_nom = y + hauteur_du_cadre - 6.0 - debord;
         if let Some(nom) = &signature.name {
             let nom_style = Style::corps().taille(8.5).centre();
-            doc.texte_dans(x + 2.0, y + HAUTEUR - 6.0, interieur, nom, &nom_style);
+            doc.texte_dans(x + 2.0, haut_du_nom, interieur, nom, &nom_style);
+        }
+        if let Some((image, rapport)) = *image {
+            let hauteur = (interieur / rapport).min(11.0);
+            let marge = (largeur - hauteur * rapport) / 2.0;
+            let haut = haut_du_nom - 0.5 - hauteur;
+            doc.poser_image(image, x + marge, haut, interieur, hauteur);
         }
     }
-    doc.aller_a(y + HAUTEUR);
+    doc.aller_a(y + hauteur_du_cadre);
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -598,12 +723,14 @@ pub async fn imprimer(
     // Cette trace dit aussi au portail Famille que le bulletin a été ouvert.
     op.auditer("reportcard.downloaded", "report_card", Some(id), None, None)
         .await?;
-    op.valider().await?;
-    let pdf = composer(&[Impression {
+    let impressions = [Impression {
         bulletin: &bulletin,
         empreinte: &empreinte,
         etat: etat_bulletin,
-    }]);
+    }];
+    let images = charger_images(&mut op, &impressions).await?;
+    op.valider().await?;
+    let pdf = composer(&impressions, images);
     Ok(repondre(pdf, &format!("bulletin-{}", bulletin.number)))
 }
 
@@ -662,7 +789,6 @@ pub async fn imprimer_classe(
         .await?;
         bulletins.push(ligne.verifier()?);
     }
-    op.valider().await?;
     let impressions: Vec<Impression<'_>> = bulletins
         .iter()
         .map(|(bulletin, empreinte, etat)| Impression {
@@ -671,6 +797,62 @@ pub async fn imprimer_classe(
             etat: *etat,
         })
         .collect();
+    let images = charger_images(&mut op, &impressions).await?;
+    op.valider().await?;
     let nom = format!("bulletins-{}", impressions.len());
-    Ok(repondre(composer(&impressions), &nom))
+    Ok(repondre(composer(&impressions, images), &nom))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_nom_long_reste_dans_le_cadre_signe_et_ne_change_rien_sans_signature() {
+        // En-tête JPEG seul, 60 × 20 : assez pour placer une image.
+        let trame = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 60, 1, 1, 0x11, 0,
+        ];
+        let hauteur_du_cadre = |nom: &str, imprimee: bool| {
+            let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(11.0));
+            let image = doc.ajouter_image(Image::lire(&trame).expect("image"));
+            let signature = Signature {
+                title: "Préfet des études".into(),
+                name: Some(nom.into()),
+                image_id: None,
+            };
+            let debut = doc.position();
+            signatures(
+                &mut doc,
+                &[(&signature, imprimee.then_some((image, 3.0))); 4],
+            );
+            doc.position() - debut
+        };
+        let long = "Mukendi Kabongo Jean-Baptiste";
+        let ligne = Document::hauteur("", &Style::corps().taille(8.5), 40.0);
+        for (nom, imprimee, attendue) in [
+            ("Joseph Mbuyi", true, 27.0),
+            (long, true, 27.0 + ligne),
+            (long, false, 27.0),
+        ] {
+            let hauteur = hauteur_du_cadre(nom, imprimee);
+            assert!((hauteur - attendue).abs() < 0.001, "{nom} : {hauteur} mm");
+        }
+    }
+
+    #[test]
+    fn le_titre_d_une_colonne_de_notes_ne_se_coupe_pas() {
+        let style = Style::corps().taille(CORPS_NOTES).gras();
+        for titre in ["P1\n/20", "EXAMEN\n/40", "INTERROGATION\n/10"] {
+            let largeur = largeur_de_note(titre, 40.0);
+            let hauteur = Document::hauteur(titre, &style, largeur - 2.0 * AIR_NOTES);
+            let deux_lignes = Document::hauteur("A\nB", &style, 40.0);
+            assert!(
+                (hauteur - deux_lignes).abs() < 0.001,
+                "{titre} : {largeur} mm"
+            );
+        }
+        assert!((largeur_de_note("P1", 40.0) - 14.0).abs() < f64::EPSILON);
+        assert!((largeur_de_note("INTERROGATION", 18.0) - 18.0).abs() < f64::EPSILON);
+    }
 }
