@@ -22,6 +22,7 @@ public struct CodeErreur: RawRepresentable, Hashable, Codable, Sendable, Express
     public static let ticketEnrolementInvalide: CodeErreur = "MFA_ENROLLMENT_TICKET_INVALID"
     public static let ticketSelectionInvalide: CodeErreur = "SELECTION_TICKET_INVALID"
     public static let etablissementNonAutorise: CodeErreur = "TENANT_NOT_AUTHORIZED"
+    public static let lienExpire: CodeErreur = "DOWNLOAD_LINK_EXPIRED"
 }
 
 /// Refus explicite du serveur : `{ code, message, details, request_id }` (architecture § 9.2).
@@ -60,6 +61,15 @@ public enum ErreurApi: Error, Equatable, Sendable {
     }
 
     public var code: CodeErreur? { refus?.code }
+
+    /// Statut HTTP, quand le serveur a répondu.
+    public var statut: Int? {
+        switch self {
+        case .refus(let refus): return refus.statut
+        case .illisible(let statut, _): return statut
+        default: return nil
+        }
+    }
 
     /// Vrai si une nouvelle tentative identique a une chance d'aboutir plus tard.
     public var estPassagere: Bool {

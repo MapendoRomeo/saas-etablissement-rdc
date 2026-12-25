@@ -152,6 +152,11 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
         public let balanceMinor: Int64
         public let status: Etat
         public let overdue: Bool?
+        /// Échéances en vigueur : celles accordées à la famille s'il y en a, sinon celles des
+        /// frais ; absentes d'une API plus ancienne.
+        public let installments: [Echeance]?
+        /// Dates accordées à cette seule famille ; `nil` si aucune.
+        public let paymentPlan: Echeancier?
 
         public var total: Montant { Montant(unitesMineures: totalMinor, devise: currency) }
         public var regle: Montant { Montant(unitesMineures: paidMinor, devise: currency) }
@@ -189,6 +194,49 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
 
             public var id: String { libelle }
         }
+
+        /// Dates de paiement accordées à la famille, tant que la facture reste à régler.
+        public var echeancesAccordees: [Echeance] {
+            guard paymentPlan != nil, status != .annulee, balanceMinor > 0 else { return [] }
+            return installments ?? []
+        }
+
+        /// Ce qu'il reste à payer de cette échéance ; son montant entier une fois payée.
+        public func montant(_ echeance: Echeance) -> Montant {
+            Montant(unitesMineures: echeance.resteMinor > 0 ? echeance.resteMinor : echeance.amountMinor, devise: currency)
+        }
+    }
+
+    public struct Echeance: Decodable, Equatable, Hashable, Identifiable, Sendable {
+        /// 0 : somme à régler de nouveau, après l'annulation d'un ancien paiement.
+        public let sequence: Int
+        public let label: String
+        public let dueDate: JourCalendaire?
+        public let amountMinor: Int64
+        public let paidMinor: Int64
+        public let overdue: Bool
+
+        public var id: Int { sequence }
+        var resteMinor: Int64 { max(0, amountMinor - paidMinor) }
+
+        /// Un avoir baisse les échéances accordées au lieu de les couvrir : couverte veut donc
+        /// dire payée.
+        public var etat: String {
+            guard resteMinor > 0 else { return "Payée" }
+            guard let dueDate else { return "À payer" }
+            let terme = overdue ? "En retard depuis le \(dueDate.court)" : "Avant le \(dueDate.court)"
+            return paidMinor > 0 ? terme + ", déjà payée en partie" : terme
+        }
+    }
+
+    public struct Echeancier: Decodable, Equatable, Hashable, Sendable {
+        /// Motif de l'accord, écrit pour la famille.
+        public let reason: String?
+        public let grantedAt: Date?
+
+        public var titre: String {
+            grantedAt.map { "Échéancier accordé le \(FormatDate.long($0))" } ?? "Échéancier accordé"
+        }
     }
 
     public struct Paiement: Decodable, Equatable, Hashable, Identifiable, Sendable {
@@ -202,6 +250,64 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
         public let receiptNumber: String?
 
         public var montant: Montant { Montant(unitesMineures: amountMinor, devise: currency) }
+    }
+}
+
+/// `GET /finance/discounts?student_id=` : remise demandée pour un enfant. Une famille ne reçoit
+/// que les décisions ; un parent employé par l'école reçoit aussi les demandes en attente.
+public struct Remise: Decodable, Equatable, Identifiable, Sendable {
+    public enum Etat: String, ValeurOuverte, Sendable {
+        case attendue = "pending"
+        case accordee = "approved"
+        case refusee = "rejected"
+        case inconnu
+    }
+
+    public struct Deduit: Decodable, Equatable, Sendable {
+        public let currency: String
+        public let amountMinor: Int64
+    }
+
+    public let id: UUID
+    public let year: ReferenceNommee?
+    /// `nil` : tous les frais de l'année.
+    public let fee: ReferenceNommee?
+    public let percentage: Decimale?
+    public let amountMinor: Int64?
+    public let currency: String?
+    /// Montants déjà déduits de factures, un par devise.
+    public let applied: [Deduit]?
+    public let reason: String
+    public let status: Etat
+    public let decidedAt: Date?
+    /// Mot de la personne qui a décidé, écrit pour la famille.
+    public let decisionNote: String?
+
+    public var estDecidee: Bool { status == .accordee || status == .refusee }
+
+    /// « 25 % sur Minerval », « 50,00 USD sur tous les frais »
+    public var titre: String {
+        let valeur: String
+        if let percentage {
+            valeur = FormatNote.texte(percentage.valeur) + espaceInsecable + "%"
+        } else if let amountMinor, let currency {
+            valeur = Montant(unitesMineures: amountMinor, devise: currency).texte
+        } else {
+            valeur = "Remise"
+        }
+        return valeur + " sur " + (fee?.name ?? "tous les frais")
+    }
+
+    /// « Accordée le 25 décembre 2026 », « Non accordée le 25 décembre 2026 »
+    public var decision: String {
+        let mot = status == .accordee ? "Accordée" : "Non accordée"
+        return decidedAt.map { "\(mot) le \(FormatDate.long($0))" } ?? mot
+    }
+
+    /// « 50,00 USD », un montant par devise ; `nil` si aucune facture n'en tient encore compte.
+    public var dejaDeduit: String? {
+        guard status == .accordee, let applied, !applied.isEmpty else { return nil }
+        return applied.map { Montant(unitesMineures: $0.amountMinor, devise: $0.currency).texte }.joined(separator: " et ")
     }
 }
 

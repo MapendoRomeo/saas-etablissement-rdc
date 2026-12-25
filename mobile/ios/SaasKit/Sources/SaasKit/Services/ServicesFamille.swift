@@ -40,6 +40,16 @@ public struct ServiceFamille: Sendable {
         lecteur.ressource(RequeteApi(.get, chemin(enfant, "finance")), FinancesEnfant.self)
     }
 
+    /// Remises que l'école a accordées ou refusées à l'enfant, toutes années comprises.
+    public func remises(enfant: UUID) -> Ressource<[Remise]> {
+        lecteur.ressource(
+            RequeteApi(.get, "/api/v1/finance/discounts", parametres: parametresDefinis([
+                "student_id": enfant.texteApi, "page_size": "100",
+            ])),
+            Liste<Remise>.self
+        ).map { $0.items.filter(\.estDecidee) }
+    }
+
     public func documents(enfant: UUID) -> Ressource<[DocumentPartage]> {
         lecteur.ressource(
             RequeteApi(.get, "/api/v1/documents", parametres: parametresDefinis([
@@ -55,6 +65,8 @@ public enum DocumentDistant: Hashable, Sendable {
     case bulletin(UUID)
     case facture(UUID)
     case recu(UUID)
+    case fichePaie(UUID)
+    /// Fichier déposé par l'école, dans le stockage ; les autres sont des PDF composés par l'API.
     case document(UUID)
 
     var chemin: String {
@@ -62,6 +74,7 @@ public enum DocumentDistant: Hashable, Sendable {
         case .bulletin(let id): return "/api/v1/report-cards/\(id.texteApi)/pdf"
         case .facture(let id): return "/api/v1/finance/invoices/\(id.texteApi)/pdf"
         case .recu(let id): return "/api/v1/finance/receipts/\(id.texteApi)/pdf"
+        case .fichePaie(let id): return "/api/v1/payroll/payslips/\(id.texteApi)/pdf"
         case .document(let id): return "/api/v1/documents/\(id.texteApi)/download"
         }
     }
@@ -72,7 +85,9 @@ public struct FichierTelecharge: Equatable, Sendable {
     public let nom: String
 }
 
-/// Télécharge un document, soit directement, soit par l'URL signée renvoyée par l'API.
+/// Télécharge un document par une adresse signée, valable quelques minutes : celle du stockage
+/// pour un fichier déposé, celle de l'API pour un PDF. Le serveur revérifie la session, le droit
+/// et le lien avec l'élève à l'ouverture, puis trace la consultation.
 public struct ServiceDocuments: Sendable {
     private let client: ClientAuthentifie
     private let configuration: ConfigurationApi
@@ -87,6 +102,38 @@ public struct ServiceDocuments: Sendable {
     private struct LienSigne: Decodable { let url: String }
 
     public func telecharger(_ document: DocumentDistant, nom: String) async throws -> FichierTelecharge {
+        if case .document = document { return try await telechargerFichierDepose(document, nom: nom) }
+        guard let lien = try await demanderLien(document) else {
+            return try fichier(try await client.executer(RequeteApi(.get, document.chemin)), nom: nom)
+        }
+        do {
+            return try fichier(try await client.ouvrirLienSigne(lien), nom: nom)
+        } catch let erreur as ErreurApi where erreur.code == .lienExpire {
+            // Un réseau lent a pu épuiser la durée du lien : un second, une seule fois.
+            guard let nouveau = try await demanderLien(document) else { throw erreur }
+            return try fichier(try await client.ouvrirLienSigne(nouveau), nom: nom)
+        }
+    }
+
+    private struct DemandeDeLien: Encodable { let path: String }
+
+    private static let racineDesLiens = "/api/v1/downloads"
+
+    /// Adresse relative à l'API ; `nil` si le serveur, plus ancien, ne signe pas encore de lien.
+    private func demanderLien(_ document: DocumentDistant) async throws -> String? {
+        let lien: LienSigne
+        do {
+            lien = try await client.envoyer(
+                RequeteApi.json(.post, Self.racineDesLiens, DemandeDeLien(path: document.chemin)), reponse: LienSigne.self
+            )
+        } catch let erreur as ErreurApi where erreur.statut == 404 {
+            return nil
+        }
+        guard lien.url.hasPrefix(Self.racineDesLiens + "/") else { throw ErreurApi.illisible(statut: 201, reference: nil) }
+        return lien.url
+    }
+
+    private func telechargerFichierDepose(_ document: DocumentDistant, nom: String) async throws -> FichierTelecharge {
         let reponse = try await client.executer(RequeteApi(.get, document.chemin))
         guard reponse.typeContenu?.lowercased().contains("json") == true else {
             return try fichier(reponse, nom: nom)

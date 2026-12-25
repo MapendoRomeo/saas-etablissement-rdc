@@ -177,6 +177,11 @@ public struct ClientAuthentifie: Sendable {
         }
     }
 
+    /// Lien signé par notre API : il porte sa propre autorisation, la session n'est pas présentée.
+    func ouvrirLienSigne(_ chemin: String) async throws -> ReponseBrute {
+        try await client.executer(RequeteApi(.get, chemin), jeton: nil)
+    }
+
     /// Seul `SESSION_INVALID` justifie un renouvellement : un autre `401` (code MFA refusé,
     /// identité à confirmer) concerne la demande, pas la session.
     static func estRefusDeSession(_ erreur: ErreurApi) -> Bool {

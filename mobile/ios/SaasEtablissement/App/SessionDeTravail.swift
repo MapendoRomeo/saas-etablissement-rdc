@@ -131,6 +131,11 @@ final class SessionDeTravail: ObservableObject {
         profil.map { NavigationParRole.onglets(espace, $0) } ?? []
     }
 
+    /// Écrans hors onglets ouverts à ce compte.
+    var ecrans: Set<Ecran> {
+        profil.map { NavigationParRole.ecrans(espace, $0) } ?? []
+    }
+
     func choisir(_ nouvel: Espace) {
         guard let profil else { return }
         preferences.espace = nouvel

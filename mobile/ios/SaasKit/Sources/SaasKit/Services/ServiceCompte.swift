@@ -13,6 +13,11 @@ public struct ServiceCompte: Sendable {
         lecteur.ressource(RequeteApi(.get, "/api/v1/me"), ProfilUtilisateur.self)
     }
 
+    /// Fiches de paie de la personne connectée, sans permission particulière.
+    public func fichesDePaie() -> Ressource<[FicheDePaie]> {
+        lecteur.enLigne(RequeteApi(.get, "/api/v1/payroll/me/payslips"), Liste<FicheDePaie>.self).map(\.items)
+    }
+
     private struct Sessions: Decodable, Sendable { let sessions: [SessionAppareil] }
 
     public func sessions() -> Ressource<[SessionAppareil]> {
@@ -60,6 +65,35 @@ public struct ServiceNotifications: Sendable {
 
     public func toutMarquerLu() async throws {
         try await client.envoyer(RequeteApi(.post, "/api/v1/notifications/read-all"))
+    }
+
+    private static let cheminPreferences = "/api/v1/notifications/preferences"
+
+    public func preferences() -> Ressource<PreferencesNotifications> {
+        lecteur.enLigne(RequeteApi(.get, Self.cheminPreferences), PreferencesNotifications.self)
+    }
+
+    private struct Reglages: Encodable { let items: [Reglage] }
+
+    /// Un canal absent garde son réglage.
+    private struct Reglage: Encodable {
+        let notificationType: String
+        let inApp: Bool?
+        let email: Bool?
+        let push: Bool?
+    }
+
+    /// Change un seul réglage et rend l'ensemble, tel que le serveur l'a retenu.
+    public func regler(_ type: String, _ canal: CanalNotification, actif: Bool) async throws -> PreferencesNotifications {
+        let reglage = Reglage(
+            notificationType: type,
+            inApp: canal == .application ? actif : nil,
+            email: canal == .courriel ? actif : nil,
+            push: canal == .telephone ? actif : nil
+        )
+        return try await client.envoyer(
+            RequeteApi.json(.put, Self.cheminPreferences, Reglages(items: [reglage])), reponse: PreferencesNotifications.self
+        )
     }
 }
 

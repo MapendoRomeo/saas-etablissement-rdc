@@ -9,6 +9,8 @@ enum Couleurs {
     /// sa variante sombre n'offre qu'un contraste de 2:1 avec le blanc.
     static let bouton = Color(clair: 0x0F5C6E, sombre: 0x1B7D92)
     static let boutonDanger = Color(clair: 0xB3261E, sombre: 0xCF453B)
+    /// Seul repère d'un champ vide : 3:1 au moins avec le fond.
+    static let contourDeChamp = Color(uiColor: .systemGray)
 }
 
 /// Sens d'un statut : une couleur n'en a qu'un, et elle accompagne toujours un mot ou une icône.

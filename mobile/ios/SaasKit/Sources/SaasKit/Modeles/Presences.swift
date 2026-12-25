@@ -104,3 +104,60 @@ public struct HistoriquePresences: Decodable, Equatable, Sendable {
     public let summary: Resume
     public let records: [Evenement]
 }
+
+/// `GET /attendance/justifications` : demande de justification d'une absence. Le motif peut
+/// toucher à la santé ou à la famille : il se lit en ligne et n'est jamais gardé sur l'appareil.
+public struct Justificatif: Decodable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let student: ReferenceEleve
+    public let classe: ReferenceClasse
+    public let startDate: JourCalendaire
+    public let endDate: JourCalendaire
+    public let reason: String
+    /// Pièce jointe, lisible avec `document.read` seulement.
+    public let documentId: UUID?
+    public let submittedBy: Libelle?
+    public let createdAt: Date?
+    /// Absences déjà relevées à ces dates, qu'une acceptation justifierait.
+    public let unjustifiedCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, student, startDate, endDate, reason, documentId, submittedBy, createdAt, unjustifiedCount
+        case classe = "class"
+    }
+
+    /// « 12/10/2026 » ou « 12/10/2026 au 14/10/2026 »
+    public var dates: String {
+        startDate == endDate ? startDate.court : "\(startDate.court) au \(endDate.court)"
+    }
+
+    /// Ce qu'une acceptation changerait, dit avant de décider.
+    public var effetAttendu: String {
+        guard let nombre = unjustifiedCount, nombre > 0 else {
+            return "Aucune absence n’est encore relevée à ces dates. Celles que l’appel relèvera seront justifiées."
+        }
+        return Pluriel.texte(nombre, "absence sera justifiée", "absences seront justifiées") + "."
+    }
+}
+
+public enum DecisionJustificatif: String, Encodable, Hashable, Sendable {
+    case accepter = "accepted"
+    case refuser = "rejected"
+}
+
+/// Ce que la décision a changé ; une feuille verrouillée garde son absence.
+public struct EffetDecision: Decodable, Equatable, Sendable {
+    public let justifiedRecords: Int
+    public let lockedRecords: Int
+
+    public func resume(_ decision: DecisionJustificatif) -> String {
+        guard decision == .accepter else { return "Justificatif refusé." }
+        let change = justifiedRecords > 0
+            ? Pluriel.texte(justifiedRecords, "absence justifiée", "absences justifiées") + "."
+            : "Justificatif accepté."
+        guard lockedRecords > 0 else { return change }
+        return change + " " + Pluriel.texte(
+            lockedRecords, "feuille verrouillée n’a pas changé", "feuilles verrouillées n’ont pas changé"
+        ) + "."
+    }
+}

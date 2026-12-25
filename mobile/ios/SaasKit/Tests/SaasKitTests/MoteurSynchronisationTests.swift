@@ -27,6 +27,17 @@ final class MoteurSynchronisationTests: XCTestCase {
         return .json(#"{"results":[\#(resultats.joined(separator: ","))]}"#)
     }
 
+    /// Sans cas par défaut : un nouveau type de saisie oblige à relire cette règle (US-22-08).
+    func testAucuneDonneeFinanciereNEntreDansLaFileHorsLigne() {
+        func nature(_ contenu: ContenuSaisie) -> String {
+            switch contenu {
+            case .presence: return "présence"
+            case .note: return "note"
+            }
+        }
+        XCTAssertEqual([Appel.presence(1, .absent), Appel.note(2, "14.50")].map { nature($0.contenu) }, ["présence", "note"])
+    }
+
     func testLEnvoiRespecteLeContratDeSynchronisation() async throws {
         let serveur = ServeurSimule { requete, _ in Self.toutAccepter(requete) }
         let banc = try await banc(serveur)

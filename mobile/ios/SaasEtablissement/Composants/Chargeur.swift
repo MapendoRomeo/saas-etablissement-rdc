@@ -9,6 +9,8 @@ final class Chargeur<Valeur: Sendable>: ObservableObject {
     @Published private(set) var enCours = false
 
     private var ressource: Ressource<Valeur>
+    /// Rang du sujet affiché : la réponse d'un sujet quitté entre-temps est ignorée.
+    private var sujet = 0
 
     init(_ ressource: Ressource<Valeur>) {
         self.ressource = ressource
@@ -19,21 +21,36 @@ final class Chargeur<Valeur: Sendable>: ObservableObject {
     func charger() async {
         guard !enCours else { return }
         enCours = true
-        defer { enCours = false }
-        if lecture == nil { lecture = await ressource.enCache() }
+        let demande = sujet
+        defer { if demande == sujet { enCours = false } }
+        if lecture == nil {
+            let copie = await ressource.enCache()
+            guard demande == sujet else { return }
+            lecture = copie
+        }
         do {
-            lecture = try await ressource.charger()
+            let recue = try await ressource.charger()
+            guard demande == sujet else { return }
+            lecture = recue
             erreur = nil
         } catch {
             let echec = ErreurApi.depuis(error)
-            guard echec != .annulee else { return }
+            guard demande == sujet, echec != .annulee else { return }
             if let statut = echec.refus?.statut, statut == 403 || statut == 404 { lecture = nil }
             erreur = echec
         }
     }
 
-    /// Change de sujet (autre enfant, autre période) : rien de l'ancien ne doit rester visible.
+    /// Valeur rendue par une écriture : inutile de relire.
+    func adopter(_ valeur: Valeur) {
+        lecture = Lecture(valeur: valeur, misAJourLe: Date(), provientDuCache: false)
+        erreur = nil
+    }
+
+    /// Change de sujet (autre enfant, autre période, autre recherche) : rien de l'ancien ne doit
+    /// rester visible.
     func remplacer(par nouvelle: Ressource<Valeur>) async {
+        sujet += 1
         ressource = nouvelle
         lecture = nil
         erreur = nil
@@ -45,6 +62,10 @@ final class Chargeur<Valeur: Sendable>: ObservableObject {
 /// Enveloppe commune des écrans de consultation : attente, erreur, données et fraîcheur.
 struct VueChargee<Valeur: Sendable, Contenu: View>: View {
     @ObservedObject var chargeur: Chargeur<Valeur>
+    /// Explication donnée sans réseau, pour ce qui n'est pas gardé sur l'appareil.
+    var horsLigne: String?
+    /// Lecture complémentaire, relancée avec la principale.
+    var aussi: (() async -> Void)?
     @ViewBuilder let contenu: (Valeur) -> Contenu
 
     var body: some View {
@@ -52,17 +73,24 @@ struct VueChargee<Valeur: Sendable, Contenu: View>: View {
             if let lecture = chargeur.lecture {
                 contenu(lecture.valeur)
                     .safeAreaInset(edge: .top, spacing: 0) { fraicheur(lecture) }
+            } else if chargeur.erreur == .horsLigne, let horsLigne {
+                EtatVide(phrase: horsLigne, symbole: "wifi.slash", action: ("Réessayer", { Task { await charger() } }))
             } else if let erreur = chargeur.erreur {
-                EtatErreur(erreur: erreur) { Task { await chargeur.charger() } }
+                EtatErreur(erreur: erreur) { Task { await charger() } }
             } else {
                 Squelette()
             }
         }
-        .task { await chargeur.charger() }
+        .task { await charger() }
         .refreshable {
             // Tâche indépendante : la mise à jour de la vue annulerait sinon le rafraîchissement.
-            await Task { await chargeur.charger() }.value
+            await Task { await charger() }.value
         }
+    }
+
+    private func charger() async {
+        await chargeur.charger()
+        await aussi?()
     }
 
     @ViewBuilder

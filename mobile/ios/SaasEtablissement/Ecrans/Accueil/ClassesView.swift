@@ -6,6 +6,13 @@ struct ClassesView: View {
 
     var body: some View {
         ListeDesClasses(service: session.scolarite)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if session.ecrans.contains(.rechercheEleves) {
+                    AccesEnTete(titre: "Chercher un élève", symbole: "magnifyingglass") {
+                        RechercheElevesView(service: session.scolarite)
+                    }
+                }
+            }
             .navigationTitle("Classes")
             .navigationDestination(for: ReferenceClasse.self) { ClasseView(session: session, classe: $0) }
     }

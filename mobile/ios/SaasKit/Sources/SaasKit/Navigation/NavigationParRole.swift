@@ -58,6 +58,11 @@ public enum Onglet: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+/// Écran ouvert depuis un onglet, réservé à certains comptes.
+public enum Ecran: CaseIterable, Hashable, Sendable {
+    case fichesDePaie, justificatifs, rechercheEleves
+}
+
 /// Calcul de l'affichage d'après `GET /api/v1/me` (ux-design § 5.3). Il ne protège rien :
 /// chaque appel est revérifié par le serveur.
 public enum NavigationParRole {
@@ -93,11 +98,38 @@ public enum NavigationParRole {
         }
     }
 
+    /// Écrans hors onglets, selon les droits, l'abonnement et l'espace choisi.
+    public static func ecrans(_ espace: Espace, _ profil: ProfilUtilisateur) -> Set<Ecran> {
+        var ecrans: Set<Ecran> = []
+        // Chacun lit ses propres fiches, sans permission particulière.
+        if profil.profiles.employeeId != nil, profil.aLeModule("payroll") { ecrans.insert(.fichesDePaie) }
+        if !espace.estFamilial, profil.peut("attendance.justify"), profil.aLeModule("attendance") {
+            ecrans.insert(.justificatifs)
+        }
+        // L'enseignant et le surveillant partent de leurs classes.
+        if espace == .direction, profil.peut("student.read"), profil.aLeModule("people") { ecrans.insert(.rechercheEleves) }
+        return ecrans
+    }
+
     /// L'espace mémorisé reste actif tant que le compte y a droit.
     public static func espaceActif(_ profil: ProfilUtilisateur, memorise: Espace?) -> Espace {
         let ouverts = espaces(profil)
         guard let memorise, ouverts.contains(memorise) else { return ouverts[0] }
         return memorise
+    }
+}
+
+extension Ecran {
+    /// Écran du personnel désigné par une notification ; le compte doit encore y avoir accès.
+    public init?(_ notification: NotificationRecue) {
+        guard let lien = notification.link else { return nil }
+        if lien.hasPrefix("/compte/fiches-de-paie") {
+            self = .fichesDePaie
+        } else if lien.hasPrefix("/scolarite/presences?"), lien.contains("onglet=justificatifs") {
+            self = .justificatifs
+        } else {
+            return nil
+        }
     }
 }
 

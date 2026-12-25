@@ -119,7 +119,7 @@ struct ChampDeSaisie<Champ: View>: View {
                 .frame(minHeight: 48)
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(erreur == nil ? Color(uiColor: .systemGray) : TonStatut.danger.texte)
+                        .strokeBorder(erreur == nil ? Couleurs.contourDeChamp : TonStatut.danger.texte)
                         .allowsHitTesting(false)
                 }
                 .accessibilityLabel(libelle)

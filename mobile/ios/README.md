@@ -15,7 +15,17 @@ reste seul juge des droits et des données.
 
 ## Ce qui est vérifié, et comment
 
-<!-- verification -->
+- **À chaque demande de fusion** (job `ios` de la CI, sur macOS) : l'application est construite, puis ses
+  tests et ceux de `SaasKit` s'exécutent sur un simulateur ; une version Release est construite
+  pour un vrai iPhone, sans signature.
+- **`SaasKitTests`** : requête exacte, réponse réelle du serveur, erreurs, hors ligne, onglets et
+  écrans de chaque rôle.
+- **`SaasEtablissementTests`** : contrastes, zones à toucher de 44 points, plus grand texte sur
+  320 points de large, documents effacés, contenu masqué ; noms lus par VoiceOver, sauf si le
+  simulateur ne construit pas l'arbre d'accessibilité : ce test est alors ignoré, et le dit.
+- **Pas vérifié** : aucun parcours n'est joué dans l'application lancée. VoiceOver, le réseau
+  faible et les notifications demandent un appareil réel
+  ([parité, § 7](../../docs/planning/parite.md)).
 
 ## Organisation
 
@@ -78,6 +88,9 @@ swift test
 - Le serveur révoque la session si un jeton de rafraîchissement est présenté deux fois.
   Les rotations passent donc une par une, continuent si l'écran se ferme, et le nouveau
   jeton est écrit avant d'être utilisé.
+- Un PDF (bulletin, facture, reçu, fiche de paie) s'ouvre par un lien signé de quelques minutes
+  (`POST /downloads`), demandé avec la session puis lu sans elle. Le serveur revérifie tout à
+  l'ouverture et trace la consultation. Un lien expiré en route est redemandé une seule fois.
 - Chaque requête porte le compte et l'établissement qui l'ont émise : elle n'est jamais
   rejouée dans un autre établissement après une bascule.
 - **Déconnexion, changement de compte ou d'établissement** : tout est effacé.
@@ -137,6 +150,19 @@ aux écrans.
 Un onglet sans permission disparaît. Un compte qui cumule des rôles choisit son espace
 dans « Plus » ou « Profil ».
 
+Quatre écrans s'ouvrent depuis un onglet ; `NavigationParRole.ecrans` décide des trois premiers :
+
+| Écran | Depuis | Pour qui |
+|---|---|---|
+| Mes fiches de paie | Plus, Profil | Tout membre du personnel, module Paie souscrit |
+| Justificatifs d'absence | Présences | Qui détient `attendance.justify` |
+| Chercher un élève | Classes | Direction, avec `student.read` |
+| Ce que je reçois | Plus, Profil | Tout compte |
+
+Un salaire, le motif d'une absence et le résultat d'une recherche ne sont jamais écrits sur
+l'appareil (`LecteurApi.enLigne`). Un PDF ouvert est une copie temporaire protégée, effacée
+quand on referme la visionneuse.
+
 ## Notifications push : ce qui manque
 
 Les notifications se lisent dans l'application. **Aucun push n'est livré ni simulé.**
@@ -156,6 +182,4 @@ Pour l'activer :
 - Les évaluations se créent sur le web ; une note publiée s'y corrige, avec un motif.
 - Une note hors barème reste à l'écran, signalée, mais n'est pas conservée si l'on quitte
   la grille.
-- Les préférences de notification se règlent sur le web.
-- Aucune icône d'application n'est fournie : l'App Store la refuserait.
 - Publier demande un compte Apple Developer : aucune archive signée n'a été produite.

@@ -52,6 +52,8 @@ final class EtatApplication: ObservableObject {
 
     func demarrer() async {
         guard case .demarrage = phase, let services else { return }
+        // Une visionneuse restée ouverte quand le système a fermé l'application.
+        Documents.toutEffacer()
         if !preferences.dejaLancee {
             try? CoffreKeychain().effacer()
             preferences.dejaLancee = true

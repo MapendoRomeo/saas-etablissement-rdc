@@ -18,6 +18,25 @@ public struct EleveInscrit: Decodable, Equatable, Identifiable, Sendable {
     public var id: UUID { enrollmentId }
 }
 
+/// `GET /students` : un élève trouvé par la recherche.
+public struct EleveTrouve: Decodable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let matricule: String?
+    public let displayName: String
+    /// `nil` : sans classe cette année.
+    public let classe: ReferenceClasse?
+
+    enum CodingKeys: String, CodingKey {
+        case id, matricule, displayName
+        case classe = "class"
+    }
+
+    /// « 1re A · ELV-2026-00001 »
+    public var detail: String {
+        [classe?.displayName ?? "Sans classe", matricule].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 /// Emploi du temps d'une classe ou d'un enseignant (contrats-modules § 4.5).
 public struct EmploiDuTemps: Decodable, Equatable, Sendable {
     public let entries: [Cours]

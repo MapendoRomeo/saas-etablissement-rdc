@@ -65,13 +65,18 @@ private struct ListeDesAppels: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            Text(jour.titre)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Mesure.marge)
-                .padding(.vertical, 8)
-                .background(Color(uiColor: .systemBackground))
+            VStack(spacing: 0) {
+                Text(jour.titre)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Mesure.marge)
+                    .padding(.vertical, 8)
+                    .background(Color(uiColor: .systemBackground))
+                if session.ecrans.contains(.justificatifs) {
+                    AccesEnTete(titre: "Justificatifs d’absence", symbole: "doc.text") { JustificatifsView(session: session) }
+                }
+            }
         }
     }
 }

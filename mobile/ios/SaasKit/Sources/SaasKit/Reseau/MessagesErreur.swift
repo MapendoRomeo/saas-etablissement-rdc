@@ -95,6 +95,10 @@ public enum MessagesErreur {
         "VERSION_CONFLICT": "Cette information a été modifiée entre-temps. Actualisez puis réessayez.",
         "SYNC_BUSY": "Le service est occupé. La synchronisation reprendra d’elle-même.",
         "STORAGE_UNAVAILABLE": "Les documents sont momentanément indisponibles. Réessayez plus tard.",
+        "DOWNLOAD_LINK_EXPIRED": "Le document n’a pas pu être téléchargé à temps. Réessayez.",
+        "PAYSLIP_INTEGRITY": "Cette fiche ne correspond plus à l’original. Prévenez l’administration de l’école.",
+        "JUSTIFICATION_ALREADY_REVIEWED": "Une autre personne a déjà décidé de ce justificatif.",
+        "NOTIFICATION_MANDATORY": "Cette information est obligatoire : elle ne se désactive pas.",
         "REQUEST_TIMEOUT": "Le service met trop de temps à répondre. Réessayez dans un instant.",
         "PAYLOAD_TOO_LARGE": "L’envoi est trop volumineux.",
     ]

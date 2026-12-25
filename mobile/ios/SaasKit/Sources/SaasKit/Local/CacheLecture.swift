@@ -113,6 +113,18 @@ public struct LecteurApi: Sendable {
         )
     }
 
+    /// Lecture sans copie locale, pour ce qui ne doit pas rester sur l'appareil : un salaire, le
+    /// motif d'une absence. Hors ligne, il n'y a donc rien à montrer.
+    public func enLigne<T: Decodable & Sendable>(_ requete: RequeteApi, _ type: T.Type) -> Ressource<T> {
+        Ressource(
+            enCache: { nil },
+            charger: {
+                let valeur = try await self.client.envoyer(requete, reponse: type)
+                return Lecture(valeur: valeur, misAJourLe: self.horloge(), provientDuCache: false)
+            }
+        )
+    }
+
     private func enCache<T: Decodable & Sendable>(_ requete: RequeteApi, _ type: T.Type) async -> Lecture<T>? {
         guard let entree = await cache.lire(cle: Self.cle(requete)),
               let valeur = try? CodageJson.decoder(type, depuis: entree.donnees)

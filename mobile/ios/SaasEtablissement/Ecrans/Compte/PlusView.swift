@@ -35,7 +35,7 @@ struct PlusView: View {
                 }
             }
 
-            if !session.onglets.contains(.notifications) || saisitHorsLigne {
+            if saisitHorsLigne || justificatifsIci || session.ecrans.contains(.fichesDePaie) {
                 Section {
                     if saisitHorsLigne {
                         NavigationLink { SynchronisationView() } label: {
@@ -43,10 +43,26 @@ struct PlusView: View {
                         }
                         .badge(session.etatFile.nombreATraiter)
                     }
-                    if !session.onglets.contains(.notifications) {
-                        NavigationLink { NotificationsView() } label: { Label("Notifications", systemImage: "bell") }
-                            .badge(session.nonLues)
+                    if justificatifsIci {
+                        NavigationLink { JustificatifsView(session: session) } label: {
+                            Label("Justificatifs d’absence", systemImage: "doc.text")
+                        }
                     }
+                    if session.ecrans.contains(.fichesDePaie) {
+                        NavigationLink { FichesDePaieView(session: session) } label: {
+                            Label("Mes fiches de paie", systemImage: "banknote")
+                        }
+                    }
+                }
+            }
+
+            Section {
+                if !session.onglets.contains(.notifications) {
+                    NavigationLink { NotificationsView() } label: { Label("Notifications", systemImage: "bell") }
+                        .badge(session.nonLues)
+                }
+                NavigationLink { PreferencesNotificationsView(service: session.notifications) } label: {
+                    Label("Choisir ce que je reçois", systemImage: "bell.badge")
                 }
             }
 
@@ -83,6 +99,11 @@ struct PlusView: View {
     private var saisitHorsLigne: Bool {
         guard let profil = session.profil else { return false }
         return profil.peut("attendance.create") || profil.peut("grade.create") || !session.etatFile.estAJour
+    }
+
+    /// Un rôle propre à l'école peut traiter les justificatifs sans avoir d'onglet Présences.
+    private var justificatifsIci: Bool {
+        session.ecrans.contains(.justificatifs) && !session.onglets.contains(.presences)
     }
 
     private var etablissement: some View {

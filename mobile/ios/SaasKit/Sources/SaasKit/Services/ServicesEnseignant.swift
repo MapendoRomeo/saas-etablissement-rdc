@@ -90,6 +90,33 @@ public struct ServicePresences: Sendable {
         lecteur.ressource(RequeteApi(.get, "/api/v1/attendance/sessions/\(seance.texteApi)"), FeuilleAppel.self)
     }
 
+    /// Justificatifs en attente d'une décision, dans les classes que le compte traite.
+    public func justificatifsATraiter() -> Ressource<Page<Justificatif>> {
+        lecteur.enLigne(
+            RequeteApi(.get, "/api/v1/attendance/justifications", parametres: parametresDefinis([
+                "status": "pending", "page_size": "100",
+            ])),
+            Page<Justificatif>.self
+        )
+    }
+
+    private struct Decision: Encodable {
+        let status: DecisionJustificatif
+        let note: String?
+    }
+
+    /// Le serveur justifie les absences couvertes dans la même opération. Un refus exige une note.
+    public func traiter(_ justificatif: UUID, _ decision: DecisionJustificatif, note: String) async throws -> EffetDecision {
+        let texte = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await client.envoyer(
+            RequeteApi.json(
+                .post, "/api/v1/attendance/justifications/\(justificatif.texteApi)/review",
+                Decision(status: decision, note: texte.isEmpty ? nil : texte)
+            ),
+            reponse: EffetDecision.self
+        )
+    }
+
     private static func lire(_ donnees: Data) throws -> FeuilleAppel {
         do {
             return try CodageJson.decoder(FeuilleAppel.self, depuis: donnees)
@@ -149,6 +176,18 @@ public struct ServiceScolarite: Sendable {
 
     public func classes() -> Ressource<[Classe]> {
         lecteur.ressource(RequeteApi(.get, "/api/v1/academics/classes"), Liste<Classe>.self).map(\.items)
+    }
+
+    /// Recherche dans le périmètre du compte. Chaque frappe est une réponse différente : rien
+    /// n'en est gardé sur l'appareil.
+    public func eleves(recherche: String) -> Ressource<Page<EleveTrouve>> {
+        let texte = recherche.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lecteur.enLigne(
+            RequeteApi(.get, "/api/v1/students", parametres: parametresDefinis([
+                "q": texte.isEmpty ? nil : texte, "page_size": "50",
+            ])),
+            Page<EleveTrouve>.self
+        )
     }
 
     public func monEmploiDuTemps() -> Ressource<EmploiDuTemps> {

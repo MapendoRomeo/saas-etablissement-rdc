@@ -15,7 +15,7 @@ final class ContratsTests: XCTestCase {
 
     static func profil(
         roles: [String], permissions: [String] = [], modules: [String]? = nil, proprietaire: Bool = false,
-        enseignant: Bool = false, tuteur: Bool = false, eleve: Bool = false
+        enseignant: Bool = false, tuteur: Bool = false, eleve: Bool = false, employe: Bool = false
     ) throws -> ProfilUtilisateur {
         let id = "01900000-0000-7000-8000-0000000000aa"
         let codes = roles.map { #"{"kind":"system","code":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
@@ -26,7 +26,7 @@ final class ContratsTests: XCTestCase {
          "tenant":{"id":"\(id)","name":"École Lumière","status":"active","base_currency":"USD","timezone":"Africa/Kinshasa"},
          "membership_id":"\(id)","is_owner":\(proprietaire),"roles":[\(codes)],"permissions":[\(droits)],"modules":\(souscrits),"platform_permissions":[],
          "person":null,
-         "profiles":{"teacher_id":\(enseignant ? "\"\(id)\"" : "null"),"student_id":\(eleve ? "\"\(id)\"" : "null"),"guardian_id":\(tuteur ? "\"\(id)\"" : "null"),"employee_id":null},
+         "profiles":{"teacher_id":\(enseignant ? "\"\(id)\"" : "null"),"student_id":\(eleve ? "\"\(id)\"" : "null"),"guardian_id":\(tuteur ? "\"\(id)\"" : "null"),"employee_id":\(employe ? "\"\(id)\"" : "null")},
          "current_year":{"id":"\(id)","name":"2026-2027","status":"active"},
          "periods":[
            {"id":"01900000-0000-7000-8000-0000000000f0","name":"1er semestre","status":"open","parent_period_id":null},
@@ -218,7 +218,7 @@ final class ContratsTests: XCTestCase {
 
     func testUnPdfDirectEstEnregistreSousUnNomSur() async throws {
         let serveur = ServeurSimule { _, _ in .init(corps: Data("%PDF".utf8), entetes: ["Content-Type": "application/pdf"]) }
-        let fichier = try await documents(serveur).telecharger(.bulletin(UUID()), nom: "Bulletin 1er semestre/../../secret")
+        let fichier = try await documents(serveur).telecharger(.document(UUID()), nom: "Bulletin 1er semestre/../../secret")
         XCTAssertEqual(fichier.nom, "Bulletin 1er semestre-------secret.pdf")
         XCTAssertEqual(fichier.donnees, Data("%PDF".utf8))
     }
@@ -239,7 +239,7 @@ final class ContratsTests: XCTestCase {
         let serveur = ServeurSimule { _, _ in
             .json(#"{"url":"http://stockage.test/a","expires_in":60}"#, entetes: ["Content-Type": "application/json"])
         }
-        await assertEchec(try await documents(serveur).telecharger(.recu(UUID()), nom: "Reçu"), .illisible(statut: 200, reference: nil))
+        await assertEchec(try await documents(serveur).telecharger(.document(UUID()), nom: "Reçu"), .illisible(statut: 200, reference: nil))
         XCTAssertEqual(serveur.requetes.count, 1)
     }
 }
@@ -282,6 +282,51 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(NavigationParRole.onglets(.parent, parentLimite), [.accueil, .enfants, .notifications, .profil])
         let sansFamille = try ContratsTests.profil(roles: ["PARENT"], permissions: [], modules: ["school"], tuteur: true)
         XCTAssertEqual(NavigationParRole.espaces(sansFamille), [.consultation], "Pas d'espace où tout serait refusé.")
+    }
+
+    func testLesEcransHorsOngletsSuiventLeRoleLesDroitsEtLAbonnement() throws {
+        // Droits réels des rôles fournis (migration 0012).
+        let direction = ["academic.class.read", "attendance.read", "attendance.justify", "grade.read", "student.read"]
+        let directeur = try ContratsTests.profil(roles: ["DIRECTEUR"], permissions: direction, employe: true)
+        XCTAssertEqual(NavigationParRole.ecrans(.direction, directeur), [.fichesDePaie, .justificatifs, .rechercheEleves])
+        let prefet = try ContratsTests.profil(roles: ["PREFET_ETUDES"], permissions: ["attendance.read", "student.read"])
+        XCTAssertEqual(NavigationParRole.ecrans(.direction, prefet), [.rechercheEleves], "Il ne justifie pas les absences.")
+        let discipline = try ContratsTests.profil(
+            roles: ["DIRECTEUR_DISCIPLINES"], permissions: ["attendance.read", "attendance.justify", "student.read"], employe: true
+        )
+        XCTAssertEqual(NavigationParRole.ecrans(.surveillance, discipline), [.fichesDePaie, .justificatifs])
+        let professeur = try ContratsTests.profil(
+            roles: ["ENSEIGNANT"], permissions: enseignant + ["student.read"], enseignant: true, employe: true
+        )
+        XCTAssertEqual(NavigationParRole.ecrans(.enseignant, professeur), [.fichesDePaie])
+        let personnel = try ContratsTests.profil(roles: ["PERSONNEL"], employe: true)
+        XCTAssertEqual(NavigationParRole.ecrans(.consultation, personnel), [.fichesDePaie], "Tout membre du personnel lit ses fiches.")
+
+        let parent = try ContratsTests.profil(roles: ["PARENT"], permissions: ["student.read", "attendance.read", "invoice.read"], tuteur: true)
+        XCTAssertEqual(NavigationParRole.ecrans(.parent, parent), [])
+        let eleve = try ContratsTests.profil(roles: ["ELEVE"], permissions: ["student.read"], eleve: true)
+        XCTAssertEqual(NavigationParRole.ecrans(.eleve, eleve), [])
+
+        let abonnementReduit = try ContratsTests.profil(roles: ["DIRECTEUR"], permissions: direction, modules: ["school"], employe: true)
+        XCTAssertEqual(NavigationParRole.ecrans(.direction, abonnementReduit), [])
+        // Dans son espace Parent, un directeur ne traite pas les absences de son enfant.
+        let directeurParent = try ContratsTests.profil(roles: ["DIRECTEUR", "PARENT"], permissions: direction, tuteur: true, employe: true)
+        XCTAssertEqual(NavigationParRole.ecrans(.parent, directeurParent), [.fichesDePaie])
+    }
+
+    func testUneNotificationDuPersonnelDesigneSonEcran() throws {
+        func ecran(_ type: String, _ lien: String) throws -> Ecran? {
+            Ecran(try CodageJson.decoder(NotificationRecue.self, depuis: Data("""
+            {"id":"01900000-0000-7000-8000-0000000000aa","notification_type":"\(type)","title":"T","body":"C","link":"\(lien)",
+             "data":{},"read_at":null,"created_at":"2026-10-17T08:00:00Z"}
+            """.utf8)))
+        }
+        XCTAssertEqual(try ecran("payroll.payslip_available", "/compte/fiches-de-paie"), .fichesDePaie)
+        XCTAssertEqual(
+            try ecran("attendance.justification_submitted", "/scolarite/presences?onglet=justificatifs&status=pending"), .justificatifs
+        )
+        XCTAssertNil(try ecran("attendance.absence", "/famille/x?onglet=absences"))
+        XCTAssertNil(try ecran("assignment.changed", "/scolarite/classes/x"))
     }
 
     func testUnParentNaQueLesOngletsFamiliaux() throws {

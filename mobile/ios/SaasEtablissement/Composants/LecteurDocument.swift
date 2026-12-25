@@ -5,7 +5,10 @@ import SwiftUI
 /// Télécharge un document puis l'ouvre dans la visionneuse du système (QuickLook).
 @MainActor
 final class LecteurDocument: ObservableObject {
-    @Published var url: URL?
+    @Published var url: URL? {
+        // Visionneuse refermée : un bulletin ou une fiche de paie n'a plus à rester sur l'appareil.
+        didSet { if let ancienne = oldValue, ancienne != url { Documents.effacer(ancienne) } }
+    }
     @Published var erreur: String?
     @Published private(set) var enCours: DocumentDistant?
 

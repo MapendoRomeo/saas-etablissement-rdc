@@ -135,6 +135,53 @@ struct Bandeau: View {
     }
 }
 
+/// Accès à un écran voisin, en haut d'une liste : il reste là même si elle est vide ou en erreur.
+struct AccesEnTete<Destination: View>: View {
+    let titre: String
+    let symbole: String
+    @ViewBuilder let destination: () -> Destination
+
+    var body: some View {
+        NavigationLink(destination: destination) {
+            HStack(spacing: 8) {
+                Label(titre, systemImage: symbole)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Mesure.cibleTactile)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, Mesure.marge)
+        .background(Color(uiColor: .systemBackground))
+    }
+}
+
+/// Intitulé à gauche, valeur à droite ; l'un sous l'autre aux grandes tailles de texte, où ils ne
+/// tiendraient plus côte à côte.
+struct IntituleEtValeur<Intitule: View, Valeur: View>: View {
+    @ViewBuilder let intitule: Intitule
+    @ViewBuilder let valeur: Valeur
+    @Environment(\.dynamicTypeSize) private var taille
+
+    var body: some View {
+        if taille.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                intitule
+                valeur
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                intitule
+                Spacer(minLength: 0)
+                valeur
+            }
+        }
+    }
+}
+
 /// Statut sur fond coloré : un seul par fiche.
 struct Etiquette: View {
     let texte: String

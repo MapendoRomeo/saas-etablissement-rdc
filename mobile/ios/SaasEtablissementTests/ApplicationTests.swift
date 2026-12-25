@@ -20,7 +20,8 @@ final class ApplicationTests: XCTestCase {
                         "person.crop.circle", "ellipsis.circle", "graduationcap.fill", "wifi.slash", "lock", "eye",
                         "clock", "calendar", "calendar.badge.exclamationmark", "doc.text", "doc.text.magnifyingglass",
                         "folder", "arrow.triangle.2.circlepath", "exclamationmark.triangle", "xmark.octagon", "iphone",
-                        "hourglass", "book", "gearshape", "line.3.horizontal.decrease.circle", "faceid", "touchid"] {
+                        "hourglass", "book", "gearshape", "line.3.horizontal.decrease.circle", "faceid", "touchid",
+                        "banknote", "bell.badge", "magnifyingglass", "checkmark.circle", "chevron.right"] {
             XCTAssertNotNil(UIImage(systemName: symbole), symbole)
         }
     }

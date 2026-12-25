@@ -14,6 +14,7 @@ struct NotificationsView: View {
 private struct ListeNotifications: View {
     @ObservedObject var session: SessionDeTravail
     @StateObject private var modele: ModeleNotifications
+    @State private var ecran: Ecran?
 
     init(session: SessionDeTravail) {
         self.session = session
@@ -53,6 +54,13 @@ private struct ListeNotifications: View {
             }
         }
         .task { await actualiser() }
+        .navigationDestination(isPresented: Binding(get: { ecran != nil }, set: { if !$0 { ecran = nil } })) {
+            switch ecran {
+            case .fichesDePaie: FichesDePaieView(session: session)
+            case .justificatifs: JustificatifsView(session: session)
+            case .rechercheEleves, nil: EmptyView()
+            }
+        }
         .toolbar {
             if session.nonLues > 0 {
                 ToolbarItem(placement: .primaryAction) {
@@ -71,7 +79,7 @@ private struct ListeNotifications: View {
 
     private func ouvrir(_ notification: NotificationRecue) async {
         if !notification.estLue, await modele.marquerLue(notification) { session.notificationLue() }
-        _ = session.ouvrir(notification)
+        if !session.ouvrir(notification), let cible = Ecran(notification), session.ecrans.contains(cible) { ecran = cible }
     }
 }
 

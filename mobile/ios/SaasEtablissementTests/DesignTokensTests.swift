@@ -42,6 +42,21 @@ final class DesignTokensTests: XCTestCase {
         }
     }
 
+    func testLeTexteDesAplatsResteLisible() {
+        for aplat in Aplat.allCases {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                XCTAssertGreaterThanOrEqual(contraste(UIColor(aplat.encre), UIColor(aplat.fond), style), 7, "\(aplat)")
+            }
+        }
+    }
+
+    func testLeContourDUnChampSeVoit() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            XCTAssertGreaterThanOrEqual(contraste(UIColor(Couleurs.contourDeChamp), .systemBackground, style), 3)
+            XCTAssertGreaterThanOrEqual(contraste(UIColor(TonStatut.danger.texte), .systemBackground, style), 3)
+        }
+    }
+
     func testLesStatutsSontLisiblesSurLeurFondEtSurLEcran() {
         for ton in TonStatut.allCases where ton != .neutre {
             for style in [UIUserInterfaceStyle.light, .dark] {
