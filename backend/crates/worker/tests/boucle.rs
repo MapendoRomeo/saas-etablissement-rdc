@@ -65,6 +65,7 @@ async fn la_boucle_envoie_clot_reprend_et_s_arrete_proprement() {
         envois: Envois {
             db: db.clone(),
             courrier: Some(Courrier::Autre(banc.emails.clone())),
+            telephones: Vec::new(),
             url_web: None,
         },
         documents: Services::default(),

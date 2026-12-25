@@ -4,7 +4,8 @@ name: Backup staging
 # - Quotidien (01:17 UTC ≈ 02:17 Africa/Kinshasa) : snapshot RDS via AWS Backup
 #   et copie du stockage objet vers le compartiment de sauvegarde.
 # - Manuel : Actions → Backup staging → Run workflow.
-# - Échec : le job notify-failure publie une alerte SNS (STAGING_BACKUP_ALERT_TOPIC_ARN).
+# - Échec : le job notify-failure publie une alerte SNS (STAGING_BACKUP_ALERT_TOPIC_ARN) ;
+#   le job notify-issue ouvre ou complète une issue GitHub, sans passer par AWS.
 # Prérequis d'infrastructure et procédure : docs/runbooks/backup-restore.md.
 on:
   schedule:
@@ -29,10 +30,10 @@ jobs:
       AWS_REGION: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Accès AWS par OIDC (rôle éphémère)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
@@ -55,6 +56,7 @@ jobs:
             --backup-vault-name "${STAGING_BACKUP_VAULT}" \
             --resource-arn "${STAGING_RDS_INSTANCE_ARN}" \
             --iam-role-arn "${STAGING_BACKUP_ROLE_ARN}" \
+            --lifecycle DeleteAfterDays=7 \
             --query BackupJobId --output text)
           echo "Backup job AWS Backup : ${job_id}"
           for attempt in $(seq 1 120); do
@@ -104,10 +106,10 @@ jobs:
       AWS_REGION: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Accès AWS par OIDC (rôle éphémère)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STAGING_AWS_REGION || 'af-south-1' }}
@@ -122,3 +124,36 @@ jobs:
           set -euo pipefail
           bash scripts/backup/notify-failure.sh \
             "Sauvegarde staging en échec (${BACKUP_RESULT}) — ${RUN_URL} — vérifier les journaux du workflow et le tableau de bord AWS Backup."
+
+  # Ni AWS ni environnement `staging` : cette alerte part même si leurs identifiants
+  # manquent. Une seule issue reste ouverte, complétée à chaque nouvel échec.
+  notify-issue:
+    name: issue-echec-sauvegarde
+    needs: [backup]
+    if: ${{ always() && needs.backup.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Ouvrir ou compléter l'issue d'échec
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TITRE: Sauvegarde staging en échec
+          BACKUP_RESULT: ${{ needs.backup.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          message="La sauvegarde de staging n'a pas abouti (${BACKUP_RESULT}) : ${RUN_URL}
+
+          Conduite à tenir : docs/runbooks/backup-restore.md, § 6. Fermer cette issue après une sauvegarde réussie."
+          # Dépôt public : ne compter que les issues de ce robot, pas celle qu'un
+          # visiteur ouvrirait sous le même titre.
+          issue="$(gh api "repos/${GH_REPO}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq 'map(select(.title == env.TITRE)) | .[0].number // empty')"
+          if [ -n "${issue}" ]; then
+            gh issue comment "${issue}" --body "${message}"
+          else
+            gh issue create --title "${TITRE}" --body "${message}"
+          fi

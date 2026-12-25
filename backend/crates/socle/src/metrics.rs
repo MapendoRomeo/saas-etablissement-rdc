@@ -6,13 +6,25 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Bornes supérieures de l'histogramme de latence, en millisecondes.
-const LATENCY_BUCKETS_MS: [f64; 10] = [
-    5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
+use crate::exploitation::Releve;
+use crate::mail::{ErreurTransportEmail, MessageEmail, TransportEmail};
+
+/// Bornes supérieures de l'histogramme de latence, en millisecondes. 300 et 800
+/// sont les budgets de NFR-001 : entre deux bornes, un p95 est deviné.
+const LATENCY_BUCKETS_MS: [f64; 12] = [
+    5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 300.0, 500.0, 800.0, 1000.0, 2500.0, 5000.0,
 ];
+
+// Ces séries existent à zéro dès le démarrage : une alerte sur une hausse ne voit
+// pas le premier pas d'une série qui vient de naître.
+const RATE_LIMIT_CLASSES: [&str; 3] = ["auth", "export", "api"];
+const SYNC_TYPES: [&str; 3] = ["attendance.record", "mark.record", "other"];
+const SYNC_RESULTS: [&str; 4] = ["applied", "duplicate", "conflict", "rejected"];
+const EMAIL_RESULTS: [&str; 2] = ["sent", "failed"];
 
 #[derive(Debug)]
 struct RouteHistogram {
@@ -46,6 +58,12 @@ pub struct Metrics {
     rate_limits_unavailable: Mutex<HashMap<String, u64>>,
     /// Délais de traitement dépassés par route (`504`).
     request_timeouts: Mutex<HashMap<String, u64>>,
+    /// Saisies hors ligne reçues, par `SYNC_TYPES` et `SYNC_RESULTS`.
+    sync_mutations: [[AtomicU64; SYNC_RESULTS.len()]; SYNC_TYPES.len()],
+    /// E-mails de compte, par `EMAIL_RESULTS`.
+    account_emails: [AtomicU64; EMAIL_RESULTS.len()],
+    /// Dernier relevé de la base et de la file du worker.
+    pub(crate) releve: Mutex<Option<Releve>>,
 }
 
 impl Metrics {
@@ -107,6 +125,16 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         *guard.entry(route.to_string()).or_insert(0) += 1;
+    }
+
+    /// Enregistre l'issue d'une saisie hors ligne. Un type inconnu compte sous
+    /// `other` : une étiquette ne vient jamais d'un téléphone.
+    pub fn record_sync_mutation(&self, type_mutation: &str, result: &str) {
+        let type_connu = SYNC_TYPES.iter().position(|connu| *connu == type_mutation);
+        if let Some(issue) = SYNC_RESULTS.iter().position(|connu| *connu == result) {
+            self.sync_mutations[type_connu.unwrap_or(SYNC_TYPES.len() - 1)][issue]
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Produit l'exposition texte Prometheus (`text/plain; version=0.0.4`).
@@ -218,14 +246,11 @@ impl Metrics {
                 .rate_limits_unavailable
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            let mut entries: Vec<_> = guard.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            for (classe, value) in entries {
+            for classe in RATE_LIMIT_CLASSES {
                 let _ = writeln!(
                     output,
-                    "rate_limit_unavailable_total{{classe=\"{}\"}} {}",
-                    escape_label(classe),
-                    value
+                    "rate_limit_unavailable_total{{classe=\"{classe}\"}} {}",
+                    guard.get(classe).unwrap_or(&0)
                 );
             }
         }
@@ -251,7 +276,53 @@ impl Metrics {
             }
         }
 
+        output.push_str("# HELP sync_mutations_total Saisies hors ligne reçues, par issue.\n");
+        output.push_str("# TYPE sync_mutations_total counter\n");
+        for (type_mutation, issues) in SYNC_TYPES.iter().zip(&self.sync_mutations) {
+            for (result, value) in SYNC_RESULTS.iter().zip(issues) {
+                let _ = writeln!(
+                    output,
+                    "sync_mutations_total{{type=\"{type_mutation}\",result=\"{result}\"}} {}",
+                    value.load(Ordering::Relaxed)
+                );
+            }
+        }
+
+        output.push_str(
+            "# HELP account_emails_total E-mails de compte (invitation, mot de passe, vérification) remis ou non au serveur de messagerie.\n",
+        );
+        output.push_str("# TYPE account_emails_total counter\n");
+        for (result, value) in EMAIL_RESULTS.iter().zip(&self.account_emails) {
+            let _ = writeln!(
+                output,
+                "account_emails_total{{result=\"{result}\"}} {}",
+                value.load(Ordering::Relaxed)
+            );
+        }
+
         output
+    }
+}
+
+/// Compte ce que devient chaque e-mail de compte. Ils ne passent pas par la file :
+/// sans ce compte, un serveur de messagerie qui refuse tout ne se verrait qu'au
+/// téléphone du support.
+pub struct TransportCompte {
+    transport: Arc<dyn TransportEmail>,
+    metrics: Arc<Metrics>,
+}
+
+impl TransportCompte {
+    pub fn nouveau(transport: Arc<dyn TransportEmail>, metrics: Arc<Metrics>) -> Self {
+        Self { transport, metrics }
+    }
+}
+
+impl TransportEmail for TransportCompte {
+    fn envoyer(&self, message: &MessageEmail) -> Result<(), ErreurTransportEmail> {
+        let envoi = self.transport.envoyer(message);
+        self.metrics.account_emails[usize::from(envoi.is_err())].fetch_add(1, Ordering::Relaxed);
+        envoi
     }
 }
 
@@ -299,6 +370,54 @@ mod tests {
         assert!(rendered.contains(
             "http_request_duration_seconds_count{method=\"GET\",route=\"/health/live\"} 2"
         ));
+    }
+
+    /// Une alerte dit si 95 % des lectures tiennent en 300 ms, et des écritures en
+    /// 800 : sans ces bornes, elle devinerait.
+    #[test]
+    fn les_budgets_de_latence_sont_des_bornes_exactes() {
+        let metrics = Metrics::default();
+        for millis in [290, 310, 790, 810] {
+            metrics.record("GET", "/lente", 200, Duration::from_millis(millis));
+        }
+        let rendered = metrics.render_prometheus();
+        for (borne, sous) in [("0.25", 0), ("0.3", 1), ("0.5", 2), ("0.8", 3), ("1", 4)] {
+            let serie = format!("route=\"/lente\",le=\"{borne}\"}} {sous}\n");
+            assert!(rendered.contains(&serie), "{serie}");
+        }
+    }
+
+    /// `increase()` ne voit pas le premier pas d'une série qui naît avec lui.
+    #[test]
+    fn les_series_des_alertes_existent_avant_leur_premier_evenement() {
+        let rendered = Metrics::default().render_prometheus();
+        for serie in [
+            "rate_limit_unavailable_total{classe=\"auth\"} 0",
+            "rate_limit_unavailable_total{classe=\"export\"} 0",
+            "rate_limit_unavailable_total{classe=\"api\"} 0",
+            "sync_mutations_total{type=\"mark.record\",result=\"rejected\"} 0",
+            "sync_mutations_total{type=\"other\",result=\"applied\"} 0",
+            "account_emails_total{result=\"failed\"} 0",
+        ] {
+            assert!(rendered.contains(serie), "{serie}");
+        }
+    }
+
+    #[test]
+    fn une_saisie_hors_ligne_se_compte_par_type_connu_et_par_issue() {
+        let metrics = Metrics::default();
+        metrics.record_sync_mutation("mark.record", "conflict");
+        metrics.record_sync_mutation("mark.record", "conflict");
+        metrics.record_sync_mutation("parent@example.rdc", "rejected");
+        let rendered = metrics.render_prometheus();
+        for serie in [
+            "sync_mutations_total{type=\"mark.record\",result=\"conflict\"} 2",
+            "sync_mutations_total{type=\"mark.record\",result=\"applied\"} 0",
+            "sync_mutations_total{type=\"other\",result=\"rejected\"} 1",
+        ] {
+            assert!(rendered.contains(serie), "{serie}");
+        }
+        assert!(!rendered.contains("example.rdc"));
     }
 
     #[test]

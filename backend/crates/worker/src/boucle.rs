@@ -12,6 +12,7 @@ use module_document::Services;
 use module_document::analyse::{self, Demande, EVENEMENT_DEMANDE, EVENEMENT_RECU};
 use module_notification::envoi::{self, EVENEMENT_NOTIFICATION, Envois};
 use module_notification::evenements::{self, Evenement, Issue, TENTATIVES_MAX};
+use module_notification::push::{self, Mesure};
 use module_reporting::arriere_plan::{self, EVENEMENT_EXPORT, Fichiers};
 use socle::AppState;
 use tenant_db::TenantDb;
@@ -26,6 +27,8 @@ static UN_EXPORT: Semaphore = Semaphore::const_new(1);
 const DELAI_TRAITEMENT: Duration = Duration::from_secs(240);
 const DELAI_ARRET: Duration = Duration::from_secs(30);
 const PERIODE_ENTRETIEN: Duration = Duration::from_secs(3600);
+/// L'alerte `WorkerArrete` part après trois minutes sans battement.
+const PERIODE_BATTEMENT: Duration = Duration::from_secs(15);
 const CONSERVATION_JOURS: i32 = 30;
 
 /// Dépendances partagées par les gestionnaires.
@@ -45,26 +48,44 @@ pub async fn traiter_evenements(
     mut arret: watch::Receiver<bool>,
 ) {
     let mut en_cours = JoinSet::new();
+    let mut battu: Option<Instant> = None;
     while !*arret.borrow() {
         while en_cours.try_join_next().is_some() {}
         let libres = SIMULTANES - en_cours.len().min(SIMULTANES);
         let mut reclames = Vec::new();
+        let mut file_lue = true;
         if libres > 0 {
             // Au plus huit : la conversion ne peut pas déborder.
             match evenements::reclamer(taches.db.pool(), libres as i32).await {
                 Ok(lot) => reclames = lot,
-                Err(erreur) => tracing::error!(%erreur, "outbox_reclamation_impossible"),
+                Err(erreur) => {
+                    file_lue = false;
+                    tracing::error!(%erreur, "outbox_reclamation_impossible");
+                }
             }
         }
         let lot_plein = libres > 0 && reclames.len() == libres;
         for evenement in reclames {
             en_cours.spawn(traiter_un(taches.clone(), evenement));
         }
+        // Un processus vivant qui ne lit plus la file ne bat pas.
+        if file_lue && battu.is_none_or(|instant| instant.elapsed() >= PERIODE_BATTEMENT) {
+            if let Err(erreur) = battre(&taches.db).await {
+                tracing::error!(%erreur, "battement_impossible");
+            }
+            battu = Some(Instant::now());
+        }
+        // File vide : on patiente. Lot plein : une place va se libérer, mais pas
+        // forcément avant le prochain battement.
+        let pause = if lot_plein {
+            PERIODE_BATTEMENT
+        } else {
+            attente
+        };
         tokio::select! {
             _ = arret.changed() => {}
             Some(_) = en_cours.join_next() => {}
-            // File vide : on patiente. Lot plein : une place va se libérer.
-            () = sleep(attente), if !lot_plein => {}
+            () = sleep(pause) => {}
         }
     }
     if timeout(DELAI_ARRET, async {
@@ -78,6 +99,14 @@ pub async fn traiter_evenements(
             "arrêt : les événements interrompus seront repris dans cinq minutes"
         );
     }
+}
+
+/// Le worker n'a pas de port : c'est l'API qui expose son dernier passage.
+async fn battre(db: &TenantDb) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT worker_battre()")
+        .execute(db.pool())
+        .await
+        .map(|_| ())
 }
 
 async fn traiter_un(taches: Arc<Taches>, evenement: Evenement) {
@@ -206,9 +235,24 @@ fn journaliser(
     }
 }
 
+/// Des nombres sur vingt-quatre heures, par plateforme : aucun compte, aucune école.
+fn journaliser_telephones(mesure: &Mesure) {
+    if mesure.sent + mesure.refused + mesure.disabled > 0 {
+        tracing::info!(
+            plateforme = mesure.platform,
+            envoyes = mesure.sent,
+            refuses = mesure.refused,
+            desactives = mesure.disabled,
+            ouverts = mesure.opened,
+            "telephones_sur_un_jour"
+        );
+    }
+}
+
 /// Chaque heure : purge des événements traités, échéances d'abonnement, factures
-/// en retard, contrats à terme et exports arrivés à échéance. Rejouable, donc
-/// sans risque avec plusieurs workers.
+/// en retard, contrats à terme, téléphones de sessions échues, mesures des
+/// téléphones et exports arrivés à échéance. Rejouable, donc sans risque avec
+/// plusieurs workers.
 pub async fn entretenir(db: TenantDb, fichiers: Fichiers, mut arret: watch::Receiver<bool>) {
     let mut horloge = interval(PERIODE_ENTRETIEN);
     horloge.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -235,6 +279,15 @@ pub async fn entretenir(db: TenantDb, fichiers: Fichiers, mut arret: watch::Rece
             Ok(0) => {}
             Ok(contrats) => tracing::info!(contrats, "contrats_a_terme_signales"),
             Err(erreur) => tracing::error!(%erreur, "contrats_a_terme_impossibles"),
+        }
+        match Ok::<i64, sqlx::Error>(0) {
+            Ok(0) => {}
+            Ok(telephones) => tracing::info!(telephones, "telephones_echus_retires"),
+            Err(erreur) => tracing::error!(%erreur, "telephones_echus_impossibles"),
+        }
+        match push::mesures(db.pool()).await {
+            Ok(mesures) => mesures.iter().for_each(journaliser_telephones),
+            Err(erreur) => tracing::error!(%erreur, "telephones_mesures_impossibles"),
         }
         match arriere_plan::effacer_echus(&db, &fichiers).await {
             Ok(0) => {}

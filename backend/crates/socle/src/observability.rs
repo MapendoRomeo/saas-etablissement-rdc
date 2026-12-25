@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
-use axum::http::{HeaderName, HeaderValue};
+use axum::http::{HeaderName, HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::Response;
 use iam::{extraire_ip_client, libelle_appareil};
@@ -119,6 +119,21 @@ pub fn route_label(matched: Option<&MatchedPath>, path: &str) -> String {
     }
 }
 
+/// Méthode à faible cardinalité, comme la route : un visiteur peut en inventer, et
+/// chacune créerait de nouvelles séries.
+fn method_label(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
 /// Adresse écrite par le dernier mandataire de confiance, à défaut celle du pair
 /// TCP.
 fn adresse_du_visiteur(request: &Request, mandataires: usize) -> Option<String> {
@@ -182,7 +197,7 @@ pub async fn observe(State(state): State<AppState>, request: Request, next: Next
     if route != "/metrics" {
         state
             .metrics
-            .record(method.as_str(), &route, status.as_u16(), elapsed);
+            .record(method_label(&method), &route, status.as_u16(), elapsed);
     }
 
     let duration_ms = elapsed.as_secs_f64() * 1000.0;
@@ -272,6 +287,15 @@ mod tests {
         let (trace_id, _) = resolve_trace(None);
         assert_eq!(trace_id.len(), 32);
         assert!(trace_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn une_methode_inventee_ne_cree_pas_de_serie() {
+        assert_eq!(method_label(&Method::PATCH), "PATCH");
+        for inventee in ["MUKENDI", "PROPFIND", "get"] {
+            let methode = Method::from_bytes(inventee.as_bytes()).expect("méthode");
+            assert_eq!(method_label(&methode), "OTHER", "{inventee}");
+        }
     }
 
     #[test]

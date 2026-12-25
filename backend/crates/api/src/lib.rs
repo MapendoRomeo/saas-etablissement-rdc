@@ -2,10 +2,15 @@
 //! le contrôle de l'abonnement.
 
 use axum::{Router, middleware};
-use socle::{AppState, composer};
+use socle::{AppState, composer, exploitation};
 
-/// Application complète, telle que servie en production.
+/// Application complète, telle que servie en production. Elle relève aussi l'état de
+/// la base et de la file pour `/metrics` : à appeler depuis Tokio.
 pub fn application(etat: AppState) -> Router {
+    tokio::spawn(exploitation::surveiller(
+        etat.clone(),
+        exploitation::PERIODE,
+    ));
     // Un module non souscrit est refusé avant d'atteindre son code (US-05-03).
     let modules = modules().route_layer(middleware::from_fn_with_state(
         etat.clone(),

@@ -28,6 +28,8 @@ mod redis;
 pub mod scope;
 pub mod storage;
 
+pub use redis::verifier as verifier_redis;
+
 /// Point d'accès aux tables métier soumises à la RLS.
 #[derive(Debug, Clone)]
 pub struct TenantDb {

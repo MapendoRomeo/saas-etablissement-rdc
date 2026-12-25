@@ -13,6 +13,7 @@
 | Identifiants | `request_id` (`req_<uuidv7>`) et `trace_id` W3C (32 hex) | en-têtes `x-request-id`, `x-trace-id`, `traceparent` |
 | Logs | JSON structuré (`tracing-subscriber` feature `json`, événement aplati) | `main.rs` + middleware `observe` |
 | Métriques | Exposition Prometheus texte (`/metrics`) | `backend/crates/socle/src/metrics.rs` |
+| Base, file du worker, battement | Relevé toutes les 15 secondes, montré par `/metrics` (US-25-05) | `backend/crates/socle/src/exploitation.rs`, migration `0058` |
 | Santé | `/health/live`, `/health/ready` (+ `/health/live/db` conservé) | `backend/crates/socle/src/health.rs` |
 | État partagé | `AppState { pool, readiness, metrics }` | `backend/crates/socle/src/state.rs` |
 
@@ -80,27 +81,66 @@ puis `x-real-ip`, puis `ConnectInfo` du pair TCP) et le libellé d'appareil
 corrélation entre un événement d'audit et la ligne de log passe par
 `request_id` / `trace_id`.
 
-## 4. Métriques HTTP (`GET /metrics`)
+## 4. Mesures (`GET /metrics`)
 
 Format texte Prometheus 0.0.4 (`text/plain; version=0.0.4; charset=utf-8`).
 Aucune requête `/metrics` n'est comptée (évite l'auto-inflation) et aucun label
-à forte cardinalité n'est utilisé (pas d'URL brute).
+à forte cardinalité n'est utilisé (pas d'URL brute). Règles d'alerte, seuils et
+procédures : [`alertes.md`](alertes.md).
+
+### 4.1 Compteurs tenus par l'API
+
+Une méthode HTTP inventée par un visiteur compte sous `OTHER`, une adresse inconnue
+sous `other`, un type de saisie inconnu sous `other` : le nombre de séries reste borné.
 
 | Métrique | Type | Labels | Usage |
 |---|---|---|---|
 | `http_requests_total` | compteur | `method`, `route`, `status` | débit par route et statut |
 | `http_errors_total` | compteur | `method`, `route`, `status` | erreurs (statut ≥ 400) |
-| `http_request_duration_seconds_bucket{le=...}` | histogramme | `method`, `route`, `le` | latence (bornes 5 ms → 5 s + `+Inf`) |
+| `http_request_duration_seconds_bucket{le=...}` | histogramme | `method`, `route`, `le` | latence (bornes 5 ms → 5 s + `+Inf`, dont 300 et 800 ms, les budgets de NFR-001) |
 | `http_request_duration_seconds_sum` / `_count` | histogramme | `method`, `route` | moyenne et comptage |
-| `rate_limit_exceeded_total` | compteur | `dimension` (`ip`, `user`, `tenant`), `route` | refus `429` par la limitation de débit (US-04-05) |
+| `rate_limit_exceeded_total` | compteur | `dimension` (`ip`, `ip_failures`, `user`, `tenant`), `route` | refus `429` par la limitation de débit (US-04-05) |
 | `rate_limit_unavailable_total` | compteur | `classe` (`auth`, `export`, `api`) | impossibilité de joindre le backend de limitation (échec ouvert) |
 | `request_timeouts_total` | compteur | `route` | requêtes interrompues par le délai maximal (`504`) |
+| `sync_mutations_total` | compteur | `type` (`attendance.record`, `mark.record`, `other`), `result` (`applied`, `duplicate`, `conflict`, `rejected`) | saisies hors ligne reçues, comptées une fois le lot validé |
+| `account_emails_total` | compteur | `result` (`sent`, `failed`) | e-mails partis de l'API : invitation, vérification, mot de passe oublié. Ceux des notifications passent par la file |
 
 Les refus `429` et `504` sont aussi comptés dans `http_requests_total` et
 `http_errors_total` (statut ≥ 400) ; les métriques des garde-fous détaillent la
 cause et la dimension. Voir [`garde-fous-reseau.md`](garde-fous-reseau.md).
 
 Latence p95/p99 : `histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))`.
+
+### 4.2 Base, file du worker et sauvegarde
+
+`/metrics` n'interroge jamais la base. Une tâche de l'API refait un relevé toutes les
+15 secondes et `/metrics` montre le dernier ; elle a sa propre connexion, en plus des
+`API_DB_MAX_CONNECTIONS` de la réserve.
+
+| Mesure (jauge) | Étiquettes | Sens |
+|---|---|---|
+| `db_pool_connections` | `state` (`used`, `idle`) | connexions ouvertes par cette instance, lues sans requête |
+| `db_pool_max_connections` | | connexions que cette instance peut ouvrir |
+| `db_up` | | la base répond (1) ou elle est en panne (0) |
+| `db_probe_duration_seconds` | | temps de réponse d'une requête témoin vide |
+| `db_server_connections`, `db_server_max_connections` | | serveur PostgreSQL entier, connexions réservées à l'administration déduites |
+| `db_wal_archive_age_seconds` | | âge du dernier journal archivé, donc perte en cas de restauration ; absente si `archive_mode` est coupé |
+| `outbox_events` | `event_type`, `status` (`pending`, `retrying`, `processing`, `dead`) | événements non traités : en attente, en échec et à reprendre, en cours, abandonnés |
+| `outbox_oldest_due_age_seconds` | `event_type` | retard du plus ancien événement prêt et non pris |
+| `outbox_oldest_event_age_seconds` | `event_type` | âge du plus ancien événement ni traité ni abandonné |
+| `worker_heartbeat_age_seconds` | | temps depuis le dernier passage d'un worker sur la file ; `+Inf` s'il n'y en a jamais eu |
+
+- `event_type` vaut `notification.created`, `document.upload_requested`,
+  `document.uploaded`, `report.export_requested` ou `other`. Un nouveau type s'ajoute à
+  `TYPES` (`exploitation.rs`), sinon il compte sous `other`.
+- Une base en panne donne `db_up 0` au relevé suivant, donc en vingt secondes au plus. Les
+  autres mesures lues en base disparaissent alors : un 0 ferait croire que tout va bien. Un
+  relevé de plus d'une minute n'est plus montré.
+- `app_rw` ne lit pas `outbox_events`. `outbox_mesurer()` et `worker_dernier_battement()`,
+  des fonctions `SECURITY DEFINER` refusées à tout autre rôle, ne lui rendent que des totaux,
+  toutes écoles réunies, sans école ni contenu.
+- Le worker bat toutes les 15 secondes (`worker_battre()`), seulement s'il vient de lire la
+  file : un processus vivant qui ne la lit plus compte comme arrêté.
 
 ```bash
 curl http://127.0.0.1:8081/metrics
@@ -162,16 +202,16 @@ curl -i http://127.0.0.1:8081/health/ready
 curl http://127.0.0.1:8081/metrics
 ```
 
-## 8. Limites connues au sprint S1
+## 8. Limites connues
 
-- **Métriques en mémoire** par processus : perdues au redémarrage et non
-  agrégées entre instances ; l'export OpenTelemetry/CloudWatch est prévu avec
-  les métriques métier (S2+).
+- **Compteurs en mémoire** par processus : perdus au redémarrage et non agrégés entre
+  instances ; c'est à la collecte de les additionner. Les mesures lues en base sont les
+  mêmes sur toutes les instances.
 - **Traces** : propagation W3C et corrélation par identifiants livrées ; pas
   encore d'exportateur OTel ni de spans internes.
 - **Redis / stockage** : contrôles légers (PING RESP et connexion TCP) — pas
   encore de requête S3 authentifiée ni de vérification de bucket.
 - **Logs** : sortie standard JSON ; collecte et rétention à configurer dans
   l'infrastructure AWS staging (EN-01-03/EN-01-05).
-- **Alerting** : seuils et alertes CloudWatch à brancher lors du provisionnement
-  staging.
+- **Alertes** : règles et tableau de bord prêts (`infra/alertes/`), pas encore chargés :
+  il n'y a ni environnement ni outil de surveillance ([`alertes.md`](alertes.md), § 1).

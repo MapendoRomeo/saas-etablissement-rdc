@@ -1,10 +1,11 @@
 //! Tâches horaires : une facture en retard et un contrat à terme sont signalés
-//! une seule fois, même avec deux workers (US-16-02). PostgreSQL requis.
+//! une seule fois, même avec deux workers (US-16-02), et le téléphone d'une session
+//! échue est retiré (US-16-03). PostgreSQL requis.
 
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use socle::banc::{Banc, Ecole};
+use socle::banc::{Banc, Compte, Ecole};
 use tokio::sync::watch;
 use uuid::Uuid;
 use worker::boucle::entretenir;
@@ -127,4 +128,59 @@ async fn deux_workers_ne_signalent_une_echeance_qu_une_fois() {
         .expect("arrêt")
         .expect("tâche terminée sans panique");
     assert_eq!(recus().await, (1, 1));
+}
+
+/// Une session échue ne change pas d'état : sans ce passage, le jeton de son téléphone
+/// resterait en base pour toujours.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "PostgreSQL requis"]
+async fn le_jeton_d_une_session_echue_est_efface_et_lui_seul() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let (echue, ouverte) = (banc.compte("PARENT").await, banc.compte("PARENT").await);
+    for compte in [&echue, &ouverte] {
+        sqlx::query(
+            "INSERT INTO device_tokens
+                 (id, tenant_id, user_id, session_id, platform, token, token_hash)
+             SELECT gen_random_uuid(), s.tenant_id, s.user_id, s.id, 'android', s.id::text,
+                    encode(sha256(convert_to(s.id::text, 'UTF8')), 'hex')
+             FROM sessions s WHERE s.user_id = $1",
+        )
+        .bind(compte.user_id)
+        .execute(&banc.admin)
+        .await
+        .expect("téléphone");
+    }
+    sqlx::query(
+        "UPDATE sessions SET created_at = now() - interval '31 days',
+                refresh_expires_at = now() - interval '1 day',
+                expires_at = now() - interval '1 day' WHERE user_id = $1",
+    )
+    .bind(echue.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("échéance de la session");
+
+    let etat = async |compte: &Compte| -> (Option<String>, bool) {
+        sqlx::query_as(
+            "SELECT disabled_reason, token IS NOT NULL FROM device_tokens WHERE user_id = $1",
+        )
+        .bind(compte.user_id)
+        .fetch_one(&banc.admin)
+        .await
+        .expect("téléphone")
+    };
+    let (arreter, arret) = watch::channel(false);
+    let worker = tokio::spawn(entretenir(banc.etat.tenant_db.clone(), None, arret));
+    let debut = Instant::now();
+    while etat(&echue).await.1 {
+        assert!(debut.elapsed() < Duration::from_secs(60), "jeton gardé");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(etat(&echue).await.0.as_deref(), Some("session_closed"));
+    assert_eq!(etat(&ouverte).await, (None, true));
+    arreter.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(60), worker)
+        .await
+        .expect("arrêt")
+        .expect("tâche terminée sans panique");
 }

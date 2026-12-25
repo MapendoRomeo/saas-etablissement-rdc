@@ -1,0 +1,356 @@
+# Essais des règles d'alerte : promtool test rules essais.yml
+#
+# Un service sain ne déclenche rien, puis chaque alerte est provoquée une fois. Les
+# valeurs sont entre guillemets : sans eux, YAML lit 0x20 comme un nombre hexadécimal.
+
+rule_files:
+  - regles.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: un service sain ne réveille personne
+    interval: 30s
+    input_series:
+      - series: probe_success{job="sonde-externe",instance="api"}
+        values: "1x200"
+      - series: db_up{job="api",instance="a"}
+        values: "1x200"
+      - series: db_probe_duration_seconds{job="api",instance="a"}
+        values: "0.001x200"
+      - series: db_pool_connections{job="api",instance="a",state="used"}
+        values: "4x200"
+      - series: db_pool_connections{job="api",instance="a",state="idle"}
+        values: "6x200"
+      - series: db_pool_max_connections{job="api",instance="a"}
+        values: "20x200"
+      - series: db_server_connections{job="api",instance="a"}
+        values: "30x200"
+      - series: db_server_max_connections{job="api",instance="a"}
+        values: "97x200"
+      - series: db_wal_archive_age_seconds{job="api",instance="a"}
+        values: "120x200"
+      - series: outbox_events{job="api",instance="a",event_type="notification.created",status="retrying"}
+        values: "2x200"
+      - series: outbox_events{job="api",instance="a",event_type="document.uploaded",status="dead"}
+        values: "5x200"
+      - series: outbox_oldest_due_age_seconds{job="api",instance="a",event_type="notification.created"}
+        values: "1x200"
+      - series: outbox_oldest_event_age_seconds{job="api",instance="a",event_type="notification.created"}
+        values: "90x200"
+      # Un dépôt annoncé attend jusqu'à 24 heures : ce n'est pas un blocage.
+      - series: outbox_oldest_event_age_seconds{job="api",instance="a",event_type="document.upload_requested"}
+        values: "80000x200"
+      - series: worker_heartbeat_age_seconds{job="api",instance="a"}
+        values: "12x200"
+      - series: http_requests_total{job="api",instance="a",method="GET",route="/api/v1/students",status="200"}
+        values: "0+100x200"
+      - series: http_requests_total{job="api",instance="a",method="GET",route="/health/ready",status="200"}
+        values: "0+1x200"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/api/v1/students",le="0.25"}
+        values: "0+99x200"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/api/v1/students",le="0.3"}
+        values: "0+99x200"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/api/v1/students",le="+Inf"}
+        values: "0+100x200"
+      - series: http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/api/v1/students"}
+        values: "0+100x200"
+      - series: sync_mutations_total{job="api",instance="a",type="mark.record",result="applied"}
+        values: "0+10x200"
+      - series: sync_mutations_total{job="api",instance="a",type="mark.record",result="rejected"}
+        values: "0x200"
+      - series: rate_limit_unavailable_total{job="api",instance="a",classe="api"}
+        values: "0x200"
+      - series: account_emails_total{job="api",instance="a",result="failed"}
+        values: "0x200"
+    alert_rule_test:
+      - { eval_time: 1h, alertname: ServiceInjoignable, exp_alerts: [] }
+      - { eval_time: 1h, alertname: DependanceEnPanne, exp_alerts: [] }
+      - { eval_time: 1h, alertname: ErreursServeur, exp_alerts: [] }
+      - { eval_time: 1h, alertname: ErreursServeurDiffuses, exp_alerts: [] }
+      - { eval_time: 1h, alertname: LecturesLentes, exp_alerts: [] }
+      - { eval_time: 1h, alertname: EcrituresLentes, exp_alerts: [] }
+      - { eval_time: 1h, alertname: ConnexionsSaturees, exp_alerts: [] }
+      - { eval_time: 1h, alertname: BaseLente, exp_alerts: [] }
+      - { eval_time: 1h, alertname: WorkerArrete, exp_alerts: [] }
+      - { eval_time: 1h, alertname: FileEnRetard, exp_alerts: [] }
+      - { eval_time: 1h, alertname: TraitementsEnEchec, exp_alerts: [] }
+      - { eval_time: 1h, alertname: TraitementBloque, exp_alerts: [] }
+      - { eval_time: 1h, alertname: EvenementsAbandonnes, exp_alerts: [] }
+      - { eval_time: 1h, alertname: MesuresAbsentes, exp_alerts: [] }
+      - { eval_time: 1h, alertname: RepriseEnRetard, exp_alerts: [] }
+      - { eval_time: 1h, alertname: SynchronisationRefusee, exp_alerts: [] }
+      - { eval_time: 1h, alertname: ConnexionsRefusees, exp_alerts: [] }
+      - { eval_time: 1h, alertname: LimiteurIndisponible, exp_alerts: [] }
+      - { eval_time: 1h, alertname: EmailsDeCompteRefuses, exp_alerts: [] }
+
+  # Base coupée à la cinquième minute : ses mesures disparaissent avec elle.
+  - name: une base en panne se voit en deux minutes, sans fausse alerte de sauvegarde
+    interval: 30s
+    input_series:
+      - series: db_up{job="api",instance="a"}
+        values: "1x9 0x60"
+      - series: db_wal_archive_age_seconds{job="api",instance="a"}
+        values: "120x9 stale"
+      - series: outbox_oldest_due_age_seconds{job="api",instance="a",event_type="notification.created"}
+        values: "1x9 stale"
+    alert_rule_test:
+      - { eval_time: 6m, alertname: DependanceEnPanne, exp_alerts: [] }
+      - eval_time: 8m
+        alertname: DependanceEnPanne
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "Base, Redis, stockage ou migrations : /health/ready nomme la panne."
+              procedure: docs/runbooks/alertes.md#dependanceenpanne
+      - { eval_time: 14m, alertname: MesuresAbsentes, exp_alerts: [] }
+      - eval_time: 16m
+        alertname: MesuresAbsentes
+        exp_alerts:
+          - exp_labels: { gravite: mineure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "L'API n'expose plus l'état de la file du worker."
+              procedure: docs/runbooks/alertes.md#mesuresabsentes
+      - { eval_time: 30m, alertname: RepriseEnRetard, exp_alerts: [] }
+
+  # Quatre minutes sans battement. La file se vide : son retard seul ne dirait rien.
+  - name: un worker arrêté se voit même quand la file est vide
+    interval: 30s
+    input_series:
+      - series: worker_heartbeat_age_seconds{job="api",instance="a"}
+        values: "0+30x20"
+      - series: outbox_oldest_due_age_seconds{job="api",instance="a",event_type="notification.created"}
+        values: "0x20"
+    alert_rule_test:
+      - { eval_time: 3m, alertname: WorkerArrete, exp_alerts: [] }
+      - eval_time: 4m
+        alertname: WorkerArrete
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "Aucun worker n'a lu la file depuis 4m 0s."
+              procedure: docs/runbooks/alertes.md#workerarrete
+      - { eval_time: 10m, alertname: FileEnRetard, exp_alerts: [] }
+
+  # Messagerie en panne : prévenir pendant les reprises, puis à l'abandon.
+  - name: des e-mails en échec préviennent avant d'être abandonnés
+    interval: 1m
+    input_series:
+      - series: outbox_events{job="api",instance="a",event_type="notification.created",status="retrying"}
+        values: "0x4 12x80"
+      - series: outbox_events{job="api",instance="b",event_type="notification.created",status="retrying"}
+        values: "0x4 12x80"
+      - series: outbox_events{job="api",instance="a",event_type="notification.created",status="dead"}
+        values: "3x69 5x80"
+      - series: outbox_oldest_due_age_seconds{job="api",instance="a",event_type="notification.created"}
+        values: "0x4 400x20 0x80"
+      - series: outbox_oldest_event_age_seconds{job="api",instance="a",event_type="report.export_requested"}
+        values: "0+60x90"
+    alert_rule_test:
+      - { eval_time: 14m, alertname: TraitementsEnEchec, exp_alerts: [] }
+      - eval_time: 16m
+        alertname: TraitementsEnEchec
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre, event_type: notification.created }
+            exp_annotations:
+              resume: "12 événements notification.created échouent ; ils seront abandonnés au bout d'une heure."
+              procedure: docs/runbooks/alertes.md#traitementsenechec
+      - eval_time: 12m
+        alertname: FileEnRetard
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre, event_type: notification.created }
+            exp_annotations:
+              resume: "Un événement notification.created attend un worker depuis 6m 40s."
+              procedure: docs/runbooks/alertes.md#fileenretard
+      - { eval_time: 65m, alertname: EvenementsAbandonnes, exp_alerts: [] }
+      - eval_time: 72m
+        alertname: EvenementsAbandonnes
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: backend, event_type: notification.created }
+            exp_annotations:
+              resume: "Des événements notification.created viennent d'être abandonnés."
+              procedure: docs/runbooks/alertes.md#evenementsabandonnes
+      - eval_time: 75m
+        alertname: TraitementBloque
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: backend, event_type: report.export_requested }
+            exp_annotations:
+              resume: "Un événement report.export_requested n'aboutit pas depuis 1h 15m 0s."
+              procedure: docs/runbooks/alertes.md#traitementbloque
+
+  - name: une réponse sur dix en erreur, des lectures et des écritures hors budget
+    interval: 30s
+    input_series:
+      - series: http_requests_total{job="api",instance="a",method="GET",route="/api/v1/students",status="200"}
+        values: "0+90x120"
+      - series: http_requests_total{job="api",instance="a",method="GET",route="/api/v1/students",status="500"}
+        values: "0+10x120"
+      # Les sondes en échec ne comptent pas comme des erreurs de l'API.
+      - series: http_requests_total{job="api",instance="a",method="GET",route="/health/live",status="200"}
+        values: "0+500x120"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/api/v1/students",le="0.3"}
+        values: "0x120"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/api/v1/students",le="0.5"}
+        values: "0+100x120"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/api/v1/students",le="+Inf"}
+        values: "0+100x120"
+      - series: http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/api/v1/students"}
+        values: "0+100x120"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/api/v1/finance/payments",le="0.8"}
+        values: "0x120"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/api/v1/finance/payments",le="1"}
+        values: "0+100x120"
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/api/v1/finance/payments",le="+Inf"}
+        values: "0+100x120"
+      - series: http_request_duration_seconds_count{job="api",instance="a",method="POST",route="/api/v1/finance/payments"}
+        values: "0+100x120"
+      # Un export lent est normal : il ne compte pas dans le budget.
+      - series: http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/api/v1/reports/{report}/exports",le="+Inf"}
+        values: "0+900x120"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ErreursServeur
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: backend }
+            exp_annotations:
+              resume: "10% des réponses sont des erreurs du serveur."
+              procedure: docs/runbooks/alertes.md#erreursserveur
+      - eval_time: 45m
+        alertname: ErreursServeurDiffuses
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: backend }
+            exp_annotations:
+              resume: "10% des réponses sont des erreurs depuis une demi-heure."
+              procedure: docs/runbooks/alertes.md#erreursserveurdiffuses
+      - eval_time: 15m
+        alertname: LecturesLentes
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: backend }
+            exp_annotations:
+              resume: "Une lecture sur vingt dépasse 490ms, pour un budget de 300 ms."
+              procedure: docs/runbooks/alertes.md#lectureslentes
+      - eval_time: 15m
+        alertname: EcrituresLentes
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: backend }
+            exp_annotations:
+              resume: "Une écriture sur vingt dépasse 990ms, pour un budget de 800 ms."
+              procedure: docs/runbooks/alertes.md#ecritureslentes
+
+  # L'instance « b » sature seule ; la base répond et n'archive rien.
+  - name: une instance saturée et une base sans archivage se voient
+    interval: 1m
+    input_series:
+      - series: db_pool_connections{job="api",instance="a",state="used"}
+        values: "2x60"
+      - series: db_pool_connections{job="api",instance="b",state="used"}
+        values: "18x60"
+      - series: db_pool_max_connections{job="api",instance="a"}
+        values: "20x60"
+      - series: db_pool_max_connections{job="api",instance="b"}
+        values: "20x60"
+      - series: db_probe_duration_seconds{job="api",instance="a"}
+        values: "0.25x60"
+      - series: db_up{job="api",instance="a"}
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ConnexionsSaturees
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "90% des connexions à la base sont occupées."
+              procedure: docs/runbooks/alertes.md#connexionssaturees
+      - eval_time: 10m
+        alertname: BaseLente
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "La base met 250ms à répondre à une requête vide."
+              procedure: docs/runbooks/alertes.md#baselente
+      - eval_time: 15m
+        alertname: RepriseEnRetard
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "Une restauration perdrait plus de quinze minutes de travail, ou la base n'archive pas."
+              procedure: docs/runbooks/alertes.md#repriseenretard
+
+  # Archivage arrêté à la dixième minute : le seuil de 15 minutes, puis 10 de patience.
+  - name: un archivage arrêté se voit avant une demi-heure de perte
+    interval: 1m
+    input_series:
+      - series: db_up{job="api",instance="a"}
+        values: "1x60"
+      - series: db_wal_archive_age_seconds{job="api",instance="a"}
+        values: "60x10 120+60x50"
+    alert_rule_test:
+      - { eval_time: 30m, alertname: RepriseEnRetard, exp_alerts: [] }
+      - eval_time: 38m
+        alertname: RepriseEnRetard
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "Une restauration perdrait plus de quinze minutes de travail, ou la base n'archive pas."
+              procedure: docs/runbooks/alertes.md#repriseenretard
+
+  - name: saisies refusées, essais de mots de passe, limiteur et messagerie en panne
+    interval: 1m
+    input_series:
+      - series: sync_mutations_total{job="api",instance="a",type="mark.record",result="applied"}
+        values: "0+3x60"
+      - series: sync_mutations_total{job="api",instance="a",type="mark.record",result="rejected"}
+        values: "0+1x60"
+      - series: rate_limit_exceeded_total{job="api",instance="a",dimension="ip_failures",route="/api/v1/auth/login"}
+        values: "0+5x60"
+      # Une école pressée n'est pas une attaque.
+      - series: rate_limit_exceeded_total{job="api",instance="a",dimension="tenant",route="/api/v1/students"}
+        values: "0+500x60"
+      - series: rate_limit_unavailable_total{job="api",instance="a",classe="api"}
+        values: "0+1x60"
+      - series: account_emails_total{job="api",instance="a",result="failed"}
+        values: "0+1x60"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: SynchronisationRefusee
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: backend }
+            exp_annotations:
+              resume: "25% des saisies hors ligne sont refusées."
+              procedure: docs/runbooks/alertes.md#synchronisationrefusee
+      - eval_time: 20m
+        alertname: ConnexionsRefusees
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: securite }
+            exp_annotations:
+              resume: "50 essais de mots de passe ou de codes bloqués en dix minutes."
+              procedure: docs/runbooks/alertes.md#connexionsrefusees
+      - eval_time: 20m
+        alertname: LimiteurIndisponible
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "La limitation de débit ne joint plus Redis : elle laisse tout passer."
+              procedure: docs/runbooks/alertes.md#limiteurindisponible
+      - eval_time: 20m
+        alertname: EmailsDeCompteRefuses
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "15 e-mails d'invitation ou de mot de passe refusés en quinze minutes."
+              procedure: docs/runbooks/alertes.md#emailsdecompterefuses
+
+  # Sans sonde externe, plus rien ne dit qu'une école ne peut pas entrer.
+  - name: une sonde absente compte comme une panne
+    interval: 1m
+    input_series:
+      - series: up{job="api",instance="a"}
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ServiceInjoignable
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: devops-sre, job: sonde-externe }
+            exp_annotations:
+              resume: "La sonde externe ne répond plus."
+              procedure: docs/runbooks/alertes.md#serviceinjoignable

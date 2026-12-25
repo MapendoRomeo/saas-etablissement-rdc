@@ -1,14 +1,15 @@
 //! Processus worker : racine de composition des traitements asynchrones.
 //!
-//! Il traite la file `outbox_events` (e-mails des notifications, contrôle et
-//! analyse des documents, gros exports) et les tâches horaires, avec le rôle
-//! applicatif `app_rw` uniquement. Chaque service externe est facultatif ; une
+//! Il traite la file `outbox_events` (e-mails et téléphones des notifications,
+//! contrôle et analyse des documents, gros exports) et les tâches horaires, avec le
+//! rôle applicatif `app_rw` uniquement. Chaque service externe est facultatif ; une
 //! configuration présente mais invalide empêche le démarrage.
 //!
 //! | Variable | Effet |
 //! |---|---|
 //! | `SMTP_*` ou `MAIL_OUTBOX_DIR` | envoi des e-mails, sinon écartés |
 //! | `WEB_PUBLIC_URL` | liens des e-mails |
+//! | `FCM_*`, `APNS_*` | messages aux téléphones Android et iPhone, sinon aucun |
 //! | `S3_*` et `CLAMAV_ADDR` | analyse des documents, sinon reportée |
 //! | `S3_*` | préparation et effacement des gros exports, sinon reportés |
 //! | `WORKER_POLL_SECONDS` | attente quand la file est vide (2 par défaut) |
@@ -56,7 +57,7 @@ async fn main() -> anyhow::Result<()> {
         Analyseur::nouveau(&adresse).context("configuration de l'antivirus invalide")?;
     }
     let documents = Services::depuis_env();
-    let envois = Envois::depuis_env(db.clone())?;
+    let envois = Envois::depuis_env(db.clone()).map_err(anyhow::Error::msg)?;
     if envois.courrier.is_none() {
         tracing::warn!("SMTP_HOST absent : aucun e-mail ne sera envoyé");
     }

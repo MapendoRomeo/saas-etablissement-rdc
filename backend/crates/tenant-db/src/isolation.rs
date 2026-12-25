@@ -358,6 +358,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-cash/tests/api.rs",
     },
     ModuleExpose {
+        code: "cash.cash_register_cashiers",
+        table: "cash_register_cashiers",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-cash/tests/api.rs",
+    },
+    ModuleExpose {
         code: "cash.cash_sessions",
         table: "cash_sessions",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-cash/tests/api.rs",
@@ -473,9 +478,29 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api.rs",
     },
     ModuleExpose {
+        code: "finance.payment_plans",
+        table: "payment_plans",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api/echeanciers.rs",
+    },
+    ModuleExpose {
+        code: "finance.payment_plan_installments",
+        table: "payment_plan_installments",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api/echeanciers.rs",
+    },
+    ModuleExpose {
         code: "tenant.school_images",
         table: "school_images",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-tenant/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "payroll.payslip_payments",
+        table: "payslip_payments",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "payroll.employee_advance_repayments",
+        table: "employee_advance_repayments",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",
     },
     ModuleExpose {
         code: "payroll.payroll_variables",
@@ -496,6 +521,16 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         code: "notification.notification_deliveries",
         table: "notification_deliveries",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-notification/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "notification.device_tokens",
+        table: "device_tokens",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-notification/tests/api/appareils.rs",
+    },
+    ModuleExpose {
+        code: "notification.push_deliveries",
+        table: "push_deliveries",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-notification/tests/api/telephones.rs",
     },
     ModuleExpose {
         code: "notification.deadline_notices",

@@ -2,6 +2,8 @@
 //! et opérations d'exploitation (migrations, données de démonstration).
 
 pub mod boucle;
+pub mod compte_plateforme;
+pub mod migrations;
 pub mod seed;
 
 use std::sync::Arc;

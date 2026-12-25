@@ -13,7 +13,6 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::observability::RequestContext;
@@ -199,25 +198,8 @@ fn parse_storage_endpoint(endpoint: &str) -> Option<String> {
 }
 
 async fn check_redis(url: &str) -> CheckStatus {
-    let Some(address) = parse_endpoint(url, 6379) else {
-        return CheckStatus::Error;
-    };
-    let ping = async {
-        let mut stream = match TcpStream::connect(&address).await {
-            Ok(stream) => stream,
-            Err(_) => return false,
-        };
-        if stream.write_all(b"*1\r\n$4\r\nPING\r\n").await.is_err() {
-            return false;
-        }
-        let mut buffer = [0u8; 64];
-        match stream.read(&mut buffer).await {
-            Ok(read) => String::from_utf8_lossy(&buffer[..read]).starts_with("+PONG"),
-            Err(_) => false,
-        }
-    };
-    match tokio::time::timeout(DEPENDENCY_TIMEOUT, ping).await {
-        Ok(true) => CheckStatus::Ok,
+    match tokio::time::timeout(DEPENDENCY_TIMEOUT, tenant_db::verifier_redis(url)).await {
+        Ok(Ok(())) => CheckStatus::Ok,
         _ => CheckStatus::Error,
     }
 }
@@ -234,6 +216,8 @@ async fn check_storage(endpoint: &str) -> CheckStatus {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
 
     fn context() -> RequestContext {
@@ -333,6 +317,32 @@ mod tests {
         });
         assert_eq!(
             check_redis(&format!("redis://{address}")).await,
+            CheckStatus::Ok
+        );
+        server.await.expect("serveur de test");
+    }
+
+    #[tokio::test]
+    async fn la_verification_redis_s_authentifie_comme_l_api() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("adresse locale");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buffer = [0u8; 128];
+            let lus = socket.read(&mut buffer).await.expect("commande");
+            let premiere = String::from_utf8_lossy(&buffer[..lus]).into_owned();
+            if premiere.contains("AUTH") && premiere.contains("mot-de-passe-de-test") {
+                let _ = socket.write_all(b"+OK\r\n").await;
+                let _ = socket.read(&mut buffer).await;
+                let _ = socket.write_all(b"+PONG\r\n").await;
+            } else {
+                let _ = socket.write_all(b"-NOAUTH requis\r\n").await;
+            }
+        });
+        assert_eq!(
+            check_redis(&format!("redis://:mot-de-passe-de-test@{address}")).await,
             CheckStatus::Ok
         );
         server.await.expect("serveur de test");
