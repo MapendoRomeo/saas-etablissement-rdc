@@ -434,6 +434,10 @@ clés étrangères composites. Deux niveaux de preuve :
 | `notification.notification_preferences` | `notification_preferences` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `reporting.export_jobs` | `export_jobs` | `isolation_modules_tests.rs`, `module-reporting/tests/api.rs` |
 | `finance.invoice_line_discounts` | `invoice_line_discounts` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.credit_notes` | `credit_notes` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.fee_versions` | `fee_versions` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `tenant.school_images` | `school_images` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `payroll.payroll_variables` | `payroll_variables` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `payroll.payroll_run_exclusions` | `payroll_run_exclusions` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `notification.announcements` | `announcements` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `notification.notification_deliveries` | `notification_deliveries` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |

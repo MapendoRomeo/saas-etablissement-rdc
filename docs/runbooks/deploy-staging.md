@@ -135,6 +135,14 @@ démarrage.
 | `CLAMAV_ADDR` | | oui | `hôte:port` de clamd. Sans lui, un document déposé reste « en attente d'analyse » |
 | `WORKER_POLL_SECONDS` | | oui | Attente quand la file d'événements est vide (2 s) |
 | `API_DB_MAX_CONNECTIONS` | oui | | Connexions PostgreSQL au plus, 20 par défaut ; à dimensionner avec le nombre d'instances |
+| `API_TRUSTED_PROXY_HOPS` | oui | | **`1` derrière un répartiteur AWS**, pour le site comme pour les téléphones. Sans lui (`0`), l'API ne connaît que deux adresses, celle du répartiteur et celle du site : limites communes à tous, journal d'audit sans adresse utile |
+| `API_RATE_LIMIT_AUTH_IP_PER_MINUTE` | oui | | Demandes sans session par adresse, 600 par défaut ; à relever si une grande école ou un opérateur mobile partage une seule adresse |
+
+`API_TRUSTED_PROXY_HOPS=1` suppose que `API_URL`, sur le service `web`, désigne
+l'adresse interne de l'API et non son répartiteur, et que les groupes de sécurité
+n'ouvrent l'API qu'à son répartiteur et au site, et le site qu'au sien. Détail et
+vérification : [`garde-fous-reseau.md`](garde-fous-reseau.md) § 2.5. La route
+`/metrics` de l'API n'est pas authentifiée : ne la publiez pas sur le répartiteur.
 
 `SMTP_USERNAME`, `SMTP_PASSWORD` et les clés S3 viennent de Secrets Manager, comme
 les autres secrets. Le worker supporte plusieurs instances : un événement n'est

@@ -1,10 +1,12 @@
 # Runbook — Sauvegarde et restauration
 
-> Story : **EN-01-06** — Sauvegarde et restauration initiales (sprint S1,
-> architecture § 8.6, § 16.6).
+> Stories : **EN-01-06** — Sauvegarde et restauration initiales (sprint S1,
+> architecture § 8.6, § 16.6) ; **US-25-03** — Valider sauvegarde, restauration et
+> reprise. Ce qui est prouvé et ce qui ne l'est pas : § 12.
 > Workflow : [`.github/workflows/backup.yml`](../../.github/workflows/backup.yml).
-> Scripts : [`scripts/backup/`](../../scripts/backup/).
-> Dernière vérification locale : 2026-12-18.
+> Scripts : [`scripts/backup/`](../../scripts/backup/) ; essai complet et droits :
+> [`scripts/db/`](../../scripts/db/).
+> Dernière vérification locale : 2026-12-25.
 
 ## 1. Objectifs et cibles
 
@@ -36,8 +38,9 @@ Principes :
   environnement ; les dumps logiques sont chiffrés côté client avant sortie.
 - **Sauvegardes testées** : un exercice de restauration complète est réalisé
   trimestriellement ; les scripts sont exercés à chaque CI par le job
-  `backup-restore` (PostgreSQL 17 + MinIO éphémères : sauvegarde, altération
-  détectée, restauration, comparaison des données et des empreintes).
+  `backup-restore` (PostgreSQL 17 + MinIO éphémères : schéma actuel et deux
+  écoles remplies, altération détectée, restauration, comparaison de tout le
+  contenu, des droits et du cloisonnement, § 11).
 - **Sans destruction** : la restauration a lieu vers des ressources isolées
   avant bascule ; aucune sauvegarde n'est écrasée pendant un incident.
 
@@ -121,6 +124,8 @@ les mots de passe et produisent des manifestes JSON d'intégrité.
 | `backup-storage.sh` | `aws s3 sync` source → compartiment de sauvegarde + manifeste (`object_count`) |
 | `restore-storage.sh` | Vérifie le manifeste (`object_count`), synchronise sauvegarde → destination (`RESTORE_DELETE_EXTRA=1` pour une restauration stricte) |
 | `notify-failure.sh` | Publie l'alerte sur le topic SNS ; échoue si le topic n'est pas configuré |
+| `scripts/db/retablir-droits.sh` | Rend ses droits à une base restaurée depuis une sauvegarde d'avant le 25 décembre 2026 (§ 7.2) |
+| `scripts/db/essai-restauration.sh` | Essai complet sur des bases jetables `r_…` : migrations, écoles, sauvegarde, restauration, comparaison (§ 11) |
 
 Exemples :
 
@@ -150,7 +155,10 @@ bash scripts/backup/restore-storage.sh \
 
 Prérequis : clients PostgreSQL (`pg_dump`/`pg_restore` de la **même version
 majeure** que le serveur, 17), `openssl`, AWS CLI v2 (`aws`) et, pour les tests
-locaux MinIO, `S3_ENDPOINT_URL=http://localhost:9000`.
+locaux MinIO, `S3_ENDPOINT_URL=http://localhost:9000`. Le rôle qui sauvegarde
+passe outre la RLS (superutilisateur ou `BYPASSRLS`) : avec un autre rôle,
+`pg_dump` s'arrête à la première table cloisonnée au lieu d'écrire une sauvegarde
+incomplète.
 
 ## 6. Alerting en cas d'échec de sauvegarde
 
@@ -240,18 +248,47 @@ psql "$RESTORE_DATABASE_URL" -c "SELECT max(created_at) FROM tenants;"
 ### 7.2 Restauration logique (export/restauration ponctuelle, exercice)
 
 ```bash
-# Base cible vierge
+# 1. Base cible vierge ; le rôle app_rw existe déjà ou se crée ici
 psql "postgres://.../postgres" -c 'CREATE DATABASE saas_restore_drill;'
+psql "postgres://.../postgres" -f scripts/db/init-app-role.sql
+
+# 2. Données, structure et droits
 DATABASE_URL="postgres://.../saas_restore_drill" \
 BACKUP_ENCRYPTION_KEY="..." \
 bash scripts/backup/restore-postgres.sh ./backups/postgres-<horodatage>.dump.enc
+
+# 3. Sauvegarde d'avant le 25 décembre 2026 seulement : elle n'a pas ses droits
+psql "postgres://.../postgres" -c 'CREATE DATABASE saas_reference;'
+DATABASE_URL="postgres://.../saas_reference" migrate
+DATABASE_URL="postgres://.../saas_restore_drill" \
+REFERENCE_URL="postgres://.../saas_reference" \
+bash scripts/db/retablir-droits.sh
+psql "postgres://.../postgres" -c 'DROP DATABASE saas_reference;'
+
+# 4. Plus aucune migration à appliquer, puis comparaison si l'origine existe encore
+DATABASE_URL="postgres://.../saas_restore_drill" migrate
+for base in saas_etablissement saas_restore_drill; do
+  psql "postgres://.../$base" -f scripts/db/inventaire-base.sql | LC_ALL=C sort > "$base.txt"
+done
+diff saas_etablissement.txt saas_restore_drill.txt
 ```
+
+**Quand faire l'étape 3.** Seulement pour une sauvegarde faite avant le 25 décembre
+2026. Ces sauvegardes étaient prises sans droits : la base restaurée avait perdu
+les 454 droits de `app_rw`, l'API n'y lisait plus rien, et 127 fonctions réservées
+y étaient exécutables par n'importe quel rôle. Le contenu était intact : seul un
+contrôle avec le rôle de l'API le montrait. Les sauvegardes suivantes emportent les
+droits, et `scripts/db/essai-restauration.sh` vérifie qu'ils reviennent tous. Une
+restauration RDS (§ 7.1) copie l'instance entière, droits compris.
+
+L'inventaire de l'étape 4 donne une ligne par objet : nombre de lignes et
+empreinte de chaque table, colonnes, contraintes, index, déclencheurs, fonctions,
+politiques RLS et droits. `diff` ne doit rien afficher. Si l'origine est perdue,
+comparer les compteurs aux dernières mesures connues.
 
 La restauration logique ne remplace pas le PITR (elle ne contient que l'état
 au moment du dump) ; elle sert aux exercices, aux copies isolées et aux
-exports. Après restauration, comparer le nombre de lignes des tables clés
-(`tenants`, `users`, `tenant_memberships`, puis les tables métier) avec le
-manifeste/la source.
+exports.
 
 ## 8. Restauration du stockage objet
 
@@ -321,41 +358,67 @@ actives.
 |---|---|---|---|---|---|---|---|
 | _À compléter lors du premier exercice staging (infra AWS à provisionner)_ | | | | | | | |
 
+Essais hors staging : ils prouvent la procédure logique, pas le RPO ni le RTO.
+
+| Date | Où | Base | Sauvegarde | Restauration | Droits | Résultat |
+|---|---|---|---|---|---|---|
+| 2026-12-25, trois passes | Poste de développement, PostgreSQL 18, machine très chargée | 2 écoles, jusqu'à 126 tables, 26 223 lignes et 50 migrations | 10,5 à 14,4 s (2 Mio) | 13,4 à 28,1 s | 3,8 à 12,4 s | Contenu, structure, RLS et droits identiques ; cloisonnement tenu |
+| À chaque CI | Runner GitHub, PostgreSQL 17 | 2 écoles, schéma actuel | dans le résumé de l'exécution | idem | idem | idem |
+
 Cibles à respecter : **RPO ≤ 15 min**, **RTO ≤ 4 h**. Tout dépassement déclenche
 une analyse et une action corrective avant la mise en production.
 
 ## 11. Vérifications locales et CI
 
 ```bash
-# Syntaxe des scripts
-bash -n scripts/backup/*.sh
+# Syntaxe des scripts, un par un (`bash -n a b` ne lit que le premier)
+for script in scripts/backup/*.sh scripts/db/*.sh; do bash -n "$script"; done
 
-# Travail local (Docker démarré) : voir les exemples § 5 contre les services
-# PostgreSQL 5433 et MinIO 9000 (docker compose up -d, S3_ENDPOINT_URL=http://localhost:9000).
+# Essai complet de restauration (Docker démarré, PostgreSQL 5433), sur trois bases
+# jetables qu'il supprime. RESTAURATION_ECOLES=20 mesure un volume plus grand.
+(cd backend && cargo build -p worker)
+bash scripts/db/essai-restauration.sh
+
+# Stockage objet : voir les exemples § 5 contre MinIO 9000
+# (docker compose up -d, S3_ENDPOINT_URL=http://localhost:9000).
 
 # Workflows YAML
 python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/backup.yml']]; print('YAML valide')"
 ```
 
-Job CI **`backup-restore`** (`.github/workflows/ci.yml`) : sur des services
-éphémères PostgreSQL 17 et MinIO, il applique la migration initiale et insère
-des données de test, exécute la sauvegarde PostgreSQL chiffrée, vérifie que les
-données n'apparaissent pas en clair, refuse une sauvegarde altérée (SHA-256),
-restaure dans une base vierge et compare les compteurs, sauvegarde puis restaure
-un prefixe de stockage objet avec comparaison d'empreintes SHA-256, et vérifie
-la publication de l'alerte SNS avec un client AWS simulé.
+Job CI **`backup-restore`** (`.github/workflows/ci.yml`), sur des services éphémères
+PostgreSQL 17 et MinIO :
 
-## 12. Limites connues
+1. `essai-restauration.sh` applique toutes les migrations avec l'outil `migrate`,
+   remplit deux écoles de démonstration, sauvegarde, restaure dans une base neuve
+   et rétablit les droits. Il échoue si la sauvegarde se lit sans la clé, si une
+   sauvegarde altérée est acceptée, si une seule table n'a pas les mêmes lignes et
+   la même empreinte, si une contrainte, un index, un déclencheur, une fonction,
+   une politique RLS ou un droit diffère, si `migrate` trouve encore du travail, si
+   une école ne voit pas exactement ses lignes avec le rôle `app_rw`, ou si elle
+   peut écrire chez l'autre. Les durées s'affichent dans le résumé de l'exécution.
+2. Il sauvegarde puis restaure un préfixe de stockage objet, avec comparaison
+   d'empreintes SHA-256, et vérifie la publication de l'alerte SNS avec un client
+   AWS simulé.
+
+## 12. Ce qui est prouvé, ce qui ne l'est pas
+
+| Exigence (US-25-03) | État | Preuve ou manque |
+|---|---|---|
+| Restauration complète sur un environnement isolé | **Prouvée** en base jetable | § 11, à chaque CI ; jamais faite sur staging |
+| Données cohérentes et isolées par école | **Prouvée** | même contenu dans chaque table ; chaque école ne lit que ses lignes et n'écrit pas chez l'autre, avec le rôle de l'API |
+| RPO ≤ 15 min | **Non prouvé** | dépend du PITR de RDS, non provisionné ; une sauvegarde logique perd tout ce qui la suit |
+| RTO ≤ 4 h | **Non prouvé** | la durée de restauration est mesurée sur deux écoles seulement ; restent le vrai volume, la création de l'instance, le stockage et la bascule |
+| Procédure documentée | Faite | § 7 à § 9 |
+| Responsables | **À désigner** | astreinte et opérateur de l'exercice non nommés |
+| Exercice planifié et tracé | **À faire** | § 9 et § 10, dès que staging existe |
+
+Autres limites :
 
 - **Infrastructure AWS staging non provisionnée** : PITR RDS, plan AWS Backup,
   versioning/Object Lock S3, topic SNS, règle EventBridge et rôles IAM restent
   à créer au provisionnement (checklist § 4) ; le workflow `Backup staging` ne
   peut pas encore s'exécuter contre AWS.
-- **Exercice de restauration staging réel** : la restauration complète est
-  validée à ce stade en CI sur PostgreSQL 17 + MinIO éphémères (et
-  reproductible localement avec Docker) ; l'exercice sur l'infrastructure
-  staging AWS est à planifier dès son provisionnement et à consigner § 10.
-  Le RPO/RTO réels ne sont donc pas encore mesurés sur l'infrastructure.
 - **RPO ≤ 15 min** repose sur le PITR RDS une fois activé ; la copie
   quotidienne seule (workflow) ne suffit pas pour ce RPO.
 - **Rétention** (35 jours quotidien / 12 mois mensuel) et coût associé à

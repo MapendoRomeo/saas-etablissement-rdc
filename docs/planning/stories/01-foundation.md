@@ -574,7 +574,7 @@
   `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
   `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
   `backend` exécute les deux scénarios PostgreSQL `email_verification_tests`
-  (`activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant`,
+  (`le_lien_de_verification_est_a_usage_unique_hashe_et_expirant`,
   `renvoi_sans_enumeration_et_invalidation_du_jeton_precedent` — 28 tests api
   passés avec `--include-ignored`, dont le refus `permission denied` pour
   `app_rw` sur `email_verifications`, et 13 tests crate `iam`).
@@ -951,6 +951,12 @@
   `password_reset_tokens` non purgés (rétention à définir avec US-18-01) ; la
   demande ne crée de jeton que pour un compte actif (compte inconnu ou
   désactivé : même réponse 202 sans jeton émis).
+- **Complément** (2026-12-25, migration 0054) : toute adresse reçoit la même
+  réponse dans le même délai et le message part après elle ; dans les deux
+  minutes qui suivent un envoi, une nouvelle demande n'envoie rien et le premier
+  lien reste valable ; un ticket de connexion (choix d'établissement, second
+  facteur, enrôlement) ne vaut plus rien dès que le mot de passe a changé
+  (`docs/runbooks/iam-auth.md` § 4.14, § 5.3, § 5.5).
 
 ### US-02-08 — Configurer et utiliser le MFA TOTP
 
@@ -1019,14 +1025,18 @@
   PostgreSQL (migrations, isolation, clés intra-tenant), job `web`
   35 fichiers / 292 tests Vitest, `secrets`, `dependencies`, `images` (api,
   worker, web), `android`, `ios`, `backup-restore` verts.
-- **Limites** : `StepUpDialog` et le garde `valider_jeton_step_up` sont livrés
-  mais aucun écran métier de production n'exige encore de step-up (à brancher
-  sur les actions sensibles des stories suivantes) ; pas d'endpoint de
+- **Complément** (2026-12-25, migration 0054) : le second facteur est aussi
+  obligatoire pour le comptable et le promoteur d'un établissement actif, à leur
+  prochaine connexion ; l'ajouter depuis une session ouverte demande de confirmer
+  son identité ; un code ne confirme une identité qu'après une connexion qui l'a
+  demandé, avant c'est le mot de passe (`docs/runbooks/iam-auth.md` § 2.8,
+  § 4.18, § 4.21). Les actions qui exigent une identité confirmée sont listées
+  dans `docs/architecture/contrats-modules.md` § 2.
+- **Limites** : pas d'endpoint de
   désactivation du MFA ni de régénération des codes de secours ; pas de
   parcours administrateur de récupération (compte bloqué sans code de secours
   → support manuel) ; `global_role_assignments` n'a pas d'API d'attribution à
-  ce stade (le propriétaire actif d'un établissement et les rôles globaux
-  insérés manuellement en base déclenchent `mfa_requis`) ; `mfa_requis` est
+  ce stade (rôles globaux insérés manuellement en base) ; `mfa_requis` est
   imposé à la connexion (ticket d'enrôlement) et non aux sessions déjà
   ouvertes ; fenêtre TOTP ±1 pas (30 s) ; `AUTH_MFA_ENCRYPTION_KEY` requise
   pour les endpoints MFA (`503 MFA_UNAVAILABLE` sinon) et rotation de clé non

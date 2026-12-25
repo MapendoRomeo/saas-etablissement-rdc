@@ -94,7 +94,7 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 |---|---:|---|---|---|---|
 | US-02-01 | 5 | Créer un compte et une appartenance | Faite | `invitation_et_activation_respectent_les_regles_iam` (`socle/src/iam_tests.rs`) | — |
 | US-02-02 | 5 | Se connecter par e-mail et mot de passe | Faite | `connexion_verifie_identifiants_et_audite_les_evenements`, `connexion_limite_les_tentatives_avec_un_delai_progressif` (`socle/src/auth_tests.rs`) | — |
-| US-02-03 | 2 | Vérifier l'e-mail et activer le compte | Faite | `activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant` (`socle/src/email_verification_tests.rs`) | Critères satisfaits. En service, aucun e-mail ne part sans fournisseur (§ 3.6). |
+| US-02-03 | 2 | Vérifier l'e-mail et activer le compte | Faite | `le_lien_de_verification_est_a_usage_unique_hashe_et_expirant` (`socle/src/email_verification_tests.rs`) | Critères satisfaits. En service, aucun e-mail ne part sans fournisseur (§ 3.6). |
 | US-02-04 | 5 | Choisir et changer d'établissement | Faite | `plusieurs_appartenances_exigent_le_choix_puis_reverifient_l_autorisation` (`socle/src/auth_session_tests.rs`) | — |
 | US-02-05 | 5 | Prolonger et révoquer une session | Faite | `la_reutilisation_d_un_ancien_jeton_revoque_la_famille_et_est_auditee` (`socle/src/auth_refresh_tests.rs`) | — |
 | US-02-06 | 2 | Lister et révoquer ses appareils | Faite | `la_revocation_prend_effet_immediatement_et_est_auditee` (`socle/src/auth_sessions_tests.rs`) | — |

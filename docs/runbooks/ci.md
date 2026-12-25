@@ -61,7 +61,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
 | `dependencies` | `ubuntu-latest` | `cargo audit` (RustSec) dans `backend/` ; `npm audit --audit-level=high --package-lock-only` dans `web/` |
 | `images (api)`, `images (worker)`, `images (web)` | `ubuntu-latest` | `docker build` de l'image cible ; vérification utilisateur non root (`Config.User` et `id -u` ≠ 0) ; scan Trivy (`CRITICAL,HIGH`, `ignore-unfixed`, `os,library`, bloquant) |
-| `backup-restore` | `ubuntu-latest` | Services éphémères `postgres:17-alpine` et `bitnamilegacy/minio` ; sauvegarde PostgreSQL chiffrée (`backup-postgres.sh`), refus d'une sauvegarde altérée, restauration dans une base vierge et comparaison des compteurs (`restore-postgres.sh`) ; sauvegarde/restauration du stockage objet avec manifeste et comparaison des SHA-256 (`backup-storage.sh`, `restore-storage.sh`) ; alerte SNS simulée (`notify-failure.sh`) |
+| `backup-restore` | `ubuntu-latest` | Services éphémères `postgres:17-alpine` et `bitnamilegacy/minio` ; compilation de `migrate` et `seed-demo`, puis `scripts/db/essai-restauration.sh` : toutes les migrations, deux écoles remplies, sauvegarde chiffrée, refus d'une sauvegarde altérée, restauration dans une base neuve, comparaison de tout le contenu, de la structure et des droits, cloisonnement vérifié avec `app_rw`, durées dans le résumé de l'exécution ; sauvegarde/restauration du stockage objet avec manifeste et comparaison des SHA-256 (`backup-storage.sh`, `restore-storage.sh`) ; alerte SNS simulée (`notify-failure.sh`) |
 
 Notes :
 
@@ -188,8 +188,9 @@ Notes :
   pour `cargo`, `npm`, `gradle`, `github-actions` et `docker`.
 - Détails des contrôles images (Dockerfiles non root UID/GID 10001, Trivy) :
   voir [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md).
-- Le job `backup-restore` utilise des identifiants éphémères (PostgreSQL, MinIO,
-  clé de chiffrement de test) définis dans le workflow. Les scripts testés sont
+- Le job `backup-restore` utilise des identifiants éphémères (PostgreSQL, MinIO)
+  définis dans le workflow et une clé de chiffrement tirée au sort à chaque essai.
+  Les scripts testés sont
   documentés dans [`docs/runbooks/backup-restore.md`](backup-restore.md).
 
 ## 3. Blocage des PR (vérifications obligatoires)
@@ -290,7 +291,8 @@ gitleaks detect --source . --config .gitleaks.toml --redact -v   # binaire Gitle
 # Images (démon Docker requis) : voir docs/runbooks/secrets-supply-chain.md § 5
 
 # Sauvegarde/restauration (EN-01-06, Docker lancé : PostgreSQL 5433 + MinIO 9000)
-bash -n scripts/backup/*.sh
+for script in scripts/backup/*.sh scripts/db/*.sh scripts/charge/*.sh; do bash -n "$script"; done
+(cd backend && cargo build -p worker) && bash scripts/db/essai-restauration.sh
 # Exercice complet : voir docs/runbooks/backup-restore.md § 5 et § 11
 ```
 

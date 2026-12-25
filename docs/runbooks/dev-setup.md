@@ -324,8 +324,9 @@ dans [`docs/ux/design-system-states.md`](../ux/design-system-states.md) :
   humains partagés client/BFF (US-03-03) ;
 - `src/lib/auth/` : `bff-session.ts` (cookies `saas_access`/`saas_refresh`
   `HttpOnly`/`SameSite=Lax`/`Secure` en production, jetons retirés des corps
-  JSON, cookies rotatifs et purge en cas de refus — US-02-04/US-02-05 —
-  et relais des en-têtes d'appareil `entetesAppareil` — US-02-06),
+  JSON, cookies rotatifs et purge en cas de refus — US-02-04/US-02-05 — ;
+  `appel-api.ts` (seul appel de l'API, avec l'adresse et l'appareil du
+  visiteur) ;
   `bff-sessions.ts` (assainissement des listes de sessions et compteurs de
   révocation — US-02-06), `bff-roles.ts` (assainissement du catalogue des rôles
   système — US-03-01), `bff-roles-personnalises.ts` (assainissement et relais

@@ -80,8 +80,8 @@ valeurs JSON sont masquées avant insertion.
 | `iam.session_created` | `user` | `null` / `null` | `backend/crates/socle/src/auth_session_tests.rs` — `une_seule_appartenance_ouvre_le_tenant_et_emet_des_jetons_verifies` |
 | `iam.session_revoked` | `user` | `null` / `null` | `backend/crates/socle/src/auth_sessions_tests.rs` — `la_revocation_prend_effet_immediatement_et_est_auditee` |
 | `iam.tenant_switch_refused` | `user` | `null` / `null` | `backend/crates/socle/src/auth_session_tests.rs` — `bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenants_non_autorises` |
-| `iam.email_verification_sent` | `user` | `null` / `null` | `backend/crates/socle/src/email_verification_tests.rs` — `activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant` |
-| `iam.email_verified` | `user` | `null` / `null` | `backend/crates/socle/src/email_verification_tests.rs` — `activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant` |
+| `iam.email_verification_sent` | `user` | `null` / `null` | `backend/crates/socle/src/email_verification_tests.rs` — `le_lien_de_verification_est_a_usage_unique_hashe_et_expirant` |
+| `iam.email_verified` | `user` | `null` / `null` | `backend/crates/socle/src/email_verification_tests.rs` — `le_lien_de_verification_est_a_usage_unique_hashe_et_expirant` |
 | `iam.password_reset_requested` | `user` | `null` / `null` | `backend/crates/socle/src/password_reset_tests.rs` — `demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation_auditee` |
 | `iam.password_reset_completed` | `user` | `null` / `null` | `backend/crates/socle/src/password_reset_tests.rs` — `demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation_auditee` |
 | `iam.mfa_enrollment_started` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et_bloque_le_rejeu` |
@@ -206,6 +206,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | Module | Action | Libellé |
 |---|---|---|
 | `module-tenant` | `school.updated` | Identité de l'école modifiée |
+| `module-tenant` | `school.logo_updated` | Logo de l'école modifié |
+| `module-tenant` | `school.signature_updated` | Signature de l'école modifiée |
 | `module-tenant` | `campus.created` | Campus créé |
 | `module-tenant` | `campus.updated` | Campus modifié |
 | `module-tenant` | `academic_year.created` | Année scolaire créée |
@@ -305,6 +307,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-finance` | `invoice.created` | Facture créée |
 | `module-finance` | `invoice.issued` | Facture émise |
 | `module-finance` | `invoice.voided` | Facture annulée |
+| `module-finance` | `credit_note.issued` | Avoir émis |
+| `module-finance` | `credit_note.downloaded` | Avoir téléchargé |
 | `module-finance` | `invoice.downloaded` | Facture téléchargée |
 | `module-cash` | `payment_method.saved` | Mode de paiement enregistré |
 | `module-cash` | `cash_register.saved` | Caisse enregistrée |
@@ -331,6 +335,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-payroll` | `payroll.advance_requested` | Avance demandée |
 | `module-payroll` | `payroll.advance_approved` | Avance approuvée |
 | `module-payroll` | `payroll.advance_cancelled` | Avance annulée |
+| `module-payroll` | `payroll.variable_saved` | Absence ou heures enregistrées |
+| `module-payroll` | `payroll.variable_deleted` | Absence ou heures retirées |
 | `module-payroll` | `payroll.run_created` | Cycle de paie créé |
 | `module-payroll` | `payroll.run_calculated` | Paie calculée |
 | `module-payroll` | `payroll.run_approved` | Paie approuvée |
@@ -345,6 +351,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-notification` | `notification.sent` | Annonce envoyée |
 | `module-notification` | `notification.preferences_updated` | Préférences de notification modifiées |
 | `module-reporting` | `report.exported` | Rapport exporté |
+| `module-reporting` | `report.export_requested` | Export demandé |
+| `module-reporting` | `report.export_downloaded` | Export téléchargé |
 | `module-platform` | `subscription.plan_saved` | Plan d'abonnement enregistré |
 | `module-platform` | `subscription.created` | Abonnement créé |
 | `module-platform` | `subscription.changed` | Abonnement modifié |
