@@ -710,6 +710,10 @@ async fn une_classe_de_60_eleves_se_calcule_en_un_nombre_constant_de_requetes() 
     .expect("notes");
     assert_eq!((notes, resultats), (60 * 15 * 6, 0));
 
+    // Avec un seul abonné, `tracing` n'interroge que celui du fil courant : si un
+    // autre test émet la première requête, elles sont ignorées pour tout le
+    // processus. Un second abonné l'oblige à les consulter tous.
+    let _second = tracing::Dispatch::new(Journal::default());
     let journal = Journal::default();
     let _garde = tracing::subscriber::set_default(journal.clone());
     let mut mesures = Vec::new();

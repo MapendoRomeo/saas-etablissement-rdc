@@ -92,8 +92,12 @@ async fn la_publication_signale_les_manquantes_puis_verrouille_et_previent_les_f
         assert_eq!(recues.len(), 1, "une notification par compte");
         let (type_code, titre, texte, donnees) = &recues[0];
         assert_eq!(type_code, "evaluation.published");
-        let tout = format!("{titre} {texte} {donnees}");
-        assert!(!tout.contains("16"), "aucune note dans {tout}");
+        // Les données ne portent que des identifiants : un chiffre s'y trouve par hasard.
+        let message = format!("{titre} {texte}");
+        assert!(!message.contains("16"), "aucune note dans {message}");
+        let mut cles: Vec<&String> = donnees.as_object().expect("données").keys().collect();
+        cles.sort();
+        assert_eq!(cles, ["class_id", "evaluation_id", "period_id"]);
         assert!(texte.contains("Mathématiques"));
     }
 
