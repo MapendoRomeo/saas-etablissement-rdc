@@ -52,6 +52,7 @@ import {
 } from "@/lib/format";
 import { SiPermission, usePermissions, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import { DocumentsLies } from "@/features/documents/documents-lies";
 import {
   DEPENSES,
   DEVISES,
@@ -420,6 +421,7 @@ function FicheDepense({
             : []),
         ]}
       />
+      <DocumentsLies type="expense" id={d.id} libelle={d.number} titre="Pièces" />
       {gerer && d.status === "submitted" && auteur ? (
         <Alerte titre="Une autre personne doit approuver cette dépense.">
           Vous en êtes l&apos;auteur.

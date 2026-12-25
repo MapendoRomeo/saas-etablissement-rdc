@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test as base, type Page } from "@playwright/test";
 
@@ -14,8 +15,8 @@ export type Compte =
   | "superadmin"
   | "supercomptable";
 
-/** Ceux qui entrent avec leur seul mot de passe. */
-export type CompteEcole = Exclude<Compte, "superadmin" | "supercomptable">;
+/** Ceux qui entrent avec leur seul mot de passe ; `admin` possède l'école. */
+export type CompteEcole = Exclude<Compte, "admin" | "superadmin" | "supercomptable">;
 
 export function motDePasse(): string {
   const valeur = process.env.E2E_MOT_DE_PASSE;
@@ -41,7 +42,38 @@ export async function seConnecter(
   if (!depuisIci) await page.goto("/connexion");
   await saisirIdentifiants(page, compte);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(page).not.toHaveURL(/connexion/);
+  await expect(page).not.toHaveURL(/connexion|mfa/);
+}
+
+/** Code à usage unique d'une clé en base 32 (RFC 6238), comme le fait un téléphone. */
+export function codeUnique(cle: string, instant: number): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bits = [...cle.toUpperCase().replace(/[^A-Z2-7]/g, "")]
+    .map((lettre) => alphabet.indexOf(lettre).toString(2).padStart(5, "0"))
+    .join("");
+  const secret = Buffer.from(bits.match(/.{8}/g)!.map((octet) => Number.parseInt(octet, 2)));
+  const compteur = Buffer.alloc(8);
+  compteur.writeBigUInt64BE(BigInt(Math.floor(instant / 30_000)));
+  const empreinte = createHmac("sha1", secret).update(compteur).digest();
+  const valeur = empreinte.readUInt32BE(empreinte.at(-1)! & 0xf) & 0x7fffffff;
+  return String(valeur % 1_000_000).padStart(6, "0");
+}
+
+/** Première connexion : le compte se dote d'un second facteur ; rend sa clé. */
+export async function activerSecondFacteur(page: Page, compte: Compte): Promise<string> {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/connexion");
+  await saisirIdentifiants(page, compte);
+  await expect(page).toHaveURL(/\/mfa\/configuration/);
+  await page.getByRole("button", { name: "Configurer l'authentification multifacteur" }).click();
+  const cle = await page.locator('[data-slot="cle-manuelle"]').innerText();
+  await page.getByLabel("Code à 6 chiffres").fill(codeUnique(cle, Date.now()));
+  await page.getByRole("button", { name: "Activer l'authentification multifacteur" }).click();
+  await expect(page.getByRole("list", { name: "Codes de secours" })).toBeVisible();
+  await page.getByRole("button", { name: /^J'ai enregistré mes codes/ }).click();
+  await expect(page).not.toHaveURL(/\/mfa\//);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  return cle;
 }
 
 const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");

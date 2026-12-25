@@ -31,22 +31,24 @@ import { useAnnee, usePermissions } from "@/lib/session";
 type Solde = { currency_totals: TotauxDevise[] };
 
 export function ReperesEleve({ eleve }: { eleve: Eleve }) {
-  const { peut } = usePermissions();
+  const { peut, souscrit } = usePermissions();
   const { annee } = useAnnee();
   const classe = eleve.current_enrollment?.class;
   const assiduite = useLecture<HistoriqueEleve>(
-    classe && peut("attendance.read")
+    classe && peut("attendance.read") && souscrit("attendance")
       ? `/attendance/students/${eleve.id}/history`
       : null,
   );
   const solde = useLecture<Solde>(
-    annee && peut("invoice.read")
+    annee && peut("invoice.read") && souscrit("finance")
       ? `/finance/balances/students/${eleve.id}`
       : null,
     { parametres: { year_id: annee?.id } },
   );
   const semaine = useLecture<VueClasse>(
-    classe && peut("timetable.read") ? `/timetable/classes/${classe.id}` : null,
+    classe && peut("timetable.read") && souscrit("timetable")
+      ? `/timetable/classes/${classe.id}`
+      : null,
   );
   const reperes = [
     repere("assiduite", assiduite, (donnees) => (

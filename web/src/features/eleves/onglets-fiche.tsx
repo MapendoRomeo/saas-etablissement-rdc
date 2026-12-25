@@ -8,6 +8,7 @@
 
 import type { ReactNode } from "react";
 import { OngletAssiduite } from "@/features/attendance/assiduite";
+import { DocumentsLies } from "@/features/documents/documents-lies";
 import { DossierEleve } from "@/features/eleves/dossier-eleve";
 import { OngletSante } from "@/features/eleves/sante";
 import type { Eleve } from "@/features/eleves/types";
@@ -17,6 +18,8 @@ export type OngletFicheEleve = {
   libelle: string;
   /** Permission exigée ; absente : visible avec la fiche. */
   permission?: string;
+  /** Module d'abonnement sans lequel l'API refuserait l'onglet. */
+  module?: string;
   rendu: (eleve: Eleve) => ReactNode;
 };
 
@@ -30,7 +33,21 @@ export const ONGLETS_FICHE_ELEVE: readonly OngletFicheEleve[] = [
     cle: "presences",
     libelle: "Présences",
     permission: "attendance.read",
+    module: "attendance",
     rendu: (eleve) => <OngletAssiduite id={eleve.id} />,
+  },
+  {
+    cle: "documents",
+    libelle: "Documents",
+    permission: "document.read",
+    module: "documents",
+    rendu: (eleve) => (
+      <DocumentsLies
+        type="student"
+        id={eleve.id}
+        libelle={eleve.display_name}
+      />
+    ),
   },
   {
     cle: "sante",

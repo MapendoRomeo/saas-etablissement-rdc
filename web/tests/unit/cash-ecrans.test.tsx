@@ -396,6 +396,23 @@ describe("dépenses", () => {
     );
     unmount();
 
+    // La pièce comptable se lit et se joint depuis la dépense.
+    simulerApi({
+      "GET /finance/expenses": page([DEPENSE], { totals: [] }),
+      "GET /finance/expense-categories": CATEGORIES,
+      "GET /documents": page([]),
+    });
+    const lecture = rendreEcran(<EcranDepenses />, {
+      url: "/finances/depenses",
+      session: { permissions: [...gerer.permissions, "document.read", "document.upload"] },
+    });
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Réparation du toit" }))[0]!,
+    );
+    expect(await screen.findByRole("heading", { name: "Pièces" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ajouter un document" })).toBeInTheDocument();
+    lecture.unmount();
+
     simulerApi({
       "GET /finance/expenses": page(
         [{ ...DEPENSE, created_by: { user_id: "u-1", label: "Moi" } }],

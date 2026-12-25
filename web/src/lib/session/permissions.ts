@@ -5,6 +5,8 @@ export type Permissions = {
   /** Au moins une des permissions. */
   peutUn: (codes: readonly string[]) => boolean;
   peutTout: (codes: readonly string[]) => boolean;
+  /** L'école a souscrit ce module ; sinon l'API refuserait la lecture. */
+  souscrit: (module: string) => boolean;
 };
 
 /**
@@ -58,5 +60,6 @@ export function permissionsDe(session: Session): Permissions {
     peut,
     peutUn: (codes) => codes.some(peut),
     peutTout: (codes) => codes.every(peut),
+    souscrit: (module) => session.modules?.includes(module) ?? true,
   };
 }

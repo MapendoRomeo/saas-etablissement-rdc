@@ -70,7 +70,7 @@ export function FicheEleve({ id }: { id: string }) {
 }
 
 function Fiche({ eleve }: { eleve: Eleve }) {
-  const { peut, peutTout } = usePermissions();
+  const { peut, peutTout, souscrit } = usePermissions();
   const [fenetre, setFenetre] = React.useState<Fenetres | null>(null);
   const fermer = () => setFenetre(null);
   const inscription = eleve.current_enrollment;
@@ -201,7 +201,8 @@ function Fiche({ eleve }: { eleve: Eleve }) {
       <Onglets
         libelle="Sections de la fiche"
         onglets={ONGLETS_FICHE_ELEVE.filter(
-          ({ permission }) => !permission || peut(permission),
+          ({ permission, module }) =>
+            (!permission || peut(permission)) && (!module || souscrit(module)),
         ).map(({ cle, libelle, rendu }) => ({
           cle,
           libelle,

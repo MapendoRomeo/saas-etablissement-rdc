@@ -35,6 +35,7 @@ import {
   ChampFonction,
   ChampsIdentite,
 } from "@/features/personnel/ecran-creation";
+import { DocumentsLies } from "@/features/documents/documents-lies";
 import { STATUTS_EMPLOYE } from "@/features/personnel/libelles";
 import { SectionProfilEnseignant } from "@/features/personnel/profil-enseignant";
 import { ReperesEmploye } from "@/features/personnel/reperes-employe";
@@ -231,6 +232,11 @@ function Fiche({ employe }: { employe: Employe }) {
               nom={employe.display_name}
             />
           ) : null}
+          <DocumentsLies
+            type="employee"
+            id={employe.id}
+            libelle={employe.display_name}
+          />
         </div>
         <div className="flex min-w-0 flex-col gap-8">
           <SectionCompte employe={employe} />

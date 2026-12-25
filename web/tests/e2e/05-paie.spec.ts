@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, motDePasse, seConnecter, test, type CompteEcole } from "./outils";
+import { activerSecondFacteur, expect, motDePasse, seConnecter, test, type CompteEcole } from "./outils";
 
 /** Approuver et verser une paie redemandent le mot de passe. */
 async function confirmerIdentite(page: Page): Promise<void> {
@@ -51,7 +51,9 @@ test("la paie passe par trois personnes : préparer, approuver, verser", async (
     comptable.getByText("Vous avez créé ce cycle : une autre personne doit le verser."),
   ).toBeVisible();
 
-  const administrateur = await ouvrir("admin");
+  // Le propriétaire de l'école verse ; son compte exige un second facteur.
+  const administrateur = await (await browser.newContext()).newPage();
+  await activerSecondFacteur(administrateur, "admin");
   await administrateur.goto(cycle);
   await administrateur.getByRole("button", { name: "Enregistrer le versement" }).click();
   const versement = administrateur.getByRole("dialog", { name: "Enregistrer le versement des salaires" });

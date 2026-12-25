@@ -41,11 +41,12 @@ export function DocumentsLies({
   libelle?: string;
   titre?: string;
 }) {
-  const { peut } = usePermissions();
+  const { peut, souscrit } = usePermissions();
+  const lisible = peut("document.read") && souscrit("documents");
   const [depot, setDepot] = React.useState(false);
   const [enCours, setEnCours] = React.useState(false);
   const lecture = useLecture<PageApi<DocumentRecu>>(
-    peut("document.read") ? "/documents" : null,
+    lisible ? "/documents" : null,
     {
       parametres: { owner_type: type, owner_id: id, page_size: 100 },
       intervalle: enCours ? RELECTURE_MS : false,
@@ -54,7 +55,7 @@ export function DocumentsLies({
   const attendu = analyseEnCours(lecture.data?.items ?? []);
   if (attendu !== enCours) setEnCours(attendu);
 
-  if (!peut("document.read")) return null;
+  if (!lisible) return null;
   const ajouter = peut("document.upload") ? (
     <Button variant="secondary" onClick={() => setDepot(true)}>
       <Plus aria-hidden="true" className="size-4.5" />
