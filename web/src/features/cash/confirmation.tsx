@@ -7,8 +7,8 @@ import { ErreurApi } from "@/lib/api/requetes";
 type Attente = { reprendre: () => void; abandonner: () => void };
 
 /**
- * Actions protégées par une confirmation d'identité (annulation, remboursement,
- * paie) quand le compte a un second facteur. L'API la réclame ; l'action reprend
+ * Actions protégées par une confirmation d'identité : annulation, remboursement,
+ * paie. L'API la réclame à chacun, avec ou sans second facteur ; l'action reprend
  * toute seule une fois l'identité confirmée, et n'est jamais renvoyée sinon.
  *
  * @example

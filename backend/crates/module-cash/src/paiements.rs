@@ -9,12 +9,11 @@ use axum::response::IntoResponse;
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
-use crate::commun::{
-    Controle, exiger_confirmation, exiger_eleve, motif, nom_personne, vue_familiale,
-};
+use crate::commun::{Controle, exiger_eleve, motif, nom_personne, vue_familiale};
 use crate::encaissement::{prevenir_famille, recalculer_factures};
 use crate::sessions::solde_attendu;
 
@@ -328,7 +327,7 @@ pub async fn annuler(
     let mut op = acteur.ouvrir(&etat, "payment.update").await?;
     let eleve = eleve_du_paiement(&mut op, id).await?;
     exiger_eleve(&mut op, "payment.update", eleve, PAIEMENT_INTROUVABLE).await?;
-    exiger_confirmation(&mut op, &etat, &entetes).await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
     let motif = saisie.verifier()?;
 
     let paiement: AAnnuler = sqlx::query_as(

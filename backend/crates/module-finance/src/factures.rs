@@ -2,11 +2,13 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use chrono::{DateTime, NaiveDate, Utc};
 use kernel::texte::normaliser;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre, Resultat, page};
 use uuid::Uuid;
 
@@ -495,6 +497,7 @@ pub async fn annuler(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
+    entetes: HeaderMap,
     Corps(saisie): Corps<SaisieAnnulation>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "invoice.void").await?;
@@ -517,6 +520,7 @@ pub async fn annuler(
             "Un encaissement est affecté à cette facture. Annulez d'abord le paiement.",
         ));
     }
+    exiger_confirmation(&op, &etat, &entetes)?;
     sqlx::query(
         "UPDATE invoices
             SET status = 'void', void_reason = $3, voided_by = $4, voided_at = now(),

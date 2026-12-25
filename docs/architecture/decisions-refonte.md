@@ -190,3 +190,19 @@ change, ni un défaut propre à la construction de production.
 démonstration, lance l'API et le serveur de production du site, puis Playwright mène de
 vrais parcours et mesure l'accessibilité avec axe. La même commande sert en local et en CI.
 Deux dépendances de développement s'ajoutent : `@playwright/test` et `axe-core`.
+
+## 19. Confirmer son identité, avec ou sans second facteur
+
+**Constat.** L'architecture (§ 7.4) demande une réauthentification pour les actions
+sensibles. Le code ne la réclamait que des comptes dotés d'un second facteur : sur les
+autres, une session laissée ouverte suffisait pour approuver une paie ou annuler un
+paiement. Un parcours réel l'a montré.
+
+**Choix.** `socle::mfa::exiger_confirmation` vaut pour tous : approbation et versement
+d'une paie, annulation d'un paiement, d'une facture ou d'une dépense payée, approbation
+et versement d'un remboursement. Le site demande le mot de passe, puis reprend l'action ;
+la confirmation dure cinq minutes.
+
+**Reste à couvrir**, dans la liste du § 7.4 : l'attribution d'un rôle sensible et l'export
+massif de données personnelles. L'accès support n'est ouvert qu'à des comptes dont le
+second facteur est obligatoire. Un taux de change déjà utilisé ne se modifie plus.

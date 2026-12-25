@@ -180,6 +180,25 @@ impl Banc {
         (tenant, compte)
     }
 
+    /// Jeton d'une identité que ce compte vient de confirmer (`X-Step-Up-Token`).
+    pub fn confirmation(&self, compte: &Compte) -> String {
+        let maintenant = crate::session::maintenant_unix();
+        let secret = self.etat.auth.secret();
+        let acces = compte.jeton.strip_prefix("Bearer ").expect("jeton d'accès");
+        let session = iam::verify_access_token(secret, acces, maintenant).expect("session");
+        iam::sign_step_up_token(
+            secret,
+            &iam::StepUpClaims {
+                sub: session.sub,
+                sid: session.sid,
+                tenant_id: session.tenant_id,
+                jti: Uuid::now_v7(),
+                iat: maintenant,
+                exp: maintenant + 300,
+            },
+        )
+    }
+
     pub async fn appeler(
         &self,
         methode: &str,

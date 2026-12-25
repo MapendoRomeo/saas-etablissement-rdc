@@ -29,6 +29,7 @@
 | Création | `201` + ressource complète ; modification : `200` + ressource complète |
 | Concurrence | les ressources modifiables portent `version` ; `PUT` le renvoie, sinon `409 VERSION_CONFLICT` |
 | Idempotence | en-tête `Idempotency-Key` obligatoire : factures, paiements, remboursements, dépenses payées, paie (`Operation::reprendre` / `memoriser`) |
+| Identité confirmée | en-tête `X-Step-Up-Token`, émis pour cinq minutes par `POST /auth/step-up` (mot de passe, code à usage unique ou code de secours), obligatoire pour chacun : approuver et verser une paie, annuler un paiement, une facture ou une dépense payée, approuver et verser un remboursement ; sinon `401 STEP_UP_REQUIRED` |
 | Erreurs | `{"code","message","details":["champ : message"],"request_id","trace_id","data"?}` |
 | Statuts | `400` JSON illisible, `401` session, `403` permission, `404` absent ou hors périmètre, `409` conflit, `422` saisie ou règle métier, `429` débit |
 | Tri | alphabétique par nom, post-nom, prénom (`persons.search_name`) sauf mention contraire |

@@ -10,6 +10,7 @@ use chrono::NaiveDate;
 use kernel::Devise;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use socle::mfa::exiger_confirmation;
 use socle::notifier::{Notification, comptes_avec_roles};
 use socle::{
     Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Pagination, Resultat, page,
@@ -17,8 +18,8 @@ use socle::{
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Etablissement, annee_scolaire, devise, exiger_autre_personne, exiger_confirmation,
-    exiger_taux, motif, pour_audit, verrouiller_taux,
+    Controle, Etablissement, annee_scolaire, devise, exiger_autre_personne, exiger_taux, motif,
+    pour_audit, verrouiller_taux,
 };
 use crate::paiements::Motif;
 use crate::remboursements::{Refus, SaisieVersement};
@@ -696,7 +697,7 @@ pub async fn contre_passer(
         &["paid"],
         "Seule une dépense payée se corrige par une contre-écriture.",
     )?;
-    exiger_confirmation(&mut op, &etat, &entetes).await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
     let retour = match (depense.cash_session_id, saisie.cash_register_id) {
         (None, None) => None,
         (None, Some(_)) => {

@@ -38,9 +38,9 @@ test("la paie passe par trois personnes : préparer, approuver, verser", async (
   const approbation = directeur.getByRole("dialog", { name: "Approuver le cycle de paie" });
   const approuver = approbation.getByRole("button", { name: "Approuver le cycle" });
   await approuver.click();
+  await confirmerIdentite(directeur);
   await approbation.getByLabel("Motif de l'exception").fill("Seul approbateur de l'école ce mois-ci.");
   await approuver.click();
-  await confirmerIdentite(directeur);
   await expect(approbation).toHaveCount(0);
   await expect(directeur.getByText("À verser", { exact: true }).first()).toBeVisible();
 

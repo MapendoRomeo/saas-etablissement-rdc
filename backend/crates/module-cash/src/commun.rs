@@ -2,13 +2,11 @@
 
 use std::str::FromStr;
 
-use axum::http::HeaderMap;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use kernel::{Devise, Taux};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use socle::mfa::valider_jeton_step_up;
-use socle::{AppState, ErreurApi, Operation, Perimetre};
+use socle::{ErreurApi, Operation, Perimetre};
 use uuid::Uuid;
 
 /// Plafond technique en unité mineure : très au-delà des besoins d'une école,
@@ -155,25 +153,6 @@ pub async fn verrouiller_taux(op: &mut Operation<'_>, taux: Uuid) -> Result<(), 
         .bind(taux)
         .fetch_one(&mut **op)
         .await?;
-    Ok(())
-}
-
-/// Confirmation renforcée des actions les plus sensibles : exigée des comptes
-/// protégés par MFA, avec le jeton émis par `POST /auth/step-up`.
-pub async fn exiger_confirmation(
-    op: &mut Operation<'_>,
-    etat: &AppState,
-    entetes: &HeaderMap,
-) -> Result<(), ErreurApi> {
-    let user_id = op.acteur.user_id();
-    let mfa_active: Option<bool> =
-        sqlx::query_scalar("SELECT mfa_active FROM iam_etat_mfa_utilisateur($1)")
-            .bind(user_id)
-            .fetch_optional(&mut **op)
-            .await?;
-    if mfa_active == Some(true) {
-        valider_jeton_step_up(etat, &op.acteur.contexte, entetes, &op.acteur.session)?;
-    }
     Ok(())
 }
 

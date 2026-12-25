@@ -48,6 +48,7 @@ import {
 import { pageExiste } from "@/lib/navigation/plan";
 import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import { EtiquetteFacture, formatTaux } from "@/features/finance/affichage";
 import {
   CAPSULE,
@@ -401,6 +402,10 @@ function DialogueAnnulation({
     succes: "Facture annulée.",
     apresSucces: surFermeture,
   });
+  const { executer, dialogue } = useConfirmationIdentite(
+    "invoice.void",
+    "L'annulation d'une facture demande de confirmer votre identité.",
+  );
   return (
     <Dialog open={ouvert} onOpenChange={(etat) => !etat && surFermeture()}>
       <DialogContent>
@@ -414,7 +419,10 @@ function DialogueAnnulation({
             {facture.student.display_name}. Cette annulation est définitive.
           </DialogDescription>
         </DialogHeader>
-        <Formulaire formulaire={formulaire} surEnvoi={annuler.mutateAsync}>
+        <Formulaire
+          formulaire={formulaire}
+          surEnvoi={(saisie) => executer(() => annuler.mutateAsync(saisie))}
+        >
           <ChampZoneTexte
             nom="reason"
             libelle="Motif de l'annulation"
@@ -430,6 +438,7 @@ function DialogueAnnulation({
             </Button>
           </ActionsFormulaire>
         </Formulaire>
+        {dialogue}
       </DialogContent>
     </Dialog>
   );

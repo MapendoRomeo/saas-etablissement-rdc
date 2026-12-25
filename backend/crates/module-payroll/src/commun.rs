@@ -4,14 +4,12 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
-use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use chrono::NaiveDate;
 use kernel::Devise;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use socle::mfa::valider_jeton_step_up;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation};
 use uuid::Uuid;
 
@@ -264,25 +262,6 @@ impl Auteurs {
             |compte| json!({ "user_id": compte, "label": self.nom(compte) }),
         )
     }
-}
-
-/// Confirmation renforcée de l'approbation et du versement : exigée des
-/// comptes protégés par MFA (architecture § 7.4).
-pub async fn exiger_confirmation(
-    op: &mut Operation<'_>,
-    etat: &AppState,
-    entetes: &HeaderMap,
-) -> Result<(), ErreurApi> {
-    let user_id = op.acteur.user_id();
-    let mfa_active: Option<bool> =
-        sqlx::query_scalar("SELECT mfa_active FROM iam_etat_mfa_utilisateur($1)")
-            .bind(user_id)
-            .fetch_optional(&mut **op)
-            .await?;
-    if mfa_active == Some(true) {
-        valider_jeton_step_up(etat, &op.acteur.contexte, entetes, &op.acteur.session)?;
-    }
-    Ok(())
 }
 
 /// Séparation des tâches refusée de façon lisible, avant la contrainte en base.

@@ -431,22 +431,14 @@ async fn diriger_une_classe_ne_permet_pas_d_annuler_une_paie_approuvee() {
     }
 }
 
-async fn activer_mfa(paie: &Paie, compte: &Compte, mot_de_passe: &str) {
+async fn choisir_mot_de_passe(paie: &Paie, compte: &Compte, mot_de_passe: &str) {
     let hachage = iam::hash_password(mot_de_passe).expect("hachage");
-    sqlx::query("UPDATE users SET mfa_enabled = true, password_hash = $2 WHERE id = $1")
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
         .bind(compte.user_id)
         .bind(hachage)
         .execute(&paie.banc.admin)
         .await
-        .expect("MFA");
-    sqlx::query(
-        "INSERT INTO mfa_credentials (user_id, secret_encrypted, enabled_at)
-         VALUES ($1, repeat('x', 40), now())",
-    )
-    .bind(compte.user_id)
-    .execute(&paie.banc.admin)
-    .await
-    .expect("second facteur");
+        .expect("mot de passe");
 }
 
 async fn confirmer(paie: &Paie, compte: &Compte, mot_de_passe: &str) -> String {
@@ -463,19 +455,21 @@ async fn confirmer(paie: &Paie, compte: &Compte, mot_de_passe: &str) -> String {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
-async fn approuver_et_verser_demandent_une_confirmation_aux_comptes_avec_mfa() {
+async fn approuver_et_verser_demandent_a_chacun_de_confirmer_son_identite() {
     let paie = Paie::nouvelle().await;
     paie.salarie("Kabila", 40_000).await;
     let cycle = paie.cycle().await;
     paie.calculer(cycle).await;
     let mot_de_passe = Uuid::now_v7().to_string();
     for compte in [&paie.directeur, &paie.payeuse] {
-        activer_mfa(&paie, compte, &mot_de_passe).await;
+        choisir_mot_de_passe(&paie, compte, &mot_de_passe).await;
     }
     let approbation = json!({ "version": paie.version(cycle).await });
     let chemin = format!("{CYCLES}/{cycle}/approve");
+    // Sans second facteur non plus, une session ouverte ne suffit pas.
     let (statut, corps) = paie
-        .poster(&chemin, &paie.directeur, approbation.clone())
+        .banc
+        .appeler("POST", &chemin, &paie.directeur, Some(approbation.clone()))
         .await;
     assert_eq!(
         (statut, &corps["code"]),
@@ -503,7 +497,16 @@ async fn approuver_et_verser_demandent_une_confirmation_aux_comptes_avec_mfa() {
     }
 
     let cle = Uuid::now_v7().to_string();
-    let (statut, corps) = paie.verser_par(cycle, &paie.payeuse, &cle).await;
+    let (statut, corps) = paie
+        .banc
+        .appeler_avec(
+            "POST",
+            &format!("{CYCLES}/{cycle}/pay"),
+            &paie.payeuse,
+            Some(paie.versement(cycle).await),
+            &[("Idempotency-Key", &cle)],
+        )
+        .await;
     assert_eq!(
         (statut, &corps["code"]),
         (StatusCode::UNAUTHORIZED, &json!("STEP_UP_REQUIRED"))

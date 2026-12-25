@@ -50,6 +50,7 @@ use crate::auth::{
 use crate::email_verification::auditer_dans_tenants_actifs;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
+use crate::requete::{ErreurApi, Operation};
 use crate::session::{ContexteSession, maintenant_unix, valider_bearer};
 use crate::state::AppState;
 
@@ -1232,15 +1233,25 @@ pub async fn step_up(
         .into_response()
 }
 
+/// Confirmation d'identité des actions sensibles (architecture § 7.4), avec le
+/// jeton de `POST /auth/step-up`. Exigée de tous, second facteur ou non : une
+/// session laissée ouverte ne doit ni approuver une paie ni annuler un paiement.
+pub fn exiger_confirmation(
+    op: &Operation<'_>,
+    etat: &AppState,
+    entetes: &HeaderMap,
+) -> Result<(), ErreurApi> {
+    valider_jeton_step_up(etat, &op.acteur.contexte, entetes, &op.acteur.session)?;
+    Ok(())
+}
+
 /// Valide le jeton de step-up transmis dans l'en-tête `X-Step-Up-Token` pour
 /// une action sensible de la session courante (architecture § 7.4, UX-AUTH-09).
 /// Le jeton doit être signé, de type `step_up`, non expiré et lié exactement à
 /// l'utilisateur, la session et l'établissement de la requête ; sinon
 /// `401 STEP_UP_REQUIRED`.
 ///
-/// Destiné aux endpoints métier sensibles des épics suivants ; exposé ici
-/// comme garde partagée.
-#[allow(dead_code)]
+/// Les actions métier passent par [`exiger_confirmation`].
 pub fn valider_jeton_step_up(
     state: &AppState,
     context: &RequestContext,

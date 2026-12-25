@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use socle::mfa::exiger_confirmation;
 use socle::notifier::{Notification, comptes_avec_roles};
 use socle::{
     Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Pagination, Resultat, page,
@@ -15,8 +16,8 @@ use socle::{
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Etablissement, devise, exiger_autre_personne, exiger_confirmation, exiger_eleve,
-    nom_personne, vue_familiale,
+    Controle, Etablissement, devise, exiger_autre_personne, exiger_eleve, nom_personne,
+    vue_familiale,
 };
 use crate::encaissement::{prevenir_famille, recalculer_factures};
 use crate::paiements::{PAIEMENT_INTROUVABLE, eleve_du_paiement};
@@ -355,7 +356,7 @@ pub async fn approuver(
         ));
     }
     exiger_autre_personne(remboursement.requested_by, acteur.user_id())?;
-    exiger_confirmation(&mut op, &etat, &entetes).await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
     let corps = decider(&mut op, id, &remboursement, "approved", None).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
@@ -475,7 +476,7 @@ pub async fn verser(
             "Seul un remboursement approuvé et non versé peut être payé.",
         ));
     }
-    exiger_confirmation(&mut op, &etat, &entetes).await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
     let paiement = verrouiller_paiement(&mut op, remboursement.payment_id).await?;
     let versement = controler(
         &mut op,

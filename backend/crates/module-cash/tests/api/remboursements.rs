@@ -300,27 +300,19 @@ async fn une_caisse_vide_ne_rembourse_pas() {
     );
 }
 
-async fn activer_mfa(scene: &Scene, compte: &Compte, mot_de_passe: &str) {
+async fn choisir_mot_de_passe(scene: &Scene, compte: &Compte, mot_de_passe: &str) {
     let hachage = iam::hash_password(mot_de_passe).expect("hachage");
-    sqlx::query("UPDATE users SET mfa_enabled = true, password_hash = $2 WHERE id = $1")
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
         .bind(compte.user_id)
         .bind(hachage)
         .execute(&scene.banc.admin)
         .await
-        .expect("compte protégé");
-    sqlx::query(
-        "INSERT INTO mfa_credentials (user_id, secret_encrypted, enabled_at)
-         VALUES ($1, repeat('x', 64), now())",
-    )
-    .bind(compte.user_id)
-    .execute(&scene.banc.admin)
-    .await
-    .expect("second facteur");
+        .expect("mot de passe");
 }
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
-async fn un_compte_avec_mfa_confirme_annulation_et_remboursement() {
+async fn annuler_et_rembourser_demandent_a_chacun_de_confirmer_son_identite() {
     let scene = Scene::ouverte().await;
     let mot_de_passe = format!("Banc-{}", Uuid::now_v7().simple());
     let facture = scene.facture(0, "USD", 9_000).await;
@@ -337,14 +329,17 @@ async fn un_compte_avec_mfa_confirme_annulation_et_remboursement() {
             json!({ "payment_id": id(&a_rembourser), "amount_minor": 6_000, "reason": "Départ de l'élève" }),
         )
         .await;
-    activer_mfa(&scene, &scene.collegue, &mot_de_passe).await;
+    choisir_mot_de_passe(&scene, &scene.collegue, &mot_de_passe).await;
 
     let annuler = format!("{PAIEMENTS}/{}/reverse", id(&a_annuler));
     let approuver = format!("{REMBOURSEMENTS}/{}/approve", id(&demande));
     let motif = json!({ "reason": "Erreur de saisie" });
     for (chemin, corps) in [(&annuler, &motif), (&approuver, &json!({}))] {
         refuse(
-            scene.poster(chemin, &scene.collegue, corps.clone()).await,
+            scene
+                .banc
+                .appeler("POST", chemin, &scene.collegue, Some(corps.clone()))
+                .await,
             StatusCode::UNAUTHORIZED,
             "STEP_UP_REQUIRED",
         );
@@ -374,7 +369,6 @@ async fn un_compte_avec_mfa_confirme_annulation_et_remboursement() {
         assert_eq!(statut, StatusCode::OK, "{reponse}");
     }
     // Le jeton d'un autre compte ne sert à rien.
-    activer_mfa(&scene, &scene.comptable, &mot_de_passe).await;
     let payer = format!("{REMBOURSEMENTS}/{}/pay", id(&demande));
     let (statut, corps) = scene
         .banc

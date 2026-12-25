@@ -10,13 +10,12 @@ use axum::response::IntoResponse;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use socle::mfa::exiger_confirmation;
 use socle::notifier::Notification;
 use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{
-    Controle, Etablissement, Identifiant, exiger_confirmation, regle_champ, separation,
-};
+use crate::commun::{Controle, Etablissement, Identifiant, regle_champ, separation};
 use crate::cycles::{Cycle, representer, verrouiller};
 use crate::fiches;
 use crate::format::libelle_mois;
@@ -48,7 +47,7 @@ pub async fn approuver(
             "Vous avez créé ce cycle : une autre personne doit l'approuver.",
         ));
     }
-    exiger_confirmation(&mut op, &etat, &entetes).await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
     if cycle.version != saisie.version {
         return Err(ErreurApi::version_perimee());
     }
@@ -207,7 +206,7 @@ pub async fn verser(
     Corps(saisie): Corps<Versement>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "payroll.pay").await?;
-    exiger_confirmation(&mut op, &etat, &entetes).await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
     if let Some(reponse) = op.reprendre(PORTEE, &cle, &(id, &saisie)).await? {
         return Ok(reponse);
     }

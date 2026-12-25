@@ -57,6 +57,7 @@ Les premiers parcours réels, les contrôles d'écrans et la compilation iOS ont
 | Une date se coupait en deux lignes dans les PDF | Fiche de paie peu lisible |
 | Le tri des utilisateurs avait disparu avec la refonte | Fonction perdue, rétablie |
 | Sur Android, garder une note vide du serveur n'était pas transmis | Décision absente du journal |
+| Approuver ou verser une paie, annuler un paiement ou une facture ne redemandait l'identité qu'aux comptes dotés d'un second facteur | Une session laissée ouverte suffisait |
 
 ## 5. Design
 

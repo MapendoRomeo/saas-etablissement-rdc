@@ -50,8 +50,18 @@ async fn contexte() -> Contexte {
 }
 
 impl Contexte {
+    /// Écriture d'un compte qui a confirmé son identité.
     async fn poster(&self, chemin: &str, compte: &Compte, corps: Value) -> (StatusCode, Value) {
-        self.banc.appeler("POST", chemin, compte, Some(corps)).await
+        let confirmation = self.banc.confirmation(compte);
+        self.banc
+            .appeler_avec(
+                "POST",
+                chemin,
+                compte,
+                Some(corps),
+                &[("X-Step-Up-Token", &confirmation)],
+            )
+            .await
     }
 
     async fn lire(&self, chemin: &str, compte: &Compte) -> (StatusCode, Value) {
@@ -991,6 +1001,20 @@ async fn une_facture_ne_s_annule_que_sans_encaissement_et_avec_un_motif() {
     assert_eq!(
         (statut, &refus["code"]),
         (StatusCode::UNPROCESSABLE_ENTITY, &json!("VALIDATION_ERROR"))
+    );
+    // Une session ouverte ne suffit pas : l'identité se confirme.
+    let (statut, refus) = c
+        .banc
+        .appeler(
+            "POST",
+            &chemin,
+            &c.comptable,
+            Some(json!({ "reason": "Mauvais grade" })),
+        )
+        .await;
+    assert_eq!(
+        (statut, &refus["code"]),
+        (StatusCode::UNAUTHORIZED, &json!("STEP_UP_REQUIRED"))
     );
     let (statut, annulee) = c
         .poster(&chemin, &c.comptable, json!({ "reason": "Mauvais grade" }))

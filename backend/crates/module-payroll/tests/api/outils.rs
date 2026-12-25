@@ -136,8 +136,18 @@ impl Paie {
         (employe, self.contrat(employe, salaire, "USD").await)
     }
 
+    /// Écriture d'un compte qui a confirmé son identité.
     pub async fn poster(&self, chemin: &str, compte: &Compte, corps: Value) -> (StatusCode, Value) {
-        self.banc.appeler("POST", chemin, compte, Some(corps)).await
+        let confirmation = self.banc.confirmation(compte);
+        self.banc
+            .appeler_avec(
+                "POST",
+                chemin,
+                compte,
+                Some(corps),
+                &[("X-Step-Up-Token", &confirmation)],
+            )
+            .await
     }
 
     pub async fn lire(&self, chemin: &str, compte: &Compte) -> (StatusCode, Value) {
@@ -292,7 +302,10 @@ impl Paie {
                 &format!("{CYCLES}/{cycle}/pay"),
                 compte,
                 Some(corps),
-                &[("Idempotency-Key", cle)],
+                &[
+                    ("Idempotency-Key", cle),
+                    ("X-Step-Up-Token", &self.banc.confirmation(compte)),
+                ],
             )
             .await
     }
