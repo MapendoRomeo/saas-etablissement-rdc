@@ -45,7 +45,12 @@ pub const CATEGORIES: &[Categorie] = &[
         "Justificatif d'absence",
         &["justification", "student"],
     ),
-    categorie("receipt", "Pièce comptable", &["expense"]),
+    categorie(
+        "receipt",
+        "Pièce comptable",
+        &["expense", "payment", "discount"],
+    ),
+    categorie("discount_proof", "Justificatif de remise", &["discount"]),
     categorie(
         "regulation",
         "Règlement ou circulaire",
@@ -80,6 +85,8 @@ pub struct Document {
     pub owner_type: String,
     pub owner_id: Option<Uuid>,
     pub owner_label: Option<String>,
+    /// Année d'une remise : sa liste s'ouvre par année.
+    pub owner_year_id: Option<Uuid>,
     pub category: String,
     pub title: String,
     pub original_filename: String,
@@ -106,18 +113,25 @@ macro_rules! selection {
                          WHERE c.tenant_id = d.tenant_id AND c.id = d.owner_id)
                     WHEN 'expense' THEN (SELECT x.number FROM expenses x
                          WHERE x.tenant_id = d.tenant_id AND x.id = d.owner_id)
+                    WHEN 'payment' THEN y.number
                     ELSE nullif(concat_ws(' ', p.last_name, nullif(p.middle_name, ''),
                                           p.first_name), '')
-                END AS owner_label
+                END AS owner_label, r.academic_year_id AS owner_year_id
          FROM documents d
          LEFT JOIN absence_justifications j ON d.owner_type = 'justification'
               AND j.tenant_id = d.tenant_id AND j.id = d.owner_id
          LEFT JOIN enrollments i ON i.tenant_id = j.tenant_id AND i.id = j.enrollment_id
          LEFT JOIN contracts k ON d.owner_type = 'contract'
               AND k.tenant_id = d.tenant_id AND k.id = d.owner_id
+         LEFT JOIN payments y ON d.owner_type = 'payment'
+              AND y.tenant_id = d.tenant_id AND y.id = d.owner_id
+         LEFT JOIN discounts r ON d.owner_type = 'discount'
+              AND r.tenant_id = d.tenant_id AND r.id = d.owner_id
          LEFT JOIN students s ON s.tenant_id = d.tenant_id
               AND s.id = CASE d.owner_type WHEN 'student' THEN d.owner_id
-                                           WHEN 'justification' THEN i.student_id END
+                                           WHEN 'justification' THEN i.student_id
+                                           WHEN 'payment' THEN y.student_id
+                                           WHEN 'discount' THEN r.student_id END
          LEFT JOIN employees m ON m.tenant_id = d.tenant_id
               AND m.id = CASE d.owner_type WHEN 'employee' THEN d.owner_id
                                            WHEN 'contract' THEN k.employee_id END
@@ -225,6 +239,7 @@ pub async fn presenter(
                     "type": document.owner_type,
                     "id": document.owner_id,
                     "label": document.owner_label,
+                    "year_id": document.owner_year_id,
                 },
                 "uploaded_by": capacites.equipe.then(|| json!({
                     "user_id": document.uploaded_by,
@@ -585,7 +600,7 @@ mod tests {
 
     #[test]
     fn les_categories_ne_visent_que_des_entites_connues() {
-        const ENTITES: [&str; 7] = [
+        const ENTITES: [&str; 9] = [
             "school",
             "student",
             "employee",
@@ -593,6 +608,8 @@ mod tests {
             "expense",
             "justification",
             "class",
+            "payment",
+            "discount",
         ];
         for categorie in CATEGORIES {
             assert!(

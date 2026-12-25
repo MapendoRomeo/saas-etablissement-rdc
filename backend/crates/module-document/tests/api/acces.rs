@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::faux_services::Clamd;
 use crate::{Atelier, CHEMIN, PDF, avec, identifiant, saisie};
 
-async fn visibles(atelier: &Atelier, compte: &Compte, requete: &str) -> Vec<Uuid> {
+pub async fn visibles(atelier: &Atelier, compte: &Compte, requete: &str) -> Vec<Uuid> {
     let (statut, corps) = atelier
         .banc
         .appeler(

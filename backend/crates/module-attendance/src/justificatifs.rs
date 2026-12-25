@@ -228,18 +228,10 @@ pub async fn deposer(
     if depot.start_date < inscription.start_date || depot.end_date > inscription.end_date {
         erreurs.push("start_date : l'absence sort de l'année scolaire.".to_string());
     }
-    if let Some(document) = depot.document_id {
-        let existe: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM documents
-                             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL)",
-        )
-        .bind(tenant)
-        .bind(document)
-        .fetch_one(&mut *op)
-        .await?;
-        if !existe {
-            erreurs.push("document_id : ce document est introuvable.".to_string());
-        }
+    if let Some(document) = depot.document_id
+        && !module_document::acces::est_lisible(&mut op, document).await?
+    {
+        erreurs.push("document_id : ce document est introuvable.".to_string());
     }
     if !erreurs.is_empty() {
         return Err(ErreurApi::validation(erreurs));

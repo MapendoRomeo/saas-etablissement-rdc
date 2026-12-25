@@ -52,7 +52,15 @@ fn valider(saisie: Saisie) -> Result<Demande, ErreurApi> {
     let mut erreurs = Vec::new();
     let entite_connue = matches!(
         saisie.owner_type.as_str(),
-        "school" | "student" | "employee" | "contract" | "expense" | "justification" | "class"
+        "school"
+            | "student"
+            | "employee"
+            | "contract"
+            | "expense"
+            | "justification"
+            | "class"
+            | "payment"
+            | "discount"
     );
     if !entite_connue {
         erreurs.push("owner_type : type d'entité inconnu.".to_string());
@@ -152,7 +160,9 @@ fn valider(saisie: Saisie) -> Result<Demande, ErreurApi> {
 }
 
 /// L'entité existe et l'acteur pourrait lire le document qu'il dépose : hors
-/// périmètre, `404` ; niveau de confidentialité trop élevé, `403`.
+/// périmètre, `404` ; niveau de confidentialité trop élevé, `403`. Lire un
+/// paiement ou une remise ne suffit pas pour y joindre une pièce : il faut le
+/// droit d'agir dessus, celui qui ouvre leurs pièces restreintes.
 async fn verifier_entite(
     op: &mut Operation<'_>,
     droits: &Droits,
@@ -174,6 +184,10 @@ async fn verifier_entite(
                   WHERE tenant_id = $1 AND id = $3)
              WHEN 'justification' THEN EXISTS (SELECT 1 FROM absence_justifications
                   WHERE tenant_id = $1 AND id = $3)
+             WHEN 'payment' THEN EXISTS (SELECT 1 FROM payments
+                  WHERE tenant_id = $1 AND id = $3)
+             WHEN 'discount' THEN EXISTS (SELECT 1 FROM discounts
+                  WHERE tenant_id = $1 AND id = $3)
              ELSE false END",
     )
     .bind(tenant_id)
@@ -186,7 +200,9 @@ async fn verifier_entite(
     if !existe {
         return Err(introuvable());
     }
-    for (niveau, categorie) in [("staff", "other"), (demande.niveau, demande.categorie)] {
+    let agir = matches!(demande.owner_type.as_str(), "payment" | "discount");
+    let exige = if agir { "restricted" } else { demande.niveau };
+    for (niveau, categorie) in [("staff", "other"), (exige, demande.categorie)] {
         let accessible: bool = sqlx::query_scalar(concat!(
             "SELECT ",
             crate::condition_acces!(),
@@ -212,8 +228,12 @@ async fn verifier_entite(
                 ErreurApi::nouvelle(
                     StatusCode::FORBIDDEN,
                     "FORBIDDEN",
-                    "Votre rôle ne permet pas de déposer un document de ce niveau de \
-                     confidentialité.",
+                    if agir {
+                        "Votre rôle permet de consulter cet élément, pas d'y joindre une pièce."
+                    } else {
+                        "Votre rôle ne permet pas de déposer un document de ce niveau de \
+                         confidentialité."
+                    },
                 )
             });
         }

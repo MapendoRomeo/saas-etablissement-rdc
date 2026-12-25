@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { FileText, Plus } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -10,18 +11,33 @@ import { formatTaille } from "@/components/patterns/televersement";
 import { Button } from "@/components/ui/button";
 import { useLecture } from "@/lib/api/requetes";
 import { formatDate } from "@/lib/format";
-import { usePermissions } from "@/lib/session";
+import { accesAutorise } from "@/lib/navigation/plan";
+import { usePermissions, useSession } from "@/lib/session";
 import { ActionsDocument, StatutDocument, TitreDocument } from "./actions";
 import { FeuilleDepot } from "./depot";
 import { analyseEnCours } from "./documents-lies";
 import {
   LIBELLES_ENTITES,
   LIBELLES_NIVEAUX,
+  pageEntite,
   type DocumentRecu,
   type ReglagesDocuments,
 } from "./types";
 
 const RELECTURE_MS = 5_000;
+
+/** L'entité liée ; un lien si l'utilisateur peut ouvrir sa page. */
+function Rattachement({ owner }: { owner: DocumentRecu["owner"] }) {
+  const session = useSession();
+  const libelle = owner.label ?? LIBELLES_ENTITES[owner.type];
+  const page = pageEntite(owner);
+  if (!page || !accesAutorise(page.split("?")[0]!, session)) return libelle;
+  return (
+    <Link href={page} className="text-action hover:underline">
+      {libelle}
+    </Link>
+  );
+}
 
 /** Documents accessibles à l'utilisateur, toutes entités confondues. */
 export function EcranDocuments() {
@@ -127,7 +143,7 @@ export function EcranDocuments() {
           {
             cle: "owner",
             titre: "Rattaché à",
-            rendu: ({ owner }) => owner.label ?? LIBELLES_ENTITES[owner.type],
+            rendu: ({ owner }) => <Rattachement owner={owner} />,
           },
           ...(equipe
             ? [

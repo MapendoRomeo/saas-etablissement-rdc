@@ -404,12 +404,14 @@ async fn cours_du_creneau(
         "SELECT x.class_subject_id
          FROM timetables t
          JOIN timetable_entries x ON x.tenant_id = t.tenant_id AND x.timetable_id = t.id
-         WHERE t.tenant_id = $1 AND t.class_id = $2 AND t.status = 'published'
+         WHERE t.tenant_id = $1 AND t.class_id = $2
+           AND t.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $4))
            AND x.time_slot_id = $3",
     )
     .bind(tenant)
     .bind(cle.class_id)
     .bind(creneau)
+    .bind(cle.date)
     .fetch_optional(&mut **op)
     .await?)
 }

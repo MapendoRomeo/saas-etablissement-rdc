@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DocumentsLies } from "@/features/documents/documents-lies";
 import { EcranDocuments } from "@/features/documents/ecran";
+import type { DocumentRecu } from "@/features/documents/types";
 import { rendreEcran, simulerApi } from "../aide/ecran";
 import {
   FauxEnvoi,
@@ -78,6 +79,61 @@ describe("liste des documents", () => {
     expect(
       appelsDe(appels, "GET").filter((a) => a.chemin.endsWith("/download")),
     ).toHaveLength(1);
+  });
+
+  it("mène à l'entité liée, si l'utilisateur peut ouvrir sa page", async () => {
+    const user = userEvent.setup();
+    const lie = (
+      id: string,
+      owner: Omit<DocumentRecu["owner"], "year_id"> & { year_id?: string },
+    ) => documentRecu({ id, owner: { year_id: null, ...owner } });
+    const appels = simulerApi({
+      ...SETTINGS,
+      "GET /documents": page([
+        lie("d-1", { type: "payment", id: "p-1", label: "PAI-2026-00001" }),
+        lie("d-2", {
+          type: "discount",
+          id: "r-1",
+          label: "Kabila Aline",
+          year_id: "a-2025",
+        }),
+        lie("d-3", { type: "expense", id: "x-1", label: "DEP-2026-00004" }),
+        lie("d-4", { type: "contract", id: "c-1", label: "Ilunga Paul" }),
+      ]),
+    });
+    rendreEcran(<EcranDocuments />, {
+      url: "/documents",
+      session: {
+        permissions: [...EQUIPE.permissions, "payment.read", "invoice.read"],
+      },
+    });
+    const tableau = await screen.findByRole("table", { name: "Documents" });
+    const liens = within(tableau)
+      .getAllByRole("link")
+      .map((lien) => [lien.textContent, lien.getAttribute("href")]);
+    expect(liens).toEqual([
+      ["PAI-2026-00001", "/finances/paiements/p-1"],
+      [
+        "Kabila Aline",
+        "/finances/remises?annee=a-2025&q=Kabila%20Aline",
+      ],
+    ]);
+    // Dépenses fermées à ce rôle, contrat sans page : le nom seul.
+    expect(within(tableau).getByText("DEP-2026-00004")).toBeInTheDocument();
+    expect(within(tableau).getByText("Ilunga Paul")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Rattaché à" }));
+    expect(
+      await screen.findByRole("option", { name: "Remise" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "Paiement" }));
+    await waitFor(() =>
+      expect(
+        appelsDe(appels, "GET").some(
+          (a) => a.recherche.get("owner_type") === "payment",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("prévient l'équipe si l'antivirus ou le stockage manque", async () => {

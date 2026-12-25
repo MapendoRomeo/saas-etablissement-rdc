@@ -379,6 +379,78 @@ async fn chaque_type_de_seance_a_sa_feuille() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn l_appel_d_un_cours_suit_l_emploi_du_temps_en_vigueur_ce_jour_la() {
+    let (banc, ecole) = banc().await;
+    let creneau = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO time_slots (id, tenant_id, day_of_week, start_time, end_time, label)
+         VALUES ($1, $2, 1, '07:30', '08:20', '1re heure')",
+    )
+    .bind(creneau)
+    .bind(banc.tenant)
+    .execute(&banc.admin)
+    .await
+    .expect("créneau");
+    // Mathématiques toute l'année, Français pendant la deuxième période.
+    for (revision, periode, cours) in [
+        (1, None, ecole.cours_a[0]),
+        (2, Some(ecole.periodes[1]), ecole.cours_a[1]),
+    ] {
+        sqlx::query(
+            "WITH emploi AS (
+                 INSERT INTO timetables (id, tenant_id, academic_year_id, class_id,
+                                         academic_period_id, revision, status, created_by)
+                 VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'published', $6)
+                 RETURNING id)
+             INSERT INTO timetable_entries
+                 (id, tenant_id, timetable_id, class_subject_id, teacher_id, time_slot_id)
+             SELECT gen_random_uuid(), $1, id, $7, $8, $9 FROM emploi",
+        )
+        .bind(banc.tenant)
+        .bind(ecole.annee)
+        .bind(ecole.classe_a)
+        .bind(periode)
+        .bind(revision)
+        .bind(banc.directeur.user_id)
+        .bind(cours)
+        .bind(ecole.enseignant_id)
+        .bind(creneau)
+        .execute(&banc.admin)
+        .await
+        .expect("emploi du temps");
+    }
+    // Deux lundis : le 5 octobre en première période, le 9 novembre en deuxième.
+    for (date, attendu) in [
+        ("2026-10-05", ecole.cours_a[0]),
+        ("2026-11-09", ecole.cours_a[1]),
+    ] {
+        let (statut, feuille) = banc
+            .appeler(
+                "POST",
+                FEUILLES,
+                &banc.directeur,
+                Some(json!({
+                    "class_id": ecole.classe_a, "date": date, "session_type": "course",
+                    "slot_id": creneau,
+                })),
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{feuille}");
+        let cours: Uuid = sqlx::query_scalar(
+            "SELECT class_subject_id FROM attendance_sessions
+             WHERE tenant_id = $1 AND session_date = $2::date",
+        )
+        .bind(banc.tenant)
+        .bind(date)
+        .fetch_one(&banc.admin)
+        .await
+        .expect("cours de la feuille");
+        assert_eq!(cours, attendu, "{date}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_date_future_ou_hors_annee_est_refusee() {
     let (banc, ecole) = banc().await;
     let demain = (Utc::now() + Duration::days(2)).date_naive().to_string();
@@ -1472,4 +1544,56 @@ async fn une_periode_close_n_est_corrigee_que_par_la_direction() {
         .appeler("GET", "/api/v1/attendance/today", &direction, None)
         .await;
     refuse(reponse, StatusCode::CONFLICT, "NO_ACTIVE_YEAR");
+}
+
+/// Pièce contrôlée d'un élève, ou de l'école entière.
+async fn piece(banc: &Banc, eleve: Option<Uuid>, acces: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO documents
+             (id, tenant_id, owner_type, owner_id, category, title, original_filename, mime_type,
+              size_bytes, storage_path, checksum_sha256, access_level, status, scan_result,
+              scanned_at, uploaded_by)
+         VALUES ($1, $2, CASE WHEN $3::uuid IS NULL THEN 'school' ELSE 'student' END, $3, 'other',
+                 'Pièce', 'piece.pdf', 'application/pdf', 10, $1::text, repeat('0', 64), $4,
+                 'available', 'clean', now(), $5)",
+    )
+    .bind(id)
+    .bind(banc.tenant)
+    .bind(eleve)
+    .bind(acces)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("pièce");
+    id
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_justificatif_ne_cite_qu_une_piece_lisible_par_son_auteur() {
+    let (banc, ecole) = banc().await;
+    let discipline = banc
+        .compte_limite("DIRECTEUR_DISCIPLINES", ecole.classe_a)
+        .await;
+    let deposer = async |piece: Uuid| {
+        let depot = json!({
+            "enrollment_id": ecole.eleves_a[0].inscription, "start_date": "2026-10-05",
+            "end_date": "2026-10-05", "reason": "Certificat remis", "document_id": piece,
+        });
+        banc.appeler("POST", JUSTIFICATIFS, &discipline, Some(depot))
+            .await
+    };
+    // Une pièce d'un élève d'une autre classe reste hors de sa portée.
+    let (statut, refus) = deposer(piece(&banc, Some(ecole.eleves_b[0].id), "staff").await).await;
+    assert_eq!(
+        (statut, &refus["details"]),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &json!(["document_id : ce document est introuvable."])
+        ),
+        "{refus}"
+    );
+    let (statut, corps) = deposer(piece(&banc, Some(ecole.eleves_a[0].id), "staff").await).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
 }

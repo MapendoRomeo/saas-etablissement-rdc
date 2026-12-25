@@ -5,6 +5,7 @@ mod acces;
 mod analyse;
 mod depot;
 mod faux_services;
+mod pieces;
 
 use std::sync::Arc;
 

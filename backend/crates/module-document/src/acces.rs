@@ -4,9 +4,10 @@
 //!   (`student.read`, `employee.read`…) et son périmètre de classes ;
 //! - **restreint** : en plus, la permission sensible du domaine
 //!   (`student.medical.read` pour un document médical, `salary.read` pour un
-//!   contrat, la permission de modification sinon) ;
+//!   contrat, la permission d'agir sur l'entité sinon) ;
 //! - **famille** : un parent ou un élève ne voit que les documents disponibles
-//!   de ses enfants, ou de lui-même, marqués `family`.
+//!   de ses enfants, ou de lui-même, marqués `family`. Les pièces d'un paiement
+//!   ou d'une remise lui restent fermées, même s'il voit le paiement.
 //!
 //! Les droits d'équipe ne viennent que des rôles d'équipe : le `student.read`
 //! d'un rôle PARENT n'ouvre rien d'autre que ses enfants. Et chaque permission ne
@@ -25,7 +26,7 @@ pub const SUPPRESSION: &str = "document.delete";
 const ROLES_FAMILLE: [&str; 2] = ["PARENT", "ELEVE"];
 
 /// Permissions lues par [`condition_acces`].
-const EMPLOYEES: [&str; 14] = [
+const EMPLOYEES: [&str; 18] = [
     LECTURE,
     "student.read",
     "student.update",
@@ -39,6 +40,10 @@ const EMPLOYEES: [&str; 14] = [
     "employee.update",
     "expense.read",
     "expense.manage",
+    "payment.read",
+    "payment.create",
+    "invoice.read",
+    "fee.manage",
     "tenant.settings.update",
 ];
 
@@ -125,6 +130,29 @@ impl Droits {
     }
 }
 
+/// Un document cité par une autre écriture (dépense, justificatif) doit être
+/// lisible par la personne qui le cite, et ne pas avoir été refusé à l'analyse.
+pub async fn est_lisible(op: &mut Operation<'_>, id: Uuid) -> Result<bool, ErreurApi> {
+    let droits = Droits::charger(op, LECTURE).await?;
+    let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM documents d
+          WHERE d.tenant_id = $1 AND d.id = $6 AND d.status NOT IN ('deleted', 'quarantined')
+            AND (d.status <> 'pending' OR d.uploaded_by = $7) AND ",
+        crate::condition_acces!(),
+        ")"
+    ))
+    .bind(tenant_id)
+    .bind(&droits.eleves)
+    .bind(&droits.classes)
+    .bind(droits.complet)
+    .bind(&droits.permissions)
+    .bind(id)
+    .bind(user_id)
+    .fetch_one(&mut **op)
+    .await?)
+}
+
 /// Permission qui ouvre en plus un document restreint.
 #[macro_export]
 #[doc(hidden)]
@@ -137,6 +165,8 @@ macro_rules! permission_sensible {
               WHEN d.owner_type = 'justification' THEN 'attendance.justify'
               WHEN d.owner_type = 'employee' THEN 'employee.update'
               WHEN d.owner_type = 'contract' THEN 'salary.read'
+              WHEN d.owner_type = 'payment' THEN 'payment.create'
+              WHEN d.owner_type = 'discount' THEN 'fee.manage'
               ELSE 'expense.manage' END"
     };
 }
@@ -174,6 +204,28 @@ macro_rules! accordee {
     };
 }
 
+/// Entité d'un élève : `$lecture` partout, ou pour la classe d'une inscription
+/// active `e` que désigne `$inscription`.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! selon_inscription {
+    ($lecture:literal, $inscription:literal) => {
+        concat!(
+            "($4 AND ",
+            $crate::accordee!($lecture),
+            ") OR EXISTS (
+                   SELECT 1 FROM enrollments e
+                    WHERE e.tenant_id = d.tenant_id AND ",
+            $inscription,
+            "
+                      AND e.status = 'active' AND ($4 OR e.class_id = ANY($3))
+                      AND ",
+            $crate::accordee!($lecture, "e.class_id"),
+            ")"
+        )
+    };
+}
+
 /// Condition SQL d'accès à `documents d` : `$1` établissement, `$2` élèves de
 /// la famille, `$3` classes, `$4` accès complet, `$5` permissions d'équipe.
 ///
@@ -193,15 +245,9 @@ macro_rules! condition_acces {
                WHEN 'school' THEN d.access_level <> 'restricted' OR ",
             $crate::permission_sensible!(),
             " || ':*' = ANY($5)
-               WHEN 'student' THEN ($4 AND ",
-            $crate::accordee!("student.read"),
-            ") OR EXISTS (
-                   SELECT 1 FROM enrollments e
-                    WHERE e.tenant_id = d.tenant_id AND e.student_id = d.owner_id
-                      AND e.status = 'active' AND ($4 OR e.class_id = ANY($3))
-                      AND ",
-            $crate::accordee!("student.read", "e.class_id"),
-            ")
+               WHEN 'student' THEN ",
+            $crate::selon_inscription!("student.read", "e.student_id = d.owner_id"),
+            "
                WHEN 'class' THEN ($4 OR d.owner_id = ANY($3)) AND ",
             $crate::accordee!("academic.class.read", "d.owner_id"),
             "
@@ -221,6 +267,21 @@ macro_rules! condition_acces {
             "
                WHEN 'expense' THEN $4 AND ",
             $crate::accordee!("expense.read"),
+            "
+               WHEN 'payment' THEN ",
+            $crate::selon_inscription!(
+                "payment.read",
+                "e.student_id = (SELECT y.student_id FROM payments y
+                        WHERE y.tenant_id = d.tenant_id AND y.id = d.owner_id)"
+            ),
+            "
+               WHEN 'discount' THEN ",
+            $crate::selon_inscription!(
+                "invoice.read",
+                "(e.student_id, e.academic_year_id) = (
+                       SELECT r.student_id, r.academic_year_id FROM discounts r
+                        WHERE r.tenant_id = d.tenant_id AND r.id = d.owner_id)"
+            ),
             "
                ELSE false END)
           OR (d.access_level = 'family' AND d.status = 'available'

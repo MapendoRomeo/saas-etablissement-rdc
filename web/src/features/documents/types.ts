@@ -5,7 +5,9 @@ export type TypeEntite =
   | "contract"
   | "expense"
   | "justification"
-  | "class";
+  | "class"
+  | "payment"
+  | "discount";
 
 export type NiveauAcces = "staff" | "family" | "restricted";
 
@@ -30,7 +32,13 @@ export type DocumentRecu = {
   access_level: NiveauAcces;
   status: "pending" | "uploaded" | "available" | "quarantined";
   scan: { state: EtatAnalyse; message: string };
-  owner: { type: TypeEntite; id: string | null; label: string | null };
+  owner: {
+    type: TypeEntite;
+    id: string | null;
+    label: string | null;
+    /** Année d'une remise ; `null` pour toute autre entité. */
+    year_id: string | null;
+  };
   /** Absent pour une famille. */
   uploaded_by: { user_id: string; label: string | null } | null;
   created_at: string;
@@ -78,7 +86,44 @@ export const LIBELLES_ENTITES: Record<TypeEntite, string> = {
   expense: "Dépense",
   justification: "Justificatif d'absence",
   class: "Classe",
+  payment: "Paiement",
+  discount: "Remise",
 };
+
+/** Droit d'agir sur l'entité, que l'API exige en plus de celui de déposer. */
+export const DROIT_DE_JOINDRE: Partial<Record<TypeEntite, string>> = {
+  payment: "payment.create",
+  discount: "fee.manage",
+};
+
+/**
+ * Où voir l'entité liée. Une dépense et une remise n'ont pas de page à elles :
+ * leur liste s'ouvre sur la bonne ligne.
+ */
+export function pageEntite({
+  type,
+  id,
+  label,
+  year_id: annee,
+}: DocumentRecu["owner"]): string | null {
+  const q = encodeURIComponent(label ?? "");
+  switch (type) {
+    case "student":
+      return `/eleves/${id}`;
+    case "employee":
+      return `/personnel/${id}`;
+    case "class":
+      return `/scolarite/classes/${id}`;
+    case "payment":
+      return `/finances/paiements/${id}`;
+    case "expense":
+      return `/finances/depenses?q=${q}`;
+    case "discount":
+      return `/finances/remises?annee=${annee}&q=${q}`;
+    default:
+      return null;
+  }
+}
 
 export const LIBELLES_NIVEAUX: Record<NiveauAcces, string> = {
   staff: "Équipe",

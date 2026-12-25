@@ -13,13 +13,33 @@ import { formatDate } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
 import { ActionsDocument, StatutDocument, TitreDocument } from "./actions";
 import { FeuilleDepot } from "./depot";
-import type { DocumentRecu, TypeEntite } from "./types";
+import { DROIT_DE_JOINDRE, type DocumentRecu, type TypeEntite } from "./types";
 
 const RELECTURE_MS = 5_000;
 
 /** `true` tant qu'un document attend un résultat qui arrivera sans nous. */
 export function analyseEnCours(documents: readonly DocumentRecu[]): boolean {
   return documents.some(({ scan }) => scan.state === "pending");
+}
+
+/** Documents d'une entité, relus tant qu'une analyse est en cours. */
+export function useDocumentsLies(
+  type: Exclude<TypeEntite, "school">,
+  id: string,
+) {
+  const { peut, souscrit } = usePermissions();
+  const lisible = peut("document.read") && souscrit("documents");
+  const [enCours, setEnCours] = React.useState(false);
+  const lecture = useLecture<PageApi<DocumentRecu>>(
+    lisible ? "/documents" : null,
+    {
+      parametres: { owner_type: type, owner_id: id, page_size: 100 },
+      intervalle: enCours ? RELECTURE_MS : false,
+    },
+  );
+  const attendu = analyseEnCours(lecture.data?.items ?? []);
+  if (attendu !== enCours) setEnCours(attendu);
+  return { lisible, lecture };
 }
 
 /**
@@ -34,34 +54,30 @@ export function DocumentsLies({
   id,
   libelle,
   titre = "Documents",
+  lectureSeule = false,
 }: {
   type: Exclude<TypeEntite, "school">;
   id: string;
   /** Nom de l'entité, rappelé dans la feuille de dépôt. */
   libelle?: string;
   titre?: string;
+  /** Année clôturée : les pièces se lisent, aucune ne s'ajoute. */
+  lectureSeule?: boolean;
 }) {
-  const { peut, souscrit } = usePermissions();
-  const lisible = peut("document.read") && souscrit("documents");
+  const { peut } = usePermissions();
   const [depot, setDepot] = React.useState(false);
-  const [enCours, setEnCours] = React.useState(false);
-  const lecture = useLecture<PageApi<DocumentRecu>>(
-    lisible ? "/documents" : null,
-    {
-      parametres: { owner_type: type, owner_id: id, page_size: 100 },
-      intervalle: enCours ? RELECTURE_MS : false,
-    },
-  );
-  const attendu = analyseEnCours(lecture.data?.items ?? []);
-  if (attendu !== enCours) setEnCours(attendu);
+  const { lisible, lecture } = useDocumentsLies(type, id);
 
   if (!lisible) return null;
-  const ajouter = peut("document.upload") ? (
-    <Button variant="secondary" onClick={() => setDepot(true)}>
-      <Plus aria-hidden="true" className="size-4.5" />
-      Ajouter un document
-    </Button>
-  ) : null;
+  const agir = DROIT_DE_JOINDRE[type];
+  const permis = peut("document.upload") && (!agir || peut(agir));
+  const ajouter =
+    permis && !lectureSeule ? (
+      <Button variant="secondary" onClick={() => setDepot(true)}>
+        <Plus aria-hidden="true" className="size-4.5" />
+        Ajouter un document
+      </Button>
+    ) : null;
 
   return (
     <SectionPage titre={titre} actions={ajouter}>

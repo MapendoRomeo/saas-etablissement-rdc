@@ -9,6 +9,7 @@ license.workspace = true
 axum.workspace = true
 chrono.workspace = true
 kernel.workspace = true
+module-document.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
