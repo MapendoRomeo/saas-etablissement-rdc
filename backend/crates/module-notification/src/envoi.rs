@@ -1,7 +1,7 @@
-//! Traitement de `notification.created` par le worker : décide des canaux puis
-//! envoie l'e-mail (US-16-02).
+//! Traitement de `notification.created` par le worker : décide des canaux, puis
+//! envoie l'e-mail (US-16-02) et prévient les téléphones (US-16-03, [`telephones`]).
 //!
-//! Chaque envoi a une ligne unique dans `notification_deliveries` : un
+//! Chaque e-mail a une ligne unique dans `notification_deliveries` : un
 //! événement repris ne renvoie pas un message déjà parti. L'échange SMTP a lieu
 //! hors transaction ; si le worker s'arrête entre l'acceptation du serveur et
 //! l'écriture du résultat, la reprise renvoie le même identifiant de message.
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::catalogue;
 use crate::evenements::{Evenement, Issue};
+use crate::push::{self, PasserellePush, Passerelles, Plateforme, telephones};
 use crate::smtp::{ConfigSmtp, ErreurConfigurationSmtp, ErreurEnvoi, TransportSmtp};
 
 pub const EVENEMENT_NOTIFICATION: &str = "notification.created";
@@ -59,20 +60,30 @@ impl Courrier {
 pub struct Envois {
     pub db: TenantDb,
     pub courrier: Option<Courrier>,
+    /// Fournisseurs en service pour les téléphones ; aucun, le canal n'existe pas.
+    pub telephones: Passerelles,
     /// Adresse publique du web, sans barre finale : base des liens.
     pub url_web: Option<String>,
 }
 
 impl Envois {
-    pub fn depuis_env(db: TenantDb) -> Result<Self, ErreurConfigurationSmtp> {
+    /// L'erreur nomme le réglage à corriger, jamais sa valeur.
+    pub fn depuis_env(db: TenantDb) -> Result<Self, String> {
         Ok(Self {
             db,
-            courrier: Courrier::depuis_env()?,
+            courrier: Courrier::depuis_env().map_err(|erreur| erreur.to_string())?,
+            telephones: push::passerelles_depuis_env().map_err(|erreur| erreur.to_string())?,
             url_web: std::env::var("WEB_PUBLIC_URL")
                 .ok()
                 .map(|url| url.trim().trim_end_matches('/').to_string())
                 .filter(|url| url.starts_with("https://") || url.starts_with("http://")),
         })
+    }
+
+    pub(crate) fn passerelle(&self, plateforme: Plateforme) -> Option<&Arc<dyn PasserellePush>> {
+        self.telephones
+            .iter()
+            .find(|passerelle| passerelle.plateforme() == plateforme)
     }
 }
 
@@ -160,10 +171,25 @@ async fn clore(
 /// Traite un événement `notification.created`. Une erreur renvoyée est
 /// reprise par la file, sauf à la dernière tentative où l'envoi est abandonné.
 pub async fn traiter(envois: &Envois, evenement: &Evenement) -> Result<Issue, String> {
-    let interne = |erreur: sqlx::Error| format!("base de données : {erreur}");
     let Some(id) = evenement.identifiant("notification_id") else {
         return Err("notification_id absent de l'événement".to_string());
     };
+    // La panne d'un canal ne retient pas l'autre, et chacun sait ce qui est déjà
+    // parti : la reprise n'envoie que ce qui manque.
+    let (courriel, telephones) = tokio::join!(
+        envoyer_courriel(envois, evenement, id),
+        telephones::traiter(envois, evenement.tenant_id, id)
+    );
+    telephones?;
+    courriel
+}
+
+async fn envoyer_courriel(
+    envois: &Envois,
+    evenement: &Evenement,
+    id: Uuid,
+) -> Result<Issue, String> {
+    let interne = |erreur: sqlx::Error| format!("base de données : {erreur}");
     let tenant_id = evenement.tenant_id;
     let tenant = TenantId::from_uuid(tenant_id);
 
@@ -266,6 +292,9 @@ pub async fn abandonner(envois: &Envois, evenement: &Evenement, motif: &str) -> 
     let tenant = TenantId::from_uuid(evenement.tenant_id);
     let mut tx = envois.db.begin(tenant, None).await.map_err(interne)?;
     clore(&mut tx, evenement.tenant_id, id, "failed", Some(motif))
+        .await
+        .map_err(interne)?;
+    telephones::abandonner(&mut tx, evenement.tenant_id, id, motif)
         .await
         .map_err(interne)?;
     tx.commit().await.map_err(interne)

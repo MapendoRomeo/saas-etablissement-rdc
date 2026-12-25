@@ -1,14 +1,15 @@
 //! Boîte de notifications, préférences, annonces et envois asynchrones (E-16).
 //!
 //! Les autres modules déposent leurs notifications avec `socle::notifier` ; ce
-//! crate les expose à leur destinataire et envoie les e-mails correspondants
-//! depuis le worker ([`envoi`]).
+//! crate les expose à leur destinataire, et le worker envoie les e-mails et
+//! prévient les téléphones ([`envoi`], [`push`]).
 
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
 use socle::AppState;
 
 pub mod annonces;
+pub mod appareils;
 pub mod boite;
 pub mod catalogue;
 pub mod envoi;
@@ -30,7 +31,13 @@ pub fn routes_avec(canaux: Canaux) -> Router<AppState> {
         .route("/api/v1/notifications", get(boite::lister))
         .route("/api/v1/notifications/count", get(boite::compter))
         .route("/api/v1/notifications/read-all", post(boite::tout_lire))
+        .route("/api/v1/notifications/{id}", get(boite::lire))
         .route("/api/v1/notifications/{id}/read", post(boite::marquer_lue))
+        .route("/api/v1/notifications/devices", post(appareils::inscrire))
+        .route(
+            "/api/v1/notifications/devices/{id}",
+            delete(appareils::retirer),
+        )
         .route(
             "/api/v1/notifications/preferences",
             get(preferences::lire).put(preferences::enregistrer),

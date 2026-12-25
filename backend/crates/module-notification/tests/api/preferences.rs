@@ -1,5 +1,8 @@
 use axum::http::StatusCode;
+use module_notification::push::Plateforme;
+use module_notification::{Canaux, routes_avec};
 use serde_json::{Value, json};
+use socle::banc::Banc;
 
 use crate::{banc, deposer};
 
@@ -26,6 +29,7 @@ async fn chacun_ne_voit_que_les_types_qui_le_concernent() {
         corps["channels"],
         json!({ "in_app": true, "email": true, "push": false })
     );
+    assert_eq!(corps["push_platforms"], json!([]));
     let securite = reglage(&corps, "account.security").expect("sécurité");
     assert_eq!(securite["mandatory"], true);
     assert_eq!(securite["locked_channels"], json!(["in_app", "email"]));
@@ -33,6 +37,38 @@ async fn chacun_ne_voit_que_les_types_qui_le_concernent() {
     let (_, corps) = banc.appeler("GET", CHEMIN, &comptable, None).await;
     assert!(reglage(&corps, "expense.submitted").is_some());
     assert!(reglage(&corps, "reportcard.published").is_none());
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_canal_du_telephone_n_est_annonce_que_s_il_est_en_service() {
+    let banc = Banc::nouveau(routes_avec(Canaux::nouveau(false, &[Plateforme::Ios]))).await;
+    let parent = banc.compte("PARENT").await;
+    let (_, corps) = banc.appeler("GET", CHEMIN, &parent, None).await;
+    assert_eq!(
+        corps["channels"],
+        json!({ "in_app": true, "email": false, "push": true })
+    );
+    assert_eq!(corps["push_platforms"], json!(["ios"]));
+    // Réglable type par type, même quand l'application et l'e-mail sont imposés.
+    let securite = reglage(&corps, "account.security").expect("sécurité");
+    assert_eq!(securite["push"], true);
+    let (statut, corps) = banc
+        .appeler(
+            "PUT",
+            CHEMIN,
+            &parent,
+            Some(json!({ "items": [
+                { "notification_type": "account.security", "push": false }
+            ]})),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK);
+    let securite = reglage(&corps, "account.security").expect("sécurité");
+    assert_eq!(
+        (&securite["push"], &securite["in_app"], &securite["email"]),
+        (&json!(false), &json!(true), &json!(true))
+    );
 }
 
 #[tokio::test]

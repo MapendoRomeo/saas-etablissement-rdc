@@ -127,11 +127,60 @@ pub async fn compter(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     Ok(Json(json!({ "unread": non_lues })).into_response())
 }
 
+/// Une notification, pour son seul destinataire : ce qu'ouvre un message reçu sur
+/// un téléphone. Son `link` mène à la page concernée, qui revérifie les droits.
+pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
+    let mut op = acteur.ouvrir_membre(&etat).await?;
+    let ligne: Option<Ligne> = sqlx::query_as(
+        "SELECT id, notification_type, title, body, link, data, read_at, created_at
+         FROM notifications
+         WHERE tenant_id = $1 AND recipient_user_id = $2 AND id = $3",
+    )
+    .bind(acteur.tenant_id())
+    .bind(acteur.user_id())
+    .bind(id)
+    .fetch_optional(&mut *op)
+    .await?;
+    let Some(ligne) = ligne else {
+        return Err(absente(&mut op, id).await?);
+    };
+    op.valider().await?;
+    Ok(Json(NotificationVue::from(ligne)).into_response())
+}
+
+/// Une personne membre de deux écoles garde sur son téléphone des messages de
+/// l'autre : on lui dit laquelle. Pour toute autre personne, la notification
+/// n'existe pas.
+async fn absente(op: &mut Operation<'_>, id: Uuid) -> Result<ErreurApi, ErreurApi> {
+    let user_id = op.acteur.user_id();
+    let ailleurs: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT tenant_id, name FROM notification_autre_ecole($1, $2)")
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(&mut **op)
+            .await?;
+    Ok(match ailleurs {
+        Some((tenant_id, nom)) => ErreurApi::conflit(
+            "NOTIFICATION_OTHER_SCHOOL",
+            format!("Ce message vient de « {nom} ». Changez d'établissement pour le lire."),
+        )
+        .avec_donnees(json!({ "tenant_id": tenant_id, "tenant_name": nom })),
+        None => ErreurApi::introuvable("Cette notification est introuvable."),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Lecture {
+    /// `push` quand la notification est ouverte depuis un message du téléphone.
+    source: Option<String>,
+}
+
 /// Sans effet sur la date de première lecture si la notification est déjà lue.
 pub async fn marquer_lue(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(lecture): Query<Lecture>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let ligne: Ligne = sqlx::query_as(
@@ -145,6 +194,24 @@ pub async fn marquer_lue(
     .fetch_optional(&mut *op)
     .await?
     .ok_or_else(|| ErreurApi::introuvable("Cette notification est introuvable."))?;
+    if lecture.source.as_deref() == Some("push") {
+        // Comptée une fois, seulement si un message est parti, et pour le téléphone de
+        // cette session : une même personne peut en avoir un de chaque plateforme.
+        sqlx::query(
+            "UPDATE push_deliveries SET opened_at = now()
+             WHERE tenant_id = $1 AND id = (
+                 SELECT l.id FROM push_deliveries l
+                 JOIN device_tokens d ON d.tenant_id = l.tenant_id AND d.id = l.device_id
+                 WHERE l.tenant_id = $1 AND l.notification_id = $2 AND l.status = 'sent'
+                 ORDER BY $3::uuid IS NULL, l.sent_at, l.id LIMIT 1)
+               AND opened_at IS NULL",
+        )
+        .bind(acteur.tenant_id())
+        .bind(id)
+        .bind(acteur.session.session_id)
+        .execute(&mut *op)
+        .await?;
+    }
     op.valider().await?;
     Ok(Json(NotificationVue::from(ligne)).into_response())
 }

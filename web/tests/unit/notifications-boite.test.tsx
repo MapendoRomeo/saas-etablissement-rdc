@@ -197,6 +197,11 @@ describe("préférences de notification", () => {
       screen.getByRole("switch", { name: "Retard d'un élève : Application" }),
     ).toBeChecked();
     expect(screen.queryByText("Téléphone")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Les messages sur téléphone ne sont pas encore en service.",
+      ),
+    ).toBeInTheDocument();
     // Une catégorie sans type n'a pas de titre orphelin.
     expect(
       screen.queryByRole("heading", { name: "Finances" }),
@@ -252,23 +257,64 @@ describe("préférences de notification", () => {
     ).not.toBeChecked();
   });
 
-  it("dit que l'e-mail n'est pas en service", async () => {
-    simulerApi({
-      "GET /notifications/preferences": {
-        corps: preferences({
-          channels: { in_app: true, email: false, push: false },
-        }),
+  it.each([
+    [false, false, "par e-mail et sur téléphone"],
+    [false, true, "par e-mail"],
+  ])(
+    "dit quels canaux ne sont pas en service (e-mail %s, téléphone %s)",
+    async (email, push, absents) => {
+      simulerApi({
+        "GET /notifications/preferences": {
+          corps: preferences({ channels: { in_app: true, email, push } }),
+        },
+      });
+      rendreEcran(<EcranNotifications />, { url: URL_PREFERENCES });
+      expect(
+        await screen.findByText(
+          `Les messages ${absents} ne sont pas encore en service.`,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("switch", { name: /E-mail/ }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("règle le téléphone type par type dès que ce canal est en service", async () => {
+    const user = userEvent.setup();
+    let push = true;
+    const appels = simulerApi({
+      "GET /notifications/preferences": () => {
+        const corps = preferences({
+          channels: { in_app: true, email: true, push: true },
+        });
+        corps.items[1]!.push = push;
+        return { corps };
+      },
+      "PUT /notifications/preferences": () => {
+        push = false;
+        return { corps: preferences() };
       },
     });
     rendreEcran(<EcranNotifications />, { url: URL_PREFERENCES });
+    // Même un type imposé dans l'application et par e-mail reste libre ici.
     expect(
-      await screen.findByText(
-        "Seule l'application vous prévient pour l'instant.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("switch", { name: /E-mail/ }),
-    ).not.toBeInTheDocument();
+      await screen.findByRole("switch", {
+        name: "Sécurité du compte : Téléphone",
+      }),
+    ).toBeChecked();
+    expect(screen.queryByText(/pas encore en service/)).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("switch", { name: "Retard d'un élève : Téléphone" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Retard d'un élève : Téléphone" }),
+      ).not.toBeChecked(),
+    );
+    expect(envois(appels, "PUT")[0]!.corps).toEqual({
+      items: [{ notification_type: "attendance.late", push: false }],
+    });
   });
 });
 

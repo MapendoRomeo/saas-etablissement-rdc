@@ -136,7 +136,13 @@ async fn vue(op: &mut Operation<'_>, canaux: &Canaux) -> Result<Value, ErreurApi
         "categories": CATEGORIES.iter()
             .map(|(code, label)| json!({ "code": code, "label": label }))
             .collect::<Vec<_>>(),
-        "channels": { "in_app": true, "email": canaux.email(), "push": canaux.push() },
+        "channels": {
+            "in_app": true,
+            "email": canaux.email(),
+            "push": !canaux.telephones().is_empty(),
+        },
+        // Un iPhone ne promet rien si seul Android est servi, et inversement.
+        "push_platforms": canaux.telephones(),
     }))
 }
 

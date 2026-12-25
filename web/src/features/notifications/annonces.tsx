@@ -73,11 +73,13 @@ export function AnnoncesNotifications() {
             cle: "recipient_count",
             titre: "Comptes",
             alignement: "droite",
+            mobile: "precision",
             rendu: (annonce) => annonce.recipient_count,
           },
           {
             cle: "author",
             titre: "Auteur",
+            mobile: "precision",
             rendu: (annonce) => annonce.author.label ?? "—",
           },
           {

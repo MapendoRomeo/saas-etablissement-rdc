@@ -58,7 +58,7 @@ export function Cloche({ className }: { className?: string }) {
         {nonLues > 0 ? (
           <span
             aria-hidden="true"
-            className="absolute top-1.5 right-1 inline-flex min-w-4 items-center justify-center rounded-full bg-bouton-danger px-1 text-[11px] leading-4 font-semibold text-sur-bouton tabular"
+            className="absolute top-1.5 right-1 inline-flex min-w-4 items-center justify-center rounded-full bg-bouton-danger px-1 text-etiquette font-semibold text-sur-bouton tabular"
           >
             {nonLues > 99 ? "99+" : nonLues}
           </span>

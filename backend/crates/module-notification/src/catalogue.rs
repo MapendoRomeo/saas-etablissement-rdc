@@ -4,6 +4,8 @@
 //! types déclarés ici ont un libellé, une préférence et un envoi par e-mail. Un
 //! test vérifie que chaque type déposé par le code du projet y figure.
 
+use crate::push::Plateforme;
+
 /// À qui un type s'adresse : n'afficher à un parent que ce qui le concerne.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Public {
@@ -40,6 +42,21 @@ impl TypeNotification {
 
     pub fn email_impose(&self) -> bool {
         self.obligation == Obligation::Totale
+    }
+
+    /// Titre affiché par le téléphone, écran verrouillé compris. Figé ici, il ne
+    /// porte ni nom, ni montant, ni note, et ne dit pas qu'une facture est en retard.
+    pub fn titre_telephone(&self) -> &'static str {
+        match self.code {
+            TYPE_ANNONCE => "Nouvelle annonce",
+            "attendance.absence" => "Absence signalée",
+            "attendance.late" => "Retard signalé",
+            "evaluation.published" => "Nouvelles notes",
+            "reportcard.published" => "Nouveau bulletin",
+            "invoice.issued" => "Nouvelle facture",
+            "invoice.overdue" | "invoice.payment_plan" => "Facture à consulter",
+            _ => self.libelle,
+        }
     }
 }
 
@@ -214,6 +231,13 @@ pub const TYPES: &[TypeNotification] = &[
         "Une facture n'est pas réglée à son échéance.",
     )),
     par_email(declarer(
+        "invoice.payment_plan",
+        "finance",
+        Familles,
+        "Échéancier de paiement",
+        "L'école accorde, change ou retire l'échéancier d'une facture.",
+    )),
+    par_email(declarer(
         "payment.recorded",
         "finance",
         Familles,
@@ -282,6 +306,20 @@ pub const TYPES: &[TypeNotification] = &[
         Personnel,
         "Paie approuvée",
         "Un cycle de paie approuvé peut être versé.",
+    ),
+    par_email(declarer(
+        "payroll.payment_failed",
+        "staff",
+        Personnel,
+        "Salaire à verser de nouveau",
+        "Un virement de salaire n'a pas abouti : la fiche de paie reste due.",
+    )),
+    declarer(
+        "payroll.run_reversed",
+        "staff",
+        Personnel,
+        "Paie annulée",
+        "L'annulation d'un cycle de paie que vous avez demandée est approuvée.",
     ),
     declarer(
         "payroll.advance_approved",
@@ -358,29 +396,34 @@ pub fn presenter(code: &str) -> (String, &'static str) {
 
 /// Canaux d'envoi réellement en service, pour que les clients n'affichent pas
 /// un réglage sans effet.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Canaux {
     email: bool,
-    push: bool,
+    telephones: Vec<Plateforme>,
 }
 
 impl Canaux {
-    pub fn nouveau(email: bool, push: bool) -> Self {
-        Self { email, push }
+    pub fn nouveau(email: bool, telephones: &[Plateforme]) -> Self {
+        Self {
+            email,
+            telephones: telephones.to_vec(),
+        }
     }
 
-    /// Le push reste indisponible tant qu'aucune passerelle n'existe
-    /// ([`crate::push`]).
     pub fn depuis_env() -> Self {
-        Self::nouveau(crate::smtp::email_configure(), false)
+        Self::nouveau(
+            crate::smtp::email_configure(),
+            &crate::push::plateformes_depuis_env(),
+        )
     }
 
     pub fn email(&self) -> bool {
         self.email
     }
 
-    pub fn push(&self) -> bool {
-        self.push
+    /// Plateformes de téléphone servies ; aucune, le canal n'existe pas.
+    pub fn telephones(&self) -> &[Plateforme] {
+        &self.telephones
     }
 }
 
@@ -421,6 +464,20 @@ mod tests {
         assert!(securite.boite_imposee() && securite.email_impose());
         let annonce = trouver(TYPE_ANNONCE).expect("type déclaré");
         assert!(annonce.boite_imposee() && !annonce.email_impose());
+    }
+
+    /// Il s'affiche écran verrouillé, sous les yeux de n'importe qui.
+    #[test]
+    fn le_titre_du_telephone_est_court_et_ne_dit_ni_montant_ni_dette() {
+        for type_connu in TYPES {
+            let titre = type_connu.titre_telephone();
+            assert!((1..=40).contains(&titre.chars().count()), "{titre}");
+            assert!(!titre.chars().any(|c| c.is_ascii_digit()), "{titre}");
+            let minuscules = titre.to_lowercase();
+            for indiscret in ["échéancier", "dépassé", "impayé", "solde", "dette"] {
+                assert!(!minuscules.contains(indiscret), "{titre}");
+            }
+        }
     }
 
     fn sources(dossier: &Path, sortie: &mut Vec<PathBuf>) {

@@ -2,14 +2,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use module_notification::envoi::{Courrier, EVENEMENT_NOTIFICATION, Envois, abandonner, traiter};
-use module_notification::evenements::{self, Evenement, Issue};
+use module_notification::evenements::{self, Issue};
 use serde_json::json;
 use socle::banc::{Banc, Compte};
 use socle::mail::{ErreurTransportEmail, MessageEmail, TransportEmail};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::{banc, deposer};
+use crate::{banc, deposer, evenements_du_banc};
 
 /// `outbox_reclamer` sert tous les établissements : les tests qui réclament
 /// passent un par un pour ne pas se prendre leurs événements.
@@ -52,6 +52,7 @@ fn envois(banc: &Banc, courrier: Option<Arc<Capricieux>>) -> Envois {
     Envois {
         db: banc.etat.tenant_db.clone(),
         courrier: courrier.map(|transport| Courrier::Autre(transport)),
+        telephones: Vec::new(),
         url_web: Some("https://ecole.example".to_string()),
     }
 }
@@ -65,18 +66,6 @@ async fn parent_joignable(banc: &Banc) -> Compte {
         .await
         .expect("adresse vérifiée");
     parent
-}
-
-/// Événements publiés pour l'établissement, sans les réclamer.
-async fn evenements_du_banc(banc: &Banc) -> Vec<Evenement> {
-    sqlx::query_as(
-        "SELECT id, tenant_id, event_type, payload, attempts + 1 AS attempts
-         FROM outbox_events WHERE tenant_id = $1 ORDER BY occurred_at",
-    )
-    .bind(banc.tenant)
-    .fetch_all(&banc.admin)
-    .await
-    .expect("événements")
 }
 
 async fn envoi_enregistre(banc: &Banc) -> (String, i32, Option<String>) {

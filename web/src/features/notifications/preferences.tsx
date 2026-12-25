@@ -37,6 +37,10 @@ export function PreferencesNotifications() {
     >
       {({ items, categories, channels }) => {
         const canaux = CANAUX.filter(({ canal }) => channels[canal]);
+        const absents = [
+          ...(channels.email ? [] : ["par e-mail"]),
+          ...(channels.push ? [] : ["sur téléphone"]),
+        ];
         // L'interrupteur suit le choix pendant l'envoi, puis l'état du serveur.
         const enAttente = enregistrer.isPending
           ? enregistrer.variables
@@ -55,12 +59,12 @@ export function PreferencesNotifications() {
                 {enregistrer.error.message}
               </Alerte>
             ) : null}
-            {channels.email ? null : (
-              <Alerte titre="Seule l'application vous prévient pour l'instant.">
-                L&apos;envoi par e-mail n&apos;est pas en service sur cette
-                plateforme.
-              </Alerte>
-            )}
+            {absents.length > 0 ? (
+              <p className="text-small text-texte-2">
+                Les messages {absents.join(" et ")} ne sont pas encore en
+                service.
+              </p>
+            ) : null}
             {categories.map((categorie) => {
               const types = items.filter(
                 (type) => type.category === categorie.code,
