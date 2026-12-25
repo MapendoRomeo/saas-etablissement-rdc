@@ -19,6 +19,7 @@ import { BoutonFichier } from "@/features/famille/bouton-fichier";
 import { Ligne, SqueletteAplats, Valeur } from "@/features/famille/ligne";
 import { FRAICHEUR, formatDateSimple, nomFichier } from "@/features/famille/textes";
 import type { Facture, FinancesEnfant, Paiement } from "@/features/famille/types";
+import { soldeeParAvoir } from "@/features/finance/affichage";
 import { telecharger } from "@/lib/api/client";
 import { useLecture } from "@/lib/api/requetes";
 import { formatLongDate, formatMontant, type Currency } from "@/lib/format";
@@ -71,6 +72,10 @@ function Soldes({
     (a, b) => Number(b.balance_minor > 0) - Number(a.balance_minor > 0),
   );
   const dus = totaux.filter((total) => total.balance_minor > 0).length;
+  const avoirs = (total: FinancesEnfant["currency_totals"][number]) =>
+    total.credited_minor
+      ? `Avoirs déduits : ${formatMontant(total.credited_minor, total.currency)}`
+      : null;
   return (
     <dl
       className={cn(
@@ -97,6 +102,11 @@ function Soldes({
                 {formatMontant(total.paid_minor, total.currency)} payés sur{" "}
                 {formatMontant(total.invoiced_minor, total.currency)}
               </dd>
+              {avoirs(total) ? (
+                <dd className="basis-full text-small text-texte-2">
+                  {avoirs(total)}
+                </dd>
+              ) : null}
               {total.credit_minor > 0 ? (
                 <dd className="basis-full text-small text-texte-2">
                   Avance disponible :{" "}
@@ -139,15 +149,19 @@ function Soldes({
               </dd>
             ) : null}
             <dd className="flex flex-col gap-2 pt-4 text-small tabular">
-              <Avancement
-                fait={total.paid_minor}
-                total={total.invoiced_minor}
-                libelle={`${formatMontant(total.paid_minor, total.currency)} payés sur ${formatMontant(total.invoiced_minor, total.currency)}`}
-              />
+              {/* La part hachurée est le reste : les avoirs n'y comptent plus. */}
+              {total.invoiced_minor > (total.credited_minor ?? 0) ? (
+                <Avancement
+                  fait={total.paid_minor}
+                  total={total.invoiced_minor - (total.credited_minor ?? 0)}
+                  libelle={`${formatMontant(total.paid_minor, total.currency)} payés sur ${formatMontant(total.invoiced_minor, total.currency)}`}
+                />
+              ) : null}
               <span>
                 {formatMontant(total.paid_minor, total.currency)} payés sur{" "}
                 {formatMontant(total.invoiced_minor, total.currency)}
               </span>
+              {avoirs(total) ? <span>{avoirs(total)}</span> : null}
             </dd>
             {total.credit_minor > 0 ? (
               <dd className="pt-1 text-small tabular">
@@ -174,7 +188,7 @@ function EtatFacture({ facture }: { facture: Facture }) {
   if (facture.status === "paid") {
     return (
       <Statut ton="success" icone={CircleCheck}>
-        Payée
+        {soldeeParAvoir(facture) ? "Soldée par avoir" : "Payée"}
       </Statut>
     );
   }
@@ -189,9 +203,12 @@ function EtatFacture({ facture }: { facture: Facture }) {
 function LigneEcheance({
   echeance,
   devise,
+  avecAvoir,
 }: {
   echeance: Facture["installments"][number];
   devise: Facture["currency"];
+  /** Un avoir couvre les échéances comme un paiement, sans que rien soit payé. */
+  avecAvoir: boolean;
 }) {
   const reste = Math.max(echeance.amount_minor - echeance.paid_minor, 0);
   return (
@@ -200,7 +217,9 @@ function LigneEcheance({
         <span className="font-semibold text-texte-1">{echeance.label}</span>
         <span className={echeance.overdue ? "text-danger" : "text-texte-2"}>
           {reste === 0
-            ? "Payée"
+            ? avecAvoir
+              ? "Soldée"
+              : "Payée"
             : `${echeance.overdue ? "En retard depuis le" : "Avant le"} ${formatDateSimple(echeance.due_date)}`}
         </span>
       </span>
@@ -216,6 +235,26 @@ function LigneEcheance({
   );
 }
 
+/** Ce que l'école a corrigé, et pourquoi ; sans le détail, le total seul. */
+function AvoirsFacture({ facture }: { facture: Facture }) {
+  const montant = (mineur: number) => formatMontant(mineur, facture.currency);
+  const { credit_notes: avoirs = [], credited_minor: total = 0 } = facture;
+  if (avoirs.length === 0 && total <= 0) return null;
+  return (
+    <div className="mt-1 flex flex-col gap-1 text-small text-texte-2 tabular">
+      {avoirs.length === 0 ? <p>Avoir déduit : {montant(total)}</p> : null}
+      {avoirs.map((avoir) => (
+        <p key={avoir.id}>
+          Avoir déduit : {montant(avoir.amount_minor)} ({avoir.reason})
+          {avoir.released_minor > 0
+            ? `, dont ${montant(avoir.released_minor)} ajoutés à l'avance`
+            : ""}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 function LigneFacture({ facture }: { facture: Facture }) {
   const { currency, installments } = facture;
   const ouverte = facture.balance_minor > 0 && facture.status !== "void";
@@ -228,7 +267,7 @@ function LigneFacture({ facture }: { facture: Facture }) {
           <span className={facture.status === "void" ? "text-texte-3 line-through" : undefined}>
             {formatMontant(ouverte ? facture.balance_minor : facture.total_minor, currency)}
           </span>
-          {ouverte && facture.paid_minor > 0 ? (
+          {ouverte && facture.balance_minor < facture.total_minor ? (
             <span className="text-small font-normal text-texte-2">
               sur {formatMontant(facture.total_minor, currency)}
             </span>
@@ -238,9 +277,10 @@ function LigneFacture({ facture }: { facture: Facture }) {
     >
       {facture.discount_minor > 0 ? (
         <p className="mt-1 text-small text-texte-2 tabular">
-          Remise déduite : {formatMontant(facture.discount_minor, currency)}
+          Remise déjà comprise : {formatMontant(facture.discount_minor, currency)}
         </p>
       ) : null}
+      <AvoirsFacture facture={facture} />
       {ouverte && installments.length > 1 ? (
         <details className="group/echeances mt-3">
           <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-full bg-survol pr-3.5 pl-4.5 text-small font-semibold text-texte-1 transition-colors hover:bg-selection [&::-webkit-details-marker]:hidden">
@@ -256,6 +296,7 @@ function LigneFacture({ facture }: { facture: Facture }) {
                 key={echeance.sequence}
                 echeance={echeance}
                 devise={currency}
+                avecAvoir={(facture.credited_minor ?? 0) > 0}
               />
             ))}
           </ul>

@@ -4,18 +4,19 @@ use axum::extract::{Path, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use chrono::{DateTime, NaiveDate, Utc};
-use edition::{Bloc, Cellule, Colonne, Document, Format, Marges, Style, Tableau};
+use edition::{Bloc, Cellule, Colonne, Document, Format, Image, Marges, Style, Tableau};
 use kernel::Devise;
 use serde::Deserialize;
 use serde_json::json;
 use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
+use crate::avoirs::{self, Avoir};
 use crate::commun::aujourdhui;
 use crate::factures;
 
 /// « 1 234,50 USD », « 125 000 CDF », espaces insécables.
-fn montant(mineur: i64, devise: Devise) -> String {
+pub fn montant(mineur: i64, devise: Devise) -> String {
     let unite = 10_u64.pow(devise.exposant());
     let absolu = mineur.unsigned_abs();
     let chiffres = (absolu / unite).to_string();
@@ -32,19 +33,45 @@ fn montant(mineur: i64, devise: Devise) -> String {
     format!("{texte}\u{a0}{devise}")
 }
 
-fn date(jour: NaiveDate) -> String {
+pub fn date(jour: NaiveDate) -> String {
     jour.format("%d/%m/%Y").to_string()
 }
 
 #[derive(Debug, Default, sqlx::FromRow)]
-struct Ecole {
-    nom: String,
+pub struct Ecole {
+    pub nom: String,
     agrement: Option<String>,
     adresse: Option<String>,
     contact: Option<String>,
+    /// Fichier du logo actuel : une facture suit l'identité du jour.
+    logo: Option<Vec<u8>>,
 }
 
-async fn ecole(op: &mut Operation<'_>) -> Result<Ecole, ErreurApi> {
+impl Ecole {
+    /// Logo s'il existe, école à gauche, `droite` à droite.
+    pub fn en_tete(&self, doc: &mut Document, droite: Bloc) {
+        let logo = self.logo.as_deref().and_then(|logo| Image::lire(logo).ok());
+        let logo = logo.map(|logo| doc.ajouter_image(logo));
+        doc.colonnes_avec_logo(logo, 36.0, 8.0, vec![self.identite(), droite]);
+    }
+
+    /// Colonne de gauche de l'en-tête.
+    fn identite(&self) -> Bloc {
+        let mut identite = Bloc::nouveau(3.0).ligne(&self.nom, Style::sous_titre());
+        if let Some(adresse) = &self.adresse {
+            identite = identite.ligne(adresse, Style::corps());
+        }
+        if let Some(contact) = &self.contact {
+            identite = identite.ligne(contact, Style::corps());
+        }
+        if let Some(agrement) = &self.agrement {
+            identite = identite.ligne(format!("Agrément {agrement}"), Style::mention());
+        }
+        identite
+    }
+}
+
+pub async fn ecole(op: &mut Operation<'_>) -> Result<Ecole, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     // Avant la saisie de l'identité de l'école, le nom de l'établissement suffit.
     Ok(sqlx::query_as(
@@ -53,8 +80,10 @@ async fn ecole(op: &mut Operation<'_>) -> Result<Ecole, ErreurApi> {
                 nullif(concat_ws(' · ', nullif(btrim(s.address), ''), nullif(btrim(s.commune), ''),
                                  nullif(btrim(s.education_province), '')), '') AS adresse,
                 nullif(concat_ws(' · ', nullif(btrim(s.phone), ''), nullif(btrim(s.email), '')), '')
-                    AS contact
-         FROM tenant_courant() t LEFT JOIN schools s ON s.tenant_id = t.id AND t.id = $1",
+                    AS contact,
+                l.content AS logo
+         FROM tenant_courant() t LEFT JOIN schools s ON s.tenant_id = t.id AND t.id = $1
+         LEFT JOIN school_images l ON l.tenant_id = s.tenant_id AND l.id = s.logo_image_id",
     )
     .bind(tenant_id)
     .fetch_one(&mut **op)
@@ -76,6 +105,7 @@ struct Vue {
     discount_minor: i64,
     total_minor: i64,
     paid_minor: i64,
+    credited_minor: i64,
     balance_minor: i64,
     status: String,
     void_reason: Option<String>,
@@ -115,7 +145,7 @@ struct Echeance {
     amount_minor: i64,
 }
 
-fn composer(ecole: &Ecole, facture: &Vue, jour: NaiveDate) -> Vec<u8> {
+fn composer(ecole: &Ecole, facture: &Vue, avoirs: &[Avoir], jour: NaiveDate) -> Vec<u8> {
     let numero = facture.number.as_deref().unwrap_or("brouillon");
     let intitule = format!("Facture {numero}");
     let devise = facture.currency;
@@ -135,16 +165,6 @@ fn composer(ecole: &Ecole, facture: &Vue, jour: NaiveDate) -> Vec<u8> {
         _ => {}
     }
 
-    let mut identite = Bloc::nouveau(3.0).ligne(&ecole.nom, Style::sous_titre());
-    if let Some(adresse) = &ecole.adresse {
-        identite = identite.ligne(adresse, Style::corps());
-    }
-    if let Some(contact) = &ecole.contact {
-        identite = identite.ligne(contact, Style::corps());
-    }
-    if let Some(agrement) = &ecole.agrement {
-        identite = identite.ligne(format!("Agrément {agrement}"), Style::mention());
-    }
     let mut entete = Bloc::nouveau(2.0)
         .ligne("FACTURE", Style::titre().droite())
         .ligne(numero, Style::sous_titre().droite());
@@ -154,7 +174,7 @@ fn composer(ecole: &Ecole, facture: &Vue, jour: NaiveDate) -> Vec<u8> {
             Style::corps().droite(),
         );
     }
-    doc.colonnes(8.0, &[identite, entete]);
+    ecole.en_tete(&mut doc, entete);
     doc.espace(5.0);
     doc.filet(0.6);
     doc.espace(4.0);
@@ -223,6 +243,28 @@ fn composer(ecole: &Ecole, facture: &Vue, jour: NaiveDate) -> Vec<u8> {
         doc.tableau(&echeances);
     }
 
+    if !avoirs.is_empty() {
+        doc.espace(8.0);
+        doc.reserver(25.0);
+        doc.paragraphe("Avoirs", &Style::sous_titre());
+        doc.espace(1.5);
+        let mut liste = Tableau::nouveau(vec![
+            Colonne::fixe("Émis le", 32.0),
+            Colonne::fixe("Numéro", 36.0),
+            Colonne::part("Motif", 1.0),
+            Colonne::fixe("Montant", 38.0).a_droite(),
+        ]);
+        for avoir in avoirs {
+            liste.ligne([
+                date(avoir.emis_le),
+                avoir.number.clone(),
+                avoir.reason.clone(),
+                montant(-avoir.amount_minor, devise),
+            ]);
+        }
+        doc.tableau(&liste);
+    }
+
     doc.espace(6.0);
     if facture.status == "void" {
         let motif = facture.void_reason.as_deref().unwrap_or_default();
@@ -230,14 +272,26 @@ fn composer(ecole: &Ecole, facture: &Vue, jour: NaiveDate) -> Vec<u8> {
             &format!("Facture annulée. Motif : {motif}"),
             &Style::corps().gras(),
         );
-    } else if facture.paid_minor > 0 {
+    } else if facture.paid_minor > 0 || facture.credited_minor > 0 {
+        let mut situation = Vec::new();
+        if facture.credited_minor > 0 {
+            situation.push(format!(
+                "{} déduits par avoir",
+                montant(facture.credited_minor, devise)
+            ));
+        }
+        if facture.paid_minor > 0 {
+            situation.push(format!(
+                "{} déjà réglés",
+                montant(facture.paid_minor, devise)
+            ));
+        }
+        situation.push(format!(
+            "{} restant à payer",
+            montant(facture.balance_minor, devise)
+        ));
         doc.paragraphe(
-            &format!(
-                "Situation au {} : {} déjà réglés, {} restant à payer.",
-                date(jour),
-                montant(facture.paid_minor, devise),
-                montant(facture.balance_minor, devise)
-            ),
+            &format!("Situation au {} : {}.", date(jour), situation.join(", ")),
             &Style::corps(),
         );
     } else if facture.total_minor == 0 && facture.status == "paid" {
@@ -258,6 +312,7 @@ pub async fn telecharger(
     let perimetre = op.perimetre("invoice.read").await?;
     let jour = aujourdhui(&mut op).await?;
     let corps = factures::detail(&mut op, id, &perimetre, jour).await?;
+    let avoirs = avoirs::de_la_facture(&mut op, id).await?;
     let ecole = ecole(&mut op).await?;
     op.auditer(
         "invoice.downloaded",
@@ -277,7 +332,7 @@ pub async fn telecharger(
             format!("inline; filename=\"facture-{nom}.pdf\""),
         ),
     ];
-    Ok((entetes, composer(&ecole, &facture, jour)).into_response())
+    Ok((entetes, composer(&ecole, &facture, &avoirs, jour)).into_response())
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 /** Création et modification d'un frais : montant, élèves concernés, échéances. */
 
 import * as React from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   useFieldArray,
@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import {
   ActionsFormulaire,
+  Champ,
   ChampCase,
   ChampChoix,
   ChampDate,
@@ -27,9 +28,10 @@ import {
   texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
-import { Alerte } from "@/components/patterns/alerte";
+import { Alerte, AlerteErreur } from "@/components/patterns/alerte";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { SectionPage } from "@/components/patterns/page";
+import { SelecteurRecherche } from "@/components/patterns/selecteur-recherche";
 import { Button } from "@/components/ui/button";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import {
@@ -41,8 +43,17 @@ import {
 import { useAnnee, usePermissions } from "@/lib/session";
 import { TYPES_FRAIS, pluriel } from "@/features/finance/affichage";
 import { repartirEgalement } from "@/features/finance/repartition";
-import { useStructure } from "@/features/finance/referentiels";
-import type { Frais, TypeFrais } from "@/features/finance/types";
+import {
+  useClasses,
+  useStructure,
+  type ClasseSituee,
+} from "@/features/finance/referentiels";
+import type {
+  ClasseRef,
+  CritereFrais,
+  Frais,
+  TypeFrais,
+} from "@/features/finance/types";
 
 const RETOUR = "/configuration/finances";
 
@@ -66,15 +77,22 @@ const schema = z
     applicabilities: z.array(
       z
         .object({
+          classes: z.array(
+            z.object({ id: z.string(), display_name: z.string() }),
+          ),
           grade_id: choixOptionnel(),
           section_id: choixOptionnel(),
           student_category_id: choixOptionnel(),
           campus_id: choixOptionnel(),
         })
-        .refine((critere) => Object.values(critere).some(Boolean), {
-          path: ["grade_id"],
-          message: "Choisissez au moins un critère, ou retirez cette ligne.",
-        }),
+        .refine(
+          ({ classes, ...criteres }) =>
+            classes.length > 0 || Object.values(criteres).some(Boolean),
+          {
+            path: ["classes"],
+            message: "Choisissez au moins un critère, ou retirez cette ligne.",
+          },
+        ),
     ),
     installments: z
       .array(
@@ -125,12 +143,32 @@ type Entree = z.input<typeof schema>;
 type Sortie = z.output<typeof schema>;
 
 const CRITERE_VIDE = {
+  classes: [] as ClasseRef[],
   grade_id: "",
   section_id: "",
   student_category_id: "",
   campus_id: "",
 };
 const ECHEANCE_VIDE = { label: "", due_date: "", amount: "" };
+
+/** L'API tient une ligne par classe ; l'écran les réunit sur une seule. */
+function reunirClasses(criteres: readonly CritereFrais[]) {
+  const lignes = new Map<string, Entree["applicabilities"][number]>();
+  for (const critere of criteres) {
+    const autres = {
+      grade_id: critere.grade?.id ?? "",
+      section_id: critere.section?.id ?? "",
+      student_category_id: critere.student_category?.id ?? "",
+      campus_id: critere.campus?.id ?? "",
+    };
+    // Une ligne sans classe vise plus large : elle reste à part.
+    const cle = JSON.stringify([Boolean(critere.class), autres]);
+    const ligne = lignes.get(cle) ?? { classes: [], ...autres };
+    if (critere.class) ligne.classes.push(critere.class);
+    lignes.set(cle, ligne);
+  }
+  return [...lignes.values()];
+}
 
 function valeursInitiales(frais: Frais | null, devise: Currency): Entree {
   if (!frais) {
@@ -152,12 +190,7 @@ function valeursInitiales(frais: Frais | null, devise: Currency): Entree {
     currency: frais.currency,
     amount_minor: enSaisie(frais.amount_minor, frais.currency),
     mandatory: frais.mandatory,
-    applicabilities: frais.applicabilities.map((critere) => ({
-      grade_id: critere.grade?.id ?? "",
-      section_id: critere.section?.id ?? "",
-      student_category_id: critere.student_category?.id ?? "",
-      campus_id: critere.campus?.id ?? "",
-    })),
+    applicabilities: reunirClasses(frais.applicabilities),
     installments: frais.installments.map((echeance) => ({
       label: echeance.label,
       due_date: echeance.due_date,
@@ -177,6 +210,8 @@ function codeDepuisNom(nom: string): string {
     .slice(0, 20);
 }
 
+const useFrais = () => useFormContext<Entree, unknown, Sortie>();
+
 type Option = { valeur: string; libelle: string };
 
 function useOptions(chemin: string | null): Option[] {
@@ -188,13 +223,129 @@ function useOptions(chemin: string | null): Option[] {
     .map(({ id, name }) => ({ valeur: id, libelle: name }));
 }
 
-function Criteres({ control }: { control: Control<Entree, unknown, Sortie> }) {
+/**
+ * Critères d'une ligne. Une classe a déjà son grade, sa section et son campus :
+ * ces choix disparaissent dès qu'une classe est retenue.
+ */
+function LigneCriteres({
+  rang,
+  classes,
+  criteres,
+}: {
+  rang: number;
+  classes: readonly ClasseSituee[];
+  criteres: readonly {
+    cle: "grade_id" | "section_id" | "student_category_id" | "campus_id";
+    libelle: string;
+    options: Option[];
+  }[];
+}) {
+  const { control, setFocus } = useFrais();
+  const nom = `applicabilities.${rang}.classes` as const;
+  const ligne = useWatch({ control, name: `applicabilities.${rang}` });
+  // Une ligne retirée n'a déjà plus de valeur quand elle disparaît de l'écran.
+  const choisies = ligne?.classes ?? [];
+  const proposees = classes.filter(
+    (classe) =>
+      !choisies.some(({ id }) => id === classe.id) &&
+      // Un choix qui n'est plus à l'écran ne cache aucune classe.
+      (choisies.length > 0 ||
+        ((!ligne?.grade_id || classe.grade?.id === ligne.grade_id) &&
+          (!ligne?.section_id || classe.section?.id === ligne.section_id) &&
+          (!ligne?.campus_id || classe.campus?.id === ligne.campus_id))),
+  );
+  return (
+    <div className="grid flex-1 gap-4 md:grid-cols-2">
+      <Champ
+        nom={nom}
+        libelle="Classes"
+        facultatif
+        className="md:col-span-2"
+      >
+        {(controle) => (
+          <div className="flex flex-col gap-2">
+            <SelecteurRecherche<ClasseRef>
+              {...controle}
+              options={proposees}
+              cleDe={({ id }) => id}
+              libelleDe={({ display_name }) => display_name}
+              valeur={null}
+              surChangement={(classe) => {
+                if (!classe) return;
+                const { id, display_name } = classe;
+                controle.onChange([...choisies, { id, display_name }]);
+              }}
+              invite={choisies.length > 0 ? "Ajouter une classe" : "Toutes"}
+              aucun="Aucune classe à proposer."
+            />
+            {choisies.length > 0 ? (
+              <ul
+                aria-label="Classes choisies"
+                className="flex flex-wrap gap-2"
+              >
+                {choisies.map((classe) => (
+                  <li
+                    key={classe.id}
+                    className="inline-flex max-w-full items-center rounded-full bg-selection pl-4 text-small font-semibold"
+                  >
+                    <span className="min-w-0 break-words">
+                      {classe.display_name}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Retirer ${classe.display_name}`}
+                      onClick={() => {
+                        controle.onChange(
+                          choisies.filter(({ id }) => id !== classe.id),
+                        );
+                        // Le bouton disparaît : le focus revient au champ.
+                        setFocus(nom);
+                      }}
+                      className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-texte-2 hover:text-texte-1 md:size-9 pointer-coarse:size-11"
+                    >
+                      <X aria-hidden="true" className="size-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        )}
+      </Champ>
+      {criteres
+        .filter(
+          ({ cle }) => choisies.length === 0 || cle === "student_category_id",
+        )
+        .map(({ cle, libelle, options }) => (
+          <ChampChoix
+            key={cle}
+            nom={`applicabilities.${rang}.${cle}`}
+            libelle={libelle}
+            facultatif
+            invite="Tous"
+            optionVide="Tous"
+            options={options}
+          />
+        ))}
+    </div>
+  );
+}
+
+function Criteres({
+  control,
+  anneeId,
+}: {
+  control: Control<Entree, unknown, Sortie>;
+  anneeId: string;
+}) {
   const { peut } = usePermissions();
   const { fields, append, remove } = useFieldArray({
     control,
     name: "applicabilities",
   });
   const { grades, sections } = useStructure();
+  const { lecture: lectureClasses } = useClasses(anneeId);
+  const classes = lectureClasses.data?.items ?? [];
   const categories = useOptions(
     peut("student.read") ? "/students/categories" : null,
   );
@@ -210,7 +361,8 @@ function Criteres({ control }: { control: Control<Entree, unknown, Sortie> }) {
       options: categories,
     },
     { cle: "campus_id", libelle: "Campus", options: campus },
-  ].filter(({ options }) => options.length > 0);
+  ] as const;
+  const utiles = criteres.filter(({ options }) => options.length > 0);
   return (
     <SectionPage
       titre="Élèves concernés"
@@ -226,19 +378,7 @@ function Criteres({ control }: { control: Control<Entree, unknown, Sortie> }) {
           className="flex items-end gap-2 border-b border-separateur pb-4 last:border-b-0"
         >
           <legend className="sr-only">Ligne de critères {rang + 1}</legend>
-          <div className="grid flex-1 gap-4 md:grid-cols-2">
-            {criteres.map(({ cle, libelle, options }) => (
-              <ChampChoix
-                key={cle}
-                nom={`applicabilities.${rang}.${cle}`}
-                libelle={libelle}
-                facultatif
-                invite="Tous"
-                optionVide="Tous"
-                options={options}
-              />
-            ))}
-          </div>
+          <LigneCriteres rang={rang} classes={classes} criteres={utiles} />
           <Button
             variant="ghost"
             size="icone"
@@ -249,7 +389,21 @@ function Criteres({ control }: { control: Control<Entree, unknown, Sortie> }) {
           </Button>
         </fieldset>
       ))}
-      {criteres.length > 0 ? (
+      {lectureClasses.error && !lectureClasses.data ? (
+        <AlerteErreur
+          titre="Les classes n'ont pas pu être chargées."
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void lectureClasses.refetch()}
+            >
+              Réessayer
+            </Button>
+          }
+        />
+      ) : null}
+      {utiles.length > 0 || classes.length > 0 ? (
         <Button
           variant="secondary"
           className="self-start"
@@ -269,7 +423,6 @@ function Criteres({ control }: { control: Control<Entree, unknown, Sortie> }) {
  * Les composants ci-dessous observent chacun leurs champs : une frappe ne
  * redessine que ce qui en dépend, pas tout le formulaire.
  */
-const useFrais = () => useFormContext<Entree, unknown, Sortie>();
 
 /** Le code suit le nom tant que personne ne l'a saisi. */
 function CodeAutomatique() {
@@ -421,6 +574,19 @@ function FormulaireFrais({
     chemin: frais ? `/finance/fees/${frais.id}` : "/finance/fees",
     corps: (saisie) => ({
       ...saisie,
+      applicabilities: saisie.applicabilities.flatMap(
+        ({ classes, ...criteres }) => {
+          const visees: { id: string | null }[] =
+            classes.length > 0 ? classes : [{ id: null }];
+          // Seul ce qui est à l'écran s'enregistre : gardé en silence, un
+          // campus écarterait la classe du frais le jour où elle en change.
+          const autres =
+            classes.length > 0
+              ? { ...criteres, grade_id: null, section_id: null, campus_id: null }
+              : criteres;
+          return visees.map(({ id }) => ({ ...autres, class_id: id }));
+        },
+      ),
       year_id: anneeId,
       version: frais?.version,
       amount_minor: enUniteMineure(saisie.amount_minor, saisie.currency),
@@ -439,16 +605,10 @@ function FormulaireFrais({
     <Formulaire
       formulaire={formulaire}
       surEnvoi={enregistrer.mutateAsync}
+      // Un refus sur les critères n'a pas de champ à son nom.
+      correspondances={{ applicabilities: "applicabilities.0.classes" }}
       className="max-w-formulaire gap-8"
     >
-      {frais?.invoiced_count ? (
-        <Alerte titre="Frais déjà facturé">
-          {pluriel(frais.invoiced_count, "facture")}{" "}
-          {frais.invoiced_count > 1 ? "utilisent" : "utilise"} ce frais et ne{" "}
-          {frais.invoiced_count > 1 ? "changeront" : "changera"} pas. Vos
-          modifications s&apos;appliqueront aux prochaines factures.
-        </Alerte>
-      ) : null}
       {frais ? null : <CodeAutomatique />}
       <SectionPage titre="Frais">
         <ChampTexte
@@ -489,8 +649,15 @@ function FormulaireFrais({
           aide="Proposé d'office à la facturation. Un frais facultatif (transport, cantine) se choisit au cas par cas."
         />
       </SectionPage>
-      <Criteres control={formulaire.control} />
+      <Criteres control={formulaire.control} anneeId={anneeId} />
       <Echeances control={formulaire.control} />
+      {frais?.used_by_invoices ? (
+        <Alerte titre="Frais déjà facturé">
+          {pluriel(frais.used_by_invoices, "facture")}{" "}
+          {frais.used_by_invoices > 1 ? "gardent" : "garde"} l&apos;ancien
+          montant ; le nouveau vaut pour les suivantes.
+        </Alerte>
+      ) : null}
       <ActionsFormulaire
         libelle={frais ? "Enregistrer le frais" : "Ajouter le frais"}
         surAnnulation={() => router.push(RETOUR)}

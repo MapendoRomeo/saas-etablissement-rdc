@@ -685,7 +685,8 @@ function LigneFactureDue({
 }) {
   const id = React.useId();
   const retard = facture.overdue_minor > 0;
-  const regle = Math.min(facture.total_minor, facture.paid_minor + part);
+  const du = facture.total_minor - (facture.credited_minor ?? 0);
+  const regle = Math.min(du, facture.paid_minor + part);
   return (
     <li className="grid gap-x-6 gap-y-3 border-b border-separateur py-4 last:border-b-0 md:grid-cols-[minmax(0,1fr)_11.5rem] md:items-center">
       <div className="flex min-w-0 flex-col gap-2">
@@ -703,8 +704,8 @@ function LigneFactureDue({
         </div>
         <Avancement
           fait={regle}
-          total={facture.total_minor}
-          libelle={`${formatMontant(regle, facture.currency)} réglés sur ${formatMontant(facture.total_minor, facture.currency)}`}
+          total={du}
+          libelle={`${formatMontant(regle, facture.currency)} réglés sur ${formatMontant(du, facture.currency)}`}
           className={cn("h-2.5", ENCRE_DEVISE[facture.currency])}
         />
         <span className={cn("text-caption", retard ? "text-alerte" : "text-texte-2")}>

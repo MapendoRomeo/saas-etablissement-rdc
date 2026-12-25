@@ -484,6 +484,38 @@ async fn seul_l_emploi_du_temps_publie_de_la_classe_apparait() {
     assert_eq!(cours["class"]["display_name"], "1re Électronique A");
     assert_eq!(cours["teacher"]["display_name"], "Kalala Grâce");
     assert_eq!(cours["room"]["name"], "Salle 12");
+
+    // Chaque semestre reçoit sa grille, sans jour d'écart entre les deux :
+    // celle de l'année, toujours publiée, ne s'applique plus.
+    jeu.sql(
+        "UPDATE academic_periods SET start_date = ($2 ->> 'debut')::date
+         WHERE tenant_id = $1 AND name = 'Semestre 2'",
+        json!({ "debut": "2027-01-31" }),
+    )
+    .await;
+    jeu.sql(
+        "WITH emplois AS (
+             INSERT INTO timetables (id, tenant_id, academic_year_id, class_id,
+                                     academic_period_id, revision, status, published_at,
+                                     created_by)
+             SELECT gen_random_uuid(), t.tenant_id, t.academic_year_id, t.class_id, p.id,
+                    (1 + row_number() OVER ())::integer, 'published', now(), t.created_by
+             FROM timetables t
+             JOIN academic_periods p ON p.tenant_id = t.tenant_id
+              AND p.academic_year_id = t.academic_year_id AND p.parent_period_id IS NULL
+             WHERE t.tenant_id = $1
+             RETURNING id)
+         INSERT INTO timetable_entries
+             (id, tenant_id, timetable_id, class_subject_id, teacher_id, time_slot_id)
+         SELECT gen_random_uuid(), $1, emplois.id, ($2 ->> 'cours')::uuid, x.teacher_id,
+                x.time_slot_id
+         FROM emplois, timetable_entries x WHERE x.tenant_id = $1",
+        json!({ "cours": jeu.ecole.cours_a[1] }),
+    )
+    .await;
+    let corps = jeu.ressource(parent, enfant.id, "timetable").await;
+    assert_eq!(corps["entries"].as_array().map(Vec::len), Some(1));
+    assert_eq!(corps["entries"][0]["subject"]["name"], "Français");
 }
 
 #[tokio::test]
@@ -518,8 +550,9 @@ async fn la_situation_financiere_ignore_brouillons_et_annulations() {
     assert_eq!(
         corps["currency_totals"],
         json!([{
-            "currency": "USD", "invoiced_minor": 30_000, "paid_minor": 4_000,
-            "balance_minor": 26_000, "overdue_minor": 6_000, "credit_minor": 1_000,
+            "currency": "USD", "invoiced_minor": 30_000, "credited_minor": 0,
+            "paid_minor": 4_000, "balance_minor": 26_000, "overdue_minor": 6_000,
+            "credit_minor": 1_000,
         }])
     );
     let factures = corps["invoices"].as_array().expect("invoices");
@@ -541,6 +574,7 @@ async fn la_situation_financiere_ignore_brouillons_et_annulations() {
             "discount_minor",
             "total_minor",
             "paid_minor",
+            "credited_minor",
             "balance_minor",
             "status",
             "overdue",
@@ -582,6 +616,76 @@ async fn la_situation_financiere_ignore_brouillons_et_annulations() {
     );
     assert_eq!(paiements[0]["method"]["name"], "Espèces");
     assert_eq!(paiements[0]["receipt_id"], json!(recu));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_avoir_baisse_le_reste_a_payer_montre_a_la_famille() {
+    let jeu = Jeu::nouveau().await;
+    let enfant = &jeu.ecole.eleves_a[0];
+    let parent = &jeu.ecole.parent;
+    let facture = jeu.facture(enfant, "issued", 0).await;
+    let en_retard = &jeu.enfants(parent).await[0];
+    assert_eq!(en_retard["alerts"]["overdue_invoices"], 1);
+    // Avoir de 120 USD : la 1re tranche, échue, est couverte.
+    jeu.sql(
+        "INSERT INTO credit_notes
+             (id, tenant_id, invoice_id, number, currency, amount_minor, reason, issued_by)
+         SELECT gen_random_uuid(), $1, id, 'AV-1', 'USD', 12000, 'Transport abandonné', created_by
+         FROM invoices WHERE tenant_id = $1 AND id = ($2 ->> 'id')::uuid",
+        json!({ "id": facture }),
+    )
+    .await;
+    jeu.sql(
+        "SELECT finance_recalculer_facture($1, ($2 ->> 'id')::uuid)",
+        json!({ "id": facture }),
+    )
+    .await;
+
+    let corps = jeu.ressource(parent, enfant.id, "finance").await;
+    assert_eq!(
+        corps["currency_totals"],
+        json!([{
+            "currency": "USD", "invoiced_minor": 30_000, "credited_minor": 12_000,
+            "paid_minor": 0, "balance_minor": 18_000, "overdue_minor": 0, "credit_minor": 0,
+        }])
+    );
+    let vue = &corps["invoices"][0];
+    assert_eq!(
+        (
+            &vue["credited_minor"],
+            &vue["balance_minor"],
+            &vue["overdue"],
+            &vue["next_due_date"],
+        ),
+        (
+            &json!(12_000),
+            &json!(18_000),
+            &json!(false),
+            &vue["installments"][1]["due_date"],
+        )
+    );
+    let avoirs = vue["credit_notes"].as_array().expect("avoirs");
+    assert_eq!(avoirs.len(), 1);
+    assert_eq!(
+        cles(&avoirs[0]),
+        [
+            "amount_minor",
+            "id",
+            "issued_at",
+            "number",
+            "reason",
+            "released_minor"
+        ],
+        "le motif, jamais l'auteur"
+    );
+    assert_eq!(avoirs[0]["reason"], "Transport abandonné");
+    let accueil = &jeu.enfants(parent).await[0];
+    assert_eq!(accueil["alerts"]["overdue_invoices"], 0);
+    assert_eq!(
+        accueil["balances"],
+        json!([{ "currency": "USD", "balance_minor": 18_000, "overdue_minor": 0 }])
+    );
 }
 
 #[tokio::test]

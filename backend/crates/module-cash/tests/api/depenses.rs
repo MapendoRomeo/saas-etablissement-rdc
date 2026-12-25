@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use socle::banc::Banc;
 use uuid::Uuid;
 
 use crate::commun::{CATEGORIES, DEPENSES, SESSIONS, Scene, id, refuse};
@@ -320,4 +321,59 @@ async fn une_depense_payee_se_corrige_par_contre_ecriture() {
         (&json!(1), &json!(4_000))
     );
     assert_eq!(scene.banc.audits("expense.reversed").await, 1);
+}
+
+/// Pièce contrôlée d'un élève, ou de l'école entière.
+async fn piece(banc: &Banc, eleve: Option<Uuid>, acces: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO documents
+             (id, tenant_id, owner_type, owner_id, category, title, original_filename, mime_type,
+              size_bytes, storage_path, checksum_sha256, access_level, status, scan_result,
+              scanned_at, uploaded_by)
+         VALUES ($1, $2, CASE WHEN $3::uuid IS NULL THEN 'school' ELSE 'student' END, $3, 'other',
+                 'Pièce', 'piece.pdf', 'application/pdf', 10, $1::text, repeat('0', 64), $4,
+                 'available', 'clean', now(), $5)",
+    )
+    .bind(id)
+    .bind(banc.tenant)
+    .bind(eleve)
+    .bind(acces)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("pièce");
+    id
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_depense_ne_cite_qu_une_piece_lisible_par_son_auteur() {
+    let scene = Scene::nouvelle().await;
+    let mut corps = saisie(&scene, 4_000, "USD").await;
+    // Le dossier restreint d'un élève demande le droit de le modifier.
+    let reservee = piece(&scene.banc, Some(scene.ecole.eleves_a[0].id), "restricted").await;
+    corps["document_id"] = json!(reservee);
+    refuse(
+        scene
+            .poster(DEPENSES, &scene.comptable, corps.clone())
+            .await,
+        StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+    );
+    corps["document_id"] = json!(piece(&scene.banc, None, "staff").await);
+    let depense = scene.creer(DEPENSES, corps.clone()).await;
+    // Même règle en modifiant la dépense.
+    corps["document_id"] = json!(reservee);
+    corps["version"] = depense["version"].clone();
+    let (statut, refus) = scene
+        .banc
+        .appeler(
+            "PUT",
+            &format!("{DEPENSES}/{}", id(&depense)),
+            &scene.comptable,
+            Some(corps),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{refus}");
 }

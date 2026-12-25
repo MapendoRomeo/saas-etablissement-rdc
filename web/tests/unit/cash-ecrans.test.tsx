@@ -13,6 +13,7 @@ import type {
   SessionCaisse,
 } from "@/features/cash/types";
 import { rendreEcran, simulerApi } from "../aide/ecran";
+import { documentRecu } from "./documents-jeu";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -212,6 +213,63 @@ describe("fiche d'un paiement", () => {
       "Montant saisi deux fois",
     );
     expect(envoi(appels, "/finance/payments/p-1/reverse")).toHaveLength(1);
+  });
+
+  it("montre ses pièces à l'équipe et n'en laisse joindre qu'à qui encaisse", async () => {
+    const appels = simulerApi({
+      "GET /finance/payments/p-1": { corps: PAIEMENT },
+      "GET /documents": page([documentRecu({ title: "Bordereau" })]),
+    });
+    const lecture = ["payment.read", "document.read", "document.upload"];
+    const afficher = (permissions: string[]) =>
+      rendreEcran(<FichePaiement id="p-1" />, {
+        url: "/finances/paiements/p-1",
+        session: { permissions },
+      });
+    const { unmount } = afficher([...lecture, "payment.create"]);
+    expect(
+      await screen.findByRole("button", { name: "Télécharger Bordereau" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Ajouter un document" }),
+    ).toBeInTheDocument();
+    const { recherche } = appels.mock.calls.find(
+      ([a]) => a.chemin === "/documents",
+    )![0];
+    expect([recherche.get("owner_type"), recherche.get("owner_id")]).toEqual([
+      "payment",
+      "p-1",
+    ]);
+    unmount();
+
+    afficher(lecture);
+    expect(
+      await screen.findByRole("button", { name: "Télécharger Bordereau" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Ajouter un document" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ne parle pas des pièces internes à un parent, même s'il enseigne ici", async () => {
+    // L'API ne donne à une famille que le nom du caissier, pas son compte.
+    const cashier = { label: "Grâce Kalala" } as PaiementDetaille["cashier"];
+    const appels = simulerApi({
+      "GET /finance/payments/p-1": { corps: { ...PAIEMENT, cashier } },
+    });
+    rendreEcran(<FichePaiement id="p-1" />, {
+      url: "/finances/paiements/p-1",
+      session: {
+        permissions: ["payment.read", "document.read", "document.upload"],
+      },
+    });
+    expect(await screen.findByText("Grâce Kalala")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Pièces" }),
+    ).not.toBeInTheDocument();
+    expect(appels.mock.calls.some(([a]) => a.chemin === "/documents")).toBe(
+      false,
+    );
   });
 
   it("oriente vers un remboursement quand la caisse est clôturée", async () => {

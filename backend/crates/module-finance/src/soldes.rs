@@ -1,5 +1,6 @@
-//! Soldes et échéances (US-13-07). Le solde se lit sur les factures émises ;
-//! USD et CDF restent séparés, aucune somme ne les mélange.
+//! Soldes et échéances (US-13-07). Le solde se lit sur les factures émises :
+//! facturé − avoirs − payé. USD et CDF restent séparés, aucune somme ne les
+//! mélange.
 
 use std::collections::HashMap;
 
@@ -9,7 +10,7 @@ use axum::response::IntoResponse;
 use chrono::{DateTime, NaiveDate, Utc};
 use kernel::Devise;
 use kernel::texte::normaliser;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, ErreurApi, Pagination, Resultat, page};
 use uuid::Uuid;
@@ -22,7 +23,7 @@ use crate::{factures, taux};
 macro_rules! factures_dues {
     () => {
         "WITH dues AS (
-             SELECT i.id, i.student_id, i.currency, i.total_minor, i.paid_minor,
+             SELECT i.id, i.student_id, i.currency, i.total_minor, i.paid_minor, i.credited_minor,
                     CASE WHEN i.status IN ('issued', 'partially_paid')
                          THEN i.balance_minor ELSE 0 END AS solde,
                     coalesce(r.montant, 0)::bigint AS retard, r.plus_ancienne
@@ -61,11 +62,20 @@ struct LigneSolde {
     total: i64,
 }
 
+/// Totaux d'une devise, avoirs compris.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct Totaux {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    devise: TotauxDevise,
+    credited_minor: i64,
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct TotauxEleve {
     student_id: Uuid,
     #[sqlx(flatten)]
-    totaux: TotauxDevise,
+    totaux: Totaux,
 }
 
 /// Élèves dont un solde reste ouvert, les plus en retard d'abord.
@@ -123,6 +133,7 @@ pub async fn lister(
     let totaux: Vec<TotauxEleve> = sqlx::query_as(concat!(
         factures_dues!(),
         "SELECT student_id, currency, sum(total_minor)::bigint AS invoiced_minor,
+                sum(credited_minor)::bigint AS credited_minor,
                 sum(paid_minor)::bigint AS paid_minor, sum(solde)::bigint AS balance_minor,
                 sum(retard)::bigint AS overdue_minor
          FROM dues WHERE student_id = ANY($7)
@@ -138,7 +149,7 @@ pub async fn lister(
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
-    let mut par_eleve: HashMap<Uuid, Vec<TotauxDevise>> = HashMap::new();
+    let mut par_eleve: HashMap<Uuid, Vec<Totaux>> = HashMap::new();
     for ligne in totaux {
         par_eleve
             .entry(ligne.student_id)
@@ -203,9 +214,10 @@ pub async fn eleve(
         return Err(introuvable());
     }
     let jour = aujourdhui(&mut op).await?;
-    let totaux: Vec<TotauxDevise> = sqlx::query_as(concat!(
+    let totaux: Vec<Totaux> = sqlx::query_as(concat!(
         factures_dues!(),
         "SELECT currency, sum(total_minor)::bigint AS invoiced_minor,
+                sum(credited_minor)::bigint AS credited_minor,
                 sum(paid_minor)::bigint AS paid_minor, sum(solde)::bigint AS balance_minor,
                 sum(retard)::bigint AS overdue_minor
          FROM dues WHERE student_id = $7 GROUP BY currency ORDER BY currency DESC"
@@ -246,7 +258,7 @@ pub async fn eleve(
 #[derive(Debug, sqlx::FromRow)]
 struct Synthese {
     #[sqlx(flatten)]
-    totaux: TotauxDevise,
+    totaux: Totaux,
     open_invoices: i64,
     overdue_invoices: i64,
 }
@@ -282,6 +294,7 @@ pub async fn synthese(
     let lignes: Vec<Synthese> = sqlx::query_as(concat!(
         factures_dues!(),
         "SELECT currency, sum(total_minor)::bigint AS invoiced_minor,
+                sum(credited_minor)::bigint AS credited_minor,
                 sum(paid_minor)::bigint AS paid_minor, sum(solde)::bigint AS balance_minor,
                 sum(retard)::bigint AS overdue_minor,
                 count(*) FILTER (WHERE solde > 0) AS open_invoices,
@@ -398,11 +411,12 @@ pub async fn synthese(
         "year": annee.json(),
         "date": jour,
         "currency_totals": lignes.iter().map(|ligne| json!({
-            "currency": ligne.totaux.currency,
-            "invoiced_minor": ligne.totaux.invoiced_minor,
-            "paid_minor": ligne.totaux.paid_minor,
-            "balance_minor": ligne.totaux.balance_minor,
-            "overdue_minor": ligne.totaux.overdue_minor,
+            "currency": ligne.totaux.devise.currency,
+            "invoiced_minor": ligne.totaux.devise.invoiced_minor,
+            "credited_minor": ligne.totaux.credited_minor,
+            "paid_minor": ligne.totaux.devise.paid_minor,
+            "balance_minor": ligne.totaux.devise.balance_minor,
+            "overdue_minor": ligne.totaux.devise.overdue_minor,
             "open_invoices": ligne.open_invoices,
             "overdue_invoices": ligne.overdue_invoices,
         })).collect::<Vec<_>>(),

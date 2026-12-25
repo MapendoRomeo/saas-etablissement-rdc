@@ -1,7 +1,7 @@
 //! Mise en page A5 du reçu, à partir de son seul instantané. Aucune heure
 //! courante : le même reçu redonne les mêmes octets.
 
-use edition::{Bloc, Cellule, Colonne, Document, Format, Marges, Style, Tableau};
+use edition::{Bloc, Cellule, Colonne, Document, Format, Image, Marges, Style, Tableau};
 use kernel::Devise;
 use serde::Deserialize;
 use socle::ErreurApi;
@@ -18,6 +18,13 @@ struct Ecole {
     province: Option<String>,
     phone: Option<String>,
     email: Option<String>,
+    signature: Option<Signataire>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Signataire {
+    name: String,
+    title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,7 +113,11 @@ fn taux(valeur: &str) -> String {
     }
 }
 
-pub fn composer(recu: &Recu) -> Result<Vec<u8>, ErreurApi> {
+pub fn composer(
+    recu: &Recu,
+    logo: Option<(Image, f64)>,
+    signature: Option<(Image, f64)>,
+) -> Result<Vec<u8>, ErreurApi> {
     let instantane: Instantane =
         serde_json::from_value(recu.snapshot.clone()).map_err(|err| ErreurApi::interne(&err))?;
     let annule = recu.status == "reversed";
@@ -124,7 +135,8 @@ pub fn composer(recu: &Recu) -> Result<Vec<u8>, ErreurApi> {
         doc.filigrane("ANNULÉ");
     }
 
-    entete(&mut doc, &instantane, &recu.number);
+    let logo = logo.map(|(image, _)| image);
+    entete(&mut doc, &instantane, &recu.number, logo);
     if annule {
         let date = recu.annule_le.as_deref().unwrap_or_default();
         doc.paragraphe(
@@ -146,11 +158,11 @@ pub fn composer(recu: &Recu) -> Result<Vec<u8>, ErreurApi> {
             &Style::corps().gras(),
         );
     }
-    signatures(&mut doc, &instantane);
+    signatures(&mut doc, &instantane, signature);
     Ok(doc.terminer())
 }
 
-fn entete(doc: &mut Document, recu: &Instantane, numero: &str) {
+fn entete(doc: &mut Document, recu: &Instantane, numero: &str, logo: Option<Image>) {
     let ecole = &recu.school;
     let mut gauche = Bloc::nouveau(3.0).ligne(ecole.name.as_str(), Style::sous_titre());
     let adresse = joindre(&[&ecole.address, &ecole.commune, &ecole.province], ", ");
@@ -172,7 +184,8 @@ fn entete(doc: &mut Document, recu: &Instantane, numero: &str) {
             format!("{} à {}", recu.local_date, recu.local_time),
             Style::mention().droite(),
         );
-    doc.colonnes(6.0, &[gauche, droite]);
+    let logo = logo.map(|logo| doc.ajouter_image(logo));
+    doc.colonnes_avec_logo(logo, 26.0, 6.0, vec![gauche, droite]);
     doc.espace(3.0);
     doc.filet(0.8);
     doc.espace(4.0);
@@ -290,29 +303,85 @@ fn reglements(doc: &mut Document, recu: &Instantane) {
     }
 }
 
-fn signatures(doc: &mut Document, recu: &Instantane) {
-    doc.reserver(28.0);
-    doc.espace(8.0);
+fn signatures(doc: &mut Document, recu: &Instantane, signature: Option<(Image, f64)>) {
+    let signature = recu.school.signature.as_ref().zip(signature);
+    let nom = Style::corps().taille(8.5);
     let caissier = recu.cashier.as_deref().unwrap_or_default();
-    doc.colonnes(
-        10.0,
-        &[
-            Bloc::nouveau(1.0)
-                .ligne("Le payeur", Style::mention())
-                .ligne(recu.payer_name.as_str(), Style::corps().taille(8.5)),
-            Bloc::nouveau(1.0)
-                .ligne(
-                    "Le caissier, signature et cachet",
-                    Style::mention().droite(),
-                )
-                .ligne(caissier, Style::corps().taille(8.5).droite()),
-        ],
-    );
+    let place = signature.as_ref().map_or(28.0, |(signataire, _)| {
+        // Un nom ou un titre qui passe à la ligne descend la signature d'autant.
+        let colonne = (doc.largeur() - 10.0) / 3.0;
+        let titre = Document::hauteur(&signataire.title, &Style::mention(), colonne);
+        let noms = [recu.payer_name.as_str(), signataire.name.as_str(), caissier]
+            .map(|qui| Document::hauteur(qui, &nom, colonne));
+        8.0 + titre + noms.into_iter().fold(0.0, f64::max) + 15.0
+    });
+    doc.reserver(place);
+    doc.espace(8.0);
+    let payeur = Bloc::nouveau(1.0)
+        .ligne("Le payeur", Style::mention())
+        .ligne(recu.payer_name.as_str(), nom);
+    let caisse = Bloc::nouveau(1.0)
+        .ligne(
+            "Le caissier, signature et cachet",
+            Style::mention().droite(),
+        )
+        .ligne(caissier, nom.droite());
+    let Some((signataire, (image, rapport))) = signature else {
+        return doc.colonnes(10.0, &[payeur, caisse]);
+    };
+    let direction = Bloc::nouveau(1.0)
+        .ligne(signataire.title.as_str(), Style::mention().centre())
+        .ligne(signataire.name.as_str(), nom.centre());
+    doc.colonnes(5.0, &[payeur, direction, caisse]);
+    // Sous le nom, au milieu : c'est aussi le milieu de la feuille.
+    let image = doc.ajouter_image(image);
+    let hauteur = (38.0 / rapport).min(14.0);
+    let x = doc.gauche() + (doc.largeur() - hauteur * rapport) / 2.0;
+    doc.poser_image(image, x, doc.position() + 1.0, 38.0, hauteur);
+    doc.espace(hauteur + 1.0);
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn une_signature_imprimee_ne_descend_pas_dans_le_pied_de_page() {
+        // En-tête JPEG seul, 60 × 20 : assez pour placer une image.
+        let trame = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 60, 1, 1, 0x11, 0,
+        ];
+        let reste_apres = |nom: &str, titre: &str, libre: f64| {
+            let recu: Instantane = serde_json::from_value(json!({
+                "payment_number": "PAI-1", "local_date": "25/12/2026", "local_time": "10:08",
+                "school": { "name": "Institut Lumière", "signature": { "name": nom, "title": titre } },
+                "academic_year": "2026-2027",
+                "student": { "matricule": "E-1", "display_name": "Mbuyi Aline" },
+                "payer_name": "Irène Mbuyi", "amount_minor": 1_000, "currency": "USD",
+                "base_amount_minor": 1_000, "base_currency": "USD",
+                "method": { "name": "Espèces" }, "allocations": [], "credit_minor": 0,
+            }))
+            .expect("instantané");
+            let mut doc = Document::nouveau(Format::A5Portrait, Marges::toutes(12.0));
+            doc.pied("Reçu");
+            doc.aller_a(doc.position() + doc.reste() - libre);
+            let image = Image::lire(&trame).expect("image");
+            signatures(&mut doc, &recu, Some((image, 3.0)));
+            (doc.nombre_de_pages(), doc.reste())
+        };
+        assert_eq!(reste_apres("Joseph Mbuyi", "Préfet des études", 31.0).0, 1);
+        let (pages, reste) = reste_apres(
+            "Mukendi Kabongo Jean-Baptiste",
+            "Directeur des études et de la discipline",
+            35.0,
+        );
+        assert!(
+            pages == 2 && reste > 0.0,
+            "{pages} page(s), reste {reste} mm"
+        );
+    }
 
     #[test]
     fn les_montants_suivent_l_usage_francais_et_l_unite_mineure() {

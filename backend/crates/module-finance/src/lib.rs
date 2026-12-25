@@ -1,12 +1,15 @@
 //! Frais, taux de change, remises et factures (E-13).
 //!
 //! Les encaissements appartiennent à `module-cash` : ce module n'écrit jamais
-//! `paid_minor`, que seule `finance_recalculer_facture` met à jour.
+//! `paid_minor`, que seule `finance_recalculer_facture` met à jour. Un avoir
+//! supérieur au solde libère des affectations, qui deviennent un crédit.
 
 use axum::Router;
 use axum::routing::{get, post, put};
 use socle::AppState;
 
+mod avoir_pdf;
+mod avoirs;
 mod calcul;
 mod commun;
 mod facturation;
@@ -39,6 +42,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/finance/fees/{id}", put(frais::modifier))
         .route("/api/v1/finance/fees/{id}/archive", post(frais::archiver))
+        .route("/api/v1/finance/fees/{id}/versions", get(frais::versions))
         .route(
             "/api/v1/finance/discounts",
             get(remises::lister).post(remises::demander),
@@ -75,6 +79,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/finance/invoices/{id}/void",
             post(factures::annuler),
+        )
+        .route(
+            "/api/v1/finance/invoices/{id}/credit-notes",
+            post(avoirs::emettre),
+        )
+        .route(
+            "/api/v1/finance/invoices/{id}/rebill",
+            post(facturation::refaire),
+        )
+        .route(
+            "/api/v1/finance/credit-notes/{id}/pdf",
+            get(avoir_pdf::telecharger),
         )
         .route("/api/v1/finance/balances", get(soldes::lister))
         .route("/api/v1/finance/balances/overview", get(soldes::synthese))

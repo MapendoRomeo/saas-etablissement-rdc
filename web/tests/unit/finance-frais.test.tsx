@@ -1,9 +1,10 @@
-/** Grille des frais, formulaire et répartition des échéances (US-13-01). */
+/** Grille des frais, classes, versions et échéances (US-13-01, US-13-02). */
 
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EcranConfigurationFinances } from "@/features/finance/configuration";
+import { FicheFacture } from "@/features/finance/fiche-facture";
 import { ModifierFrais, NouveauFrais } from "@/features/finance/formulaire-frais";
 import { GrilleFrais } from "@/features/finance/grille-frais";
 import { repartirEgalement } from "@/features/finance/repartition";
@@ -21,14 +22,20 @@ const FRAIS = {
   active: true,
   version: 4,
   applicabilities: [
-    { grade: { id: "g-1", name: "1re secondaire" }, section: null, student_category: null, campus: null },
+    { class: null, grade: { id: "g-1", name: "1re secondaire" }, section: null, student_category: null, campus: null },
   ],
   installments: [
     { sequence: 1, label: "1re tranche", due_date: "2026-10-15", amount_minor: 6_001 },
     { sequence: 2, label: "2e tranche", due_date: "2027-02-15", amount_minor: 4_000 },
   ],
-  invoiced_count: 3,
+  used_by_invoices: 3,
 };
+const GRADE = { id: "g-1", name: "1re secondaire" };
+const CLASSES = [
+  { id: "c-a", display_name: "1re A", grade: GRADE, section: null, campus: null },
+  { id: "c-b", display_name: "1re B", grade: GRADE, section: null, campus: null },
+  { id: "c-z", display_name: "2e A", grade: { id: "g-2", name: "2e secondaire" }, section: null, campus: null },
+];
 const REFERENTIELS: ReponsesApi = {
   "GET /academics/structure": {
     corps: {
@@ -40,7 +47,8 @@ const REFERENTIELS: ReponsesApi = {
       sections: [{ id: "s-1", name: "Électronique", active: true }],
     },
   },
-  "GET /students/categories": { corps: { items: [] } },
+  "GET /academics/classes": { corps: { items: CLASSES } },
+  "GET /students/categories": { corps: { items: [{ id: "k-1", name: "Internes", active: true }] } },
   "GET /school/campuses": { corps: { items: [] } },
 };
 const GERANT = {
@@ -82,6 +90,143 @@ describe("grille des frais", () => {
     await user.click(within(dialogue).getByRole("button", { name: "Archiver le frais" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(appels.mock.calls.some(([a]) => a.chemin.endsWith("/archive"))).toBe(true);
+  });
+});
+
+describe("versions d'un frais", () => {
+  const FRAIS_RELEVE = { ...FRAIS, version: 3, amount_minor: 12_000 };
+  const VERSIONS = {
+    items: [
+      {
+        version: 2,
+        content: { ...FRAIS, active: false },
+        changed_by: { user_id: "u-2", label: "Grâce Kalala" },
+        changed_at: "2026-11-20T10:00:00Z",
+      },
+      { version: 1, content: FRAIS, changed_by: null, changed_at: "2026-11-02T10:00:00Z" },
+    ],
+  };
+
+  it("se relisent sans droit de modifier, avec leur montant et leur auteur", async () => {
+    const user = clavier();
+    simulerApi({
+      "GET /finance/fees": { corps: { items: [FRAIS_RELEVE] } },
+      "GET /finance/fees/f-1/versions": { corps: VERSIONS },
+    });
+    rendreEcran(<GrilleFrais />, { session: { permissions: ["fee.read"] } });
+    const grille = await screen.findByRole("table", { name: "Frais de l'année" });
+    await user.click(within(grille).getByRole("button", { name: "Actions pour Minerval annuel" }));
+    expect((await screen.findAllByRole("menuitem")).map((action) => action.textContent)).toEqual([
+      "Voir les versions",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: "Voir les versions" }));
+    const dialogue = await screen.findByRole("dialog", { name: "Versions de « Minerval annuel »" });
+    const versions = await within(dialogue).findByRole("table", { name: "Versions du frais" });
+    const lignes = within(versions).getAllByRole("row").slice(1);
+    expect(lignes).toHaveLength(3);
+    expect(lignes[0]).toHaveTextContent(/En vigueur.*1re secondaire.*2 échéances dès le 15\/10\/2026.*120,00/);
+    expect(lignes[1]).toHaveTextContent(/Archivé, remplacé le 20\/11\/2026 par Grâce Kalala.*100,01/);
+    expect(lignes[2]).toHaveTextContent(/Remplacé le 02\/11\/2026/);
+  });
+
+  it("suivent un changement fait par un collègue depuis l'ouverture de la grille", async () => {
+    const user = clavier();
+    let grilleActuelle = { ...FRAIS, version: 2 };
+    simulerApi({
+      "GET /finance/fees": () => ({ corps: { items: [grilleActuelle] } }),
+      "GET /finance/fees/f-1/versions": { corps: VERSIONS },
+    });
+    rendreEcran(<GrilleFrais />, { session: { permissions: ["fee.read"] } });
+    const grille = await screen.findByRole("table", { name: "Frais de l'année" });
+    grilleActuelle = FRAIS_RELEVE;
+    await user.click(within(grille).getByRole("button", { name: "Actions pour Minerval annuel" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Voir les versions" }));
+    const dialogue = await screen.findByRole("dialog");
+    await waitFor(() => {
+      const lignes = within(
+        within(dialogue).getByRole("table", { name: "Versions du frais" }),
+      ).getAllByRole("row");
+      expect(lignes).toHaveLength(4);
+      expect(lignes[1]).toHaveTextContent(/En vigueur.*120,00/);
+    });
+  });
+
+  it("disent où lire les changements d'avant l'historique", async () => {
+    const user = clavier();
+    simulerApi({
+      "GET /finance/fees": { corps: { items: [{ ...FRAIS, version: 5 }] } },
+      "GET /finance/fees/f-1/versions": { corps: { items: [] } },
+    });
+    rendreEcran(<GrilleFrais />, { session: { permissions: ["fee.read"] } });
+    const grille = await screen.findByRole("table", { name: "Frais de l'année" });
+    await user.click(within(grille).getByRole("button", { name: "Actions pour Minerval annuel" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Voir les versions" }));
+    expect(
+      await screen.findByText("Les changements plus anciens se lisent dans le journal d'audit."),
+    ).toBeInTheDocument();
+  });
+
+  it("n'existent ni pour un frais jamais modifié, ni pour une famille", async () => {
+    simulerApi({
+      "GET /finance/fees": {
+        corps: {
+          items: [
+            { ...FRAIS, id: "f-2", version: 1 },
+            { ...FRAIS, id: "f-3", used_by_invoices: undefined },
+          ],
+        },
+      },
+    });
+    rendreEcran(<GrilleFrais />, { session: { permissions: ["fee.read"] } });
+    await screen.findByRole("table", { name: "Frais de l'année" });
+    expect(screen.queryByRole("button", { name: /^Actions pour/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("échéance des lignes d'une facture", () => {
+  it("s'affiche pour chaque frais facturé", async () => {
+    const ligne = (id: string, description: string, due_date: string) => ({
+      id, description, due_date,
+      quantity: 1, unit_amount_minor: 5_000, discount_minor: 0, total_minor: 5_000, discounts: [],
+    });
+    simulerApi({
+      "GET /finance/invoices/x-1": {
+        corps: {
+          id: "x-1",
+          number: "FAC-2026-00001",
+          student: { id: "e-1", matricule: "ELV-2026-00001", display_name: "Kabila Aline" },
+          class: { id: "c-a", display_name: "1re A" },
+          year: { id: "a-2026", name: "2026-2027" },
+          issue_date: "2026-10-01",
+          due_date: "2027-02-15",
+          next_due_date: "2026-10-15",
+          currency: "USD",
+          subtotal_minor: 10_000,
+          discount_minor: 0,
+          total_minor: 10_000,
+          paid_minor: 0,
+          balance_minor: 10_000,
+          overdue_minor: 0,
+          overdue: false,
+          status: "issued",
+          void_reason: null,
+          voided_at: null,
+          created_at: "2026-10-01T09:00:00Z",
+          version: 2,
+          lines: [ligne("l-1", "Minerval", "2027-02-15"), ligne("l-2", "Inscription", "2026-10-15")],
+          installments: [],
+          payments: [],
+        },
+      },
+    });
+    rendreEcran(<FicheFacture id="x-1" />, {
+      url: "/finances/factures/x-1",
+      session: { permissions: ["invoice.read"] },
+    });
+    const lignes = within(await screen.findByRole("table", { name: "Lignes de la facture" }));
+    expect(lignes.getByRole("columnheader", { name: "Échéance" })).toBeInTheDocument();
+    expect(lignes.getByRole("row", { name: /Minerval.*15\/02\/2027/ })).toBeInTheDocument();
+    expect(lignes.getByRole("row", { name: /Inscription.*15\/10\/2026/ })).toBeInTheDocument();
   });
 });
 
@@ -141,6 +286,150 @@ describe("formulaire d'un frais", () => {
     await user.click(await screen.findByRole("button", { name: "Limiter à certains élèves" }));
     await user.click(screen.getByLabelText(/^Section/));
     expect(await screen.findByRole("option", { name: "Électronique" })).toBeInTheDocument();
+  });
+
+  it("vise plusieurs classes, croisées avec une catégorie d'élèves", async () => {
+    const { user, appels } = await saisir();
+    await user.type(screen.getByLabelText("Au plus tard le"), "2026-10-15");
+    await user.click(screen.getByRole("button", { name: "Limiter à certains élèves" }));
+    const classes = screen.getByRole("combobox", { name: /^Classes/ });
+    for (const nom of ["1re A", "1re B"]) {
+      await user.click(classes);
+      await user.click(await screen.findByRole("option", { name: nom }));
+    }
+    // Une classe choisie ne se repropose pas, et son grade est connu.
+    await user.click(classes);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["2e A"]);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText(/^Grade/)).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText(/^Catégorie d'élèves/));
+    await user.click(await screen.findByRole("option", { name: "Internes" }));
+    await user.click(screen.getByRole("button", { name: "Ajouter le frais" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
+    const internes = { grade_id: null, section_id: null, student_category_id: "k-1", campus_id: null };
+    const { applicabilities } = appels.mock.calls.find(([a]) => a.methode === "POST")![0]
+      .corps as { applicabilities: unknown };
+    expect(applicabilities).toEqual([
+      { ...internes, class_id: "c-a" },
+      { ...internes, class_id: "c-b" },
+    ]);
+  });
+
+  it("ne propose que les classes du grade choisi", async () => {
+    const user = clavier();
+    simulerApi(REFERENTIELS);
+    rendreEcran(<NouveauFrais />, { url: "/configuration/finances/frais/nouveau", session: GERANT });
+    await user.click(await screen.findByRole("button", { name: "Limiter à certains élèves" }));
+    await user.click(screen.getByLabelText(/^Grade/));
+    await user.click(await screen.findByRole("option", { name: "1re secondaire" }));
+    await user.click(screen.getByRole("combobox", { name: /^Classes/ }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["1re A", "1re B"]);
+    await user.keyboard("{Escape}");
+    // La seule ligne retirée, le frais concerne de nouveau toute l'école.
+    await user.click(screen.getByRole("button", { name: "Retirer la ligne de critères 1" }));
+    expect(screen.getByRole("button", { name: "Limiter à certains élèves" })).toBeInTheDocument();
+  });
+
+  it("oublie le grade choisi d'abord dès qu'une classe est retenue", async () => {
+    const { user, appels } = await saisir();
+    await user.type(screen.getByLabelText("Au plus tard le"), "2026-10-15");
+    await user.click(screen.getByRole("button", { name: "Limiter à certains élèves" }));
+    await user.click(screen.getByLabelText(/^Grade/));
+    await user.click(await screen.findByRole("option", { name: "1re secondaire" }));
+    // Le grade n'est plus à l'écran : il ne cache pas les autres classes et ne s'enregistre pas.
+    for (const nom of ["1re A", "2e A"]) {
+      await user.click(screen.getByRole("combobox", { name: /^Classes/ }));
+      await user.click(await screen.findByRole("option", { name: nom }));
+    }
+    await user.click(screen.getByRole("button", { name: "Ajouter le frais" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
+    const aucun = { grade_id: null, section_id: null, student_category_id: null, campus_id: null };
+    const { applicabilities } = appels.mock.calls.find(([a]) => a.methode === "POST")![0]
+      .corps as { applicabilities: unknown };
+    expect(applicabilities).toEqual([
+      { ...aucun, class_id: "c-a" },
+      { ...aucun, class_id: "c-z" },
+    ]);
+  });
+
+  it("dit que les classes n'ont pas pu être lues, et permet de réessayer", async () => {
+    const user = clavier();
+    const appels = simulerApi({
+      ...REFERENTIELS,
+      "GET /academics/classes": { statut: 500, corps: { code: "INTERNAL", message: "Panne." } },
+    });
+    rendreEcran(<NouveauFrais />, { url: "/configuration/finances/frais/nouveau", session: GERANT });
+    expect(await screen.findByText("Les classes n'ont pas pu être chargées.")).toBeInTheDocument();
+    const lectures = () => appels.mock.calls.filter(([a]) => a.chemin.startsWith("/academics/classes")).length;
+    const avant = lectures();
+    await user.click(screen.getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(lectures()).toBeGreaterThan(avant));
+  });
+
+  it("place le refus d'un critère sous les classes, sans nom technique", async () => {
+    const user = clavier();
+    simulerApi({
+      ...REFERENTIELS,
+      "GET /finance/fees": { corps: { items: [FRAIS] } },
+      "PUT /finance/fees/f-1": {
+        statut: 422,
+        corps: {
+          code: "VALIDATION_ERROR",
+          message: "Certaines informations sont invalides.",
+          details: ["applicabilities : la même combinaison figure deux fois."],
+        },
+      },
+    });
+    rendreEcran(<ModifierFrais id="f-1" />, { url: "/configuration/finances/frais/f-1", session: GERANT });
+    await user.click(await screen.findByRole("button", { name: "Enregistrer le frais" }));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: /^Classes/ })).toHaveAccessibleDescription(
+        /la même combinaison figure deux fois/,
+      ),
+    );
+    expect(screen.queryByText(/applicabilities/)).not.toBeInTheDocument();
+  });
+
+  it("réunit les classes d'un frais déjà facturé et dit ce qui ne changera pas", async () => {
+    const user = clavier();
+    const critere = { class: null, grade: null, section: null, student_category: null, campus: null };
+    const frais = {
+      ...FRAIS,
+      used_by_invoices: 12,
+      applicabilities: [
+        { ...critere, class: { id: "c-a", display_name: "1re A" } },
+        { ...critere, student_category: { id: "k-1", name: "Internes" } },
+        { ...critere, class: { id: "c-b", display_name: "1re B" } },
+      ],
+    };
+    const appels = simulerApi({
+      ...REFERENTIELS,
+      "GET /finance/fees": { corps: { items: [frais] } },
+      "PUT /finance/fees/f-1": { corps: { ...frais, version: 5 } },
+    });
+    rendreEcran(<ModifierFrais id="f-1" />, { url: "/configuration/finances/frais/f-1", session: GERANT });
+    expect(
+      await screen.findByText("12 factures gardent l'ancien montant ; le nouveau vaut pour les suivantes."),
+    ).toBeInTheDocument();
+    const [ligneClasses, ligneInternes] = screen.getAllByRole("group", { name: /^Ligne de critères/ });
+    expect(ligneInternes).toBeDefined();
+    const choisies = within(ligneClasses!).getByRole("list", { name: "Classes choisies" });
+    expect(within(choisies).getAllByRole("listitem").map((classe) => classe.textContent)).toEqual([
+      "1re A",
+      "1re B",
+    ]);
+    await user.click(within(choisies).getByRole("button", { name: "Retirer 1re B" }));
+    expect(within(ligneClasses!).getByRole("combobox", { name: /^Classes/ })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Enregistrer le frais" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
+    const aucun = { grade_id: null, section_id: null, student_category_id: null, campus_id: null };
+    expect(appels.mock.calls.find(([a]) => a.methode === "PUT")![0].corps).toMatchObject({
+      version: 4,
+      applicabilities: [
+        { ...aucun, class_id: "c-a" },
+        { ...aucun, class_id: null, student_category_id: "k-1" },
+      ],
+    });
   });
 
   it("répartit les échéances et refuse une somme fausse", async () => {

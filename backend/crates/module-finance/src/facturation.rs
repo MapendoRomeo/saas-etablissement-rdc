@@ -2,14 +2,14 @@
 //! élève, une classe ou un grade.
 //!
 //! Un frais n'est facturé qu'une fois par élève et par année, sauf si la
-//! facture a été annulée. L'inscription est verrouillée avant de lire les
+//! facture a été annulée, ou refaite après un avoir total. L'inscription est verrouillée avant de lire les
 //! factures existantes : deux facturations simultanées se suivent, la seconde
 //! ne trouve plus rien à créer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::{Datelike, NaiveDate};
@@ -22,7 +22,7 @@ use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Perim
 use uuid::Uuid;
 
 use crate::calcul::{Echeance, Ligne, Remise, ValeurRemise, appliquer_remises, echeancier};
-use crate::commun::{Annee, annee, aujourdhui, devise, nom_personne};
+use crate::commun::{Annee, annee, aujourdhui, consomme_ses_remises, devise, nom_personne};
 use crate::factures;
 
 /// Au-delà, la facturation se fait par grade ou par classe.
@@ -52,6 +52,7 @@ struct Inscrit {
 #[derive(Debug, sqlx::FromRow)]
 struct FraisAFacturer {
     id: Uuid,
+    version: i64,
     name: String,
     amount_minor: i64,
     currency: String,
@@ -60,6 +61,7 @@ struct FraisAFacturer {
 #[derive(Debug, sqlx::FromRow)]
 struct Critere {
     fee_id: Uuid,
+    class_id: Option<Uuid>,
     grade_id: Option<Uuid>,
     section_id: Option<Uuid>,
     student_category_id: Option<Uuid>,
@@ -68,7 +70,8 @@ struct Critere {
 
 impl Critere {
     fn concerne(&self, inscrit: &Inscrit) -> bool {
-        self.grade_id.is_none_or(|id| id == inscrit.grade)
+        self.class_id.is_none_or(|id| id == inscrit.classe)
+            && self.grade_id.is_none_or(|id| id == inscrit.grade)
             && self.section_id.is_none_or(|id| Some(id) == inscrit.section)
             && self
                 .student_category_id
@@ -128,6 +131,7 @@ impl Projet {
                 "unit_amount_minor": ligne.brut,
                 "discount_minor": ligne.remise(),
                 "total_minor": ligne.net(),
+                "due_date": ligne.echeance,
             })).collect::<Vec<_>>(),
             "installments": self.echeances.iter().enumerate().map(|(rang, echeance)| json!({
                 "sequence": rang + 1,
@@ -224,6 +228,10 @@ pub struct Demande {
     issue: Option<bool>,
     /// Totaux de l'aperçu accepté : s'ils ont changé, rien n'est créé.
     expected_totals: Option<Vec<TotalAttendu>>,
+    /// Facture soldée par avoir que celle-ci refait : elle ne compte plus comme
+    /// « déjà facturée ». Jamais lu dans une requête.
+    #[serde(skip)]
+    refaite: Option<Uuid>,
 }
 
 impl Demande {
@@ -292,7 +300,8 @@ async fn nommer_cible(
 }
 
 /// Calcule les factures à créer. Avec `verrouiller`, les inscriptions sont
-/// verrouillées avant la lecture des factures et des remises déjà consommées.
+/// verrouillées avant la lecture des classes, des factures et des remises déjà
+/// consommées.
 async fn planifier(
     op: &mut Operation<'_>,
     demande: &Demande,
@@ -310,6 +319,32 @@ async fn planifier(
         Cible::Grade(id) => (None, Some(id), None),
         Cible::Eleve(id) => (None, None, Some(id)),
     };
+    let verrouillees: Option<Vec<Uuid>> = if verrouiller {
+        // Avant de lire la classe : un élève qui en change pendant ce temps est
+        // facturé dans la nouvelle. `NO KEY` ne bloque pas les présences ni les
+        // notes en cours de saisie.
+        let ids = sqlx::query_scalar(
+            "SELECT e.id FROM enrollments e
+             WHERE e.tenant_id = $1 AND e.academic_year_id = $2 AND e.status = 'active'
+               AND ($3::uuid IS NULL OR e.class_id = $3)
+               AND ($4::uuid IS NULL OR e.class_id = ANY (ARRAY(
+                       SELECT id FROM classes WHERE tenant_id = $1 AND grade_id = $4)))
+               AND ($5::uuid IS NULL OR e.student_id = $5) AND ($6 OR e.class_id = ANY($7))
+             ORDER BY e.id FOR NO KEY UPDATE",
+        )
+        .bind(tenant_id)
+        .bind(annee.id)
+        .bind(classe)
+        .bind(grade)
+        .bind(eleve)
+        .bind(perimetre.complet)
+        .bind(perimetre.classes_visibles())
+        .fetch_all(&mut **op)
+        .await?;
+        Some(ids)
+    } else {
+        None
+    };
     let inscrits: Vec<Inscrit> = sqlx::query_as(concat!(
         "SELECT e.id AS inscription, e.student_id AS eleve, s.matricule, ",
         nom_personne!(),
@@ -323,6 +358,7 @@ async fn planifier(
            AND s.status <> 'archived'
            AND ($3::uuid IS NULL OR e.class_id = $3) AND ($4::uuid IS NULL OR c.grade_id = $4)
            AND ($5::uuid IS NULL OR e.student_id = $5) AND ($6 OR e.class_id = ANY($7))
+           AND ($8::uuid[] IS NULL OR e.id = ANY($8))
          ORDER BY c.display_name, p.search_name, e.id"
     ))
     .bind(tenant_id)
@@ -332,6 +368,7 @@ async fn planifier(
     .bind(eleve)
     .bind(perimetre.complet)
     .bind(perimetre.classes_visibles())
+    .bind(verrouillees)
     .fetch_all(&mut **op)
     .await?;
     if inscrits.is_empty() && eleve.is_some() {
@@ -350,18 +387,18 @@ async fn planifier(
         ));
     }
     if verrouiller {
-        // `NO KEY` : ne bloque pas les présences ni les notes en cours de saisie.
-        let inscriptions: Vec<Uuid> = inscrits.iter().map(|inscrit| inscrit.inscription).collect();
+        // Un frais modifié pendant la facturation mêlerait le montant d'une
+        // version aux échéances d'une autre : la modification attend.
         sqlx::query(
-            "SELECT id FROM enrollments WHERE tenant_id = $1 AND id = ANY($2)
-             ORDER BY id FOR NO KEY UPDATE",
+            "SELECT id FROM fees WHERE tenant_id = $1 AND academic_year_id = $2
+             ORDER BY id FOR SHARE",
         )
         .bind(tenant_id)
-        .bind(&inscriptions)
+        .bind(annee.id)
         .execute(&mut **op)
         .await?;
     }
-    let sources = Sources::charger(op, &annee, demande.fee_ids.as_deref(), &inscrits).await?;
+    let sources = Sources::charger(op, &annee, demande, &inscrits).await?;
     let eleves = inscrits
         .into_iter()
         .map(|inscrit| sources.projeter(inscrit, emission))
@@ -394,12 +431,13 @@ impl Sources {
     async fn charger(
         op: &mut Operation<'_>,
         annee: &Annee,
-        choisis: Option<&[Uuid]>,
+        demande: &Demande,
         inscrits: &[Inscrit],
     ) -> Result<Self, ErreurApi> {
         let tenant_id = op.acteur.tenant_id();
+        let choisis = demande.fee_ids.as_deref();
         let frais: Vec<FraisAFacturer> = sqlx::query_as(
-            "SELECT id, name, amount_minor, currency FROM fees
+            "SELECT id, version, name, amount_minor, currency FROM fees
              WHERE tenant_id = $1 AND academic_year_id = $2 AND active
                AND CASE WHEN $3::uuid[] IS NULL THEN mandatory ELSE id = ANY($3) END
              ORDER BY mandatory DESC, name, id",
@@ -420,7 +458,7 @@ impl Sources {
         let frais_ids: Vec<Uuid> = frais.iter().map(|f| f.id).collect();
         let eleves: Vec<Uuid> = inscrits.iter().map(|inscrit| inscrit.eleve).collect();
         let criteres: Vec<Critere> = sqlx::query_as(
-            "SELECT fee_id, grade_id, section_id, student_category_id, campus_id
+            "SELECT fee_id, class_id, grade_id, section_id, student_category_id, campus_id
              FROM fee_applicabilities WHERE tenant_id = $1 AND fee_id = ANY($2)",
         )
         .bind(tenant_id)
@@ -448,25 +486,29 @@ impl Sources {
              FROM invoices i
              JOIN invoice_lines l ON l.tenant_id = i.tenant_id AND l.invoice_id = i.id
              WHERE i.tenant_id = $1 AND i.academic_year_id = $2 AND i.status <> 'void'
-               AND i.student_id = ANY($3) AND l.fee_id = ANY($4)",
+               AND i.student_id = ANY($3) AND l.fee_id = ANY($4)
+               AND ($5::uuid IS NULL OR i.id <> $5)",
         )
         .bind(tenant_id)
         .bind(annee.id)
         .bind(&eleves)
         .bind(&frais_ids)
+        .bind(demande.refaite)
         .fetch_all(&mut **op)
         .await?;
-        let remises: Vec<RemiseApprouvee> = sqlx::query_as(
+        let remises: Vec<RemiseApprouvee> = sqlx::query_as(concat!(
             "SELECT d.id, d.student_id, d.fee_id, d.percentage, d.amount_minor, d.currency,
                     coalesce((SELECT sum(a.amount_minor) FROM invoice_line_discounts a
                                 JOIN invoices i ON i.tenant_id = a.tenant_id AND i.id = a.invoice_id
                                WHERE a.tenant_id = d.tenant_id AND a.discount_id = d.id
-                                 AND i.status <> 'void'), 0)::bigint AS deduit
+                                 AND ",
+            consomme_ses_remises!(),
+            "), 0)::bigint AS deduit
              FROM discounts d
              WHERE d.tenant_id = $1 AND d.academic_year_id = $2 AND d.status = 'approved'
                AND d.student_id = ANY($3)
-             ORDER BY d.decided_at, d.id",
-        )
+             ORDER BY d.decided_at, d.id"
+        ))
         .bind(tenant_id)
         .bind(annee.id)
         .bind(&eleves)
@@ -506,7 +548,12 @@ impl Sources {
                     .entry(devise.code())
                     .or_insert_with(|| (devise, Vec::new()))
                     .1
-                    .push(Ligne::nouvelle(frais.id, &frais.name, frais.amount_minor));
+                    .push(Ligne::nouvelle(
+                        frais.id,
+                        frais.version,
+                        &frais.name,
+                        frais.amount_minor,
+                    ));
             }
         }
         let remises = self
@@ -546,6 +593,14 @@ impl Sources {
                     .collect();
                 let echeances = echeancier(&entrees, emission);
                 let echeance_finale = echeances.last().map_or(emission, |e| e.date);
+                for ligne in &mut lignes {
+                    // Une ligne entièrement remise suit la facture : elle n'a
+                    // rien à payer après elle.
+                    let derniere = self.echeances.get(&ligne.frais).and_then(|e| e.last());
+                    ligne.echeance = Some(derniere.map_or(echeance_finale, |e| {
+                        e.date.max(emission).min(echeance_finale)
+                    }));
+                }
                 Projet {
                     devise,
                     lignes,
@@ -569,9 +624,11 @@ struct ColonnesLignes {
     id: Vec<Uuid>,
     facture: Vec<Uuid>,
     frais: Vec<Uuid>,
+    version: Vec<i64>,
     libelle: Vec<String>,
     brut: Vec<i64>,
     remise: Vec<i64>,
+    echeance: Vec<Option<NaiveDate>>,
 }
 
 #[derive(Default)]
@@ -617,9 +674,11 @@ async fn enregistrer(op: &mut Operation<'_>, plan: &Plan) -> Result<Vec<Uuid>, E
                 lignes.id.push(ligne_id);
                 lignes.facture.push(id);
                 lignes.frais.push(ligne.frais);
+                lignes.version.push(ligne.version);
                 lignes.libelle.push(ligne.libelle.clone());
                 lignes.brut.push(ligne.brut);
                 lignes.remise.push(ligne.remise());
+                lignes.echeance.push(ligne.echeance);
                 for (remise, montant) in &ligne.remises {
                     traces.facture.push(id);
                     traces.ligne.push(ligne_id);
@@ -675,19 +734,23 @@ async fn enregistrer(op: &mut Operation<'_>, plan: &Plan) -> Result<Vec<Uuid>, E
     .await?;
     sqlx::query(
         "INSERT INTO invoice_lines
-             (id, tenant_id, invoice_id, fee_id, description, unit_amount_minor, discount_minor,
-              total_minor)
-         SELECT v.id, $1, v.facture, v.frais, v.libelle, v.brut, v.remise, v.brut - v.remise
-         FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::text[], $6::bigint[], $7::bigint[])
-              AS v(id, facture, frais, libelle, brut, remise)",
+             (id, tenant_id, invoice_id, fee_id, fee_version, description, unit_amount_minor,
+              discount_minor, total_minor, due_date)
+         SELECT v.id, $1, v.facture, v.frais, v.version, v.libelle, v.brut, v.remise,
+                v.brut - v.remise, v.echeance
+         FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::bigint[], $6::text[], $7::bigint[],
+                     $8::bigint[], $9::date[])
+              AS v(id, facture, frais, version, libelle, brut, remise, echeance)",
     )
     .bind(tenant_id)
     .bind(&lignes.id)
     .bind(&lignes.facture)
     .bind(&lignes.frais)
+    .bind(&lignes.version)
     .bind(&lignes.libelle)
     .bind(&lignes.brut)
     .bind(&lignes.remise)
+    .bind(&lignes.echeance)
     .execute(&mut **op)
     .await?;
     sqlx::query(
@@ -738,15 +801,19 @@ pub async fn emettre(
     }
     let (tenant_id, auteur) = (op.acteur.tenant_id(), op.acteur.user_id());
     // Une échéance ne précède pas l'émission (brouillon émis plus tard).
-    sqlx::query(
+    for requete in [
         "UPDATE invoice_installments SET due_date = $3
           WHERE tenant_id = $1 AND invoice_id = ANY($2) AND due_date < $3",
-    )
-    .bind(tenant_id)
-    .bind(factures)
-    .bind(jour)
-    .execute(&mut **op)
-    .await?;
+        "UPDATE invoice_lines SET due_date = $3
+          WHERE tenant_id = $1 AND invoice_id = ANY($2) AND due_date < $3",
+    ] {
+        sqlx::query(requete)
+            .bind(tenant_id)
+            .bind(factures)
+            .bind(jour)
+            .execute(&mut **op)
+            .await?;
+    }
     let emises: Vec<(Uuid, String, Uuid)> = sqlx::query_as(
         "WITH numeros AS (
              SELECT v.id, v.rang, prochain_numero($1, 'invoice', $3) AS numero
@@ -956,11 +1023,83 @@ pub async fn creer(
         ..Demande::default()
     };
     let jour = aujourdhui(&mut op).await?;
-    let mut plan = planifier(&mut op, &demande, jour, true).await?;
+    let ids = creer_une(&mut op, &demande, saisie.currency, jour).await?;
+    if saisie.issue {
+        emettre(&mut op, &ids, jour).await?;
+    }
+    let corps = factures::detail(&mut op, ids[0], &Perimetre::tout(), jour).await?;
+    let reponse = op
+        .memoriser("finance.invoice", &cle, StatusCode::CREATED, corps)
+        .await?;
+    op.valider().await?;
+    Ok(reponse)
+}
+
+/// Refait une facture qu'un avoir a entièrement soldée : mêmes frais, au tarif
+/// du jour, en brouillon. Sans cela, un avoir total établi par erreur, qui ne se
+/// reprend pas, empêcherait pour toujours de réclamer ces frais. La facturation
+/// ordinaire, elle, ne les réclame jamais d'elle-même.
+pub async fn refaire(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(id): Path<Uuid>,
+    cle: CleIdempotence,
+) -> Resultat {
+    const PORTEE: &str = "finance.invoice_rebill";
+    let mut op = acteur.ouvrir(&etat, "invoice.create").await?;
+    let saisie = json!({ "invoice_id": id });
+    if let Some(reponse) = op.reprendre(PORTEE, &cle, &saisie).await? {
+        return Ok(reponse);
+    }
+    let perimetre = op.perimetre("invoice.create").await?;
+    let soldee = factures::verrouiller(&mut op, id, &perimetre).await?;
+    if soldee.credited_minor == 0 || soldee.credited_minor < soldee.total_minor {
+        return Err(ErreurApi::conflit(
+            "INVOICE_NOT_CREDITED",
+            "Cette facture n'est pas entièrement soldée par avoir : ses frais restent facturés.",
+        ));
+    }
+    let (eleve, annee, frais): (Uuid, Uuid, Vec<Uuid>) = sqlx::query_as(
+        "SELECT i.student_id, i.academic_year_id,
+                ARRAY(SELECT DISTINCT l.fee_id FROM invoice_lines l
+                       WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
+                         AND l.fee_id IS NOT NULL)
+         FROM invoices i WHERE i.tenant_id = $1 AND i.id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_one(&mut *op)
+    .await?;
+    let demande = Demande {
+        year_id: Some(annee),
+        student_id: Some(eleve),
+        fee_ids: Some(frais),
+        refaite: Some(id),
+        ..Demande::default()
+    };
+    let jour = aujourdhui(&mut op).await?;
+    let ids = creer_une(&mut op, &demande, None, jour).await?;
+    let corps = factures::detail(&mut op, ids[0], &Perimetre::tout(), jour).await?;
+    let reponse = op
+        .memoriser(PORTEE, &cle, StatusCode::CREATED, corps)
+        .await?;
+    op.valider().await?;
+    Ok(reponse)
+}
+
+/// Enregistre la facture d'un élève, en brouillon : un seul projet, donc une
+/// seule devise.
+async fn creer_une(
+    op: &mut Operation<'_>,
+    demande: &Demande,
+    devise: Option<Devise>,
+    jour: NaiveDate,
+) -> Result<Vec<Uuid>, ErreurApi> {
+    let mut plan = planifier(op, demande, jour, true).await?;
     let Some(eleve) = plan.eleves.first_mut() else {
         return Err(ErreurApi::introuvable("Élève introuvable."));
     };
-    if let Some(devise) = saisie.currency {
+    if let Some(devise) = devise {
         eleve.projets.retain(|projet| projet.devise == devise);
     }
     match eleve.projets.len() {
@@ -985,14 +1124,5 @@ pub async fn creer(
             ));
         }
     }
-    let ids = enregistrer(&mut op, &plan).await?;
-    if saisie.issue {
-        emettre(&mut op, &ids, jour).await?;
-    }
-    let corps = factures::detail(&mut op, ids[0], &Perimetre::tout(), jour).await?;
-    let reponse = op
-        .memoriser("finance.invoice", &cle, StatusCode::CREATED, corps)
-        .await?;
-    op.valider().await?;
-    Ok(reponse)
+    enregistrer(op, &plan).await
 }

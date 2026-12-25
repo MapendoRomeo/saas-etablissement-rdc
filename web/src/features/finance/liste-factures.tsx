@@ -127,8 +127,17 @@ function OngletFactures({
             titre: "Total",
             alignement: "droite",
             mobile: "masquee",
-            rendu: (facture) =>
-              formatMontant(facture.total_minor, facture.currency),
+            // Sans l'avoir, le total ne s'expliquerait plus par le payé et le reste.
+            rendu: (facture) => (
+              <span className="flex flex-col items-end">
+                {formatMontant(facture.total_minor, facture.currency)}
+                {facture.credited_minor ? (
+                  <span className="text-caption text-texte-2">
+                    avoir {formatMontant(-facture.credited_minor, facture.currency)}
+                  </span>
+                ) : null}
+              </span>
+            ),
           },
           {
             cle: "balance",

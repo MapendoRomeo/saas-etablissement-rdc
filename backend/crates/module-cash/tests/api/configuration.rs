@@ -205,6 +205,38 @@ async fn un_mode_ou_une_caisse_utilises_gardent_leur_nature() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn une_caisse_desactivee_ne_s_ouvre_plus() {
+    let scene = Scene::nouvelle().await;
+    let traces = scene.banc.audits("cash_register.saved").await;
+    let (statut, caisse) = scene
+        .banc
+        .appeler(
+            "PUT",
+            &format!("{CAISSES}/{}", scene.caisse_usd),
+            &scene.comptable,
+            Some(json!({ "name": "Guichet", "currency": "USD", "active": false, "version": 1 })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{caisse}");
+    assert_eq!(caisse["active"], false);
+    assert_eq!(scene.banc.audits("cash_register.saved").await, traces + 1);
+    refuse(
+        scene
+            .banc
+            .appeler(
+                "POST",
+                "/api/v1/finance/cash-sessions/open",
+                &scene.comptable,
+                Some(json!({ "cash_register_id": scene.caisse_usd, "opening_balance_minor": 0 })),
+            )
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "CASH_REGISTER_INACTIVE",
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_categorie_desactivee_ne_recoit_plus_de_depense() {
     let scene = Scene::nouvelle().await;
     let categorie = scene

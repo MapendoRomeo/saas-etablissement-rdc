@@ -1,6 +1,6 @@
 "use client";
 
-/** Utilisation d'un trop-perçu sur des factures dues (FR-FIN-008). */
+/** Utilisation, sur des factures dues, d'un trop-perçu ou de ce qu'un avoir a rendu (FR-FIN-008). */
 
 import * as React from "react";
 import { Alerte } from "@/components/patterns/alerte";
@@ -61,7 +61,7 @@ export function UtiliserCredit({
           ) : null
         }
       >
-        Trop-perçu du paiement {credit.payment.number}.
+        Reste du paiement {credit.payment.number}.
       </Alerte>
       <ConfirmDialog
         open={ouvert}

@@ -69,6 +69,32 @@ describe("synthèse des finances", () => {
     expect(within(operations).getByRole("link", { name: "Facture FAC-2026-00005 annulée" })).toBeInTheDocument();
   });
 
+  it("retire les avoirs de ce qui reste à encaisser, et le dit", async () => {
+    const [dollars, francs] = SYNTHESE.currency_totals;
+    simulerApi({
+      "GET /finance/balances/overview": {
+        corps: {
+          ...SYNTHESE,
+          currency_totals: [
+            // 500,00 facturés, 100,00 d'avoirs, 100,00 encaissés : 300,00 restent dus.
+            { ...dollars, credited_minor: 10_000, balance_minor: 30_000 },
+            { ...francs, credited_minor: 0 },
+          ],
+        },
+      },
+    });
+    rendreEcran(<EcranSynthese />, { url: "/finances", session: COMPTABLE });
+    const enDollars = await screen.findByRole("region", { name: "Reste à encaisser en dollars" });
+    expect(enDollars).toHaveTextContent(/300,00.USD.*100,00.USD encaissés, soit 25,0.%/);
+    expect(enDollars).toHaveTextContent(/500,00.USD facturés, moins 100,00.USD d'avoirs/);
+    expect(within(enDollars).getByRole("img")).toHaveAccessibleName(
+      /100,00.USD encaissés sur 500,00.USD facturés, moins 100,00.USD d'avoirs/,
+    );
+    expect(screen.getByRole("region", { name: "Reste à encaisser en francs" })).not.toHaveTextContent(
+      "avoirs",
+    );
+  });
+
   it("ne propose à la direction que ce qu'elle peut traiter", async () => {
     simulerApi({ "GET /finance/balances/overview": { corps: SYNTHESE } });
     rendreEcran(<EcranSynthese />, {

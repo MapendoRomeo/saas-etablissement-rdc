@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use socle::banc::{Banc, Compte, Ecole};
 use uuid::Uuid;
 
+#[path = "api/avoirs.rs"]
+mod avoirs;
+#[path = "api/frais.rs"]
+mod frais;
 #[path = "api/retards.rs"]
 mod retards;
 
@@ -443,7 +447,7 @@ async fn un_frais_se_cree_se_modifie_et_s_archive() {
     // Les échéances sont rangées par date, quel que soit l'ordre de saisie.
     assert_eq!(frais["installments"][0]["amount_minor"], 6_001);
     assert_eq!(
-        (&frais["invoiced_count"], &frais["mandatory"]),
+        (&frais["used_by_invoices"], &frais["mandatory"]),
         (&json!(0), &json!(true))
     );
 
@@ -1145,6 +1149,45 @@ async fn la_facture_se_telecharge_en_pdf_dans_son_seul_perimetre() {
     assert_eq!(c.banc.audits("invoice.downloaded").await, 2);
 }
 
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_facture_imprimee_porte_le_logo_de_l_ecole() {
+    let c = contexte().await;
+    c.creer_frais(c.saisie_frais("MIN", "USD", &[(10, 6_667), (60, 3_334)]))
+        .await;
+    let facture = c.facture_emise(c.ecole.eleves_a[0].id).await;
+    let chemin = format!("{FACTURES}/{}/pdf", id(&facture));
+    let images = || async {
+        let (statut, _, octets) = c
+            .banc
+            .appeler_brut("GET", &chemin, Some(&c.comptable), None, &[])
+            .await;
+        assert_eq!(statut, StatusCode::OK);
+        let motif = b"/Subtype /Image";
+        octets
+            .windows(motif.len())
+            .filter(|fenetre| fenetre == motif)
+            .count()
+    };
+    assert_eq!(images().await, 0);
+    sqlx::query(
+        "WITH logo AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'logo', 'image/png', decode('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==', 'base64'),
+                     '-', 40, 40, $2)
+             RETURNING id)
+         INSERT INTO schools (id, tenant_id, name, logo_image_id)
+         SELECT gen_random_uuid(), $1, 'Institut Lumière', id FROM logo",
+    )
+    .bind(c.banc.tenant)
+    .bind(c.banc.directeur.user_id)
+    .execute(&c.banc.admin)
+    .await
+    .expect("logo");
+    assert_eq!(images().await, 1);
+}
+
 // --- Facturation en lot ---------------------------------------------------
 
 #[tokio::test]
@@ -1533,8 +1576,8 @@ async fn le_retard_se_lit_sur_les_echeances_et_les_devises_restent_separees() {
     assert_eq!(
         liste["totals"],
         json!([
-            { "currency": "USD", "invoice_count": 2, "total_minor": 20_000, "balance_minor": 20_000, "overdue_minor": 6_000 },
-            { "currency": "CDF", "invoice_count": 1, "total_minor": 20_000, "balance_minor": 15_000, "overdue_minor": 0 },
+            { "currency": "USD", "invoice_count": 2, "total_minor": 20_000, "credited_minor": 0, "balance_minor": 20_000, "overdue_minor": 6_000 },
+            { "currency": "CDF", "invoice_count": 1, "total_minor": 20_000, "credited_minor": 0, "balance_minor": 15_000, "overdue_minor": 0 },
         ])
     );
 
@@ -1577,7 +1620,7 @@ async fn le_retard_se_lit_sur_les_echeances_et_les_devises_restent_separees() {
         .await;
     assert_eq!(
         releve["currency_totals"],
-        json!([{ "currency": "USD", "invoiced_minor": 10_000, "paid_minor": 6_000, "balance_minor": 4_000, "overdue_minor": 0 }])
+        json!([{ "currency": "USD", "invoiced_minor": 10_000, "credited_minor": 0, "paid_minor": 6_000, "balance_minor": 4_000, "overdue_minor": 0 }])
     );
     assert_eq!(
         (taille(&releve["invoices"]), taille(&releve["credits"])),

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DossierEnfant } from "@/features/famille/dossier-enfant";
 import { jourInitial } from "@/features/famille/horaires-enfant";
 import { formatMontant } from "@/lib/format";
+import type { FinancesEnfant } from "@/features/famille/types";
 import type { Session } from "@/lib/session/types";
 import { rendreEcran, simulerApi, type ReponsesApi } from "../aide/ecran";
 import {
@@ -224,8 +225,8 @@ describe("dossier d'un enfant", () => {
     const factures = screen.getByRole("region", { name: "Factures" });
     expect(factures).toHaveTextContent("FAC-2026-00012");
     // La remise accordée se voit, une seule fois : l'autre facture n'en a pas.
-    expect(within(factures).getAllByText(/^Remise déduite/)).toHaveLength(1);
-    expect(factures).toHaveTextContent(/Remise déduite : 30,00.USD/);
+    expect(within(factures).getAllByText(/^Remise déjà comprise/)).toHaveLength(1);
+    expect(factures).toHaveTextContent(/Remise déjà comprise : 30,00.USD/);
     expect(factures).toHaveTextContent("En retard");
     expect(factures).toHaveTextContent("Annulée");
     await user.click(within(factures).getByText("Voir les 2 échéances"));
@@ -242,6 +243,74 @@ describe("dossier d'un enfant", () => {
     await waitFor(() =>
       expect(cheminsLus(appels)).toContain("/finance/receipts/r-1/pdf"),
     );
+  });
+
+  it("explique un avoir et garde des sommes justes", async () => {
+    const [entamee, annulee] = FINANCES.invoices;
+    const avoir = {
+      id: "av-1",
+      number: "AV-2026-00001",
+      amount_minor: 10_000,
+      released_minor: 0,
+      reason: "Tarif d'une autre classe",
+      issued_at: "2026-11-25T09:00:00Z",
+    };
+    ouvrir("paiements", {
+      [`${RACINE}/finance`]: {
+        corps: {
+          ...FINANCES,
+          // 350,00 facturés, 150,00 d'avoirs, 40,00 payés : 160,00 restent dus.
+          currency_totals: [
+            {
+              ...FINANCES.currency_totals[0]!,
+              invoiced_minor: 35_000,
+              credited_minor: 15_000,
+              balance_minor: 16_000,
+            },
+          ],
+          invoices: [
+            {
+              ...entamee!,
+              credited_minor: 10_000,
+              balance_minor: 16_000,
+              credit_notes: [{ ...avoir, released_minor: 2_000 }],
+              installments: [
+                { ...entamee!.installments[0]!, paid_minor: 10_000, overdue: false },
+                { ...entamee!.installments[1]!, paid_minor: 4_000 },
+              ],
+            },
+            {
+              ...annulee!,
+              id: "f-2",
+              number: "FAC-2026-00020",
+              status: "paid",
+              credited_minor: 5_000,
+              balance_minor: 0,
+              credit_notes: [
+                { ...avoir, id: "av-2", amount_minor: 5_000, reason: "Départ de l'élève" },
+              ],
+            },
+            annulee!,
+          ],
+        } satisfies FinancesEnfant,
+      },
+    });
+    const solde = (await screen.findByText("Reste à payer en dollars")).closest("div")!;
+    expect(solde).toHaveTextContent(/40,00.USD payés sur 350,00.USD/);
+    expect(solde).toHaveTextContent(/Avoirs déduits : 150,00.USD/);
+
+    const factures = screen.getByRole("region", { name: "Factures" });
+    // Rien pour la facture sans avoir : celle qui a été annulée.
+    expect(within(factures).getAllByText(/^Avoir déduit/)).toHaveLength(2);
+    expect(factures).toHaveTextContent(
+      /Avoir déduit : 100,00.USD \(Tarif d'une autre classe\), dont 20,00.USD ajoutés à l'avance/,
+    );
+    expect(factures).toHaveTextContent(/160,00.USDsur 300,00.USD/);
+    expect(factures).toHaveTextContent(/Avoir déduit : 50,00.USD \(Départ de l'élève\)/);
+    expect(factures).toHaveTextContent(/1re trancheSoldée100,00.USD/);
+    // Personne n'a payé cette facture : elle ne se lit pas « Payée ».
+    expect(within(factures).getByText("Soldée par avoir")).toBeInTheDocument();
+    expect(within(factures).queryByText("Payée")).not.toBeInTheDocument();
   });
 
   it("ne montre que les documents destinés aux familles", async () => {

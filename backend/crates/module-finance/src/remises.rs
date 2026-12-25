@@ -17,7 +17,9 @@ use socle::notifier::{Notification, comptes_avec_roles};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
-use crate::commun::{Auteurs, annee, nom_personne, reference, texte, vue_familiale};
+use crate::commun::{
+    Auteurs, annee, consomme_ses_remises, nom_personne, reference, texte, vue_familiale,
+};
 use crate::frais::MONTANT_MAX;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -147,14 +149,15 @@ async fn en_json(
 ) -> Result<Vec<Value>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let ids: Vec<Uuid> = remises.iter().map(|remise| remise.id).collect();
-    let applications: Vec<Application> = sqlx::query_as(
+    let applications: Vec<Application> = sqlx::query_as(concat!(
         "SELECT a.discount_id, i.currency, sum(a.amount_minor)::bigint AS amount_minor,
                 count(DISTINCT i.id) AS invoice_count
          FROM invoice_line_discounts a
          JOIN invoices i ON i.tenant_id = a.tenant_id AND i.id = a.invoice_id
-         WHERE a.tenant_id = $1 AND a.discount_id = ANY($2) AND i.status <> 'void'
-         GROUP BY a.discount_id, i.currency",
-    )
+         WHERE a.tenant_id = $1 AND a.discount_id = ANY($2) AND ",
+        consomme_ses_remises!(),
+        " GROUP BY a.discount_id, i.currency"
+    ))
     .bind(tenant_id)
     .bind(&ids)
     .fetch_all(&mut **op)

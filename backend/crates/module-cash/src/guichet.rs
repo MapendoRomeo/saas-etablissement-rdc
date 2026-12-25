@@ -11,6 +11,7 @@ use socle::{Acteur, AppState, ErreurApi, Resultat};
 use uuid::Uuid;
 
 use crate::commun::{Etablissement, TauxEnVigueur, exiger_eleve, nom_personne, taux_en_vigueur};
+use crate::credits::credits_disponibles;
 use crate::encaissement::ELEVE_INTROUVABLE;
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +58,7 @@ const ELEVE: &str = concat!(
                 'id', i.id, 'number', i.number, 'currency', i.currency, 'status', i.status,
                 'issue_date', i.issue_date, 'due_date', i.due_date,
                 'total_minor', i.total_minor, 'paid_minor', i.paid_minor,
-                'balance_minor', i.balance_minor,
+                'credited_minor', i.credited_minor, 'balance_minor', i.balance_minor,
                 'next_due_date', coalesce(e.prochaine, i.due_date),
                 'overdue_minor', e.retard,
                 'label', (SELECT string_agg(l.description, ', ' ORDER BY l.id)
@@ -77,10 +78,11 @@ const ELEVE: &str = concat!(
                 'payment', jsonb_build_object('id', p.id, 'number', p.number),
                 'currency', x.currency, 'remaining_minor', x.remaining_minor)
                 ORDER BY x.created_at), '[]'::jsonb)
-            FROM student_credits x
+            FROM ",
+    credits_disponibles!(),
+    "
             JOIN payments p ON p.tenant_id = x.tenant_id AND p.id = x.source_payment_id
-           WHERE x.tenant_id = s.tenant_id AND x.student_id = s.id AND x.status = 'available'
-             AND x.remaining_minor > 0))
+           WHERE x.tenant_id = s.tenant_id AND x.student_id = s.id))
      FROM students s
      JOIN persons pe ON pe.tenant_id = s.tenant_id AND pe.id = s.person_id
      WHERE s.tenant_id = $1 AND s.id = $2"

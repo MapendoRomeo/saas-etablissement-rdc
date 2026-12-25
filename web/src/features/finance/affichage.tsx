@@ -48,12 +48,34 @@ export function phraseTaux(
   return `1 ${taux.from_currency} = ${formatTaux(taux.rate)} ${taux.to_currency}`;
 }
 
+type FactureSituee = Pick<
+  Facture,
+  "status" | "overdue" | "total_minor" | "credited_minor"
+>;
+
+/**
+ * Le serveur dit « paid » dès que le solde est nul. Quand les avoirs couvrent
+ * tout, personne n'a payé : « Payée » laisserait croire à un encaissement.
+ */
+export function soldeeParAvoir({
+  status,
+  total_minor,
+  credited_minor = 0,
+}: Pick<FactureSituee, "total_minor" | "credited_minor"> & {
+  status: string;
+}): boolean {
+  return (
+    status === "paid" && credited_minor > 0 && credited_minor >= total_minor
+  );
+}
+
+const nommerStatut = (facture: FactureSituee) =>
+  soldeeParAvoir(facture)
+    ? "Soldée par avoir"
+    : STATUTS_FACTURE[facture.status];
+
 /** Le retard n'est pas un statut : il s'ajoute à une facture encore due. */
-export function EtatFacture({
-  facture,
-}: {
-  facture: Pick<Facture, "status" | "overdue">;
-}) {
+export function EtatFacture({ facture }: { facture: FactureSituee }) {
   if (facture.overdue) {
     return (
       <Statut ton="warning" icone={Clock3}>
@@ -75,15 +97,11 @@ export function EtatFacture({
       </Statut>
     );
   }
-  return <Statut>{STATUTS_FACTURE[facture.status]}</Statut>;
+  return <Statut>{nommerStatut(facture)}</Statut>;
 }
 
 /** Étiquette de la fiche : absente quand l'état est normal. */
-export function EtiquetteFacture({
-  facture,
-}: {
-  facture: Pick<Facture, "status" | "overdue">;
-}) {
+export function EtiquetteFacture({ facture }: { facture: FactureSituee }) {
   if (facture.overdue) {
     return (
       <StatusBadge tone="warning" icon={Clock3}>
@@ -105,7 +123,7 @@ export function EtiquetteFacture({
       </StatusBadge>
     );
   }
-  return STATUTS_FACTURE[facture.status];
+  return nommerStatut(facture);
 }
 
 /** Montants de devises différentes : l'un sous l'autre, jamais additionnés. */
@@ -138,8 +156,14 @@ export function decrireApplicabilite(criteres: readonly CritereFrais[]): string 
   if (criteres.length === 0) return "Tous les élèves";
   return criteres
     .map((critere) =>
-      [critere.grade, critere.section, critere.student_category, critere.campus]
-        .flatMap((reference) => (reference ? [reference.name] : []))
+      [
+        critere.class?.display_name,
+        critere.grade?.name,
+        critere.section?.name,
+        critere.student_category?.name,
+        critere.campus?.name,
+      ]
+        .filter(Boolean)
         .join(" · "),
     )
     // « 1re, 2e, 3e » plutôt que l'ordre de saisie.

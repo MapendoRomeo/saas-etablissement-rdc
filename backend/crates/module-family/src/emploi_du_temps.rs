@@ -1,5 +1,5 @@
-//! `GET /family/children/{id}/timetable` : emploi du temps publié de la classe,
-//! même forme que `GET /timetable/classes/{id}`. Sans publication, la réponse
+//! `GET /family/children/{id}/timetable` : emploi du temps de la classe en
+//! vigueur aujourd'hui, même forme que `GET /timetable/classes/{id}`. Sans publication, la réponse
 //! est vide et `status` vaut `null`.
 
 use axum::extract::{Path, State};
@@ -44,7 +44,10 @@ pub async fn lire(
 
     let publie: Option<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
         "SELECT id, published_at FROM timetables
-         WHERE tenant_id = $1 AND class_id = $2 AND status = 'published'",
+         WHERE tenant_id = $1 AND class_id = $2
+           AND id IN (SELECT e.timetable_id
+                      FROM tenant_courant() c,
+                           emplois_en_vigueur($1, (now() AT TIME ZONE c.timezone)::date) e)",
     )
     .bind(tenant_id)
     .bind(classe)

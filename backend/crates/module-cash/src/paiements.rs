@@ -96,10 +96,13 @@ const FICHE: &str = concat!(
             JOIN invoices i ON i.tenant_id = a.tenant_id AND i.id = a.invoice_id
            WHERE a.tenant_id = p.tenant_id AND a.payment_id = p.id
              AND (a.reversed_at IS NULL OR (p.status = 'reversed' AND a.reversed_at = p.reversed_at))),
-        'credit', (SELECT jsonb_build_object('id', x.id, 'amount_minor', x.amount_minor,
-                'remaining_minor', x.remaining_minor, 'currency', x.currency, 'status', x.status)
+        'credit', (SELECT jsonb_build_object('id', (array_agg(x.id ORDER BY x.created_at, x.id))[1],
+                'amount_minor', sum(x.amount_minor)::bigint,
+                'remaining_minor', sum(x.remaining_minor)::bigint, 'currency', p.currency,
+                'status', CASE WHEN bool_or(x.status = 'available') THEN 'available'
+                    ELSE (array_agg(x.status ORDER BY x.updated_at DESC, x.id DESC))[1] END)
             FROM student_credits x
-           WHERE x.tenant_id = p.tenant_id AND x.source_payment_id = p.id),
+           WHERE x.tenant_id = p.tenant_id AND x.source_payment_id = p.id HAVING count(*) > 0),
         'refunds', (SELECT coalesce(jsonb_agg(jsonb_build_object(
                 'id', f.id, 'number', f.number, 'amount_minor', f.amount_minor,
                 'currency', f.currency, 'status', f.status, 'reason', f.reason,

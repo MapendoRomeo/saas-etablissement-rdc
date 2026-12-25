@@ -62,19 +62,25 @@ pub struct Remise {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ligne {
     pub frais: Uuid,
+    /// Version du frais facturée.
+    pub version: i64,
     pub libelle: String,
     pub brut: i64,
     /// Part de chaque remise déduite de cette ligne.
     pub remises: Vec<(Uuid, i64)>,
+    /// Connue une fois l'échéancier de la facture établi.
+    pub echeance: Option<NaiveDate>,
 }
 
 impl Ligne {
-    pub fn nouvelle(frais: Uuid, libelle: impl Into<String>, brut: i64) -> Self {
+    pub fn nouvelle(frais: Uuid, version: i64, libelle: impl Into<String>, brut: i64) -> Self {
         Self {
             frais,
+            version,
             libelle: libelle.into(),
             brut,
             remises: Vec::new(),
+            echeance: None,
         }
     }
 
@@ -273,7 +279,7 @@ mod tests {
         let mut lignes: Vec<Ligne> = frais
             .iter()
             .zip([3_333, 3_333, 3_334])
-            .map(|(id, brut)| Ligne::nouvelle(*id, "Frais", brut))
+            .map(|(id, brut)| Ligne::nouvelle(*id, 1, "Frais", brut))
             .collect();
         let remise = Remise {
             id: Uuid::now_v7(),
@@ -288,7 +294,7 @@ mod tests {
     #[test]
     fn une_exoneration_totale_donne_un_net_nul_sans_jamais_etre_negative() {
         let frais = Uuid::now_v7();
-        let mut lignes = vec![Ligne::nouvelle(frais, "Minerval", 10_001)];
+        let mut lignes = vec![Ligne::nouvelle(frais, 1, "Minerval", 10_001)];
         let remises = [
             Remise {
                 id: Uuid::now_v7(),
@@ -318,8 +324,8 @@ mod tests {
         let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
         let nouvelles = || {
             vec![
-                Ligne::nouvelle(a, "A", 5_000),
-                Ligne::nouvelle(b, "B", 7_000),
+                Ligne::nouvelle(a, 1, "A", 5_000),
+                Ligne::nouvelle(b, 1, "B", 7_000),
             ]
         };
         let remise = |frais, devise| Remise {
@@ -364,7 +370,7 @@ mod tests {
                 .collect();
             let mut lignes: Vec<Ligne> = modeles
                 .iter()
-                .map(|(id, montant, _)| Ligne::nouvelle(*id, "Frais", *montant))
+                .map(|(id, montant, _)| Ligne::nouvelle(*id, 1, "Frais", *montant))
                 .collect();
             let remises = [
                 Remise {

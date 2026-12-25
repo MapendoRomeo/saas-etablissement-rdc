@@ -19,6 +19,15 @@ macro_rules! nom_personne {
 }
 pub(crate) use nom_personne;
 
+/// Facture aliasée `i` qui consomme encore ses remises : ni annulée, ni soldée
+/// tout entière par avoir. Sinon, la remise redevient disponible.
+macro_rules! consomme_ses_remises {
+    () => {
+        "i.status <> 'void' AND (i.credited_minor = 0 OR i.credited_minor < i.total_minor)"
+    };
+}
+pub(crate) use consomme_ses_remises;
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Annee {
     pub id: Uuid,

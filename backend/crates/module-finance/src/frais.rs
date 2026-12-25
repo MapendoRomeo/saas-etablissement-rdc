@@ -1,6 +1,7 @@
 //! Grille des frais (US-13-01) : montant, applicabilité et échéancier. Une
 //! facture recopie le frais au moment de sa création ; le modifier ensuite ne
-//! touche donc que les factures suivantes.
+//! touche donc que les factures suivantes, et range l'état remplacé dans
+//! `fee_versions`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,14 +9,14 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use chrono::{Days, NaiveDate};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use kernel::Devise;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{Annee, annee, reference, texte, vue_familiale};
+use crate::commun::{Annee, Auteurs, annee, reference, texte, vue_familiale};
 
 const TYPES: [&str; 8] = [
     "tuition",
@@ -44,12 +45,14 @@ struct Frais {
     mandatory: bool,
     active: bool,
     version: i64,
-    invoiced_count: i64,
+    used_by_invoices: i64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
 struct Applicabilite {
     fee_id: Uuid,
+    class_id: Option<Uuid>,
+    class: Option<String>,
     grade_id: Option<Uuid>,
     grade: Option<String>,
     section_id: Option<Uuid>,
@@ -90,7 +93,7 @@ async fn charger(
                 (SELECT count(DISTINCT i.id) FROM invoice_lines l
                    JOIN invoices i ON i.tenant_id = l.tenant_id AND i.id = l.invoice_id
                   WHERE l.tenant_id = f.tenant_id AND l.fee_id = f.id AND i.status <> 'void')
-                  AS invoiced_count
+                  AS used_by_invoices
          FROM fees f
          WHERE f.tenant_id = $1 AND ($2::uuid IS NULL OR f.academic_year_id = $2)
            AND ($3::uuid IS NULL OR f.id = $3) AND ($4::boolean IS NULL OR f.active = $4)
@@ -104,16 +107,18 @@ async fn charger(
     .await?;
     let ids: Vec<Uuid> = frais.iter().map(|f| f.id).collect();
     let applicabilites: Vec<Applicabilite> = sqlx::query_as(
-        "SELECT a.fee_id, a.grade_id, g.name AS grade, a.section_id, s.name AS section,
-                a.student_category_id, k.name AS category, a.campus_id, c.name AS campus
+        "SELECT a.fee_id, a.class_id, d.display_name AS class, a.grade_id, g.name AS grade,
+                a.section_id, s.name AS section, a.student_category_id, k.name AS category,
+                a.campus_id, c.name AS campus
          FROM fee_applicabilities a
+         LEFT JOIN classes d ON d.tenant_id = a.tenant_id AND d.id = a.class_id
          LEFT JOIN grades g ON g.tenant_id = a.tenant_id AND g.id = a.grade_id
          LEFT JOIN sections s ON s.tenant_id = a.tenant_id AND s.id = a.section_id
          LEFT JOIN student_categories k
            ON k.tenant_id = a.tenant_id AND k.id = a.student_category_id
          LEFT JOIN campuses c ON c.tenant_id = a.tenant_id AND c.id = a.campus_id
          WHERE a.tenant_id = $1 AND a.fee_id = ANY($2)
-         ORDER BY g.sequence, g.name, s.name, k.name, c.name",
+         ORDER BY g.sequence, g.name, s.name, d.display_name, k.name, c.name",
     )
     .bind(tenant_id)
     .bind(&ids)
@@ -131,6 +136,7 @@ async fn charger(
     let mut criteres: HashMap<Uuid, Vec<Value>> = HashMap::new();
     for a in &applicabilites {
         criteres.entry(a.fee_id).or_default().push(json!({
+            "class": a.class_id.map(|id| json!({ "id": id, "display_name": a.class })),
             "grade": reference(a.grade_id, a.grade.as_deref()),
             "section": reference(a.section_id, a.section.as_deref()),
             "student_category": reference(a.student_category_id, a.category.as_deref()),
@@ -162,7 +168,7 @@ async fn charger(
                 "installments": tranches.remove(&f.id).unwrap_or_default(),
             });
             if !familiale {
-                corps["invoiced_count"] = json!(f.invoiced_count);
+                corps["used_by_invoices"] = json!(f.used_by_invoices);
             }
             corps
         })
@@ -195,8 +201,52 @@ pub async fn lister(
     Ok(Json(json!({ "items": items, "year": annee.json() })).into_response())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+/// États remplacés d'un frais, du plus récent au plus ancien. Une famille lit la
+/// grille en vigueur, pas son histoire ni ses auteurs.
+pub async fn versions(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "fee.read").await?;
+    let existe: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM fees WHERE tenant_id = $1 AND id = $2)")
+            .bind(acteur.tenant_id())
+            .bind(id)
+            .fetch_one(&mut *op)
+            .await?;
+    if !existe || vue_familiale(&op.perimetre("fee.read").await?) {
+        return Err(ErreurApi::introuvable("Frais introuvable."));
+    }
+    let versions: Vec<(i64, Value, Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT version, content, changed_by, changed_at FROM fee_versions
+         WHERE tenant_id = $1 AND fee_id = $2 ORDER BY version DESC",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_all(&mut *op)
+    .await?;
+    let auteurs = Auteurs::charger(
+        &mut op,
+        versions.iter().map(|(_, _, auteur, _)| Some(*auteur)),
+    )
+    .await?;
+    op.valider().await?;
+    let items: Vec<Value> = versions
+        .iter()
+        .map(|(version, contenu, auteur, date)| {
+            json!({
+                "version": version, "content": contenu,
+                "changed_by": auteurs.json(Some(*auteur)), "changed_at": date,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })).into_response())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 pub struct SaisieCritere {
+    class_id: Option<Uuid>,
     grade_id: Option<Uuid>,
     section_id: Option<Uuid>,
     student_category_id: Option<Uuid>,
@@ -271,12 +321,7 @@ impl SaisieFrais {
                 "applicabilities : {CRITERES_MAX} critères au plus."
             ));
         }
-        if self.applicabilities.iter().any(|c| {
-            c.grade_id.is_none()
-                && c.section_id.is_none()
-                && c.student_category_id.is_none()
-                && c.campus_id.is_none()
-        }) {
+        if self.applicabilities.contains(&SaisieCritere::default()) {
             erreurs.push("applicabilities : chaque ligne doit porter au moins un critère.".into());
         }
         let distincts: HashSet<&SaisieCritere> = self.applicabilities.iter().collect();
@@ -356,9 +401,11 @@ impl SaisieFrais {
     }
 }
 
-/// Les critères ne peuvent viser que des éléments de l'établissement.
+/// Les critères ne peuvent viser que des éléments de l'établissement ; une
+/// classe appartient en plus à l'année du frais.
 async fn verifier_criteres(
     op: &mut Operation<'_>,
+    annee: &Annee,
     criteres: &[SaisieCritere],
 ) -> Result<(), ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
@@ -370,7 +417,8 @@ async fn verifier_criteres(
              SELECT 'grade' AS libelle, unnest($2::uuid[]) AS id
              UNION ALL SELECT 'section', unnest($3::uuid[])
              UNION ALL SELECT 'catégorie d''élèves', unnest($4::uuid[])
-             UNION ALL SELECT 'campus', unnest($5::uuid[])) v
+             UNION ALL SELECT 'campus', unnest($5::uuid[])
+             UNION ALL SELECT 'classe de cette année', unnest($6::uuid[])) v
          WHERE NOT EXISTS (SELECT 1 FROM grades g
                             WHERE v.libelle = 'grade' AND g.tenant_id = $1 AND g.id = v.id)
            AND NOT EXISTS (SELECT 1 FROM sections s
@@ -379,13 +427,18 @@ async fn verifier_criteres(
                             WHERE v.libelle = 'catégorie d''élèves' AND k.tenant_id = $1
                               AND k.id = v.id)
            AND NOT EXISTS (SELECT 1 FROM campuses c
-                            WHERE v.libelle = 'campus' AND c.tenant_id = $1 AND c.id = v.id)",
+                            WHERE v.libelle = 'campus' AND c.tenant_id = $1 AND c.id = v.id)
+           AND NOT EXISTS (SELECT 1 FROM classes d
+                            WHERE v.libelle = 'classe de cette année' AND d.tenant_id = $1
+                              AND d.id = v.id AND d.academic_year_id = $7)",
     )
     .bind(tenant_id)
     .bind(ids(|c| c.grade_id))
     .bind(ids(|c| c.section_id))
     .bind(ids(|c| c.student_category_id))
     .bind(ids(|c| c.campus_id))
+    .bind(ids(|c| c.class_id))
+    .bind(annee.id)
     .fetch_all(&mut **op)
     .await?;
     if inconnus.is_empty() {
@@ -421,12 +474,13 @@ async fn ecrire_details(
     };
     sqlx::query(
         "INSERT INTO fee_applicabilities
-             (id, tenant_id, fee_id, grade_id, section_id, student_category_id, campus_id)
+             (id, tenant_id, fee_id, class_id, grade_id, section_id, student_category_id, campus_id)
          SELECT gen_random_uuid(), $1, $2, v.* FROM unnest
-             ($3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[]) AS v",
+             ($3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[]) AS v",
     )
     .bind(tenant_id)
     .bind(frais_id)
+    .bind(colonne(|c| c.class_id))
     .bind(colonne(|c| c.grade_id))
     .bind(colonne(|c| c.section_id))
     .bind(colonne(|c| c.student_category_id))
@@ -476,7 +530,7 @@ pub async fn creer(
     let annee = annee(&mut op, saisie.year_id).await?;
     annee.exiger_ouverte()?;
     let frais = saisie.verifier(&annee)?;
-    verifier_criteres(&mut op, &frais.criteres).await?;
+    verifier_criteres(&mut op, &annee, &frais.criteres).await?;
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO fees
@@ -503,16 +557,51 @@ pub async fn creer(
     Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
 
-async fn annee_du_frais(op: &mut Operation<'_>, id: Uuid) -> Result<Annee, ErreurApi> {
+/// Verrouille un frais avant de le changer, et renvoie son année : l'état lu
+/// ensuite est exactement celui qui sera remplacé.
+async fn verrouiller(op: &mut Operation<'_>, id: Uuid) -> Result<Annee, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    let annee_id: Uuid =
-        sqlx::query_scalar("SELECT academic_year_id FROM fees WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant_id)
-            .bind(id)
-            .fetch_optional(&mut **op)
-            .await?
-            .ok_or_else(|| ErreurApi::introuvable("Frais introuvable."))?;
+    let annee_id: Uuid = sqlx::query_scalar(
+        "SELECT academic_year_id FROM fees WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(&mut **op)
+    .await?
+    .ok_or_else(|| ErreurApi::introuvable("Frais introuvable."))?;
     annee(op, Some(annee_id)).await
+}
+
+/// Range l'état remplacé d'un frais, noms des critères compris : ils se lisent
+/// encore quand une classe ou un grade a changé de nom.
+async fn ranger_version(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    remplace: &Value,
+) -> Result<(), ErreurApi> {
+    let (tenant_id, auteur) = (op.acteur.tenant_id(), op.acteur.user_id());
+    let mut contenu = remplace.clone();
+    if let Some(champs) = contenu.as_object_mut() {
+        champs.retain(|champ, _| {
+            !matches!(
+                champ.as_str(),
+                "id" | "academic_year_id" | "version" | "used_by_invoices"
+            )
+        });
+    }
+    sqlx::query(
+        "INSERT INTO fee_versions (id, tenant_id, fee_id, version, content, changed_by)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant_id)
+    .bind(id)
+    .bind(remplace["version"].as_i64())
+    .bind(contenu)
+    .bind(auteur)
+    .execute(&mut **op)
+    .await?;
+    Ok(())
 }
 
 pub async fn modifier(
@@ -522,7 +611,7 @@ pub async fn modifier(
     Corps(saisie): Corps<SaisieFrais>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
-    let annee = annee_du_frais(&mut op, id).await?;
+    let annee = verrouiller(&mut op, id).await?;
     annee.exiger_ouverte()?;
     let Some(version) = saisie.version else {
         return Err(ErreurApi::validation(vec![
@@ -531,7 +620,7 @@ pub async fn modifier(
     };
     let actif = saisie.active;
     let frais = saisie.verifier(&annee)?;
-    verifier_criteres(&mut op, &frais.criteres).await?;
+    verifier_criteres(&mut op, &annee, &frais.criteres).await?;
     let avant = charger_un(&mut op, id).await?;
     let modifiees = sqlx::query(
         "UPDATE fees
@@ -557,6 +646,7 @@ pub async fn modifier(
     if modifiees == 0 {
         return Err(ErreurApi::version_perimee());
     }
+    ranger_version(&mut op, id, &avant).await?;
     ecrire_details(&mut op, id, &frais).await?;
     let corps = charger_un(&mut op, id).await?;
     op.auditer("fee.updated", "fee", Some(id), Some(&avant), Some(&corps))
@@ -572,7 +662,8 @@ pub async fn archiver(
     Path(id): Path<Uuid>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
-    annee_du_frais(&mut op, id).await?.exiger_ouverte()?;
+    verrouiller(&mut op, id).await?.exiger_ouverte()?;
+    let avant = charger_un(&mut op, id).await?;
     let archivees = sqlx::query(
         "UPDATE fees SET active = false, updated_at = now(), version = version + 1
           WHERE tenant_id = $1 AND id = $2 AND active",
@@ -588,6 +679,7 @@ pub async fn archiver(
             "Ce frais est déjà archivé.",
         ));
     }
+    ranger_version(&mut op, id, &avant).await?;
     let corps = charger_un(&mut op, id).await?;
     op.auditer(
         "fee.archived",

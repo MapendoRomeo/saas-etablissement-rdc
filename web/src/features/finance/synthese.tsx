@@ -107,12 +107,15 @@ function ResteAEncaisser({
 }) {
   const id = React.useId();
   const montant = (mineur: number) => formatMontant(mineur, total.currency);
+  const credite = total.credited_minor ?? 0;
+  // Un avoir n'est plus à encaisser : il sort de la base, pas du facturé.
+  const du = total.invoiced_minor - credite;
   // Arrondi comme sur l'accueil ; jamais 100 % tant qu'il reste un solde.
   const part =
-    total.invoiced_minor > 0
+    du > 0
       ? Math.min(
-          (total.paid_minor / total.invoiced_minor) * 100,
-          total.paid_minor < total.invoiced_minor ? 99.9 : 100,
+          (total.paid_minor / du) * 100,
+          total.paid_minor < du ? 99.9 : 100,
         )
       : 0;
   return (
@@ -128,17 +131,23 @@ function ResteAEncaisser({
       </h2>
       <MontantGeant mineur={total.balance_minor} devise={total.currency} />
       <div className="mt-auto flex flex-col gap-2">
-        <Avancement
-          fait={total.paid_minor}
-          total={total.invoiced_minor}
-          libelle={`${montant(total.paid_minor)} encaissés sur ${montant(total.invoiced_minor)} facturés`}
-          className="h-4"
-        />
+        {du > 0 ? (
+          <Avancement
+            fait={total.paid_minor}
+            total={du}
+            libelle={`${montant(total.paid_minor)} encaissés sur ${montant(total.invoiced_minor)} facturés${credite > 0 ? `, moins ${montant(credite)} d'avoirs` : ""}`}
+            className="h-4"
+          />
+        ) : null}
         <p className="flex flex-wrap justify-between gap-x-4 text-caption tabular">
           <span>
-            {montant(total.paid_minor)} encaissés, soit {formatPercent(part)}
+            {montant(total.paid_minor)} encaissés
+            {du > 0 ? `, soit ${formatPercent(part)}` : ""}
           </span>
-          <span>{montant(total.invoiced_minor)} facturés</span>
+          <span>
+            {montant(total.invoiced_minor)} facturés
+            {credite > 0 ? `, moins ${montant(credite)} d'avoirs` : ""}
+          </span>
         </p>
       </div>
       <div className="flex flex-wrap gap-2">

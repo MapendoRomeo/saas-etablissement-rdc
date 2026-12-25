@@ -135,6 +135,8 @@ export type Facture = {
   /** Remise déjà déduite du total. */
   discount_minor: number;
   total_minor: number;
+  /** Total des avoirs, à déduire du total ; absent d'une réponse ancienne : aucun. */
+  credited_minor?: number;
   paid_minor: number;
   balance_minor: number;
   overdue_minor: number;
@@ -147,6 +149,15 @@ export type Facture = {
     amount_minor: number;
     paid_minor: number;
     overdue: boolean;
+  }[];
+  credit_notes?: {
+    id: string;
+    number: string;
+    amount_minor: number;
+    /** Part déjà payée, rendue en avance à l'élève. */
+    released_minor: number;
+    reason: string;
+    issued_at: string;
   }[];
 };
 
@@ -164,7 +175,10 @@ export type Paiement = {
 export type FinancesEnfant = {
   currency_totals: (SoldeDevise & {
     invoiced_minor: number;
+    /** Total des avoirs ; absent d'une réponse ancienne : aucun. */
+    credited_minor?: number;
     paid_minor: number;
+    /** Avance de l'élève, encore à utiliser : sans rapport avec les avoirs. */
     credit_minor: number;
   })[];
   invoices: Facture[];

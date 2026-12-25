@@ -5,7 +5,7 @@
 import * as React from "react";
 import { useLecture } from "@/lib/api/requetes";
 import { usePermissions } from "@/lib/session";
-import type { ClasseRef } from "@/features/finance/types";
+import type { ClasseRef, Reference } from "@/features/finance/types";
 
 type Option = { valeur: string; libelle: string };
 
@@ -17,10 +17,17 @@ type Structure = {
   sections: Element[];
 };
 
+/** Ce que les finances lisent de `GET /academics/classes`. */
+export type ClasseSituee = ClasseRef & {
+  grade: Reference;
+  section: Reference;
+  campus: Reference;
+};
+
 /** Classes de l'année, pour un filtre ou un choix. */
 export function useClasses(anneeId: string | undefined) {
   const { peut } = usePermissions();
-  const lecture = useLecture<{ items: ClasseRef[] }>(
+  const lecture = useLecture<{ items: ClasseSituee[] }>(
     anneeId && peut("academic.class.read") ? "/academics/classes" : null,
     { parametres: { year_id: anneeId }, fraicheur: 5 * 60_000 },
   );

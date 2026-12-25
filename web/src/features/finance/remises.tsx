@@ -21,11 +21,18 @@ import {
   choixRequis,
   useFormulaire,
 } from "@/components/formulaire";
+import { APLATS } from "@/components/patterns/aplats";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
+import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { Initiales } from "@/components/patterns/initiales";
 import { TableauListe, useListe } from "@/components/patterns/liste";
-import { CorpsPage, EntetePage } from "@/components/patterns/page";
+import {
+  CorpsPage,
+  EntetePage,
+  ListeDefinitions,
+} from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -38,8 +45,19 @@ import {
   type Currency,
 } from "@/lib/format";
 import { useAnnee, usePermissions, useSession } from "@/lib/session";
+import { StatutDocument, TitreDocument } from "@/features/documents/actions";
+import {
+  DocumentsLies,
+  useDocumentsLies,
+} from "@/features/documents/documents-lies";
 import { valeurRemise } from "@/features/finance/affichage";
-import type { EleveRef, Frais, Remise } from "@/features/finance/types";
+import type {
+  Auteur,
+  EleveRef,
+  Frais,
+  Remise,
+} from "@/features/finance/types";
+import { cn } from "@/lib/utils";
 
 const CHEMIN = "/finance/discounts";
 const STATUTS: Record<Remise["status"], string> = {
@@ -86,9 +104,11 @@ type Saisie = z.output<typeof schema>;
 function FormulaireRemise({
   anneeId,
   surFin,
+  surCreation,
 }: {
   anneeId: string;
   surFin: () => void;
+  surCreation: (remise: Remise) => void;
 }) {
   const frais = useLecture<{ items: Frais[] }>("/finance/fees", {
     parametres: { year_id: anneeId, active: true },
@@ -122,7 +142,7 @@ function FormulaireRemise({
     }),
     invalide: [CHEMIN, "/finance/balances"],
     succes: "Demande envoyée. Une autre personne doit la décider.",
-    apresSucces: surFin,
+    apresSucces: surCreation,
   });
   const [type, fraisId] = formulaire.watch(["discount_type", "fee_id"]);
   // Un montant fixe suit la devise du frais visé.
@@ -212,14 +232,122 @@ function detailApplication(remise: Remise): string | null {
   return `Reste ${formatMontant(remise.remaining_minor ?? 0, remise.currency ?? "USD")}`;
 }
 
+/** Une remise, qui l'a demandée, qui l'a décidée et la pièce qui la justifie. */
+function FicheRemise({ remise: r }: { remise: Remise }) {
+  const { lectureSeule } = useAnnee();
+  const signature = (auteur: Auteur, date: string) =>
+    `${auteur?.label ?? "—"}, le ${formatDate(date)}`;
+  const application = detailApplication(r);
+  return (
+    <div className="flex flex-col gap-6">
+      <div
+        className={cn(
+          "@container flex flex-col gap-2 rounded-xl p-6",
+          r.status === "rejected" ? APLATS.brume : APLATS.beurre,
+        )}
+      >
+        <span className="text-small font-semibold">
+          {r.fee?.name ?? "Tous les frais de l'année"}
+        </span>
+        <GrandChiffre>{valeurRemise(r)}</GrandChiffre>
+        {application ? <span className="text-small">{application}</span> : null}
+      </div>
+      <ListeDefinitions
+        elements={[
+          { libelle: "État", valeur: STATUTS[r.status] },
+          { libelle: "Motif", valeur: r.reason },
+          ...(r.requested_by
+            ? [
+                {
+                  libelle: "Demandée par",
+                  valeur: signature(r.requested_by, r.created_at),
+                },
+              ]
+            : []),
+          ...(r.decided_by && r.decided_at
+            ? [
+                {
+                  libelle:
+                    r.status === "approved" ? "Approuvée par" : "Refusée par",
+                  valeur: signature(r.decided_by, r.decided_at),
+                },
+              ]
+            : []),
+        ]}
+      />
+      {/* Pièce interne : l'API n'en donne aucune à une famille, pas plus que le
+          nom du demandeur. */}
+      {r.requested_by ? (
+        <DocumentsLies
+          type="discount"
+          id={r.id}
+          libelle={r.student.display_name}
+          titre="Justificatif"
+          lectureSeule={lectureSeule}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** Ce que le demandeur a joint, à lire avant de trancher. */
+function JustificatifADecider({ remise }: { remise: Remise }) {
+  const { lisible, lecture } = useDocumentsLies("discount", remise.id);
+  if (!lisible) return null;
+  const recherche = <p role="status">Recherche d&apos;un justificatif…</p>;
+  return (
+    <EtatLecture
+      lecture={lecture}
+      titreErreur="Le justificatif n'a pas pu être chargé."
+      chargement={recherche}
+    >
+      {({ items }) =>
+        // La pièce suit la demande : une absence lue à une ouverture précédente
+        // ne s'affirme pas avant la relecture.
+        items.length === 0 && lecture.isFetching ? (
+          recherche
+        ) : items.length === 0 ? (
+          <p>Aucun justificatif n&apos;est joint.</p>
+        ) : (
+          <ul
+            aria-label="Justificatif"
+            className="flex flex-col gap-3 rounded-lg bg-structure px-4 py-3 text-texte-1"
+          >
+            {items.map((piece) => (
+              <li
+                key={piece.id}
+                className="flex items-center justify-between gap-4"
+              >
+                <span className="wrap-anywhere">
+                  <TitreDocument document={piece} />
+                </span>
+                <span className="shrink-0">
+                  <StatutDocument document={piece} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+    </EtatLecture>
+  );
+}
+
 type Decision = { remise: Remise; accord: boolean };
+
+/** `joindre` : la demande vient de partir, sa pièce peut suivre aussitôt. */
+type Panneau =
+  | { type: "demander" }
+  | { type: "voir" | "joindre"; remise: Remise };
 
 export function EcranRemises() {
   const { annee, lectureSeule } = useAnnee();
-  const { peut } = usePermissions();
+  const { peut, peutTout, souscrit } = usePermissions();
   const moi = useSession().user.id;
   const gerer = peut("fee.manage") && !lectureSeule && annee !== null;
-  const [demande, setDemande] = React.useState(false);
+  const joindre =
+    peutTout(["document.read", "document.upload"]) && souscrit("documents");
+  const [panneau, setPanneau] = React.useState<Panneau | null>(null);
   const [decision, setDecision] = React.useState<Decision | null>(null);
   const liste = useListe<Remise>(annee ? CHEMIN : null, {
     filtres: ["status"],
@@ -240,7 +368,10 @@ export function EcranRemises() {
   };
   const ajouter = (variante: "primary" | "secondary") =>
     gerer ? (
-      <Button variant={variante} onClick={() => setDemande(true)}>
+      <Button
+        variant={variante}
+        onClick={() => setPanneau({ type: "demander" })}
+      >
         <Plus aria-hidden="true" className="size-4.5" />
         Demander une remise
       </Button>
@@ -275,10 +406,14 @@ export function EcranRemises() {
                   nom={remise.student.display_name}
                   className="max-md:hidden"
                 />
-                <span className="flex min-w-0 flex-col">
-                  <span className="font-semibold">
+                <span className="flex min-w-0 flex-col items-start">
+                  <button
+                    type="button"
+                    onClick={() => setPanneau({ type: "voir", remise })}
+                    className="text-left font-semibold hover:underline"
+                  >
                     {remise.student.display_name}
-                  </span>
+                  </button>
                   <span className="text-caption font-normal text-texte-2">
                     {remise.class?.display_name ?? remise.student.matricule}
                   </span>
@@ -377,18 +512,36 @@ export function EcranRemises() {
         }
       />
 
-      <Sheet open={demande} onOpenChange={setDemande}>
-        <SheetContent
-          titre="Demander une remise"
-          description="Une autre personne devra l'approuver. Les factures déjà émises ne changent pas."
-        >
-          {annee ? (
+      <Sheet
+        open={panneau !== null}
+        onOpenChange={(ouvert) => !ouvert && setPanneau(null)}
+      >
+        {panneau?.type === "demander" && annee ? (
+          <SheetContent
+            titre="Demander une remise"
+            description="Une autre personne devra l'approuver. Les factures déjà émises ne changent pas."
+          >
             <FormulaireRemise
               anneeId={annee.id}
-              surFin={() => setDemande(false)}
+              surFin={() => setPanneau(null)}
+              surCreation={(remise) =>
+                setPanneau(joindre ? { type: "joindre", remise } : null)
+              }
             />
-          ) : null}
-        </SheetContent>
+          </SheetContent>
+        ) : panneau && panneau.type !== "demander" ? (
+          <SheetContent
+            titre={`Remise : ${panneau.remise.student.display_name}`}
+            description={
+              panneau.type === "joindre"
+                ? "Demande envoyée. Joignez la pièce qui la justifie, si vous en avez une."
+                : (panneau.remise.class?.display_name ??
+                  panneau.remise.student.matricule)
+            }
+          >
+            <FicheRemise remise={panneau.remise} />
+          </SheetContent>
+        ) : null}
       </Sheet>
 
       <ConfirmDialog
@@ -409,6 +562,7 @@ export function EcranRemises() {
                 .
               </p>
               <p>Motif : {decision.remise.reason}</p>
+              <JustificatifADecider remise={decision.remise} />
               <p>
                 {decision.accord
                   ? "Elle se déduira des prochaines factures de l'élève. Les factures déjà émises ne changent pas."

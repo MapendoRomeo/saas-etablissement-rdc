@@ -11,6 +11,8 @@ export type Reference = { id: string; name: string } | null;
 export type TotauxDevise = {
   currency: Currency;
   invoiced_minor: number;
+  /** Avoirs émis sur ces factures ; absent d'une réponse ancienne : aucun. */
+  credited_minor?: number;
   paid_minor: number;
   balance_minor: number;
   overdue_minor: number;
@@ -47,6 +49,7 @@ export type TypeFrais =
   | "other";
 
 export type CritereFrais = {
+  class: ClasseRef | null;
   grade: Reference;
   section: Reference;
   student_category: Reference;
@@ -73,7 +76,19 @@ export type Frais = {
   version: number;
   applicabilities: CritereFrais[];
   installments: EcheanceFrais[];
-  invoiced_count?: number;
+  /** Absent pour une famille, comme l'historique des versions. */
+  used_by_invoices?: number;
+};
+
+/** État d'un frais, rangé quand une modification l'a remplacé. */
+export type VersionFrais = {
+  version: number;
+  content: Omit<
+    Frais,
+    "id" | "academic_year_id" | "version" | "used_by_invoices"
+  >;
+  changed_by: Auteur;
+  changed_at: string;
 };
 
 export type Remise = {
@@ -115,6 +130,8 @@ export type Facture = {
   subtotal_minor: number;
   discount_minor: number;
   total_minor: number;
+  /** Total des avoirs ; absent d'une réponse ancienne : aucun. */
+  credited_minor?: number;
   paid_minor: number;
   balance_minor: number;
   overdue_minor: number;
@@ -133,6 +150,8 @@ export type LigneFacture = {
   unit_amount_minor: number;
   discount_minor: number;
   total_minor: number;
+  /** Dernière échéance du frais, à défaut celle de la facture. */
+  due_date: string | null;
   discounts: {
     discount_id: string;
     amount_minor: number;
@@ -162,10 +181,22 @@ export type EncaissementFacture = {
   reversed_at: string | null;
 };
 
+export type Avoir = {
+  id: string;
+  number: string;
+  amount_minor: number;
+  /** Part déjà payée que l'avoir a rendue à l'élève, en crédit. */
+  released_minor: number;
+  reason: string;
+  issued_at: string;
+  issued_by?: Auteur;
+};
+
 export type FactureDetaillee = Facture & {
   lines: LigneFacture[];
   installments: EcheanceFacture[];
   payments: EncaissementFacture[];
+  credit_notes?: Avoir[];
   created_by?: Auteur;
   issued_by?: Auteur;
   voided_by?: Auteur;

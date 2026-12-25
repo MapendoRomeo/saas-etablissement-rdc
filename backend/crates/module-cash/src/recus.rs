@@ -7,6 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
+use edition::Image;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
@@ -19,7 +20,8 @@ const RECU_INTROUVABLE: &str = "Reçu introuvable.";
 /// Paramètres : établissement, paiement, nom de repli de l'école. Les taux sont
 /// des chaînes : aucun flottant dans l'instantané. Le reçu est remis à la
 /// famille : un caissier sans nom enregistré y reste en blanc, son adresse e-mail
-/// n'y figure jamais.
+/// n'y figure jamais. Le logo et la signature du jour y entrent par leur
+/// identifiant : l'image citée ne change plus.
 const INSTANTANE: &str = concat!(
     "SELECT jsonb_build_object(
         'version', 1,
@@ -30,7 +32,11 @@ const INSTANTANE: &str = concat!(
         'school', coalesce((SELECT jsonb_build_object('name', e.name, 'legal_name', e.legal_name,
                 'approval_number', e.approval_number, 'address', e.address, 'commune', e.commune,
                 'province', e.education_province, 'phone', e.phone, 'email', e.email,
-                'motto', e.motto)
+                'motto', e.motto) || jsonb_strip_nulls(jsonb_build_object(
+                    'logo_image_id', e.logo_image_id,
+                    'signature', CASE WHEN e.signature_image_id IS NOT NULL THEN
+                        jsonb_build_object('image_id', e.signature_image_id,
+                            'name', e.signatory_name, 'title', e.signatory_title) END))
             FROM schools e WHERE e.tenant_id = p.tenant_id), jsonb_build_object('name', $3::text)),
         'academic_year', y.name,
         'student', jsonb_build_object('id', s.id, 'matricule', s.matricule, 'display_name', ",
@@ -201,10 +207,30 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
     .into_response())
 }
 
+/// Image citée par l'instantané, avec le rapport de sa largeur à sa hauteur ;
+/// `None` pour un reçu émis sans elle.
+async fn image(op: &mut Operation<'_>, id: &Value) -> Result<Option<(Image, f64)>, ErreurApi> {
+    let Some(id) = id.as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
+        return Ok(None);
+    };
+    let (contenu, largeur, hauteur): (Vec<u8>, i32, i32) = sqlx::query_as(
+        "SELECT content, width, height FROM school_images WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(op.acteur.tenant_id())
+    .bind(id)
+    .fetch_one(&mut **op)
+    .await?;
+    let image = Image::lire(&contenu).map_err(|err| ErreurApi::interne(&err))?;
+    Ok(Some((image, f64::from(largeur) / f64::from(hauteur))))
+}
+
 pub async fn pdf(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let recu = charger(&mut op, id).await?;
-    let fichier = recu_pdf::composer(&recu)?;
+    let ecole = &recu.snapshot["school"];
+    let logo = image(&mut op, &ecole["logo_image_id"]).await?;
+    let signature = image(&mut op, &ecole["signature"]["image_id"]).await?;
+    let fichier = recu_pdf::composer(&recu, logo, signature)?;
     op.auditer(
         "receipt.downloaded",
         "receipt",

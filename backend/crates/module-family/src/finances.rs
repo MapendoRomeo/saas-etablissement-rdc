@@ -1,6 +1,6 @@
 //! `GET /family/children/{id}/finance` : factures émises, paiements reçus et
-//! soldes par devise, calculés par le serveur (US-21-08). Les reçus se lisent
-//! sur `GET /finance/receipts/{id}/pdf`.
+//! soldes par devise, calculés par le serveur (US-21-08) : facturé − avoirs −
+//! payé. Les reçus se lisent sur `GET /finance/receipts/{id}/pdf`.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +27,7 @@ struct Facture {
     discount_minor: i64,
     total_minor: i64,
     paid_minor: i64,
+    credited_minor: i64,
     balance_minor: i64,
     status: String,
     overdue_minor: i64,
@@ -37,11 +38,14 @@ struct Facture {
     year_id: Uuid,
     year_name: String,
     installments: Value,
+    /// Avoirs et leur motif, sans leur auteur.
+    credit_notes: Value,
 }
 
 #[derive(Default)]
 struct Total {
     facture: i64,
+    avoir: i64,
     paye: i64,
     solde: i64,
     retard: i64,
@@ -76,14 +80,21 @@ pub async fn lire(
     // Une facture sans numéro n'a jamais été émise, même annulée ensuite.
     let factures: Vec<Facture> = sqlx::query_as(concat!(
         "SELECT f.id, f.number, f.issue_date, f.due_date, f.currency, f.subtotal_minor,
-                f.discount_minor, f.total_minor, f.paid_minor, f.balance_minor, f.status, f.version,
+                f.discount_minor, f.total_minor, f.paid_minor, f.credited_minor, f.balance_minor,
+                f.status, f.version,
                 c.id AS class_id, c.display_name AS class_name, y.id AS year_id,
                 y.name AS year_name, ",
         montant_en_retard!(),
         " AS overdue_minor,
                 CASE WHEN f.status IN ('issued', 'partially_paid')
                      THEN coalesce(tranches.prochaine, f.due_date) END AS next_due_date,
-                coalesce(tranches.liste, '[]') AS installments
+                coalesce(tranches.liste, '[]') AS installments,
+                coalesce((SELECT jsonb_agg(jsonb_build_object(
+                        'id', n.id, 'number', n.number, 'amount_minor', n.amount_minor,
+                        'released_minor', n.released_minor, 'reason', n.reason,
+                        'issued_at', n.issued_at) ORDER BY n.issued_at, n.id)
+                    FROM credit_notes n
+                    WHERE n.tenant_id = f.tenant_id AND n.invoice_id = f.id), '[]') AS credit_notes
          FROM invoices f
          JOIN enrollments e ON e.tenant_id = f.tenant_id AND e.id = f.enrollment_id
          JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
@@ -145,6 +156,7 @@ pub async fn lire(
     for facture in factures.iter().filter(|facture| facture.status != "void") {
         let total = totaux.entry(&facture.currency).or_default();
         total.facture += facture.total_minor;
+        total.avoir += facture.credited_minor;
         total.paye += facture.paid_minor;
         total.solde += facture.balance_minor;
         total.retard += facture.overdue_minor;
@@ -160,6 +172,7 @@ pub async fn lire(
             "currency_totals": totaux.iter().map(|(devise, total)| json!({
                 "currency": devise,
                 "invoiced_minor": total.facture,
+                "credited_minor": total.avoir,
                 "paid_minor": total.paye,
                 "balance_minor": total.solde,
                 "overdue_minor": total.retard,
@@ -179,11 +192,13 @@ pub async fn lire(
                 "discount_minor": facture.discount_minor,
                 "total_minor": facture.total_minor,
                 "paid_minor": facture.paid_minor,
+                "credited_minor": facture.credited_minor,
                 "balance_minor": facture.balance_minor,
                 "status": facture.status,
                 "overdue": facture.overdue_minor > 0,
                 "overdue_minor": facture.overdue_minor,
                 "installments": facture.installments,
+                "credit_notes": facture.credit_notes,
                 "version": facture.version,
             })).collect::<Vec<_>>(),
             "payments": paiements.iter()

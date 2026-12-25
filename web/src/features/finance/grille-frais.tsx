@@ -3,7 +3,7 @@
 /** Grille des frais de l'année (US-13-01) et catégories d'élèves. */
 
 import * as React from "react";
-import { Archive, ArchiveRestore, Pencil, Plus } from "lucide-react";
+import { Archive, ArchiveRestore, History, Pencil, Plus } from "lucide-react";
 import Link from "next/link";
 import { Alerte } from "@/components/patterns/alerte";
 import { APLATS, type Aplat } from "@/components/patterns/aplats";
@@ -15,8 +15,8 @@ import { MenuActions } from "@/components/patterns/menu-actions";
 import { Statut } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
-import { formatDate, formatMontant } from "@/lib/format";
+import { useEcriture, useInvalider, useLecture } from "@/lib/api/requetes";
+import { formatMontant } from "@/lib/format";
 import { useAnnee, usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import {
@@ -25,6 +25,10 @@ import {
   pluriel,
 } from "@/features/finance/affichage";
 import type { Frais, TypeFrais } from "@/features/finance/types";
+import {
+  DialogueVersions,
+  resumeEcheances,
+} from "@/features/finance/versions-frais";
 
 /** Chaque nature de frais a sa couleur, la même dans toute la grille. */
 const APLATS_FRAIS: Record<TypeFrais, Aplat> = {
@@ -49,6 +53,7 @@ export function enSaisieFrais(frais: Frais) {
     mandatory: frais.mandatory,
     version: frais.version,
     applicabilities: frais.applicabilities.map((critere) => ({
+      class_id: critere.class?.id ?? null,
       grade_id: critere.grade?.id ?? null,
       section_id: critere.section?.id ?? null,
       student_category_id: critere.student_category?.id ?? null,
@@ -62,23 +67,23 @@ export function enSaisieFrais(frais: Frais) {
   };
 }
 
-function resumeEcheances(frais: Frais): string {
-  const [premiere] = frais.installments;
-  if (!premiere) return "—";
-  return frais.installments.length === 1
-    ? `Le ${formatDate(premiere.due_date)}`
-    : `${frais.installments.length} échéances dès le ${formatDate(premiere.due_date)}`;
-}
+/** Un frais jamais modifié n'a pas d'histoire ; une famille ne la lit pas. */
+const aDesVersions = (frais: Frais) =>
+  frais.version > 1 && frais.used_by_invoices !== undefined;
 
 export function GrilleFrais() {
   const { annee, lectureSeule } = useAnnee();
   const { peut } = usePermissions();
   const gerer = peut("fee.manage") && !lectureSeule;
   const [aArchiver, setAArchiver] = React.useState<Frais | null>(null);
+  const [relu, setRelu] = React.useState<string | null>(null);
+  const invalider = useInvalider();
   const lecture = useLecture<{ items: Frais[] }>(
     annee ? "/finance/fees" : null,
     { parametres: { year_id: annee?.id } },
   );
+  // Relu dans la grille : un collègue a pu changer le frais depuis son ouverture.
+  const aRelire = lecture.data?.items.find(({ id }) => id === relu);
   const archiver = useEcriture<Frais, Frais>({
     chemin: (frais) => `/finance/fees/${frais.id}/archive`,
     corps: () => ({}),
@@ -202,22 +207,32 @@ export function GrilleFrais() {
                 },
               ]}
               actions={
-                gerer
+                gerer || items.some(aDesVersions)
                   ? (frais) => (
                       <MenuActions
                         libelle={`Actions pour ${frais.name}`}
                         actions={[
-                          frais.active && {
-                            libelle: "Modifier",
-                            icone: Pencil,
-                            href: `/configuration/finances/frais/${frais.id}`,
+                          gerer &&
+                            frais.active && {
+                              libelle: "Modifier",
+                              icone: Pencil,
+                              href: `/configuration/finances/frais/${frais.id}`,
+                            },
+                          gerer &&
+                            !frais.active && {
+                              libelle: "Réactiver",
+                              icone: ArchiveRestore,
+                              surChoix: () => reactiver.mutate(frais),
+                            },
+                          aDesVersions(frais) && {
+                            libelle: "Voir les versions",
+                            icone: History,
+                            surChoix: () => {
+                              void invalider("/finance/fees");
+                              setRelu(frais.id);
+                            },
                           },
-                          !frais.active && {
-                            libelle: "Réactiver",
-                            icone: ArchiveRestore,
-                            surChoix: () => reactiver.mutate(frais),
-                          },
-                          frais.active && {
+                          gerer && frais.active && {
                             libelle: "Archiver",
                             icone: Archive,
                             destructive: true,
@@ -243,8 +258,8 @@ export function GrilleFrais() {
           aArchiver ? (
             <p>
               « {aArchiver.name} » ne sera plus proposé à la facturation.
-              {aArchiver.invoiced_count
-                ? ` ${pluriel(aArchiver.invoiced_count, "facture existante reste due", "factures existantes restent dues")}.`
+              {aArchiver.used_by_invoices
+                ? ` ${pluriel(aArchiver.used_by_invoices, "facture existante reste due", "factures existantes restent dues")}.`
                 : ""}
             </p>
           ) : null
@@ -256,6 +271,12 @@ export function GrilleFrais() {
         error={archiver.error?.message}
         onConfirm={() => aArchiver && archiver.mutate(aArchiver)}
       />
+      {aRelire ? (
+        <DialogueVersions
+          frais={aRelire}
+          surFermeture={() => setRelu(null)}
+        />
+      ) : null}
     </>
   );
 }

@@ -80,6 +80,8 @@ export type FactureDue = {
   next_due_date: string;
   total_minor: number;
   paid_minor: number;
+  /** Avoirs : ce que la facture ne demande plus. */
+  credited_minor?: number;
   balance_minor: number;
   overdue_minor: number;
 };

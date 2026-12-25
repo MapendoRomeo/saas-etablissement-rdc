@@ -121,7 +121,8 @@ async fn seule_une_echeance_encore_due_est_signalee() {
     let aline = c.ecole.eleves_a[0].id;
     c.creer_frais(c.saisie_frais("MIN", "USD", &[(5, 6_000), (90, 4_000)]))
         .await;
-    // Tranche échue réglée, puis facture annulée : rien à signaler.
+    // Tranche échue réglée, facture annulée ou tranche couverte par un avoir :
+    // rien à signaler.
     let reglee = c.facture_ancienne(aline).await;
     c.encaisser(&reglee, 6_000).await;
     c.frais_simple("CARTE", "USD", 2_000).await;
@@ -134,6 +135,10 @@ async fn seule_une_echeance_encore_due_est_signalee() {
         )
         .await;
     assert_eq!(statut, StatusCode::OK, "{corps}");
+    c.creer_frais(c.saisie_frais("SORTIE", "USD", &[(5, 2_000), (90, 3_000)]))
+        .await;
+    let corrigee = c.facture_ancienne(aline).await;
+    c.avoir(&corrigee, 2_000).await;
     c.passer_les_echeances().await;
     assert!(c.retards(&c.ecole.parent).await.is_empty());
 

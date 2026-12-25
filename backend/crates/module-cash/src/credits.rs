@@ -1,6 +1,8 @@
-//! Crédits de trop-perçu (FR-FIN-008) : consultation et affectation à des
-//! factures. Le crédit appartient à son paiement d'origine : l'affecter crée des
-//! affectations de ce paiement, sans nouvel encaissement ni nouveau reçu.
+//! Crédits de l'élève (FR-FIN-008) : consultation et affectation à des
+//! factures. Un crédit vient d'un trop-perçu ou d'un avoir, et appartient à son
+//! paiement d'origine : l'affecter crée des affectations de ce paiement, sans
+//! nouvel encaissement ni nouveau reçu. Un paiement peut en porter plusieurs ;
+//! ils se lisent et se dépensent ensemble.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -8,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Resultat};
+use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::commun::{
@@ -22,6 +24,70 @@ use crate::paiements::{PAIEMENT_INTROUVABLE, eleve_du_paiement, fiche};
 use crate::repartition::repartir;
 
 const PORTEE: &str = "finance.credit.allocate";
+
+/// Crédits disponibles de l'établissement `$1`, un par paiement, alias `x`.
+macro_rules! credits_disponibles {
+    () => {
+        "(SELECT c.tenant_id, c.student_id, c.source_payment_id, c.currency,
+                 (array_agg(c.id ORDER BY c.created_at, c.id))[1] AS id,
+                 sum(c.amount_minor)::bigint AS amount_minor,
+                 sum(c.remaining_minor)::bigint AS remaining_minor, min(c.created_at) AS created_at
+            FROM student_credits c
+           WHERE c.tenant_id = $1 AND c.status = 'available' AND c.remaining_minor > 0
+           GROUP BY c.tenant_id, c.student_id, c.source_payment_id, c.currency) x"
+    };
+}
+pub(crate) use credits_disponibles;
+
+/// Crédits d'un paiement qu'il reste à dépenser, verrouillés, du plus ancien au
+/// plus récent.
+pub async fn verrouiller_restants(
+    op: &mut Operation<'_>,
+    paiement: Uuid,
+) -> Result<Vec<(Uuid, i64)>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_as(
+        "SELECT id, remaining_minor FROM student_credits
+         WHERE tenant_id = $1 AND source_payment_id = $2 AND remaining_minor > 0
+         ORDER BY created_at, id FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(paiement)
+    .fetch_all(&mut **op)
+    .await?)
+}
+
+/// Retire `montant` des crédits verrouillés, dans leur ordre. Un crédit vidé
+/// prend le statut `epuise`.
+pub async fn consommer(
+    op: &mut Operation<'_>,
+    credits: &[(Uuid, i64)],
+    montant: i64,
+    epuise: &str,
+) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let mut reste = montant;
+    for (credit, disponible) in credits {
+        let pris = reste.min(*disponible);
+        if pris == 0 {
+            break;
+        }
+        reste -= pris;
+        sqlx::query(
+            "UPDATE student_credits
+                SET remaining_minor = remaining_minor - $3, updated_at = now(),
+                    status = CASE WHEN remaining_minor = $3 THEN $4 ELSE status END
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(credit)
+        .bind(pris)
+        .bind(epuise)
+        .execute(&mut **op)
+        .await?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Filtres {
@@ -44,12 +110,13 @@ pub async fn lister(
                 'student', jsonb_build_object('id', s.id, 'matricule', s.matricule, 'display_name', ",
         nom_personne!(),
         "))
-         FROM student_credits x
+         FROM ",
+        credits_disponibles!(),
+        "
          JOIN payments p ON p.tenant_id = x.tenant_id AND p.id = x.source_payment_id
          JOIN students s ON s.tenant_id = x.tenant_id AND s.id = x.student_id
          JOIN persons pe ON pe.tenant_id = s.tenant_id AND pe.id = s.person_id
-         WHERE x.tenant_id = $1 AND x.status = 'available' AND x.remaining_minor > 0
-           AND ($2::uuid IS NULL OR x.student_id = $2)
+         WHERE ($2::uuid IS NULL OR x.student_id = $2)
            AND ($3::boolean OR x.student_id = ANY($4) OR EXISTS (
                 SELECT 1 FROM enrollments e WHERE e.tenant_id = x.tenant_id
                    AND e.student_id = x.student_id AND e.status = 'active' AND e.class_id = ANY($5)))
@@ -93,28 +160,22 @@ pub async fn affecter(
     }
     let eleve = eleve_du_paiement(&mut op, id).await?;
     exiger_eleve(&mut op, "payment.create", eleve, PAIEMENT_INTROUVABLE).await?;
-    let statut: String = sqlx::query_scalar(
-        "SELECT status FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    let (statut, code): (String, String) = sqlx::query_as(
+        "SELECT status, currency FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(acteur.tenant_id())
     .bind(id)
     .fetch_one(&mut *op)
     .await?;
-    let credit: Option<(Uuid, i64, String)> = sqlx::query_as(
-        "SELECT id, remaining_minor, currency FROM student_credits
-         WHERE tenant_id = $1 AND source_payment_id = $2 AND status = 'available' FOR UPDATE",
-    )
-    .bind(acteur.tenant_id())
-    .bind(id)
-    .fetch_optional(&mut *op)
-    .await?;
-    let Some((credit_id, restant, code)) = credit.filter(|_| statut == "validated") else {
+    let credits = verrouiller_restants(&mut op, id).await?;
+    let restant: i64 = credits.iter().map(|(_, reste)| reste).sum();
+    if restant == 0 || statut != "validated" {
         return Err(ErreurApi::conflit(
             "CREDIT_UNAVAILABLE",
             "Ce paiement n'a plus de crédit disponible.",
         ));
-    };
-    refuser_si_reserve(&mut op, id, restant).await?;
+    }
+    refuser_si_reserve(&mut op, id).await?;
 
     let factures = reserver_factures(&mut op, eleve, &saisie.allocations).await?;
     let demandes = demandes_de_repartition(&saisie.allocations, &factures)?;
@@ -146,17 +207,7 @@ pub async fn affecter(
         &repartition.affectations,
     )
     .await?;
-    sqlx::query(
-        "UPDATE student_credits
-            SET remaining_minor = $3, updated_at = now(),
-                status = CASE WHEN $3 = 0 THEN 'used' ELSE status END
-          WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(acteur.tenant_id())
-    .bind(credit_id)
-    .bind(repartition.credit)
-    .execute(&mut *op)
-    .await?;
+    consommer(&mut op, &credits, restant - repartition.credit, "used").await?;
     let concernees: Vec<Uuid> = demandes.iter().map(|demande| demande.facture).collect();
     recalculer_factures(&mut op, &concernees).await?;
     op.auditer(
@@ -182,11 +233,7 @@ pub async fn affecter(
 
 /// Un remboursement demandé ou approuvé est d'abord repris sur le crédit : ce
 /// montant n'est plus disponible pour une facture.
-async fn refuser_si_reserve(
-    op: &mut socle::Operation<'_>,
-    paiement: Uuid,
-    restant: i64,
-) -> Result<(), ErreurApi> {
+async fn refuser_si_reserve(op: &mut Operation<'_>, paiement: Uuid) -> Result<(), ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let en_cours: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM refunds
@@ -196,7 +243,7 @@ async fn refuser_si_reserve(
     .bind(paiement)
     .fetch_one(&mut **op)
     .await?;
-    if en_cours && restant > 0 {
+    if en_cours {
         return Err(ErreurApi::conflit(
             "CREDIT_UNDER_REFUND",
             "Un remboursement de ce paiement est en cours : attendez sa décision avant d'utiliser le crédit.",

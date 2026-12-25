@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
+use socle::banc::{Banc, textes_du_pdf};
 use uuid::Uuid;
 
 use crate::commun::{PAIEMENTS, RECUS, Scene, id, refuse};
@@ -86,6 +87,160 @@ async fn le_pdf_se_reimprime_a_l_identique_depuis_l_instantane() {
     if let Ok(dossier) = std::env::var("DOSSIER_RECUS") {
         std::fs::write(format!("{dossier}/recu-annule.pdf"), &annule).expect("écriture");
     }
+}
+
+const LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==";
+const AUTRE_LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAJElEQVR42mM4YSMyIIhh1OJRi0ctHrV41OJRi0ctHrV45FgMAOxqay6PteVSAAAAAElFTkSuQmCC";
+/// Avec transparence : l'image et son masque, deux objets dans le fichier.
+const SIGNATURE: &str = "iVBORw0KGgoAAAANSUhEUgAAADwAAAAUCAYAAADRA14pAAAAMklEQVR42u3PQREAAAQAMBGk8NK/HjmcPRZgkdXzSQgLCwsLCwsLCwsLCwsLCwsLXw8vWbZ3C1PnEB4AAAAASUVORK5CYII=";
+
+/// Images contenues dans un fichier PDF.
+fn images(pdf: &[u8]) -> usize {
+    let motif = b"/Subtype /Image";
+    pdf.windows(motif.len())
+        .filter(|fenetre| fenetre == motif)
+        .count()
+}
+
+/// Enregistre un logo et une signature, comme le ferait le module École. Le nom
+/// tient sur deux lignes.
+async fn illustrer(banc: &Banc, logo: &str) {
+    sqlx::query(
+        "WITH logo AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'logo', 'image/png', decode($2, 'base64'), '-', 40,
+                     40, $4)
+             RETURNING id),
+         signature AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'signature', 'image/png', decode($3, 'base64'), '-',
+                     60, 20, $4)
+             RETURNING id)
+         INSERT INTO schools (id, tenant_id, name, logo_image_id, signature_image_id,
+                              signatory_name, signatory_title)
+         SELECT gen_random_uuid(), $1, 'Institut Lumière', logo.id, signature.id,
+                'Mukendi wa Kabongo Jean-Baptiste Emmanuel', 'Préfet des études'
+         FROM logo, signature
+         ON CONFLICT (tenant_id) DO UPDATE
+         SET logo_image_id = excluded.logo_image_id,
+             signature_image_id = excluded.signature_image_id,
+             signatory_name = excluded.signatory_name, signatory_title = excluded.signatory_title",
+    )
+    .bind(banc.tenant)
+    .bind(logo)
+    .bind(SIGNATURE)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("logo et signature");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_recu_porte_le_nom_l_adresse_et_les_contacts_de_l_ecole() {
+    let scene = Scene::ouverte().await;
+    sqlx::query(
+        "INSERT INTO schools (id, tenant_id, name, address, commune, phone, email)
+         VALUES (gen_random_uuid(), $1, 'Institut du Fleuve', '12, avenue des Palmiers',
+                 'Limete', '+243 810 000 000', 'contact@fleuve.test')
+         ON CONFLICT (tenant_id) DO UPDATE
+         SET name = excluded.name, address = excluded.address, commune = excluded.commune,
+             phone = excluded.phone, email = excluded.email",
+    )
+    .bind(scene.banc.tenant)
+    .execute(&scene.banc.admin)
+    .await
+    .expect("identité de l'école");
+    let facture = scene.facture(0, "USD", 3_000).await;
+    let paiement = scene
+        .encaisser(scene.especes(1_000, "USD", &[(facture, 1_000)]))
+        .await;
+    let chemin = format!("{}/pdf", recu_de(&paiement));
+    let (statut, _, pdf) = scene
+        .banc
+        .appeler_brut("GET", &chemin, Some(&scene.comptable), None, &[])
+        .await;
+    assert_eq!(statut, StatusCode::OK);
+    let imprime = textes_du_pdf(&pdf).join("\n");
+    for attendu in [
+        "Institut du Fleuve",
+        "12, avenue des Palmiers, Limete",
+        "+243 810 000 000",
+        "contact@fleuve.test",
+    ] {
+        assert!(
+            imprime.contains(attendu),
+            "{attendu} absent de :\n{imprime}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_recu_emis_garde_le_logo_et_la_signature_du_jour() {
+    let scene = Scene::ouverte().await;
+    let facture = scene.facture(0, "USD", 3_000).await;
+    let encaisser = || async {
+        let paiement = scene
+            .encaisser(scene.especes(1_000, "USD", &[(facture, 1_000)]))
+            .await;
+        recu_de(&paiement)
+    };
+    let imprimer = |recu: String| {
+        let scene = &scene;
+        async move {
+            let (statut, _, octets) = scene
+                .banc
+                .appeler_brut(
+                    "GET",
+                    &format!("{recu}/pdf"),
+                    Some(&scene.comptable),
+                    None,
+                    &[],
+                )
+                .await;
+            assert_eq!(statut, StatusCode::OK);
+            octets
+        }
+    };
+    let ancien = encaisser().await;
+    let pdf_ancien = imprimer(ancien.clone()).await;
+    assert_eq!(images(&pdf_ancien), 0);
+
+    illustrer(&scene.banc, LOGO).await;
+    let nouveau = encaisser().await;
+    let pdf_nouveau = imprimer(nouveau.clone()).await;
+    assert_eq!(images(&pdf_nouveau), 3, "logo, signature et son masque");
+    if let Ok(dossier) = std::env::var("DOSSIER_RECUS") {
+        std::fs::write(format!("{dossier}/recu-signe.pdf"), &pdf_nouveau).expect("écriture");
+    }
+    let (_, recu) = scene.lire(&nouveau, &scene.comptable).await;
+    let ecole = &recu["snapshot"]["school"];
+    assert!(ecole["logo_image_id"].is_string());
+    assert_eq!(
+        (&ecole["signature"]["name"], &ecole["signature"]["title"]),
+        (
+            &json!("Mukendi wa Kabongo Jean-Baptiste Emmanuel"),
+            &json!("Préfet des études")
+        )
+    );
+    assert!(!recu.to_string().contains("iVBOR"), "aucun octet d'image");
+
+    // Autre logo, puis plus aucune image : les deux reçus émis ne bougent pas.
+    illustrer(&scene.banc, AUTRE_LOGO).await;
+    assert_eq!(imprimer(nouveau.clone()).await, pdf_nouveau);
+    sqlx::query(
+        "UPDATE schools SET logo_image_id = NULL, signature_image_id = NULL,
+                signatory_name = NULL, signatory_title = NULL WHERE tenant_id = $1",
+    )
+    .bind(scene.banc.tenant)
+    .execute(&scene.banc.admin)
+    .await
+    .expect("retrait");
+    assert_eq!(imprimer(nouveau).await, pdf_nouveau);
+    assert_eq!(imprimer(ancien).await, pdf_ancien);
 }
 
 #[tokio::test]

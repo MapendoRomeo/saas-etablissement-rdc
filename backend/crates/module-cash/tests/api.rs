@@ -2,6 +2,8 @@
 //! remboursements, crédits et dépenses. Exigent PostgreSQL (`DATABASE_URL`,
 //! rôle propriétaire).
 
+#[path = "api/avoirs.rs"]
+mod avoirs;
 #[path = "api/caisse.rs"]
 mod caisse;
 #[path = "api/commun.rs"]

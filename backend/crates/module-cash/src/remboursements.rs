@@ -19,6 +19,7 @@ use crate::commun::{
     Controle, Etablissement, devise, exiger_autre_personne, exiger_eleve, nom_personne,
     vue_familiale,
 };
+use crate::credits::{consommer, verrouiller_restants};
 use crate::encaissement::{prevenir_famille, recalculer_factures};
 use crate::paiements::{PAIEMENT_INTROUVABLE, eleve_du_paiement};
 use crate::repartition::{Active, equivalent_partiel, liberer};
@@ -535,7 +536,7 @@ pub async fn verser(
     Ok(reponse)
 }
 
-/// Reprend le montant rendu : d'abord sur le crédit du paiement, puis sur ses
+/// Reprend le montant rendu : d'abord sur les crédits du paiement, puis sur ses
 /// affectations, les plus récentes en premier. Les factures concernées
 /// retrouvent leur solde.
 async fn liberer_paiement(
@@ -544,31 +545,11 @@ async fn liberer_paiement(
     paiement: &PaiementOrigine,
 ) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    let credit: Option<(Uuid, i64)> = sqlx::query_as(
-        "SELECT id, remaining_minor FROM student_credits
-         WHERE tenant_id = $1 AND source_payment_id = $2 FOR UPDATE",
-    )
-    .bind(tenant_id)
-    .bind(remboursement.payment_id)
-    .fetch_optional(&mut **op)
-    .await?;
-    let mut a_rendre = remboursement.amount_minor;
-    let mut sur_credit = 0;
-    if let Some((credit_id, restant)) = credit.filter(|(_, restant)| *restant > 0) {
-        sur_credit = restant.min(a_rendre);
-        a_rendre -= sur_credit;
-        sqlx::query(
-            "UPDATE student_credits
-                SET remaining_minor = remaining_minor - $3, updated_at = now(),
-                    status = CASE WHEN remaining_minor = $3 THEN 'refunded' ELSE status END
-              WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant_id)
-        .bind(credit_id)
-        .bind(sur_credit)
-        .execute(&mut **op)
-        .await?;
-    }
+    let credits = verrouiller_restants(op, remboursement.payment_id).await?;
+    let restant: i64 = credits.iter().map(|(_, reste)| reste).sum();
+    let sur_credit = restant.min(remboursement.amount_minor);
+    consommer(op, &credits, sur_credit, "refunded").await?;
+    let a_rendre = remboursement.amount_minor - sur_credit;
     if a_rendre == 0 {
         return Ok(json!({ "credit_minor": sur_credit, "allocations": [] }));
     }

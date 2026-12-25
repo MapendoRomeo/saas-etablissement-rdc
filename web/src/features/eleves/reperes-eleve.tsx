@@ -161,7 +161,8 @@ function ResteAPayer({
       ) : (
         <div className="mt-auto flex flex-col gap-4">
           {totaux.map((t) => {
-            const regle = `${formatMontant(t.paid_minor, t.currency)} réglés sur ${formatMontant(t.invoiced_minor, t.currency)}`;
+            const du = t.invoiced_minor - (t.credited_minor ?? 0);
+            const regle = `${formatMontant(t.paid_minor, t.currency)} réglés sur ${formatMontant(du, t.currency)}`;
             return (
               <div key={t.currency} className="flex flex-col gap-1.5">
                 <GrandChiffre>
@@ -169,7 +170,7 @@ function ResteAPayer({
                 </GrandChiffre>
                 <Avancement
                   fait={t.paid_minor}
-                  total={t.invoiced_minor}
+                  total={du}
                   libelle={regle}
                 />
                 <p className="text-caption">

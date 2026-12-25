@@ -31,6 +31,7 @@ import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import { DialogueMotif } from "@/features/cash/motif";
 import { DemandeRemboursement } from "@/features/cash/remboursements";
 import type { PaiementDetaille } from "@/features/cash/types";
+import { DocumentsLies } from "@/features/documents/documents-lies";
 import { Coupon, MontantGeant } from "@/features/finance/montants";
 
 export function FichePaiement({ id }: { id: string }) {
@@ -244,6 +245,16 @@ function Contenu({ paiement: p }: { paiement: PaiementDetaille }) {
             ]}
           />
         </SectionPage>
+      ) : null}
+      {/* Pièces internes : l'API n'en donne aucune à une famille, pas plus que le
+          compte du caissier. */}
+      {p.cashier?.user_id ? (
+        <DocumentsLies
+          type="payment"
+          id={p.id}
+          libelle={p.number}
+          titre="Pièces"
+        />
       ) : null}
       {ouvert === "annuler" ? (
         <Annulation paiement={p} surFin={fermer} />

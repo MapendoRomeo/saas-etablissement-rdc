@@ -243,15 +243,12 @@ impl Saisie {
         }
         controle.conclure()?;
         let tenant_id = op.acteur.tenant_id();
-        let (categorie, document): (Option<bool>, bool) = sqlx::query_as(
-            "SELECT (SELECT active FROM expense_categories WHERE tenant_id = $1 AND id = $2),
-                    $3::uuid IS NULL OR EXISTS (SELECT 1 FROM documents
-                        WHERE tenant_id = $1 AND id = $3 AND status NOT IN ('deleted', 'quarantined'))",
+        let categorie: Option<bool> = sqlx::query_scalar(
+            "SELECT active FROM expense_categories WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)
         .bind(self.category_id)
-        .bind(self.document_id)
-        .fetch_one(&mut **op)
+        .fetch_optional(&mut **op)
         .await?;
         match categorie {
             None => return Err(ErreurApi::introuvable("Catégorie introuvable.")),
@@ -262,7 +259,9 @@ impl Saisie {
             }
             Some(true) => {}
         }
-        if !document {
+        if let Some(document) = self.document_id
+            && !module_document::acces::est_lisible(op, document).await?
+        {
             return Err(ErreurApi::introuvable("Document introuvable."));
         }
         let (taux, reference) = if devise == etablissement.devise {

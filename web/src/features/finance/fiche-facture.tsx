@@ -1,16 +1,30 @@
 "use client";
 
-/** Fiche d'une facture : lignes, échéances, encaissements, émission, annulation. */
+/** Fiche d'une facture : lignes, échéances, encaissements, avoirs, émission, annulation. */
 
 import * as React from "react";
-import { Ban, Banknote, Clock3, FileDown, ListFilter, Send } from "lucide-react";
+import {
+  Ban,
+  Banknote,
+  Clock3,
+  FileDown,
+  FileMinus,
+  FilePlus2,
+  ListFilter,
+  Send,
+} from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
+import { useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import {
   ActionsFormulaire,
+  ChampMontant,
   ChampZoneTexte,
   Formulaire,
+  montantRequis,
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
@@ -29,7 +43,7 @@ import {
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
-import { Button } from "@/components/ui/button";
+import { Button, type ButtonProps } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -38,9 +52,17 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { telecharger } from "@/lib/api/client";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
+import {
+  ErreurApi,
+  cleLecture,
+  useEcriture,
+  useInvalider,
+  useLecture,
+} from "@/lib/api/requetes";
 import {
   aujourdhui,
+  enSaisie,
+  enUniteMineure,
   formatDate,
   formatDecimal,
   formatMontant,
@@ -49,7 +71,12 @@ import { pageExiste } from "@/lib/navigation/plan";
 import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
-import { EtiquetteFacture, formatTaux } from "@/features/finance/affichage";
+import {
+  EtiquetteFacture,
+  dateOuTiret,
+  formatTaux,
+  soldeeParAvoir,
+} from "@/features/finance/affichage";
 import {
   CAPSULE,
   ENCRE_DEVISE,
@@ -57,6 +84,7 @@ import {
   aplatDevise,
 } from "@/features/finance/montants";
 import type {
+  Avoir,
   EcheanceFacture,
   FactureDetaillee,
   LigneFacture,
@@ -68,9 +96,11 @@ const A_RELIRE = ["/finance/invoices", "/finance/balances", "/finance/discounts"
 function EtatEcheance({
   echeance,
   exigible,
+  avecAvoir,
 }: {
   echeance: EcheanceFacture;
   exigible: boolean;
+  avecAvoir: boolean;
 }) {
   if (echeance.overdue) {
     return (
@@ -81,7 +111,7 @@ function EtatEcheance({
   }
   if (!exigible) return <Statut>—</Statut>;
   if (echeance.paid_minor === echeance.amount_minor) {
-    return <Statut>Réglée</Statut>;
+    return <Statut>{avecAvoir ? "Soldée" : "Réglée"}</Statut>;
   }
   return <Statut>À venir</Statut>;
 }
@@ -127,6 +157,19 @@ function Lignes({ facture }: { facture: FactureDetaillee }) {
                 <span>{ligne.description}</span>
                 <RemisesLigne ligne={ligne} facture={facture} />
               </span>
+            ),
+          },
+          {
+            cle: "due_date",
+            titre: "Échéance",
+            rendu: (ligne) => (
+              <>
+                {/* Au téléphone, la colonne n'a pas d'en-tête visible. */}
+                <span aria-hidden="true" className="md:hidden">
+                  Au plus tard le{" "}
+                </span>
+                {dateOuTiret(ligne.due_date)}
+              </>
             ),
           },
           ...(avecRemise
@@ -184,6 +227,8 @@ function Echeances({ facture }: { facture: FactureDetaillee }) {
   if (facture.installments.length === 0) return null;
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const exigible = !["draft", "void"].includes(facture.status);
+  // L'avoir couvre les échéances comme un paiement, sans que rien soit réglé.
+  const avecAvoir = (facture.credited_minor ?? 0) > 0;
   return (
     <SectionPage titre="Échéancier">
       <div
@@ -209,7 +254,7 @@ function Echeances({ facture }: { facture: FactureDetaillee }) {
               <Avancement
                 fait={exigible ? echeance.paid_minor : 0}
                 total={echeance.amount_minor}
-                libelle={`${montant(echeance.paid_minor)} réglés sur ${montant(echeance.amount_minor)}`}
+                libelle={`${montant(echeance.paid_minor)} ${avecAvoir ? "couverts" : "réglés"} sur ${montant(echeance.amount_minor)}`}
                 className={cn(
                   "h-5",
                   exigible ? ENCRE_DEVISE[facture.currency] : "text-texte-3",
@@ -238,7 +283,11 @@ function Echeances({ facture }: { facture: FactureDetaillee }) {
               role="cell"
               className="text-caption max-md:col-start-2 max-md:row-start-3 max-md:justify-self-end"
             >
-              <EtatEcheance echeance={echeance} exigible={exigible} />
+              <EtatEcheance
+                echeance={echeance}
+                exigible={exigible}
+                avecAvoir={avecAvoir}
+              />
             </span>
           </div>
         ))}
@@ -252,6 +301,8 @@ function ResteAPayer({ facture }: { facture: FactureDetaillee }) {
   const id = React.useId();
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const annulee = facture.status === "void";
+  const credite = facture.credited_minor ?? 0;
+  const du = facture.total_minor - credite;
   // L'échéance dépassée est déjà dite par « en retard » : ici, la suivante.
   const prochaine = facture.installments.find(
     (echeance) =>
@@ -275,14 +326,18 @@ function ResteAPayer({ facture }: { facture: FactureDetaillee }) {
         <>
           <MontantGeant mineur={facture.balance_minor} devise={facture.currency} />
           <div className="flex flex-col gap-2">
-            <Avancement
-              fait={facture.paid_minor}
-              total={facture.total_minor}
-              libelle={`${montant(facture.paid_minor)} réglés sur ${montant(facture.total_minor)}`}
-              className="h-4"
-            />
+            {/* Quand rien n'est dû, une barre vide dirait l'inverse. */}
+            {du > 0 ? (
+              <Avancement
+                fait={facture.paid_minor}
+                total={du}
+                libelle={`${montant(facture.paid_minor)} réglés sur ${montant(du)}${credite > 0 ? ", avoirs déduits" : ""}`}
+                className="h-4"
+              />
+            ) : null}
             <p className="flex flex-wrap justify-between gap-x-4 text-caption tabular">
               <span>Déjà réglé : {montant(facture.paid_minor)}</span>
+              {credite > 0 ? <span>Avoirs : {montant(-credite)}</span> : null}
               <span>Total : {montant(facture.total_minor)}</span>
             </p>
           </div>
@@ -375,6 +430,54 @@ function Encaissements({ facture }: { facture: FactureDetaillee }) {
   );
 }
 
+/** Ce qui a corrigé la facture, entre son total et ce qui en reste dû. */
+function Avoirs({ facture }: { facture: FactureDetaillee }) {
+  const avoirs = facture.credit_notes ?? [];
+  if (avoirs.length === 0) return null;
+  const montant = (mineur: number) => formatMontant(mineur, facture.currency);
+  return (
+    <SectionPage titre="Avoirs">
+      <Tableau
+        legende="Avoirs de la facture"
+        lignes={avoirs}
+        cle={(avoir) => avoir.id}
+        colonnes={[
+          { cle: "number", titre: "Numéro", rendu: (avoir) => avoir.number },
+          { cle: "reason", titre: "Motif", rendu: (avoir) => avoir.reason },
+          {
+            cle: "issued_at",
+            titre: "Date",
+            rendu: (avoir) => formatDate(avoir.issued_at),
+          },
+          {
+            cle: "issued_by",
+            titre: "Par",
+            secondaire: true,
+            rendu: (avoir) => avoir.issued_by?.label ?? "—",
+          },
+          {
+            cle: "amount",
+            titre: "Montant",
+            alignement: "droite",
+            mobile: "valeur",
+            rendu: (avoir) => (
+              <span className="flex flex-col items-end">
+                {montant(avoir.amount_minor)}
+                {avoir.released_minor > 0 ? (
+                  <span className="text-caption text-texte-2">
+                    dont {montant(avoir.released_minor)} en crédit
+                  </span>
+                ) : null}
+              </span>
+            ),
+          },
+        ]}
+        actions={(avoir) => <PdfAvoir avoir={avoir} />}
+      />
+    </SectionPage>
+  );
+}
+
 const schemaAnnulation = z.object({
   reason: z
     .string()
@@ -444,32 +547,231 @@ function DialogueAnnulation({
   );
 }
 
-function BoutonPdf({ facture }: { facture: FactureDetaillee }) {
+/** « 120,00 » : dans une phrase à deux montants, la devise ne s'écrit qu'une fois. */
+const sansDevise = (montant: string) => montant.replace(/\s\S+$/, "");
+
+/**
+ * Ce que l'avoir changera, dit avant de valider. Tant que le montant saisi ne
+ * convient pas (`null`), la situation actuelle.
+ */
+function effetAvoir(facture: FactureDetaillee, avoir: number | null): string {
+  const montant = (mineur: number) => formatMontant(mineur, facture.currency);
+  const solde = facture.balance_minor;
+  if (avoir === null) {
+    return solde > 0
+      ? `Le solde est de ${montant(solde)}.`
+      : "Cette facture est déjà réglée.";
+  }
+  const phrases: string[] = [];
+  if (solde > 0) {
+    phrases.push(
+      `Le solde passera de ${sansDevise(montant(solde))} à ${montant(Math.max(solde - avoir, 0))}.`,
+    );
+  }
+  if (avoir > solde) {
+    // Le crédit naît dans la devise reçue au guichet, pas dans celle de la facture.
+    const autreDevise = facture.payments.some(
+      (paiement) => !paiement.reversed_at && paiement.currency !== facture.currency,
+    );
+    phrases.push(
+      `${montant(avoir - solde)} déjà payés deviendront un crédit pour l'élève${autreDevise ? ", dans la devise du paiement" : ""}.`,
+    );
+  }
+  return phrases.join(" ");
+}
+
+function FormulaireAvoir({
+  facture: ouverte,
+  surFin,
+}: {
+  facture: FactureDetaillee;
+  surFin: () => void;
+}) {
+  const client = useQueryClient();
+  // La facture vue à l'ouverture, relue seulement sur un conflit. La fiche se
+  // relit seule au retour du réseau : suivre sa nouvelle version ferait passer
+  // pour un second avoir le renvoi d'un avoir dont la réponse s'est perdue.
+  const [facture, setFacture] = React.useState(ouverte);
+  const montant = (mineur: number) => formatMontant(mineur, facture.currency);
+  const credite = facture.credited_minor ?? 0;
+  const plafond = facture.total_minor - credite;
+  const schema = z.object({
+    amount_minor: montantRequis(facture.currency).refine(
+      (mineur) => mineur <= plafond,
+      credite > 0
+        ? `Au plus ${montant(plafond)} : ${montant(credite)} d'avoirs ont déjà été établis.`
+        : `L'avoir ne peut pas dépasser la facture, ${montant(plafond)}.`,
+    ),
+    reason: z
+      .string()
+      .trim()
+      .min(5, "Expliquez la correction en quelques mots.")
+      .max(500, "500 caractères au maximum."),
+  });
+  const formulaire = useFormulaire({
+    schema,
+    valeurs: { amount_minor: enSaisie(plafond, facture.currency), reason: "" },
+  });
+  const saisi = enUniteMineure(
+    useWatch({ control: formulaire.control, name: "amount_minor" }),
+    facture.currency,
+  );
+  const invalider = useInvalider();
+  const etablir = useEcriture<z.output<typeof schema>, FactureDetaillee>({
+    chemin: `/finance/invoices/${facture.id}/credit-notes`,
+    corps: (saisie) => ({ ...saisie, version: facture.version }),
+    idempotente: true,
+    // Un avoir plus grand que le solde laisse aussi un crédit au guichet.
+    invalide: ["/finance"],
+    succes: "Avoir établi.",
+    apresSucces: surFin,
+  });
+  const { executer, dialogue } = useConfirmationIdentite(
+    "credit_note.issue",
+    "Établir un avoir demande de confirmer votre identité.",
+  );
+  return (
+    <>
+      <Formulaire
+        formulaire={formulaire}
+        surEnvoi={async (saisie) => {
+          try {
+            await executer(() => etablir.mutateAsync(saisie));
+          } catch (erreur) {
+            if (
+              !(erreur instanceof ErreurApi) ||
+              !["VERSION_CONFLICT", "INVOICE_NOT_ISSUED"].includes(erreur.code)
+            ) {
+              throw erreur;
+            }
+            const chemin = `/finance/invoices/${facture.id}`;
+            await invalider(chemin);
+            // Annulée par un collègue : le refus dit tout, la fiche se met à jour.
+            if (erreur.code === "INVOICE_NOT_ISSUED") throw erreur;
+            setFacture(
+              (vue) =>
+                client.getQueryData<FactureDetaillee>(cleLecture(chemin)) ?? vue,
+            );
+            throw new ErreurApi({
+              statut: erreur.statut,
+              code: erreur.code,
+              message:
+                "La facture a changé pendant votre saisie. Vérifiez l'effet de l'avoir, puis validez de nouveau.",
+              details: [],
+            });
+          }
+        }}
+      >
+        <ChampMontant
+          nom="amount_minor"
+          libelle="Montant de l'avoir"
+          devise={facture.currency}
+          aide={`Au plus ${montant(plafond)}.`}
+          className="w-60"
+        />
+        <p
+          role="status"
+          className="rounded-lg bg-structure px-4 py-3 text-small font-semibold tabular"
+        >
+          {effetAvoir(
+            facture,
+            saisi !== null && saisi > 0 && saisi <= plafond ? saisi : null,
+          )}
+        </p>
+        <ChampZoneTexte
+          nom="reason"
+          libelle="Motif"
+          aide="La famille le verra avec l'avoir."
+          lignes={3}
+          maxLength={500}
+        />
+        <ActionsFormulaire
+          libelle="Établir l'avoir"
+          libelleEnCours="Émission…"
+          surAnnulation={surFin}
+        />
+      </Formulaire>
+      {dialogue}
+    </>
+  );
+}
+
+function BoutonPdf({
+  chemin,
+  nom,
+  echec,
+  ...bouton
+}: ButtonProps & { chemin: string; nom: string; echec: string }) {
   const [enCours, setEnCours] = React.useState(false);
   async function ouvrir() {
     setEnCours(true);
-    const nom = `facture-${facture.number ?? "brouillon"}.pdf`;
-    const resultat = await telecharger(
-      `/finance/invoices/${facture.id}/pdf`,
-      nom,
-    );
+    const resultat = await telecharger(chemin, nom);
     setEnCours(false);
-    if (!resultat.ok) {
-      toast.error("La facture n'a pas pu être téléchargée.", {
-        description: resultat.message,
-      });
-    }
+    if (!resultat.ok) toast.error(echec, { description: resultat.message });
   }
   return (
-    <Button
-      variant="secondary"
-      loading={enCours}
-      loadingText="Préparation…"
-      onClick={() => void ouvrir()}
+    <Button loading={enCours} onClick={() => void ouvrir()} {...bouton} />
+  );
+}
+
+function PdfAvoir({ avoir }: { avoir: Avoir }) {
+  return (
+    <BoutonPdf
+      chemin={`/finance/credit-notes/${avoir.id}/pdf`}
+      nom={`avoir-${avoir.number}.pdf`}
+      echec="L'avoir n'a pas pu être téléchargé."
+      variant="ghost"
+      size="icone"
+      loadingText=""
+      aria-label={`Télécharger l'avoir ${avoir.number}`}
     >
       <FileDown aria-hidden="true" className="size-4.5" />
-      Télécharger
-    </Button>
+    </BoutonPdf>
+  );
+}
+
+/** Ce qu'un avoir total a effacé ne se réclame de nouveau que sur demande. */
+function DialogueRefaite({
+  facture,
+  ouvert,
+  surFermeture,
+}: {
+  facture: FactureDetaillee;
+  ouvert: boolean;
+  surFermeture: () => void;
+}) {
+  const router = useRouter();
+  const refaire = useEcriture<void, FactureDetaillee>({
+    chemin: `/finance/invoices/${facture.id}/rebill`,
+    corps: () => ({}),
+    idempotente: true,
+    invalide: A_RELIRE,
+    succes: "Brouillon préparé. Vérifiez-le, puis émettez-le.",
+    apresSucces: ({ id }) => router.push(`/finances/factures/${id}`),
+  });
+  return (
+    <ConfirmDialog
+      open={ouvert}
+      onOpenChange={(suite) => {
+        if (suite) return;
+        refaire.reset();
+        surFermeture();
+      }}
+      title="Facturer de nouveau ces frais ?"
+      description={
+        <p>
+          Un brouillon reprendra les frais de la facture {facture.number}, au
+          tarif d&apos;aujourd&apos;hui et avec les remises accordées. La
+          famille de {facture.student.display_name} ne le verra qu&apos;une
+          fois émis.
+        </p>
+      }
+      confirmLabel="Préparer la facture"
+      loading={refaire.isPending}
+      loadingLabel="Préparation…"
+      error={refaire.error?.message}
+      onConfirm={() => refaire.mutate()}
+    />
   );
 }
 
@@ -477,6 +779,8 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
   const { peut } = usePermissions();
   const [emission, setEmission] = React.useState(false);
   const [annulation, setAnnulation] = React.useState(false);
+  const [avoir, setAvoir] = React.useState(false);
+  const [refaite, setRefaite] = React.useState(false);
   const emettre = useEcriture<void, FactureDetaillee>({
     chemin: `/finance/invoices/${facture.id}/issue`,
     corps: () => ({}),
@@ -489,10 +793,17 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
     ["issued", "partially_paid"].includes(facture.status) &&
     peut("payment.create") &&
     pageExiste("/finances/paiements/nouveau");
+  const credite = facture.credited_minor ?? 0;
   const annulable =
     peut("invoice.void") &&
     facture.status !== "void" &&
-    facture.paid_minor === 0;
+    facture.paid_minor === 0 &&
+    credite === 0;
+  const creditable =
+    peut("invoice.void") &&
+    !["draft", "void"].includes(facture.status) &&
+    facture.total_minor > credite;
+  const refaisable = peut("invoice.create") && soldeeParAvoir(facture);
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
 
   return (
@@ -528,7 +839,16 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
                 </Link>
               </Button>
             ) : null}
-            <BoutonPdf facture={facture} />
+            <BoutonPdf
+              chemin={`/finance/invoices/${facture.id}/pdf`}
+              nom={`facture-${facture.number ?? "brouillon"}.pdf`}
+              echec="La facture n'a pas pu être téléchargée."
+              variant="secondary"
+              loadingText="Préparation…"
+            >
+              <FileDown aria-hidden="true" className="size-4.5" />
+              Télécharger
+            </BoutonPdf>
             <MenuActions
               libelle="Autres actions sur la facture"
               contour
@@ -537,6 +857,16 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
                   libelle: "Voir les factures de l'élève",
                   icone: ListFilter,
                   href: `/finances/factures?q=${encodeURIComponent(facture.student.matricule)}`,
+                },
+                creditable && {
+                  libelle: "Établir un avoir",
+                  icone: FileMinus,
+                  surChoix: () => setAvoir(true),
+                },
+                refaisable && {
+                  libelle: "Facturer de nouveau",
+                  icone: FilePlus2,
+                  surChoix: () => setRefaite(true),
                 },
                 annulable && {
                   libelle: "Annuler la facture",
@@ -581,6 +911,7 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
       </div>
       <Echeances facture={facture} />
       <Lignes facture={facture} />
+      <Avoirs facture={facture} />
       <Encaissements facture={facture} />
 
       <ConfirmDialog
@@ -591,8 +922,8 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
           <p>
             La facture de {montant(facture.total_minor)} recevra un numéro
             définitif et la famille de {facture.student.display_name} sera
-            prévenue. Une facture émise ne se modifie plus : elle peut seulement
-            être annulée.
+            prévenue. Une facture émise ne se modifie plus : une erreur se
+            corrige par un avoir.
           </p>
         }
         confirmLabel="Émettre la facture"
@@ -607,6 +938,29 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
           ouvert={annulation}
           surFermeture={() => setAnnulation(false)}
         />
+      ) : null}
+      {refaisable ? (
+        <DialogueRefaite
+          facture={facture}
+          ouvert={refaite}
+          surFermeture={() => setRefaite(false)}
+        />
+      ) : null}
+      {/* Ouvert, il reste : c'est lui qui dit pourquoi un avoir est refusé. */}
+      {creditable || avoir ? (
+        <Dialog open={avoir} onOpenChange={setAvoir}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Établir un avoir</DialogTitle>
+              <DialogDescription>
+                Il corrige la facture {facture.number} de{" "}
+                {facture.student.display_name}, qui reste telle qu&apos;elle a
+                été émise. Un avoir est définitif.
+              </DialogDescription>
+            </DialogHeader>
+            <FormulaireAvoir facture={facture} surFin={() => setAvoir(false)} />
+          </DialogContent>
+        </Dialog>
       ) : null}
     </CorpsPage>
   );

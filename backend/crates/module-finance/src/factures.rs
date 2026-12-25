@@ -12,6 +12,7 @@ use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre, Resultat, page};
 use uuid::Uuid;
 
+use crate::avoirs;
 use crate::commun::{Auteurs, annee, aujourdhui, nom_personne, texte, vue_familiale};
 use crate::facturation::emettre;
 
@@ -33,6 +34,7 @@ pub struct Facture {
     discount_minor: i64,
     total_minor: i64,
     paid_minor: i64,
+    credited_minor: i64,
     balance_minor: i64,
     status: String,
     void_reason: Option<String>,
@@ -64,6 +66,7 @@ impl Facture {
             "discount_minor": self.discount_minor,
             "total_minor": self.total_minor,
             "paid_minor": self.paid_minor,
+            "credited_minor": self.credited_minor,
             "balance_minor": self.balance_minor,
             "overdue_minor": self.overdue_minor,
             "overdue": self.overdue_minor > 0,
@@ -113,7 +116,8 @@ macro_rules! selection_factures {
             nom_personne!(),
             " AS eleve, c.id AS classe_id, c.display_name AS classe, i.academic_year_id,
                 y.name AS annee, i.issue_date, i.due_date, i.currency, i.subtotal_minor,
-                i.discount_minor, i.total_minor, i.paid_minor, i.balance_minor, i.status,
+                i.discount_minor, i.total_minor, i.paid_minor, i.credited_minor,
+                i.balance_minor, i.status,
                 i.void_reason, i.voided_at, i.voided_by, i.issued_by, i.created_by, i.created_at,
                 i.version, coalesce(r.montant, 0)::bigint AS overdue_minor,
                 r.prochaine AS next_due_date",
@@ -156,6 +160,7 @@ struct TotalListe {
     currency: String,
     nombre: i64,
     total_minor: i64,
+    credited_minor: i64,
     balance_minor: i64,
     overdue_minor: i64,
 }
@@ -204,6 +209,7 @@ pub async fn lister(
     let totaux: Vec<TotalListe> = lier!(sqlx::query_as(concat!(
         "SELECT i.currency, count(*) AS nombre,
                 coalesce(sum(i.total_minor) FILTER (WHERE i.status <> 'void'), 0)::bigint AS total_minor,
+                sum(i.credited_minor)::bigint AS credited_minor,
                 coalesce(sum(i.balance_minor)
                          FILTER (WHERE i.status IN ('issued', 'partially_paid')), 0)::bigint AS balance_minor,
                 coalesce(sum(r.montant), 0)::bigint AS overdue_minor",
@@ -232,7 +238,8 @@ pub async fn lister(
         .map(|t| {
             json!({
                 "currency": t.currency, "invoice_count": t.nombre, "total_minor": t.total_minor,
-                "balance_minor": t.balance_minor, "overdue_minor": t.overdue_minor,
+                "credited_minor": t.credited_minor, "balance_minor": t.balance_minor,
+                "overdue_minor": t.overdue_minor,
             })
         })
         .collect();
@@ -292,6 +299,7 @@ struct LigneFacture {
     unit_amount_minor: i64,
     discount_minor: i64,
     total_minor: i64,
+    due_date: Option<NaiveDate>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -316,7 +324,7 @@ struct Encaissement {
     reversed_at: Option<DateTime<Utc>>,
 }
 
-/// Facture complète : lignes, échéances et encaissements affectés.
+/// Facture complète : lignes, échéances, encaissements affectés et avoirs.
 pub async fn detail(
     op: &mut Operation<'_>,
     id: Uuid,
@@ -328,7 +336,8 @@ pub async fn detail(
     let tenant_id = op.acteur.tenant_id();
     // Identifiants v7 : leur ordre est celui de la création.
     let lignes: Vec<LigneFacture> = sqlx::query_as(
-        "SELECT id, fee_id, description, quantity, unit_amount_minor, discount_minor, total_minor
+        "SELECT id, fee_id, description, quantity, unit_amount_minor, discount_minor, total_minor,
+                due_date
          FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY id",
     )
     .bind(tenant_id)
@@ -353,6 +362,8 @@ pub async fn detail(
     .bind(id)
     .fetch_all(&mut **op)
     .await?;
+    // Une affectation qu'un avoir ou un remboursement a remplacée n'est pas un
+    // paiement annulé : seul un paiement annulé garde sa ligne et sa date.
     let encaissements: Vec<Encaissement> = if op.peut("payment.read") {
         sqlx::query_as(
             "SELECT a.payment_id, p.number, p.paid_at, m.name AS methode, a.amount_invoice_minor,
@@ -361,7 +372,9 @@ pub async fn detail(
              JOIN payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
              JOIN payment_methods m ON m.tenant_id = p.tenant_id AND m.id = p.payment_method_id
              LEFT JOIN exchange_rates x ON x.tenant_id = a.tenant_id AND x.id = a.exchange_rate_id
-             WHERE a.tenant_id = $1 AND a.invoice_id = $2 ORDER BY p.paid_at, a.id",
+             WHERE a.tenant_id = $1 AND a.invoice_id = $2
+               AND (a.reversed_at IS NULL OR a.reversed_at = p.reversed_at)
+             ORDER BY p.paid_at, a.id",
         )
         .bind(tenant_id)
         .bind(id)
@@ -370,6 +383,7 @@ pub async fn detail(
     } else {
         Vec::new()
     };
+    let avoirs = avoirs::de_la_facture(op, id).await?;
     let mut corps = facture.json();
     corps["lines"] = lignes
         .iter()
@@ -382,6 +396,8 @@ pub async fn detail(
                 "unit_amount_minor": ligne.unit_amount_minor,
                 "discount_minor": ligne.discount_minor,
                 "total_minor": ligne.total_minor,
+                // Vide sur les lignes d'avant la migration 0048.
+                "due_date": ligne.due_date.or(facture.due_date),
                 "discounts": remises.iter()
                     .filter(|remise| remise.invoice_line_id == ligne.id)
                     .map(|remise| json!({
@@ -417,6 +433,16 @@ pub async fn detail(
             })
         })
         .collect();
+    let mut notes: Vec<Value> = avoirs
+        .iter()
+        .map(|avoir| {
+            json!({
+                "id": avoir.id, "number": avoir.number, "amount_minor": avoir.amount_minor,
+                "released_minor": avoir.released_minor, "reason": avoir.reason,
+                "issued_at": avoir.issued_at,
+            })
+        })
+        .collect();
     if !familiale {
         let auteurs = Auteurs::charger(
             op,
@@ -424,13 +450,19 @@ pub async fn detail(
                 Some(facture.created_by),
                 facture.issued_by,
                 facture.voided_by,
-            ],
+            ]
+            .into_iter()
+            .chain(avoirs.iter().map(|avoir| Some(avoir.issued_by))),
         )
         .await?;
+        for (note, avoir) in notes.iter_mut().zip(&avoirs) {
+            note["issued_by"] = auteurs.json(Some(avoir.issued_by));
+        }
         corps["created_by"] = auteurs.json(Some(facture.created_by));
         corps["issued_by"] = auteurs.json(facture.issued_by);
         corps["voided_by"] = auteurs.json(facture.voided_by);
     }
+    corps["credit_notes"] = notes.into();
     Ok(corps)
 }
 
@@ -443,15 +475,30 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
     Ok(Json(corps).into_response())
 }
 
-/// Verrouille une facture du périmètre ; renvoie son statut et l'encaissé.
-async fn verrouiller(
+/// État d'une facture verrouillée.
+#[derive(Debug, sqlx::FromRow)]
+pub struct Verrouillee {
+    pub number: Option<String>,
+    pub currency: String,
+    pub total_minor: i64,
+    pub paid_minor: i64,
+    pub credited_minor: i64,
+    pub balance_minor: i64,
+    pub status: String,
+    pub version: i64,
+}
+
+/// Verrouille une facture du périmètre et renvoie son état.
+pub async fn verrouiller(
     op: &mut Operation<'_>,
     id: Uuid,
     perimetre: &Perimetre,
-) -> Result<(String, i64), ErreurApi> {
+) -> Result<Verrouillee, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     sqlx::query_as(
-        "SELECT i.status, i.paid_minor FROM invoices i
+        "SELECT i.number, i.currency, i.total_minor, i.paid_minor, i.credited_minor,
+                i.balance_minor, i.status, i.version
+         FROM invoices i
          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
          WHERE i.tenant_id = $1 AND i.id = $2 AND ($3 OR e.class_id = ANY($4))
          FOR UPDATE OF i",
@@ -472,8 +519,8 @@ pub async fn emettre_une(
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "invoice.update").await?;
     let perimetre = op.perimetre("invoice.update").await?;
-    let (statut, _) = verrouiller(&mut op, id, &perimetre).await?;
-    if statut != "draft" {
+    let facture = verrouiller(&mut op, id, &perimetre).await?;
+    if facture.status != "draft" {
         return Err(ErreurApi::conflit(
             "INVOICE_NOT_DRAFT",
             "Cette facture est déjà émise ou annulée.",
@@ -491,8 +538,8 @@ pub struct SaisieAnnulation {
     reason: String,
 }
 
-/// Annule une facture sans encaissement. Son numéro reste attribué, et ses
-/// frais redeviennent facturables.
+/// Annule une facture sans encaissement ni avoir. Son numéro reste attribué, et
+/// ses frais redeviennent facturables.
 pub async fn annuler(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -507,17 +554,23 @@ pub async fn annuler(
     if !erreurs.is_empty() {
         return Err(ErreurApi::validation(erreurs));
     }
-    let (statut, encaisse) = verrouiller(&mut op, id, &perimetre).await?;
-    if statut == "void" {
+    let facture = verrouiller(&mut op, id, &perimetre).await?;
+    if facture.status == "void" {
         return Err(ErreurApi::conflit(
             "INVOICE_ALREADY_VOID",
             "Cette facture est déjà annulée.",
         ));
     }
-    if encaisse > 0 {
+    if facture.credited_minor > 0 {
+        return Err(ErreurApi::conflit(
+            "INVOICE_HAS_CREDIT_NOTES",
+            "Cette facture a déjà un avoir : elle ne s'annule plus. Établissez un avoir pour le reste.",
+        ));
+    }
+    if facture.paid_minor > 0 {
         return Err(ErreurApi::conflit(
             "INVOICE_HAS_PAYMENTS",
-            "Un encaissement est affecté à cette facture. Annulez d'abord le paiement.",
+            "Un paiement règle déjà cette facture. Corrigez-la par un avoir, ou annulez d'abord ce paiement s'il est faux.",
         ));
     }
     exiger_confirmation(&op, &etat, &entetes)?;
@@ -537,7 +590,7 @@ pub async fn annuler(
         "invoice.voided",
         "invoice",
         Some(id),
-        Some(&json!({ "status": statut })),
+        Some(&json!({ "status": facture.status })),
         Some(&json!({ "status": "void", "reason": motif })),
     )
     .await?;
