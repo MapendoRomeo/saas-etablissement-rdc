@@ -9,20 +9,24 @@ import {
   ReceiptText,
   Wallet,
 } from "lucide-react";
+import { AlerteErreur } from "@/components/patterns/alerte";
 import { APLATS } from "@/components/patterns/aplats";
 import { Avancement } from "@/components/patterns/avancement";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { SectionPage } from "@/components/patterns/page";
 import { StatusBadge, Statut } from "@/components/patterns/status-badge";
+import { Button } from "@/components/ui/button";
 import { BoutonFichier } from "@/features/famille/bouton-fichier";
 import { Ligne, SqueletteAplats, Valeur } from "@/features/famille/ligne";
 import { FRAICHEUR, formatDateSimple, nomFichier } from "@/features/famille/textes";
 import type { Facture, FinancesEnfant, Paiement } from "@/features/famille/types";
-import { soldeeParAvoir } from "@/features/finance/affichage";
+import { soldeeParAvoir, valeurRemise } from "@/features/finance/affichage";
+import type { Remise } from "@/features/finance/types";
 import { telecharger } from "@/lib/api/client";
-import { useLecture } from "@/lib/api/requetes";
+import { useLecture, type PageApi } from "@/lib/api/requetes";
 import { formatLongDate, formatMontant, type Currency } from "@/lib/format";
+import { usePermissions, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 /** Prochaine somme attendue dans une devise, hors retard, et sa date limite. */
@@ -126,7 +130,7 @@ function Soldes({
             </dt>
             {/* La taille suit la largeur de l'aplat : des millions de francs tiennent. */}
             <dd className="@container pt-1">
-              <Valeur className="text-[length:clamp(1.75rem,14cqi,3.75rem)] leading-[1.1] tracking-[-0.035em]">
+              <Valeur className="text-solde">
                 {formatMontant(total.balance_minor, total.currency)}
               </Valeur>
             </dd>
@@ -256,8 +260,9 @@ function AvoirsFacture({ facture }: { facture: Facture }) {
 }
 
 function LigneFacture({ facture }: { facture: Facture }) {
-  const { currency, installments } = facture;
+  const { currency, installments, payment_plan: accorde } = facture;
   const ouverte = facture.balance_minor > 0 && facture.status !== "void";
+  const nombre = `${installments.length} échéance${installments.length > 1 ? "s" : ""}`;
   return (
     <Ligne
       titre={facture.number}
@@ -281,28 +286,114 @@ function LigneFacture({ facture }: { facture: Facture }) {
         </p>
       ) : null}
       <AvoirsFacture facture={facture} />
-      {ouverte && installments.length > 1 ? (
-        <details className="group/echeances mt-3">
+      {ouverte && (accorde || installments.length > 1) ? (
+        // Des dates convenues avec l'école se lisent sans avoir à les chercher.
+        <details open={Boolean(accorde)} className="group/echeances mt-3">
           <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-full bg-survol pr-3.5 pl-4.5 text-small font-semibold text-texte-1 transition-colors hover:bg-selection [&::-webkit-details-marker]:hidden">
-            Voir les {installments.length} échéances
+            {accorde ? `Échéancier accordé : ${nombre}` : `Voir les ${nombre}`}
             <ChevronDown
               aria-hidden="true"
               className="size-4.5 transition-transform duration-200 ease-out group-open/echeances:rotate-180"
             />
           </summary>
+          {accorde ? (
+            <p className="mt-3 text-small wrap-anywhere text-texte-2">
+              L&apos;école a accordé ces dates le{" "}
+              {formatLongDate(accorde.granted_at)}. Motif : {accorde.reason}
+            </p>
+          ) : null}
           <ul className="mt-3 rounded-lg bg-structure px-4 py-1.5">
             {installments.map((echeance) => (
               <LigneEcheance
                 key={echeance.sequence}
                 echeance={echeance}
                 devise={currency}
-                avecAvoir={(facture.credited_minor ?? 0) > 0}
+                // Un avoir baisse un échéancier au lieu d'en couvrir les dates.
+                avecAvoir={!accorde && (facture.credited_minor ?? 0) > 0}
               />
             ))}
           </ul>
         </details>
       ) : null}
     </Ligne>
+  );
+}
+
+/** Ce que l'école a répondu à une demande de remise, et pourquoi. */
+function LigneRemise({ remise }: { remise: Remise }) {
+  const accordee = remise.status === "approved";
+  // Une remise ne vaut que pour son année : plus rien à en attendre ensuite.
+  const enCours = useSession().current_year?.id === remise.year.id;
+  const deduit = remise.applied
+    .map(({ amount_minor, currency }) => formatMontant(amount_minor, currency))
+    .join(" et ");
+  return (
+    <Ligne
+      titre={remise.fee?.name ?? "Tous les frais de l'année"}
+      detail={
+        <>
+          {accordee ? "Accordée" : "Refusée"}
+          {remise.decided_at ? ` le ${formatLongDate(remise.decided_at)}` : ""} ·{" "}
+          {remise.year.name}
+        </>
+      }
+      valeur={
+        <span className={accordee ? undefined : "font-normal text-texte-2"}>
+          {valeurRemise(remise)}
+        </span>
+      }
+    >
+      <div className="mt-1 flex flex-col gap-1 text-small wrap-anywhere text-texte-2 tabular">
+        <p>Motif de la demande : {remise.reason}</p>
+        {remise.decision_note ? (
+          <p>Réponse de l&apos;école : {remise.decision_note}</p>
+        ) : null}
+        {accordee && deduit ? (
+          <p>Déjà déduits de vos factures : {deduit}</p>
+        ) : accordee && enCours ? (
+          <p>Elle sera déduite de la prochaine facture.</p>
+        ) : null}
+        {accordee ? null : (
+          <p>Pour en parler, adressez-vous à l&apos;école.</p>
+        )}
+      </div>
+    </Ligne>
+  );
+}
+
+/** Absente tant que l'école n'a rien décidé. */
+function Remises({ eleveId }: { eleveId: string }) {
+  const { peut } = usePermissions();
+  const { data, error, refetch } = useLecture<PageApi<Remise>>(
+    peut("invoice.read") ? "/finance/discounts" : null,
+    {
+      parametres: { student_id: eleveId, page_size: 100 },
+      fraicheur: FRAICHEUR,
+    },
+  );
+  if (error && !data) {
+    return (
+      <AlerteErreur
+        titre="Les remises n'ont pas pu être chargées."
+        action={
+          <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+            Réessayer
+          </Button>
+        }
+      />
+    );
+  }
+  // Un parent qui travaille à l'école lit aussi les demandes : pas ici.
+  const decidees = data?.items.filter(({ status }) => status !== "pending") ?? [];
+  if (decidees.length === 0) return null;
+  return (
+    <SectionPage titre="Remises" className="gap-1">
+      <ul>
+        {decidees.map((remise) => (
+          <LigneRemise key={remise.id} remise={remise} />
+        ))}
+      </ul>
+    </SectionPage>
   );
 }
 
@@ -338,6 +429,7 @@ export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
     `/family/children/${eleveId}/finance`,
     { fraicheur: FRAICHEUR },
   );
+  const remises = <Remises eleveId={eleveId} />;
   return (
     <EtatLecture
       lecture={finances}
@@ -353,11 +445,15 @@ export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
         invoices.length === 0 && payments.length === 0
       }
       vide={
-        <EmptyState
-          icon={Wallet}
-          title="Aucune facture n'a encore été émise."
-          description="Les factures, les paiements et les reçus apparaîtront ici."
-        />
+        // Une remise peut être décidée avant la première facture.
+        <div className="flex max-w-texte flex-col gap-7">
+          <EmptyState
+            icon={Wallet}
+            title="Aucune facture n'a encore été émise."
+            description="Les factures, les paiements et les reçus apparaîtront ici."
+          />
+          {remises}
+        </div>
       }
     >
       {({ currency_totals, invoices, payments }) => (
@@ -379,6 +475,7 @@ export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
               <p className="text-body text-texte-2">Aucune facture.</p>
             )}
           </SectionPage>
+          {remises}
           <SectionPage titre="Paiements et reçus" className="gap-1">
             {payments.length > 0 ? (
               <ul>

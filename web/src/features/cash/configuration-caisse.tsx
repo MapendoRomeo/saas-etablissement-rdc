@@ -8,9 +8,11 @@
 
 import * as React from "react";
 import { Ban, Plus } from "lucide-react";
+import { useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   ActionsFormulaire,
+  Champ,
   ChampChoix,
   ChampInterrupteur,
   ChampSegmente,
@@ -22,15 +24,22 @@ import {
 } from "@/components/formulaire";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { SectionPage } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
-import { Tableau } from "@/components/patterns/tableau";
+import { Tableau, type Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { usePermissions } from "@/lib/session";
-import { DEVISES, GENRES_MODE } from "@/features/cash/affichage";
+import {
+  DEVISES,
+  GENRES_MODE,
+  nomsCaissiers,
+} from "@/features/cash/affichage";
 import type {
   Caisse,
+  Caissier,
   CategorieDepense,
   GenreMode,
   ModePaiement,
@@ -72,7 +81,7 @@ function Referentiel<T extends { id: string; name: string; active: boolean }>({
   vide: string;
   modifiable: boolean;
   etats: LibellesEtat;
-  colonnes: { cle: string; titre: string; rendu: (ligne: T) => React.ReactNode }[];
+  colonnes: Colonne<T>[];
   formulaire: (element: T | null, surFin: () => void) => React.ReactNode;
 }) {
   const lecture = useLecture<{ items: T[] }>(chemin);
@@ -168,6 +177,7 @@ function Modes({ modifiable }: { modifiable: boolean }) {
         {
           cle: "reference",
           titre: "Référence",
+          mobile: "precision",
           rendu: (m) => (m.requires_reference ? "Obligatoire" : "Facultative"),
         },
       ]}
@@ -248,6 +258,15 @@ function Caisses({ modifiable }: { modifiable: boolean }) {
       colonnes={[
         { cle: "currency", titre: "Devise", rendu: (c) => c.currency },
         {
+          cle: "cashiers",
+          titre: "Caissiers",
+          mobile: "precision",
+          rendu: (c) =>
+            c.cashiers.length === 0
+              ? "Tous les caissiers"
+              : nomsCaissiers(c.cashiers),
+        },
+        {
           cle: "session",
           titre: "Aujourd'hui",
           rendu: (c) => (c.open_session ? "Ouverte" : "Fermée"),
@@ -260,11 +279,23 @@ function Caisses({ modifiable }: { modifiable: boolean }) {
   );
 }
 
-const schemaCaisse = z.object({
-  name: texteRequis("Indiquez le nom de la caisse.", 60),
-  currency: choixRequis("Choisissez une devise."),
-  active: z.boolean(),
-});
+const CAISSIERS = [
+  { valeur: "tous", libelle: "Tous" },
+  { valeur: "certains", libelle: "Certains" },
+];
+
+const schemaCaisse = z
+  .object({
+    name: texteRequis("Indiquez le nom de la caisse.", 60),
+    currency: choixRequis("Choisissez une devise."),
+    caissiers: z.enum(["tous", "certains"]),
+    cashier_ids: z.array(z.string()),
+    active: z.boolean(),
+  })
+  .refine((s) => s.caissiers === "tous" || s.cashier_ids.length > 0, {
+    path: ["cashier_ids"],
+    message: "Choisissez au moins une personne.",
+  });
 
 function FormulaireCaisse({
   caisse,
@@ -273,21 +304,38 @@ function FormulaireCaisse({
   caisse: Caisse | null;
   surFin: () => void;
 }) {
+  const actuels = caisse?.cashiers ?? [];
   const formulaire = useFormulaire({
     schema: schemaCaisse,
     valeurs: {
       name: caisse?.name ?? "",
       currency: caisse?.currency ?? "",
+      caissiers: actuels.length > 0 ? "certains" : "tous",
+      cashier_ids: actuels.map(({ user_id }) => user_id),
       active: caisse?.active ?? true,
     },
   });
+  const reservee =
+    useWatch({ control: formulaire.control, name: "caissiers" }) === "certains";
   const enregistrer = useEcriture<z.output<typeof schemaCaisse>, Caisse>({
     methode: caisse ? "PUT" : "POST",
     chemin: caisse ? `/finance/cash-registers/${caisse.id}` : "/finance/cash-registers",
-    corps: (saisie) =>
-      caisse
-        ? { ...saisie, campus_id: caisse.campus?.id ?? null, version: caisse.version }
-        : saisie,
+    corps: ({ caissiers, cashier_ids, ...saisie }) => {
+      const choisis = caissiers === "tous" ? [] : cashier_ids;
+      const inchanges =
+        choisis.length === actuels.length &&
+        actuels.every(({ user_id }) => choisis.includes(user_id));
+      return {
+        ...saisie,
+        // Une liste inchangée ne part pas : l'API y refuserait un caissier qui
+        // n'encaisse plus, et la caisse ne pourrait plus être mise hors service.
+        ...(!inchanges && { cashier_ids: choisis }),
+        ...(caisse && {
+          campus_id: caisse.campus?.id ?? null,
+          version: caisse.version,
+        }),
+      };
+    },
     invalide: ["/finance"],
     succes: "Caisse enregistrée.",
     apresSucces: surFin,
@@ -306,9 +354,83 @@ function FormulaireCaisse({
             : undefined
         }
       />
+      <ChampSegmente
+        nom="caissiers"
+        libelle="Caissiers"
+        segments={CAISSIERS}
+        aide={
+          reservee
+            ? "Seules les personnes choisies peuvent ouvrir cette caisse."
+            : "Toute personne qui encaisse peut ouvrir cette caisse."
+        }
+      />
+      {reservee ? <ChoixCaissiers actuels={actuels} /> : null}
       <ChampInterrupteur nom="active" libelle="Caisse en service" />
       <ActionsFormulaire libelle="Enregistrer la caisse" surAnnulation={surFin} />
     </Formulaire>
+  );
+}
+
+/** Personnes qui encaissent, à cocher par leur nom. */
+function ChoixCaissiers({ actuels }: { actuels: readonly Caissier[] }) {
+  const lecture = useLecture<{ items: Caissier[] }>(
+    "/finance/cash-registers/cashiers",
+  );
+  return (
+    <EtatLecture
+      lecture={lecture}
+      titreErreur="Les personnes qui encaissent n'ont pas pu être chargées."
+      chargement={
+        <SkeletonTable rows={2} columns={1} label="Chargement des personnes…" />
+      }
+    >
+      {({ items }) => {
+        // Un caissier qui a perdu ce droit reste coché : le retirer sans le dire
+        // pourrait vider la liste, donc ouvrir la caisse à tous.
+        const partis = actuels.filter(
+          ({ user_id }) => !items.some((personne) => personne.user_id === user_id),
+        );
+        return (
+          <Champ nom="cashier_ids" libelle="Personnes" groupe>
+            {({ id, value, onChange, ...controle }) => {
+              const choisies = value as unknown as string[];
+              return (
+                <div
+                  id={id}
+                  role="group"
+                  aria-label="Personnes"
+                  aria-describedby={controle["aria-describedby"]}
+                  className="flex flex-col"
+                >
+                  {[...items, ...partis].map((personne) => (
+                    <label
+                      key={personne.user_id}
+                      className="flex min-h-11 cursor-pointer items-center gap-3 text-small md:min-h-9 pointer-coarse:min-h-11"
+                    >
+                      <Checkbox
+                        checked={choisies.includes(personne.user_id)}
+                        aria-invalid={controle["aria-invalid"]}
+                        onCheckedChange={(cochee) =>
+                          onChange(
+                            cochee === true
+                              ? [...choisies, personne.user_id]
+                              : choisies.filter((c) => c !== personne.user_id),
+                          )
+                        }
+                      />
+                      <span className="min-w-0 break-words">
+                        {personne.label}
+                        {partis.includes(personne) ? " · n'encaisse plus" : null}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              );
+            }}
+          </Champ>
+        );
+      }}
+    </EtatLecture>
   );
 }
 

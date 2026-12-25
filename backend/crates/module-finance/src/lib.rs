@@ -12,6 +12,7 @@ mod avoir_pdf;
 mod avoirs;
 mod calcul;
 mod commun;
+mod echeanciers;
 mod facturation;
 mod facture_pdf;
 mod factures;
@@ -83,6 +84,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/finance/invoices/{id}/credit-notes",
             post(avoirs::emettre),
+        )
+        .route(
+            "/api/v1/finance/invoices/{id}/payment-plan",
+            post(echeanciers::accorder).delete(echeanciers::retirer),
         )
         .route(
             "/api/v1/finance/invoices/{id}/rebill",

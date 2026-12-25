@@ -289,6 +289,29 @@ impl Jeu {
         id
     }
 
+    /// Échéancier du solde actuel : `(jours depuis aujourd'hui, montant)`.
+    pub async fn echeancier(&self, facture: Uuid, echeances: &[(i64, i64)]) {
+        self.sql(
+            "WITH accorde AS (
+                 INSERT INTO payment_plans
+                     (id, tenant_id, invoice_id, amount_minor, credited_minor, reason, granted_by)
+                 SELECT gen_random_uuid(), tenant_id, id, balance_minor, credited_minor,
+                        'Perte d''emploi du père', created_by
+                   FROM invoices WHERE tenant_id = $1 AND id = ($2 ->> 'facture')::uuid
+                 RETURNING id)
+             INSERT INTO payment_plan_installments
+                 (id, tenant_id, plan_id, sequence, due_date, amount_minor, before_minor)
+             SELECT gen_random_uuid(), $1, accorde.id, v.rang::int,
+                    current_date + (v.echeance ->> 0)::int, (v.echeance ->> 1)::bigint,
+                    (sum((v.echeance ->> 1)::bigint) OVER (ORDER BY v.rang)
+                     - (v.echeance ->> 1)::bigint)::bigint
+             FROM accorde,
+                  jsonb_array_elements($2 -> 'echeances') WITH ORDINALITY AS v(echeance, rang)",
+            json!({ "facture": facture, "echeances": echeances }),
+        )
+        .await;
+    }
+
     pub async fn paiement(&self, eleve: Uuid, montant: i64, statut: &str) -> (Uuid, Uuid) {
         let (paiement, recu) = (Uuid::now_v7(), Uuid::now_v7());
         let parametres = json!({

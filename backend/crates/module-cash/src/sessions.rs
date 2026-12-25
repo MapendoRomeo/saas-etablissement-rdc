@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
+use crate::caisses;
 use crate::commun::{Controle, LECTURE_TRESORERIE, pour_audit};
 
 /// Espèces entrées et sorties d'une session `s`. Une dépense contre-passée est
@@ -223,6 +224,17 @@ pub async fn ouvrir(
         return Err(ErreurApi::regle(
             "CASH_REGISTER_INACTIVE",
             format!("La caisse « {nom} » est désactivée."),
+        ));
+    }
+    // Relue sous le verrou : un caissier que l'on vient de retirer n'entre plus.
+    let caisse = caisses::lire(&mut op, saisie.cash_register_id).await?;
+    if caisse["can_open"] != json!(true) {
+        return Err(ErreurApi::nouvelle(
+            StatusCode::FORBIDDEN,
+            "CASHIER_NOT_ALLOWED",
+            format!(
+                "La caisse « {nom} » est réservée à d'autres caissiers. Pour l'ouvrir, adressez-vous à la personne qui configure les caisses."
+            ),
         ));
     }
     let id = Uuid::now_v7();

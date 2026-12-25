@@ -6,12 +6,16 @@
 mod avoirs;
 #[path = "api/caisse.rs"]
 mod caisse;
+#[path = "api/caissiers.rs"]
+mod caissiers;
 #[path = "api/commun.rs"]
 mod commun;
 #[path = "api/concurrence.rs"]
 mod concurrence;
 #[path = "api/configuration.rs"]
 mod configuration;
+#[path = "api/credits.rs"]
+mod credits;
 #[path = "api/depenses.rs"]
 mod depenses;
 #[path = "api/droits.rs"]

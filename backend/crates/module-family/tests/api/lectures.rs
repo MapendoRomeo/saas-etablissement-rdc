@@ -690,6 +690,78 @@ async fn un_avoir_baisse_le_reste_a_payer_montre_a_la_famille() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn la_famille_lit_l_echeancier_accorde_et_son_motif() {
+    let jeu = Jeu::nouveau().await;
+    let enfant = &jeu.ecole.eleves_a[0];
+    let parent = &jeu.ecole.parent;
+    let facture = jeu.facture(enfant, "partially_paid", 4_000).await;
+    let lire = async || jeu.ressource(parent, enfant.id, "finance").await;
+    let avant = lire().await;
+    assert_eq!(avant["invoices"][0]["payment_plan"], Value::Null);
+    assert_eq!(avant["currency_totals"][0]["overdue_minor"], 6_000);
+
+    // Les 260 USD qui restent, en trois dates à venir.
+    jeu.echeancier(facture, &[(15, 8_667), (45, 8_667), (75, 8_666)])
+        .await;
+    let corps = lire().await;
+    let vue = &corps["invoices"][0];
+    let accorde = &vue["payment_plan"];
+    assert_eq!(
+        cles(accorde),
+        ["amount_minor", "granted_at", "reason"],
+        "le motif, jamais l'auteur"
+    );
+    assert_eq!(
+        (&accorde["amount_minor"], &accorde["reason"]),
+        (&json!(26_000), &json!("Perte d'emploi du père"))
+    );
+    let echeances = vue["installments"].as_array().expect("échéances");
+    assert_eq!(echeances.len(), 3);
+    assert_eq!(
+        cles(&echeances[0]),
+        [
+            "amount_minor",
+            "due_date",
+            "label",
+            "overdue",
+            "paid_minor",
+            "sequence",
+        ]
+    );
+    assert_eq!(echeances[0]["label"], "Échéance 1");
+    assert_eq!(
+        (&vue["next_due_date"], &vue["due_date"], &vue["overdue"]),
+        (
+            &echeances[0]["due_date"],
+            &echeances[2]["due_date"],
+            &json!(false)
+        )
+    );
+    assert_eq!(corps["currency_totals"][0]["overdue_minor"], 0);
+    assert_eq!(corps["currency_totals"][0]["balance_minor"], 26_000);
+    let accueil = &jeu.enfants(parent).await[0];
+    assert_eq!(accueil["alerts"]["overdue_invoices"], 0);
+
+    // Un paiement règle la première échéance et entame la deuxième.
+    jeu.sql(
+        "UPDATE invoices SET paid_minor = 13000 WHERE tenant_id = $1 AND id = ($2 ->> 'id')::uuid",
+        json!({ "id": facture }),
+    )
+    .await;
+    let corps = lire().await;
+    let vue = &corps["invoices"][0];
+    let regles: Vec<&Value> = vue["installments"]
+        .as_array()
+        .expect("échéances")
+        .iter()
+        .map(|echeance| &echeance["paid_minor"])
+        .collect();
+    assert_eq!(regles, [&json!(8_667), &json!(333), &json!(0)]);
+    assert_eq!(vue["next_due_date"], vue["installments"][1]["due_date"]);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn aucune_donnee_medicale_interne_ou_d_un_camarade_ne_sort() {
     let jeu = Jeu::nouveau().await;
     for eleve in &jeu.ecole.eleves_a {

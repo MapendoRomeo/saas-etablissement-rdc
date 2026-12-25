@@ -97,6 +97,7 @@ export function ListeRemboursements() {
           {
             cle: "created_at",
             titre: "Demandé le",
+            mobile: "precision",
             rendu: (r) => formatDate(r.created_at),
           },
           {

@@ -120,6 +120,8 @@ function OngletFactures({
             cle: "due",
             titre: "Prochaine échéance",
             mobile: "masquee",
+            // Sur deux lignes, l'en-tête laisse la place aux montants à 1024 px.
+            className: "whitespace-normal",
             rendu: (facture) => dateOuTiret(facture.next_due_date),
           },
           {
@@ -210,8 +212,7 @@ function OngletSoldes({
         {
           cle: "matricule",
           titre: "Matricule",
-          secondaire: true,
-          mobile: "masquee",
+          mobile: "precision",
           rendu: (solde) => solde.student.matricule,
         },
         {
@@ -222,7 +223,7 @@ function OngletSoldes({
         {
           cle: "oldest",
           titre: "En retard depuis",
-          mobile: "masquee",
+          mobile: "precision",
           rendu: (solde) =>
             solde.oldest_due_date ? formatDate(solde.oldest_due_date) : "—",
         },
@@ -230,7 +231,7 @@ function OngletSoldes({
           cle: "overdue",
           titre: "En retard",
           alignement: "droite",
-          mobile: "masquee",
+          mobile: "precision",
           rendu: (solde) => (
             <MontantsParDevise
               montants={montants(solde, "overdue_minor")}

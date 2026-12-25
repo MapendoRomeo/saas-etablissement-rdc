@@ -3,7 +3,9 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use crate::commun::{CAISSES, CATEGORIES, DEPENSES, MODES, PAIEMENTS, SESSIONS, Scene, id, refuse};
+use crate::commun::{
+    CAISSES, CATEGORIES, DEPENSES, GUICHET, MODES, PAIEMENTS, SESSIONS, Scene, id, refuse,
+};
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
@@ -49,6 +51,52 @@ async fn un_mode_de_paiement_se_cree_se_modifie_et_se_desactive() {
         .await;
     assert_eq!(actifs["items"].as_array().map(Vec::len), Some(2));
     assert_eq!(scene.banc.audits("payment_method.saved").await, 4);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_mode_desactive_n_encaisse_plus_tant_qu_il_n_est_pas_reactive() {
+    let scene = Scene::ouverte().await;
+    let regler = async |active: bool, version: i64| {
+        let saisie = json!({
+            "name": "Espèces", "kind": "cash", "active": active, "version": version,
+        });
+        let chemin = format!("{MODES}/{}", scene.especes);
+        let (statut, mode) = scene
+            .banc
+            .appeler("PUT", &chemin, &scene.comptable, Some(saisie))
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{mode}");
+        let (_, guichet) = scene.lire(GUICHET, &scene.comptable).await;
+        let modes = guichet["methods"].as_array().expect("modes du guichet");
+        assert_eq!(
+            modes.iter().any(|mode| id(mode) == scene.especes),
+            active,
+            "le guichet ne propose que les modes actifs : {guichet}"
+        );
+    };
+
+    regler(false, 1).await;
+    refuse(
+        scene
+            .poster_cle(
+                PAIEMENTS,
+                &scene.comptable,
+                scene.especes(1_000, "USD", &[]),
+            )
+            .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "PAYMENT_METHOD_INACTIVE",
+    );
+    assert_eq!(
+        scene
+            .compter("SELECT count(*) FROM payments WHERE tenant_id = $1")
+            .await,
+        0
+    );
+
+    regler(true, 2).await;
+    scene.encaisser(scene.especes(1_000, "USD", &[])).await;
 }
 
 #[tokio::test]

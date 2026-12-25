@@ -33,7 +33,7 @@ macro_rules! montant_en_retard {
                ELSE coalesce(
                    (SELECT coalesce(sum(t.amount_minor - t.paid_minor)
                                     FILTER (WHERE t.due_date < j.jour), 0)
-                    FROM invoice_installments t
+                    FROM echeances_en_vigueur t
                     WHERE t.tenant_id = f.tenant_id AND t.invoice_id = f.id
                     HAVING count(*) > 0),
                    CASE WHEN f.due_date < j.jour THEN f.balance_minor ELSE 0 END)

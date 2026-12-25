@@ -150,6 +150,8 @@ export type Facture = {
     paid_minor: number;
     overdue: boolean;
   }[];
+  /** Dates accordées par l'école ; absent d'une réponse ancienne : aucune. */
+  payment_plan?: { amount_minor: number; reason: string; granted_at: string } | null;
   credit_notes?: {
     id: string;
     number: string;

@@ -619,7 +619,7 @@ function SaisieMontant({ devise }: { devise: Currency }) {
           onClick={(evenement) =>
             evenement.currentTarget.querySelector("input")?.focus()
           }
-          className="flex cursor-text items-baseline gap-3 border-b-2 border-current/25 pt-3 pb-2 text-[clamp(2.75rem,14cqi,5.25rem)] leading-none font-semibold tracking-tighter tabular transition-colors focus-within:border-current"
+          className="flex cursor-text items-baseline gap-3 border-b-2 border-current/25 pt-3 pb-2 text-encaisse leading-none font-semibold tracking-tighter tabular transition-colors focus-within:border-current"
         >
           <span className="inline-grid min-w-0 max-w-full overflow-hidden">
             <span
@@ -640,7 +640,7 @@ function SaisieMontant({ devise }: { devise: Currency }) {
               className="col-start-1 row-start-1 w-0 min-w-full bg-transparent tracking-tighter outline-none placeholder:text-current placeholder:opacity-35"
             />
           </span>
-          <span className="text-[0.42em] font-medium tracking-normal">
+          <span className="text-unite-saisie font-medium tracking-normal">
             {devise}
           </span>
         </div>

@@ -12,9 +12,10 @@ use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre, Resultat, page};
 use uuid::Uuid;
 
-use crate::avoirs;
 use crate::commun::{Auteurs, annee, aujourdhui, nom_personne, texte, vue_familiale};
+use crate::echeanciers::Echeancier;
 use crate::facturation::emettre;
+use crate::{avoirs, echeanciers};
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Facture {
@@ -79,9 +80,11 @@ impl Facture {
     }
 }
 
-/// Tables, retard compris. Le retard se lit sur les échéances : une facture en
-/// plusieurs tranches est en retard dès qu'une tranche passée n'est pas soldée.
-/// `$2` est la date du jour de l'établissement.
+/// Tables, retard compris. Le retard se lit sur les échéances en vigueur : une
+/// facture en plusieurs tranches est en retard dès qu'une tranche passée n'est
+/// pas soldée. Le statut se lit dans la sous-requête : une facture soldée, le cas
+/// le plus fréquent, n'ouvre pas la vue. `$2` est la date du jour de
+/// l'établissement.
 macro_rules! source_factures {
     () => {
         " FROM invoices i
@@ -93,10 +96,10 @@ macro_rules! source_factures {
           LEFT JOIN LATERAL (
               SELECT coalesce(sum(x.amount_minor - x.paid_minor)
                               FILTER (WHERE x.due_date < $2), 0)::bigint AS montant,
-                     min(x.due_date) AS prochaine
-              FROM invoice_installments x
-              WHERE x.tenant_id = i.tenant_id AND x.invoice_id = i.id
-                AND x.paid_minor < x.amount_minor) r ON i.status IN ('issued', 'partially_paid') "
+                     min(x.due_date) AS prochaine, max(x.due_date) AS derniere
+              FROM echeances_en_vigueur x
+              WHERE i.status IN ('issued', 'partially_paid') AND x.tenant_id = i.tenant_id
+                AND x.invoice_id = i.id AND x.paid_minor < x.amount_minor) r ON true "
     };
 }
 
@@ -115,7 +118,8 @@ macro_rules! selection_factures {
             "SELECT i.id, i.number, i.student_id, s.matricule, ",
             nom_personne!(),
             " AS eleve, c.id AS classe_id, c.display_name AS classe, i.academic_year_id,
-                y.name AS annee, i.issue_date, i.due_date, i.currency, i.subtotal_minor,
+                y.name AS annee, i.issue_date, coalesce(r.derniere, i.due_date) AS due_date,
+                i.currency, i.subtotal_minor,
                 i.discount_minor, i.total_minor, i.paid_minor, i.credited_minor,
                 i.balance_minor, i.status,
                 i.void_reason, i.voided_at, i.voided_by, i.issued_by, i.created_by, i.created_at,
@@ -355,7 +359,7 @@ pub async fn detail(
     .fetch_all(&mut **op)
     .await?;
     let echeances: Vec<(i32, String, NaiveDate, i64, i64)> = sqlx::query_as(
-        "SELECT sequence, label, due_date, amount_minor, paid_minor FROM invoice_installments
+        "SELECT sequence, label, due_date, amount_minor, paid_minor FROM echeances_en_vigueur
          WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY sequence",
     )
     .bind(tenant_id)
@@ -364,7 +368,10 @@ pub async fn detail(
     .await?;
     // Une affectation qu'un avoir ou un remboursement a remplacée n'est pas un
     // paiement annulé : seul un paiement annulé garde sa ligne et sa date.
-    let encaissements: Vec<Encaissement> = if op.peut("payment.read") {
+    let paiements = op.perimetre("payment.read").await?;
+    let encaissements: Vec<Encaissement> = if paiements.couvre_classe(facture.classe_id)
+        || paiements.eleves.contains(&facture.student_id)
+    {
         sqlx::query_as(
             "SELECT a.payment_id, p.number, p.paid_at, m.name AS methode, a.amount_invoice_minor,
                     a.amount_payment_minor, p.currency, x.rate AS taux, a.reversed_at
@@ -384,6 +391,7 @@ pub async fn detail(
         Vec::new()
     };
     let avoirs = avoirs::de_la_facture(op, id).await?;
+    let echeancier = echeanciers::en_vigueur(op, id).await?;
     let mut corps = facture.json();
     corps["lines"] = lignes
         .iter()
@@ -421,6 +429,7 @@ pub async fn detail(
             })
         })
         .collect();
+    corps["payment_plan"] = echeancier.as_ref().map_or(Value::Null, Echeancier::json);
     corps["payments"] = encaissements
         .iter()
         .map(|e| {
@@ -452,9 +461,13 @@ pub async fn detail(
                 facture.voided_by,
             ]
             .into_iter()
-            .chain(avoirs.iter().map(|avoir| Some(avoir.issued_by))),
+            .chain(avoirs.iter().map(|avoir| Some(avoir.issued_by)))
+            .chain([echeancier.as_ref().map(|accorde| accorde.granted_by)]),
         )
         .await?;
+        if let Some(accorde) = &echeancier {
+            corps["payment_plan"]["granted_by"] = auteurs.json(Some(accorde.granted_by));
+        }
         for (note, avoir) in notes.iter_mut().zip(&avoirs) {
             note["issued_by"] = auteurs.json(Some(avoir.issued_by));
         }
@@ -479,6 +492,7 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
 #[derive(Debug, sqlx::FromRow)]
 pub struct Verrouillee {
     pub number: Option<String>,
+    pub student_id: Uuid,
     pub currency: String,
     pub total_minor: i64,
     pub paid_minor: i64,
@@ -496,8 +510,8 @@ pub async fn verrouiller(
 ) -> Result<Verrouillee, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     sqlx::query_as(
-        "SELECT i.number, i.currency, i.total_minor, i.paid_minor, i.credited_minor,
-                i.balance_minor, i.status, i.version
+        "SELECT i.number, i.student_id, i.currency, i.total_minor, i.paid_minor,
+                i.credited_minor, i.balance_minor, i.status, i.version
          FROM invoices i
          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
          WHERE i.tenant_id = $1 AND i.id = $2 AND ($3 OR e.class_id = ANY($4))
@@ -538,8 +552,8 @@ pub struct SaisieAnnulation {
     reason: String,
 }
 
-/// Annule une facture sans encaissement ni avoir. Son numéro reste attribué, et
-/// ses frais redeviennent facturables.
+/// Annule une facture sans encaissement ni avoir. Son numéro reste attribué, ses
+/// frais redeviennent facturables et son échéancier ne vaut plus.
 pub async fn annuler(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -574,6 +588,7 @@ pub async fn annuler(
         ));
     }
     exiger_confirmation(&op, &etat, &entetes)?;
+    echeanciers::clore(&mut op, id, &motif).await?;
     sqlx::query(
         "UPDATE invoices
             SET status = 'void', void_reason = $3, voided_by = $4, voided_at = now(),

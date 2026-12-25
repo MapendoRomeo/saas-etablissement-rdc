@@ -9,8 +9,12 @@ use uuid::Uuid;
 
 #[path = "api/avoirs.rs"]
 mod avoirs;
+#[path = "api/echeanciers.rs"]
+mod echeanciers;
 #[path = "api/frais.rs"]
 mod frais;
+#[path = "api/remises.rs"]
+mod remises;
 #[path = "api/retards.rs"]
 mod retards;
 
@@ -104,6 +108,36 @@ impl Contexte {
         .await
         .expect("portée");
         limite
+    }
+
+    /// Donne un rôle personnalisé, pour une classe ou pour toute l'école.
+    async fn donner_role(&self, compte: &Compte, permissions: &[&str], classe: Option<Uuid>) {
+        sqlx::query(
+            "WITH role AS (
+                 INSERT INTO custom_roles
+                     (id, tenant_id, code, name, description, created_by, updated_by)
+                 VALUES ($1, $2, 'R' || upper(replace($1::text, '-', '')), 'Essai', 'Essai', $3,
+                         $3)),
+             droits AS (
+                 INSERT INTO custom_role_permissions (id, tenant_id, role_id, permission_code)
+                 SELECT gen_random_uuid(), $2, $1, unnest($4::text[])),
+             attribution AS (
+                 INSERT INTO membership_role_assignments
+                     (id, tenant_id, membership_id, role_kind, custom_role_id, assigned_by)
+                 VALUES ($5, $2, $6, 'custom', $1, $3))
+             INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), $2, $5, 'class', classe FROM unnest($7::uuid[]) classe",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.banc.tenant)
+        .bind(self.banc.directeur.user_id)
+        .bind(permissions)
+        .bind(Uuid::now_v7())
+        .bind(compte.membership_id)
+        .bind(classe.into_iter().collect::<Vec<_>>())
+        .execute(&self.banc.admin)
+        .await
+        .expect("rôle personnalisé");
     }
 
     fn dans(&self, jours: i64) -> NaiveDate {
@@ -1488,6 +1522,71 @@ async fn une_portee_de_classe_limite_aussi_la_facturation() {
         .poster(APERCU, &limite, json!({ "grade_id": c.ecole.grade }))
         .await;
     assert_eq!(apercu["student_count"], 2);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn emettre_et_lire_un_paiement_suivent_la_portee_de_leur_propre_role() {
+    let c = contexte().await;
+    c.frais_simple("MIN", "USD", 10_000).await;
+    let en_a = c.facture_emise(c.ecole.eleves_a[0].id).await;
+    c.encaisser(&en_a, 4_000).await;
+    // Lit et crée des factures partout ; n'émet et ne voit les paiements qu'en B.
+    let compte = c.banc.compte_sans_role().await;
+    c.donner_role(&compte, &["invoice.read", "invoice.create"], None)
+        .await;
+    c.donner_role(
+        &compte,
+        &["invoice.update", "payment.read"],
+        Some(c.ecole.classe_b),
+    )
+    .await;
+    let facturer = async |chemin: &str, corps: Value| {
+        let cle = Uuid::now_v7().to_string();
+        c.banc
+            .appeler_avec(
+                "POST",
+                chemin,
+                &compte,
+                Some(corps),
+                &[("Idempotency-Key", &cle)],
+            )
+            .await
+    };
+    let paiements = async |facture: &Value| {
+        let (statut, vue) = c
+            .lire(&format!("{FACTURES}/{}", id(facture)), &compte)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{vue}");
+        let (_, synthese) = c.lire(&format!("{SOLDES}/overview"), &compte).await;
+        let recents = synthese["recent"].as_array().expect("mouvements");
+        let encaisses = recents.iter().filter(|m| m["kind"] == "payment_recorded");
+        (taille(&vue["payments"]), encaisses.count())
+    };
+
+    assert_eq!(paiements(&en_a).await, (0, 0));
+    for (chemin, corps) in [
+        (LOT, json!({ "class_id": c.ecole.classe_a })),
+        (
+            FACTURES,
+            json!({ "student_id": c.ecole.eleves_a[1].id, "issue": true }),
+        ),
+    ] {
+        let (statut, corps) = facturer(chemin, corps).await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{corps}");
+    }
+    // Rien n'a été écrit : les brouillons restent à créer.
+    let brouillons = json!({ "class_id": c.ecole.classe_a, "issue": false });
+    let (statut, lot) = facturer(LOT, brouillons).await;
+    assert_eq!(statut, StatusCode::CREATED, "{lot}");
+    assert_eq!(lot["created_count"], 3);
+
+    let (statut, lot) = facturer(LOT, json!({ "class_id": c.ecole.classe_b })).await;
+    assert_eq!(statut, StatusCode::CREATED, "{lot}");
+    assert_eq!(lot["issued"], true);
+    let en_b = &lot["invoices"][0];
+    c.encaisser(en_b, 1_000).await;
+    assert_eq!(paiements(en_b).await, (1, 1));
 }
 
 #[tokio::test]

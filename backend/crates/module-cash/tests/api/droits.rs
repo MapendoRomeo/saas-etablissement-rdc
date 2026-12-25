@@ -31,7 +31,10 @@ async fn sans_permission_financiere_tout_est_interdit() {
     }
     // Un parent lit les paiements de ses enfants, jamais la trésorerie.
     let parent = &scene.ecole.parent;
-    for chemin in [MODES, CAISSES, SESSIONS, GUICHET, DEPENSES, CATEGORIES] {
+    let caissiers = format!("{CAISSES}/cashiers");
+    for chemin in [
+        MODES, CAISSES, &caissiers, SESSIONS, GUICHET, DEPENSES, CATEGORIES,
+    ] {
         refuse(scene.lire(chemin, parent).await, interdit, "FORBIDDEN");
     }
     let direction = scene.banc.compte("DIRECTEUR").await;

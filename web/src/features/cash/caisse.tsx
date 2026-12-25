@@ -38,6 +38,7 @@ import {
 } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import { nomsCaissiers } from "@/features/cash/affichage";
 import type { Caisse, SessionCaisse } from "@/features/cash/types";
 import {
   MontantGeant,
@@ -197,6 +198,9 @@ function CaisseOuverte({
 
 function CaisseFermee({ caisse }: { caisse: Caisse }) {
   const { peut } = usePermissions();
+  const reservee =
+    peut("payment.create") && !caisse.can_open && caisse.cashiers.length > 0;
+  const configure = peut("fee.manage");
   return (
     <li className="flex min-h-16 flex-wrap items-center gap-x-3.5 gap-y-2 border-b border-separateur py-3 last:border-b-0">
       <span
@@ -214,9 +218,24 @@ function CaisseFermee({ caisse }: { caisse: Caisse }) {
             ? ""
             : ` · ${formatMontant(caisse.last_closing_balance_minor, caisse.currency)} à la dernière clôture`}
         </p>
+        {reservee ? (
+          <p className="text-caption break-words text-texte-2">
+            Réservée à {nomsCaissiers(caisse.cashiers)}.
+            {configure
+              ? null
+              : " Pour l'ouvrir, adressez-vous à la personne qui configure les caisses."}
+          </p>
+        ) : null}
       </div>
-      {peut("payment.create") ? (
+      {caisse.can_open ? (
         <FeuilleCaisse caisse={caisse} session={undefined} />
+      ) : null}
+      {reservee && configure ? (
+        <Button asChild variant="ghost">
+          <Link href="/configuration/finances?onglet=encaissement">
+            Modifier les caissiers
+          </Link>
+        </Button>
       ) : null}
     </li>
   );
@@ -488,13 +507,11 @@ function Historique({ caisses }: { caisses: readonly Caisse[] }) {
           {
             cle: "register",
             titre: "Caisse",
-            className: "whitespace-nowrap",
             rendu: (s) => s.register.name,
           },
           {
             cle: "closed_by",
             titre: "Par",
-            className: "whitespace-nowrap",
             secondaire: true,
             mobile: "masquee",
             rendu: (s) => s.closed_by?.label ?? "—",
@@ -503,6 +520,7 @@ function Historique({ caisses }: { caisses: readonly Caisse[] }) {
             cle: "notes",
             titre: "Explication",
             secondaire: true,
+            mobile: "precision",
             rendu: (s) => s.notes ?? "—",
           },
           {
@@ -523,7 +541,7 @@ function Historique({ caisses }: { caisses: readonly Caisse[] }) {
             cle: "difference",
             titre: "Écart",
             alignement: "droite",
-            mobile: "valeur",
+            mobile: "precision",
             rendu: (s) =>
               s.difference_minor ? (
                 <span className="font-medium text-danger">

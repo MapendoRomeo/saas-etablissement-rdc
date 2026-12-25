@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
 import { useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -52,13 +51,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { telecharger } from "@/lib/api/client";
-import {
-  ErreurApi,
-  cleLecture,
-  useEcriture,
-  useInvalider,
-  useLecture,
-} from "@/lib/api/requetes";
+import { useEcriture, useLecture } from "@/lib/api/requetes";
 import {
   aujourdhui,
   enSaisie,
@@ -77,6 +70,11 @@ import {
   formatTaux,
   soldeeParAvoir,
 } from "@/features/finance/affichage";
+import {
+  ActionsEcheancier,
+  type PanneauEcheancier,
+} from "@/features/finance/echeancier";
+import { useFactureVue } from "@/features/finance/facture-vue";
 import {
   CAPSULE,
   ENCRE_DEVISE,
@@ -142,6 +140,8 @@ function RemisesLigne({
 function Lignes({ facture }: { facture: FactureDetaillee }) {
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const avecRemise = facture.discount_minor > 0;
+  // Les dates accordées à la famille ont remplacé celles de chaque frais.
+  const avecDates = !facture.payment_plan;
   return (
     <SectionPage titre="Frais facturés">
       <Tableau
@@ -159,19 +159,23 @@ function Lignes({ facture }: { facture: FactureDetaillee }) {
               </span>
             ),
           },
-          {
-            cle: "due_date",
-            titre: "Échéance",
-            rendu: (ligne) => (
-              <>
-                {/* Au téléphone, la colonne n'a pas d'en-tête visible. */}
-                <span aria-hidden="true" className="md:hidden">
-                  Au plus tard le{" "}
-                </span>
-                {dateOuTiret(ligne.due_date)}
-              </>
-            ),
-          },
+          ...(avecDates
+            ? [
+                {
+                  cle: "due_date",
+                  titre: "Échéance",
+                  rendu: (ligne: LigneFacture) => (
+                    <>
+                      {/* Au téléphone, la colonne n'a pas d'en-tête visible. */}
+                      <span aria-hidden="true" className="md:hidden">
+                        Au plus tard le{" "}
+                      </span>
+                      {dateOuTiret(ligne.due_date)}
+                    </>
+                  ),
+                },
+              ]
+            : []),
           ...(avecRemise
             ? [
                 {
@@ -211,10 +215,6 @@ function Lignes({ facture }: { facture: FactureDetaillee }) {
           },
         }}
       />
-      <p className="flex justify-between text-small font-semibold tabular md:hidden">
-        <span>Total</span>
-        <span>{montant(facture.total_minor)}</span>
-      </p>
     </SectionPage>
   );
 }
@@ -224,17 +224,41 @@ function Lignes({ facture }: { facture: FactureDetaillee }) {
  * pour ce qui est réglé. C'est un tableau pour qui l'écoute.
  */
 function Echeances({ facture }: { facture: FactureDetaillee }) {
-  if (facture.installments.length === 0) return null;
+  const { peut } = usePermissions();
+  const [panneau, setPanneau] = React.useState<PanneauEcheancier>(null);
+  const accorde = facture.payment_plan;
+  // Ouvert, le panneau reste : c'est lui qui dit pourquoi l'accord est refusé.
+  const modifiable =
+    panneau !== null ||
+    (peut("fee.manage") && ["issued", "partially_paid"].includes(facture.status));
+  if (facture.installments.length === 0 && !modifiable) return null;
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const exigible = !["draft", "void"].includes(facture.status);
-  // L'avoir couvre les échéances comme un paiement, sans que rien soit réglé.
-  const avecAvoir = (facture.credited_minor ?? 0) > 0;
+  // Un avoir couvre les échéances des frais comme un paiement, sans que rien soit
+  // réglé ; celles d'un échéancier, il les baisse.
+  const avecAvoir = !accorde && (facture.credited_minor ?? 0) > 0;
   return (
-    <SectionPage titre="Échéancier">
+    <SectionPage
+      titre={accorde ? "Échéancier accordé" : "Échéancier"}
+      aide={
+        accorde
+          ? `Le ${formatDate(accorde.granted_at)}${accorde.granted_by ? `, par ${accorde.granted_by.label}` : ""}. Motif : ${accorde.reason}`
+          : undefined
+      }
+      actions={
+        modifiable ? (
+          <ActionsEcheancier
+            facture={facture}
+            ouvert={panneau}
+            surOuverture={setPanneau}
+          />
+        ) : undefined
+      }
+    >
       <div
         role="table"
         aria-label="Échéances de la facture"
-        className="flex flex-col gap-5 md:flex-row md:gap-2"
+        className="flex flex-col gap-5 md:flex-row md:flex-wrap md:gap-x-2"
       >
         <div role="row" className="sr-only">
           <span role="columnheader">Réglé</span>
@@ -453,6 +477,7 @@ function Avoirs({ facture }: { facture: FactureDetaillee }) {
             cle: "issued_by",
             titre: "Par",
             secondaire: true,
+            mobile: "precision",
             rendu: (avoir) => avoir.issued_by?.label ?? "—",
           },
           {
@@ -587,11 +612,10 @@ function FormulaireAvoir({
   facture: FactureDetaillee;
   surFin: () => void;
 }) {
-  const client = useQueryClient();
-  // La facture vue à l'ouverture, relue seulement sur un conflit. La fiche se
-  // relit seule au retour du réseau : suivre sa nouvelle version ferait passer
-  // pour un second avoir le renvoi d'un avoir dont la réponse s'est perdue.
-  const [facture, setFacture] = React.useState(ouverte);
+  const { facture, ecrire } = useFactureVue(
+    ouverte,
+    "Vérifiez l'effet de l'avoir, puis validez de nouveau.",
+  );
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const credite = facture.credited_minor ?? 0;
   const plafond = facture.total_minor - credite;
@@ -616,7 +640,6 @@ function FormulaireAvoir({
     useWatch({ control: formulaire.control, name: "amount_minor" }),
     facture.currency,
   );
-  const invalider = useInvalider();
   const etablir = useEcriture<z.output<typeof schema>, FactureDetaillee>({
     chemin: `/finance/invoices/${facture.id}/credit-notes`,
     corps: (saisie) => ({ ...saisie, version: facture.version }),
@@ -634,33 +657,9 @@ function FormulaireAvoir({
     <>
       <Formulaire
         formulaire={formulaire}
-        surEnvoi={async (saisie) => {
-          try {
-            await executer(() => etablir.mutateAsync(saisie));
-          } catch (erreur) {
-            if (
-              !(erreur instanceof ErreurApi) ||
-              !["VERSION_CONFLICT", "INVOICE_NOT_ISSUED"].includes(erreur.code)
-            ) {
-              throw erreur;
-            }
-            const chemin = `/finance/invoices/${facture.id}`;
-            await invalider(chemin);
-            // Annulée par un collègue : le refus dit tout, la fiche se met à jour.
-            if (erreur.code === "INVOICE_NOT_ISSUED") throw erreur;
-            setFacture(
-              (vue) =>
-                client.getQueryData<FactureDetaillee>(cleLecture(chemin)) ?? vue,
-            );
-            throw new ErreurApi({
-              statut: erreur.statut,
-              code: erreur.code,
-              message:
-                "La facture a changé pendant votre saisie. Vérifiez l'effet de l'avoir, puis validez de nouveau.",
-              details: [],
-            });
-          }
-        }}
+        surEnvoi={(saisie) =>
+          ecrire(() => executer(() => etablir.mutateAsync(saisie)))
+        }
       >
         <ChampMontant
           nom="amount_minor"

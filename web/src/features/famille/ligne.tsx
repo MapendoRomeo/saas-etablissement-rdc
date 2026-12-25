@@ -103,7 +103,7 @@ export function Valeur({
     <span className={cn("font-semibold whitespace-nowrap tabular", className)}>
       {nombre}
       {unite ? (
-        <span className="text-[0.6em] font-medium tracking-normal">
+        <span className="text-unite-ligne font-medium tracking-normal">
           {"\u00a0"}
           {unite}
         </span>

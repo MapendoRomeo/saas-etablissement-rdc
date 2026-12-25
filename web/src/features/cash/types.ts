@@ -21,6 +21,8 @@ export type ModePaiement = {
   version: number;
 };
 
+export type Caissier = { user_id: string; label: string };
+
 export type Caisse = {
   id: string;
   code: string;
@@ -29,6 +31,10 @@ export type Caisse = {
   campus: Reference | null;
   active: boolean;
   used: boolean;
+  /** Seules personnes qui l'ouvrent ; vide : toutes celles qui encaissent. */
+  cashiers: Caissier[];
+  /** Je peux l'ouvrir : j'encaisse, et elle n'est pas réservée à d'autres. */
+  can_open: boolean;
   open_session: { id: string; opened_at: string; cashier: Auteur } | null;
   last_closing_balance_minor: number | null;
   version: number;

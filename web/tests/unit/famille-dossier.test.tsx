@@ -313,6 +313,193 @@ describe("dossier d'un enfant", () => {
     expect(within(factures).queryByText("Payée")).not.toBeInTheDocument();
   });
 
+  it("montre sans un clic les dates accordées par l'école, et pourquoi", async () => {
+    const [due] = FINANCES.invoices;
+    const echeance = (sequence: number, due_date: string, paid_minor: number) => ({
+      sequence,
+      label: `Échéance ${sequence}`,
+      due_date,
+      amount_minor: 13_000,
+      paid_minor,
+      overdue: false,
+    });
+    ouvrir("paiements", {
+      [`${RACINE}/finance`]: {
+        corps: {
+          ...FINANCES,
+          currency_totals: [
+            { ...FINANCES.currency_totals[0]!, paid_minor: 18_000, balance_minor: 12_000, overdue_minor: 0 },
+          ],
+          invoices: [
+            {
+              ...due!,
+              paid_minor: 18_000,
+              // Un avoir a baissé l'échéancier : rien n'y est « soldé » par lui.
+              credited_minor: 1_000,
+              balance_minor: 12_000,
+              overdue: false,
+              overdue_minor: 0,
+              next_due_date: "2027-02-15",
+              payment_plan: {
+                amount_minor: 26_000,
+                reason: "Perte d'emploi du père",
+                granted_at: "2026-12-26T09:00:00Z",
+              },
+              installments: [
+                echeance(1, "2027-01-15", 13_000),
+                echeance(2, "2027-02-15", 1_000),
+              ],
+            },
+          ],
+        } satisfies FinancesEnfant,
+      },
+    });
+    const factures = await screen.findByRole("region", { name: "Factures" });
+    expect(within(factures).getByText("Échéancier accordé : 2 échéances")).toBeVisible();
+    expect(factures).toHaveTextContent(
+      "L'école a accordé ces dates le 26 décembre 2026. Motif : Perte d'emploi du père",
+    );
+    const lignes = within(factures.querySelector("details")!).getAllByRole("listitem");
+    expect(lignes.map((ligne) => ligne.textContent)).toEqual([
+      expect.stringMatching(/^Échéance 1Payée130,00.USD$/),
+      expect.stringMatching(/^Échéance 2Avant le 15 février 2027120,00.USDsur 130,00.USD$/),
+    ]);
+    expect(factures).toHaveTextContent("À payer avant le 15 février 2027");
+    // Le prochain paiement annoncé en tête suit ces mêmes dates.
+    expect(
+      screen.getByText(/^120,00.USD à payer avant le 15 février 2027$/),
+    ).toBeInTheDocument();
+  });
+
+  describe("remises", () => {
+    const FAMILLE: Partial<Session> = { ...SESSION, permissions: ["invoice.read"] };
+    const remise = (partiel: object) => ({
+      id: "d-1",
+      student: ALINE.student,
+      class: ALINE.class,
+      year: { id: "a-2026", name: "2026-2027" },
+      fee: { id: "fr-1", name: "Minerval" },
+      discount_type: "percentage",
+      percentage: "25.00",
+      amount_minor: null,
+      currency: null,
+      remaining_minor: null,
+      applied: [],
+      reason: "Troisième enfant inscrit",
+      status: "approved",
+      requested_by: null,
+      decided_by: null,
+      decided_at: "2026-12-25T10:12:00Z",
+      decision_note: null,
+      created_at: "2026-12-20T08:00:00Z",
+      ...partiel,
+    });
+    const page = (items: object[]) => ({
+      corps: { items, page: 1, page_size: 100, total: items.length, pending_count: 0 },
+    });
+
+    it("dit ce que l'école a accordé ou refusé, quand et pourquoi", async () => {
+      const appels = ouvrir(
+        "paiements",
+        {
+          [`${RACINE}/finance`]: { corps: FINANCES },
+          "GET /finance/discounts": page([
+            remise({ applied: [{ currency: "USD", amount_minor: 3_000, invoice_count: 1 }] }),
+            remise({
+              id: "d-2",
+              fee: null,
+              discount_type: "fixed",
+              percentage: null,
+              amount_minor: 50_000,
+              currency: "CDF",
+              status: "rejected",
+              reason: "Bourse communale",
+              decision_note: "La bourse couvre déjà ces frais.",
+              year: { id: "a-2025", name: "2025-2026" },
+            }),
+            // Un parent employé de l'école reçoit aussi les demandes en cours.
+            remise({ id: "d-3", status: "pending", decided_at: null, reason: "Encore à décider" }),
+          ]),
+        },
+        FAMILLE,
+      );
+      const section = await screen.findByRole("region", { name: "Remises" });
+      const [accordee, refusee, ...autres] = within(section).getAllByRole("listitem");
+      expect(autres).toHaveLength(0);
+      expect(accordee).toHaveTextContent("Minerval");
+      expect(accordee).toHaveTextContent("Accordée le 25 décembre 2026 · 2026-2027");
+      expect(accordee).toHaveTextContent(/25 %/);
+      expect(accordee).toHaveTextContent("Motif de la demande : Troisième enfant inscrit");
+      expect(accordee).toHaveTextContent(/Déjà déduits de vos factures : 30,00.USD/);
+
+      expect(refusee).toHaveTextContent("Tous les frais de l'année");
+      expect(refusee).toHaveTextContent("Refusée le 25 décembre 2026 · 2025-2026");
+      expect(refusee).toHaveTextContent(/50.000.CDF/);
+      expect(refusee).toHaveTextContent("Réponse de l'école : La bourse couvre déjà ces frais.");
+      expect(refusee).toHaveTextContent("Pour en parler, adressez-vous à l'école.");
+      const lecture = appels.mock.calls.find(([a]) => a.chemin === "/finance/discounts")![0];
+      expect(lecture.recherche.get("student_id")).toBe("e-aline");
+    });
+
+    it("se voit avant la première facture, et disparaît quand il n'y en a aucune", async () => {
+      const vide = { currency_totals: [], invoices: [], payments: [] };
+      ouvrir(
+        "paiements",
+        {
+          [`${RACINE}/finance`]: { corps: vide },
+          "GET /finance/discounts": page([
+            remise({}),
+            remise({ id: "d-9", year: { id: "a-2024", name: "2024-2025" } }),
+          ]),
+        },
+        FAMILLE,
+      );
+      const section = await screen.findByRole("region", { name: "Remises" });
+      // Celle d'une année passée ne se déduira plus : rien n'est promis.
+      expect(
+        within(section).getAllByText("Elle sera déduite de la prochaine facture."),
+      ).toHaveLength(1);
+      expect(screen.getByText("Aucune facture n'a encore été émise.")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["sans remise décidée", page([])],
+      ["quand toutes attendent", page([remise({ status: "pending", decided_at: null })])],
+    ])("n'a pas de section %s", async (_cas, reponse) => {
+      const appels = ouvrir(
+        "paiements",
+        { [`${RACINE}/finance`]: { corps: FINANCES }, "GET /finance/discounts": reponse },
+        FAMILLE,
+      );
+      await screen.findByRole("region", { name: "Factures" });
+      await waitFor(() => expect(cheminsLus(appels)).toContain("/finance/discounts"));
+      expect(screen.queryByRole("region", { name: "Remises" })).not.toBeInTheDocument();
+    });
+
+    it("dit qu'elles n'ont pas pu être lues et laisse réessayer", async () => {
+      const user = userEvent.setup();
+      let panne = true;
+      ouvrir(
+        "paiements",
+        {
+          [`${RACINE}/finance`]: { corps: FINANCES },
+          "GET /finance/discounts": () =>
+            panne
+              ? { statut: 500, corps: { code: "INTERNAL_ERROR", message: "Panne." } }
+              : page([remise({})]),
+        },
+        FAMILLE,
+      );
+      expect(
+        await screen.findByText("Les remises n'ont pas pu être chargées."),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Factures" })).toBeInTheDocument();
+      panne = false;
+      await user.click(screen.getByRole("button", { name: "Réessayer" }));
+      expect(await screen.findByRole("region", { name: "Remises" })).toBeInTheDocument();
+    });
+  });
+
   it("ne montre que les documents destinés aux familles", async () => {
     const document = {
       id: "d-1",

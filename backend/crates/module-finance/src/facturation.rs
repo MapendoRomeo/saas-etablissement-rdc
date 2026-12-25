@@ -228,10 +228,10 @@ pub struct Demande {
     issue: Option<bool>,
     /// Totaux de l'aperçu accepté : s'ils ont changé, rien n'est créé.
     expected_totals: Option<Vec<TotalAttendu>>,
-    /// Facture soldée par avoir que celle-ci refait : elle ne compte plus comme
-    /// « déjà facturée ». Jamais lu dans une requête.
+    /// Refait une facture soldée par avoir : celles qu'un avoir a entièrement
+    /// soldées ne comptent plus comme « déjà facturées ». Jamais lu dans une requête.
     #[serde(skip)]
-    refaite: Option<Uuid>,
+    refaite: bool,
 }
 
 impl Demande {
@@ -487,7 +487,7 @@ impl Sources {
              JOIN invoice_lines l ON l.tenant_id = i.tenant_id AND l.invoice_id = i.id
              WHERE i.tenant_id = $1 AND i.academic_year_id = $2 AND i.status <> 'void'
                AND i.student_id = ANY($3) AND l.fee_id = ANY($4)
-               AND ($5::uuid IS NULL OR i.id <> $5)",
+               AND NOT ($5 AND i.credited_minor > 0 AND i.credited_minor = i.total_minor)",
         )
         .bind(tenant_id)
         .bind(annee.id)
@@ -789,6 +789,30 @@ async fn enregistrer(op: &mut Operation<'_>, plan: &Plan) -> Result<Vec<Uuid>, E
     Ok(ids)
 }
 
+/// Émettre demande `invoice.update` pour la classe de chaque facture : le rôle
+/// qui permet de la créer peut porter sur d'autres classes.
+async fn exiger_emission(op: &mut Operation<'_>, factures: &[Uuid]) -> Result<(), ErreurApi> {
+    let perimetre = op.perimetre("invoice.update").await?;
+    if perimetre.complet {
+        return Ok(());
+    }
+    let tenant_id = op.acteur.tenant_id();
+    let hors_portee: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM invoices i
+           JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+          WHERE i.tenant_id = $1 AND i.id = ANY($2) AND e.class_id <> ALL($3))",
+    )
+    .bind(tenant_id)
+    .bind(factures)
+    .bind(perimetre.classes_visibles())
+    .fetch_one(&mut **op)
+    .await?;
+    if hors_portee {
+        return Err(ErreurApi::interdit());
+    }
+    Ok(())
+}
+
 /// Émet des brouillons, dans l'ordre donné : numéro sans trou, dates figées,
 /// audit, puis avis aux familles. Une facture sans rien à payer est soldée.
 pub async fn emettre(
@@ -799,6 +823,7 @@ pub async fn emettre(
     if factures.is_empty() {
         return Ok(Vec::new());
     }
+    exiger_emission(op, factures).await?;
     let (tenant_id, auteur) = (op.acteur.tenant_id(), op.acteur.user_id());
     // Une échéance ne précède pas l'émission (brouillon émis plus tard).
     for requete in [
@@ -1074,7 +1099,7 @@ pub async fn refaire(
         year_id: Some(annee),
         student_id: Some(eleve),
         fee_ids: Some(frais),
-        refaite: Some(id),
+        refaite: true,
         ..Demande::default()
     };
     let jour = aujourdhui(&mut op).await?;

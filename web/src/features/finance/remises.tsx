@@ -25,6 +25,7 @@ import { APLATS } from "@/components/patterns/aplats";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { FormField } from "@/components/patterns/form-field";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { Initiales } from "@/components/patterns/initiales";
 import { TableauListe, useListe } from "@/components/patterns/liste";
@@ -36,6 +37,7 @@ import {
 import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Textarea } from "@/components/ui/textarea";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import {
   enUniteMineure,
@@ -273,6 +275,9 @@ function FicheRemise({ remise: r }: { remise: Remise }) {
                 },
               ]
             : []),
+          ...(r.decision_note
+            ? [{ libelle: "Mot à la famille", valeur: r.decision_note }]
+            : []),
         ]}
       />
       {/* Pièce interne : l'API n'en donne aucune à une famille, pas plus que le
@@ -333,7 +338,7 @@ function JustificatifADecider({ remise }: { remise: Remise }) {
   );
 }
 
-type Decision = { remise: Remise; accord: boolean };
+type Decision = { remise: Remise; accord: boolean; mot: string };
 
 /** `joindre` : la demande vient de partir, sa pièce peut suivre aussitôt. */
 type Panneau =
@@ -349,6 +354,7 @@ export function EcranRemises() {
     peutTout(["document.read", "document.upload"]) && souscrit("documents");
   const [panneau, setPanneau] = React.useState<Panneau | null>(null);
   const [decision, setDecision] = React.useState<Decision | null>(null);
+  const idMot = React.useId();
   const liste = useListe<Remise>(annee ? CHEMIN : null, {
     filtres: ["status"],
     parametres: { year_id: annee?.id },
@@ -356,7 +362,7 @@ export function EcranRemises() {
   const decider = useEcriture<Decision, Remise>({
     chemin: ({ remise, accord }) =>
       `${CHEMIN}/${remise.id}/${accord ? "approve" : "reject"}`,
-    corps: () => ({}),
+    corps: ({ mot }) => ({ note: mot.trim() || null }),
     invalide: [CHEMIN, "/finance/balances"],
     succes: (remise) =>
       remise.status === "approved" ? "Remise approuvée." : "Remise refusée.",
@@ -364,7 +370,7 @@ export function EcranRemises() {
   });
   const ouvrir = (remise: Remise, accord: boolean) => {
     decider.reset();
-    setDecision({ remise, accord });
+    setDecision({ remise, accord, mot: "" });
   };
   const ajouter = (variante: "primary" | "secondary") =>
     gerer ? (
@@ -446,6 +452,7 @@ export function EcranRemises() {
             cle: "reason",
             titre: "Motif",
             secondaire: true,
+            mobile: "precision",
             className: "max-w-70 whitespace-normal",
             rendu: (remise) => remise.reason,
           },
@@ -563,6 +570,23 @@ export function EcranRemises() {
               </p>
               <p>Motif : {decision.remise.reason}</p>
               <JustificatifADecider remise={decision.remise} />
+              <FormField
+                id={idMot}
+                label="Mot pour la famille"
+                help="Elle le lira avec la décision, sans votre nom."
+                optional
+                className="py-1"
+              >
+                <Textarea
+                  value={decision.mot}
+                  rows={2}
+                  maxLength={500}
+                  disabled={decider.isPending}
+                  onChange={({ target }) =>
+                    setDecision({ ...decision, mot: target.value })
+                  }
+                />
+              </FormField>
               <p>
                 {decision.accord
                   ? "Elle se déduira des prochaines factures de l'élève. Les factures déjà émises ne changent pas."

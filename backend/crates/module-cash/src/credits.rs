@@ -10,7 +10,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resultat};
+use socle::{
+    Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Pagination, PaginationLarge,
+    Resultat, page,
+};
 use uuid::Uuid;
 
 use crate::commun::{
@@ -94,14 +97,43 @@ pub struct Filtres {
     student_id: Option<Uuid>,
 }
 
+/// Filtre commun au décompte et à la page.
+macro_rules! credits_visibles {
+    () => {
+        concat!(
+            " FROM ",
+            credits_disponibles!(),
+            " JOIN payments p ON p.tenant_id = x.tenant_id AND p.id = x.source_payment_id
+              JOIN students s ON s.tenant_id = x.tenant_id AND s.id = x.student_id
+              JOIN persons pe ON pe.tenant_id = s.tenant_id AND pe.id = s.person_id
+              WHERE ($2::uuid IS NULL OR x.student_id = $2)
+                AND ($3::boolean OR x.student_id = ANY($4) OR EXISTS (
+                     SELECT 1 FROM enrollments e WHERE e.tenant_id = x.tenant_id
+                        AND e.student_id = x.student_id AND e.status = 'active'
+                        AND e.class_id = ANY($5)))"
+        )
+    };
+}
+
 /// Crédits disponibles, du plus ancien au plus récent.
 pub async fn lister(
     acteur: Acteur,
     State(etat): State<AppState>,
     Query(filtres): Query<Filtres>,
+    Query(pagination): Query<PaginationLarge>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "payment.read").await?;
     let perimetre = op.perimetre("payment.read").await?;
+    let pagination = Pagination::from(pagination);
+    let classes = perimetre.classes_visibles();
+    let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", credits_visibles!()))
+        .bind(acteur.tenant_id())
+        .bind(filtres.student_id)
+        .bind(perimetre.complet)
+        .bind(&perimetre.eleves)
+        .bind(&classes)
+        .fetch_one(&mut *op)
+        .await?;
     let items: Vec<Value> = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('id', x.id, 'currency', x.currency,
                 'amount_minor', x.amount_minor, 'remaining_minor', x.remaining_minor,
@@ -109,28 +141,21 @@ pub async fn lister(
                 'payment', jsonb_build_object('id', p.id, 'number', p.number),
                 'student', jsonb_build_object('id', s.id, 'matricule', s.matricule, 'display_name', ",
         nom_personne!(),
-        "))
-         FROM ",
-        credits_disponibles!(),
-        "
-         JOIN payments p ON p.tenant_id = x.tenant_id AND p.id = x.source_payment_id
-         JOIN students s ON s.tenant_id = x.tenant_id AND s.id = x.student_id
-         JOIN persons pe ON pe.tenant_id = s.tenant_id AND pe.id = s.person_id
-         WHERE ($2::uuid IS NULL OR x.student_id = $2)
-           AND ($3::boolean OR x.student_id = ANY($4) OR EXISTS (
-                SELECT 1 FROM enrollments e WHERE e.tenant_id = x.tenant_id
-                   AND e.student_id = x.student_id AND e.status = 'active' AND e.class_id = ANY($5)))
-         ORDER BY x.created_at, x.id LIMIT 200"
+        "))",
+        credits_visibles!(),
+        " ORDER BY x.created_at, x.id LIMIT $6 OFFSET $7"
     ))
     .bind(acteur.tenant_id())
     .bind(filtres.student_id)
     .bind(perimetre.complet)
     .bind(&perimetre.eleves)
-    .bind(perimetre.classes_visibles())
+    .bind(&classes)
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
-    Ok(Json(json!({ "items": items })).into_response())
+    Ok(Json(page(items, total, &pagination)).into_response())
 }
 
 #[derive(Debug, Deserialize, Serialize)]

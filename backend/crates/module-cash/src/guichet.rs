@@ -56,7 +56,7 @@ const ELEVE: &str = concat!(
                      AND gs.status = 'active' AND g.status = 'active' GROUP BY 1) x),
         'invoices', (SELECT coalesce(jsonb_agg(jsonb_build_object(
                 'id', i.id, 'number', i.number, 'currency', i.currency, 'status', i.status,
-                'issue_date', i.issue_date, 'due_date', i.due_date,
+                'issue_date', i.issue_date, 'due_date', coalesce(e.derniere, i.due_date),
                 'total_minor', i.total_minor, 'paid_minor', i.paid_minor,
                 'credited_minor', i.credited_minor, 'balance_minor', i.balance_minor,
                 'next_due_date', coalesce(e.prochaine, i.due_date),
@@ -68,9 +68,10 @@ const ELEVE: &str = concat!(
             FROM invoices i
             LEFT JOIN LATERAL (
                 SELECT min(n.due_date) FILTER (WHERE n.paid_minor < n.amount_minor) AS prochaine,
+                       max(n.due_date) FILTER (WHERE n.paid_minor < n.amount_minor) AS derniere,
                        coalesce(sum(n.amount_minor - n.paid_minor)
                            FILTER (WHERE n.due_date < $3), 0) AS retard
-                  FROM invoice_installments n
+                  FROM echeances_en_vigueur n
                  WHERE n.tenant_id = i.tenant_id AND n.invoice_id = i.id) e ON true
            WHERE i.tenant_id = s.tenant_id AND i.student_id = s.id
              AND i.status IN ('issued', 'partially_paid') AND i.balance_minor > 0),

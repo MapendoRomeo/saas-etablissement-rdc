@@ -111,6 +111,13 @@ struct Vue {
     void_reason: Option<String>,
     lines: Vec<Ligne>,
     installments: Vec<Echeance>,
+    payment_plan: Option<Accord>,
+}
+
+/// Dates accordées à la famille, à la place de celles des frais.
+#[derive(Debug, Deserialize)]
+struct Accord {
+    amount_minor: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,7 +233,15 @@ fn composer(ecole: &Ecole, facture: &Vue, avoirs: &[Avoir], jour: NaiveDate) -> 
     if !facture.installments.is_empty() {
         doc.espace(8.0);
         doc.reserver(25.0);
-        doc.paragraphe("Échéancier", &Style::sous_titre());
+        let intitule = match &facture.payment_plan {
+            // Ce qui était réglé avant l'accord n'est pas dans la liste.
+            Some(accord) => format!(
+                "Échéancier accordé pour {}",
+                montant(accord.amount_minor, devise)
+            ),
+            None => "Échéancier".to_string(),
+        };
+        doc.paragraphe(&intitule, &Style::sous_titre());
         doc.espace(1.5);
         let mut echeances = Tableau::nouveau(vec![
             Colonne::fixe("Au plus tard le", 32.0),

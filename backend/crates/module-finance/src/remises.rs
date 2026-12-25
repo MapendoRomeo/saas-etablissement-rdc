@@ -31,6 +31,7 @@ struct Remise {
     classe_id: Option<Uuid>,
     classe: Option<String>,
     academic_year_id: Uuid,
+    annee: String,
     fee_id: Option<Uuid>,
     frais: Option<String>,
     discount_type: String,
@@ -42,6 +43,7 @@ struct Remise {
     requested_by: Uuid,
     decided_by: Option<Uuid>,
     decided_at: Option<DateTime<Utc>>,
+    decision_note: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -55,14 +57,14 @@ struct Application {
 }
 
 macro_rules! selection {
-    ($suite:literal) => {
+    ($suite:expr) => {
         concat!(
             "SELECT d.id, d.student_id, s.matricule, ",
             nom_personne!(),
             " AS eleve, c.id AS classe_id, c.display_name AS classe, d.academic_year_id,
-                d.fee_id, f.name AS frais, d.discount_type, d.percentage, d.amount_minor,
-                d.currency, d.reason, d.status, d.requested_by, d.decided_by, d.decided_at,
-                d.created_at",
+                y.name AS annee, d.fee_id, f.name AS frais, d.discount_type, d.percentage,
+                d.amount_minor, d.currency, d.reason, d.status, d.requested_by, d.decided_by,
+                d.decided_at, d.decision_note, d.created_at",
             source!(),
             $suite
         )
@@ -74,6 +76,7 @@ macro_rules! source {
         " FROM discounts d
           JOIN students s ON s.tenant_id = d.tenant_id AND s.id = d.student_id
           JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
+          JOIN academic_years y ON y.tenant_id = d.tenant_id AND y.id = d.academic_year_id
           LEFT JOIN fees f ON f.tenant_id = d.tenant_id AND f.id = d.fee_id
           LEFT JOIN enrollments e ON e.tenant_id = d.tenant_id AND e.student_id = d.student_id
                AND e.academic_year_id = d.academic_year_id AND e.status = 'active'
@@ -84,7 +87,7 @@ macro_rules! source {
 /// Une famille voit les décisions qui la concernent, pas les demandes en cours.
 macro_rules! filtre {
     () => {
-        " WHERE d.tenant_id = $1 AND d.academic_year_id = $2
+        " WHERE d.tenant_id = $1 AND ($2::uuid IS NULL OR d.academic_year_id = $2)
             AND ($3::uuid IS NULL OR d.student_id = $3) AND ($4::text IS NULL OR d.status = $4)
             AND ($5::text IS NULL OR strpos(p.search_name, $5) > 0 OR strpos(lower(s.matricule), $5) > 0)
             AND ($6 OR c.id = ANY($7) OR (d.student_id = ANY($8) AND d.status <> 'pending')) "
@@ -115,6 +118,7 @@ impl Remise {
             },
             "class": self.classe_id.map(|id| json!({ "id": id, "display_name": self.classe })),
             "academic_year_id": self.academic_year_id,
+            "year": reference(Some(self.academic_year_id), Some(&self.annee)),
             "fee": reference(self.fee_id, self.frais.as_deref()),
             "discount_type": self.discount_type,
             "percentage": self.percentage.map(|p| p.to_string()),
@@ -127,6 +131,7 @@ impl Remise {
             "requested_by": auteurs.json(Some(self.requested_by)),
             "decided_by": auteurs.json(self.decided_by),
             "decided_at": self.decided_at,
+            "decision_note": self.decision_note,
             "created_at": self.created_at,
         })
     }
@@ -137,7 +142,7 @@ impl Remise {
             "discount_type": self.discount_type,
             "percentage": self.percentage.map(|p| p.to_string()),
             "amount_minor": self.amount_minor, "currency": self.currency,
-            "reason": self.reason, "status": self.status,
+            "reason": self.reason, "status": self.status, "decision_note": self.decision_note,
         })
     }
 }
@@ -203,7 +208,11 @@ pub async fn lister(
     let mut op = acteur.ouvrir(&etat, "invoice.read").await?;
     let perimetre = op.perimetre("invoice.read").await?;
     let familiale = vue_familiale(&perimetre);
-    let annee = annee(&mut op, filtres.year_id).await?;
+    // Comme pour les factures : le dossier d'un élève couvre toutes ses années.
+    let annee_id = match (filtres.year_id, filtres.student_id) {
+        (None, Some(_)) => None,
+        (demandee, _) => Some(annee(&mut op, demandee).await?.id),
+    };
     let recherche = filtres
         .q
         .as_deref()
@@ -217,7 +226,7 @@ pub async fn lister(
         " GROUP BY d.status"
     ))
     .bind(acteur.tenant_id())
-    .bind(annee.id)
+    .bind(annee_id)
     .bind(filtres.student_id)
     .bind(&filtres.status)
     .bind(&recherche)
@@ -228,19 +237,12 @@ pub async fn lister(
     .await?
     .into_iter()
     .collect();
-    let remises: Vec<Remise> = sqlx::query_as(concat!(
-        "SELECT d.id, d.student_id, s.matricule, ",
-        nom_personne!(),
-        " AS eleve, c.id AS classe_id, c.display_name AS classe, d.academic_year_id,
-            d.fee_id, f.name AS frais, d.discount_type, d.percentage, d.amount_minor,
-            d.currency, d.reason, d.status, d.requested_by, d.decided_by, d.decided_at,
-            d.created_at",
-        source!(),
+    let remises: Vec<Remise> = sqlx::query_as(selection!(concat!(
         filtre!(),
         " ORDER BY (d.status = 'pending') DESC, d.created_at DESC, d.id LIMIT $9 OFFSET $10"
-    ))
+    )))
     .bind(acteur.tenant_id())
-    .bind(annee.id)
+    .bind(annee_id)
     .bind(filtres.student_id)
     .bind(&filtres.status)
     .bind(&recherche)
@@ -398,25 +400,50 @@ pub async fn demander(
     Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
 
+/// Mot facultatif écrit à la famille avec la décision.
+#[derive(Debug, Deserialize)]
+pub struct Decision {
+    note: Option<String>,
+}
+
 pub async fn approuver(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
+    Corps(decision): Corps<Decision>,
 ) -> Resultat {
-    decider(acteur, etat, id, true).await
+    decider(acteur, etat, id, true, decision).await
 }
 
 pub async fn refuser(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
+    Corps(decision): Corps<Decision>,
 ) -> Resultat {
-    decider(acteur, etat, id, false).await
+    decider(acteur, etat, id, false, decision).await
 }
 
-async fn decider(acteur: Acteur, etat: AppState, id: Uuid, accord: bool) -> Resultat {
+async fn decider(
+    acteur: Acteur,
+    etat: AppState,
+    id: Uuid,
+    accord: bool,
+    decision: Decision,
+) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
     let perimetre = op.perimetre("fee.manage").await?;
+    let mut erreurs = Vec::new();
+    let note = texte(
+        "note",
+        decision.note.as_deref().unwrap_or_default(),
+        0,
+        500,
+        &mut erreurs,
+    );
+    if !erreurs.is_empty() {
+        return Err(ErreurApi::validation(erreurs));
+    }
     let verrou: Option<(String, Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT status, requested_by, student_id, academic_year_id FROM discounts
          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
@@ -448,13 +475,15 @@ async fn decider(acteur: Acteur, etat: AppState, id: Uuid, accord: bool) -> Resu
     annee(&mut op, Some(annee_id)).await?.exiger_ouverte()?;
     sqlx::query(
         "UPDATE discounts
-            SET status = $3, decided_by = $4, decided_at = now(), updated_at = now()
+            SET status = $3, decided_by = $4, decided_at = now(), decision_note = $5,
+                updated_at = now()
           WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acteur.tenant_id())
     .bind(id)
     .bind(if accord { "approved" } else { "rejected" })
     .bind(acteur.user_id())
+    .bind(Some(note).filter(|note| !note.is_empty()))
     .execute(&mut *op)
     .await?;
     let remise = charger(&mut op, id).await?;

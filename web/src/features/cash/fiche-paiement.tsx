@@ -207,6 +207,7 @@ function Contenu({ paiement: p }: { paiement: PaiementDetaille }) {
                 cle: "payment",
                 titre: "Part du paiement",
                 alignement: "droite",
+                mobile: "precision",
                 rendu: (a) => formatMontant(a.amount_payment_minor, p.currency),
               },
               {

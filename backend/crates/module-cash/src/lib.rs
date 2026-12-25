@@ -34,6 +34,10 @@ pub fn routes() -> Router<AppState> {
             get(caisses::lister).post(caisses::creer),
         )
         .route(
+            "/api/v1/finance/cash-registers/cashiers",
+            get(caisses::caissiers_possibles),
+        )
+        .route(
             "/api/v1/finance/cash-registers/{id}",
             put(caisses::modifier),
         )

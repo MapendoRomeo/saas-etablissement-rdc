@@ -11,7 +11,7 @@ use crate::{Contexte, FACTURES, SOLDES, contexte, id, somme, taille, uuid};
 const AVOIRS: &str = "/api/v1/finance/credit-notes";
 
 impl Contexte {
-    async fn relire(&self, facture: &Value) -> Value {
+    pub async fn relire(&self, facture: &Value) -> Value {
         let (statut, relue) = self
             .lire(&format!("{FACTURES}/{}", id(facture)), &self.comptable)
             .await;
@@ -154,10 +154,11 @@ impl Contexte {
     /// Aucun franc perdu ni compté deux fois : chaque paiement se retrouve dans
     /// ses affectations et ses crédits, chaque facture dans ses paiements, ses
     /// avoirs et ses échéances.
-    async fn verifier_les_comptes(&self) {
+    pub async fn verifier_les_comptes(&self) {
         let paiements = self
             .compter(
-                "SELECT count(*) FROM payments p WHERE p.tenant_id = $1 AND p.amount_minor <>
+                "SELECT count(*) FROM payments p
+                  WHERE p.tenant_id = $1 AND p.status = 'validated' AND p.amount_minor <>
                      coalesce((SELECT sum(a.amount_payment_minor) FROM payment_allocations a
                                 WHERE a.tenant_id = p.tenant_id AND a.payment_id = p.id
                                   AND a.reversed_at IS NULL), 0)
@@ -196,7 +197,7 @@ impl Contexte {
     }
 }
 
-fn refuse((statut, corps): (StatusCode, Value), attendu: StatusCode, code: &str) -> Value {
+pub fn refuse((statut, corps): (StatusCode, Value), attendu: StatusCode, code: &str) -> Value {
     assert_eq!(
         (statut, corps["code"].as_str()),
         (attendu, Some(code)),
@@ -370,6 +371,36 @@ async fn une_facture_soldee_par_avoir_se_refait_sur_demande() {
         )
         .await;
     assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
+    c.verifier_les_comptes().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_facture_refaite_puis_soldee_par_avoir_se_refait_encore() {
+    let c = contexte().await;
+    c.frais_simple("MIN", "USD", 10_000).await;
+    let refaire = async |facture: &Value| {
+        let chemin = format!("{FACTURES}/{}/rebill", id(facture));
+        c.facturer(&chemin, json!({})).await
+    };
+    let premiere = c.facture_emise(c.ecole.eleves_a[0].id).await;
+    c.avoir(&premiere, 10_000).await;
+    let (statut, deuxieme) = refaire(&premiere).await;
+    assert_eq!(statut, StatusCode::CREATED, "{deuxieme}");
+    let emettre = format!("{FACTURES}/{}/issue", id(&deuxieme));
+    let (statut, emise) = c.poster(&emettre, &c.comptable, json!({})).await;
+    assert_eq!(statut, StatusCode::OK, "{emise}");
+    c.avoir(&deuxieme, 10_000).await;
+    let (statut, troisieme) = refaire(&deuxieme).await;
+    assert_eq!(statut, StatusCode::CREATED, "{troisieme}");
+    // Une seule facture réclame ces frais, d'où qu'on reparte.
+    for facture in [&premiere, &deuxieme] {
+        refuse(
+            refaire(facture).await,
+            StatusCode::CONFLICT,
+            "ALREADY_INVOICED",
+        );
+    }
     c.verifier_les_comptes().await;
 }
 

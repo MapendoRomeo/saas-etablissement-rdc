@@ -37,7 +37,10 @@ struct Facture {
     class_name: String,
     year_id: Uuid,
     year_name: String,
+    /// Échéances en vigueur : celles de l'échéancier accordé, sinon des frais.
     installments: Value,
+    /// Échéancier accordé et son motif, sans son auteur.
+    payment_plan: Option<Value>,
     /// Avoirs et leur motif, sans leur auteur.
     credit_notes: Value,
 }
@@ -79,7 +82,7 @@ pub async fn lire(
 
     // Une facture sans numéro n'a jamais été émise, même annulée ensuite.
     let factures: Vec<Facture> = sqlx::query_as(concat!(
-        "SELECT f.id, f.number, f.issue_date, f.due_date, f.currency, f.subtotal_minor,
+        "SELECT f.id, f.number, f.issue_date, f.currency, f.subtotal_minor,
                 f.discount_minor, f.total_minor, f.paid_minor, f.credited_minor, f.balance_minor,
                 f.status, f.version,
                 c.id AS class_id, c.display_name AS class_name, y.id AS year_id,
@@ -88,7 +91,13 @@ pub async fn lire(
         " AS overdue_minor,
                 CASE WHEN f.status IN ('issued', 'partially_paid')
                      THEN coalesce(tranches.prochaine, f.due_date) END AS next_due_date,
+                coalesce(tranches.derniere, f.due_date) AS due_date,
                 coalesce(tranches.liste, '[]') AS installments,
+                (SELECT jsonb_build_object('amount_minor', q.amount_minor, 'reason', q.reason,
+                                           'granted_at', q.granted_at)
+                   FROM payment_plans q
+                  WHERE q.tenant_id = f.tenant_id AND q.invoice_id = f.id
+                    AND q.ended_at IS NULL) AS payment_plan,
                 coalesce((SELECT jsonb_agg(jsonb_build_object(
                         'id', n.id, 'number', n.number, 'amount_minor', n.amount_minor,
                         'released_minor', n.released_minor, 'reason', n.reason,
@@ -104,13 +113,14 @@ pub async fn lire(
         "
          LEFT JOIN LATERAL (
              SELECT min(t.due_date) FILTER (WHERE t.paid_minor < t.amount_minor) AS prochaine,
+                    max(t.due_date) FILTER (WHERE t.paid_minor < t.amount_minor) AS derniere,
                     jsonb_agg(jsonb_build_object(
                         'sequence', t.sequence, 'label', t.label, 'due_date', t.due_date,
                         'amount_minor', t.amount_minor, 'paid_minor', t.paid_minor,
                         'overdue', f.status IN ('issued', 'partially_paid')
                                    AND t.paid_minor < t.amount_minor AND t.due_date < j.jour)
                     ORDER BY t.sequence) AS liste
-             FROM invoice_installments t
+             FROM echeances_en_vigueur t
              WHERE t.tenant_id = f.tenant_id AND t.invoice_id = f.id) tranches ON true
          WHERE f.tenant_id = $1 AND f.student_id = $2 AND f.status <> 'draft'
            AND f.number IS NOT NULL
@@ -198,6 +208,7 @@ pub async fn lire(
                 "overdue": facture.overdue_minor > 0,
                 "overdue_minor": facture.overdue_minor,
                 "installments": facture.installments,
+                "payment_plan": facture.payment_plan,
                 "credit_notes": facture.credit_notes,
                 "version": facture.version,
             })).collect::<Vec<_>>(),

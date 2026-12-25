@@ -42,6 +42,25 @@ impl Contexte {
         .expect("lien vérifié");
     }
 
+    /// Fait passer `jours` sur les échéanciers : leurs dates, immuables, ne se
+    /// déplacent que sans les déclencheurs.
+    async fn laisser_passer(&self, jours: i32) {
+        let mut tx = self.banc.admin.begin().await.expect("transaction");
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await
+            .expect("sans déclencheurs");
+        sqlx::query(
+            "UPDATE payment_plan_installments SET due_date = due_date - $2 WHERE tenant_id = $1",
+        )
+        .bind(self.banc.tenant)
+        .bind(jours)
+        .execute(&mut *tx)
+        .await
+        .expect("dates avancées");
+        tx.commit().await.expect("validation");
+    }
+
     async fn changer_de_statut(&self, statut: &str) {
         sqlx::query("UPDATE tenants SET status = $2 WHERE id = $1")
             .bind(self.banc.tenant)
@@ -153,4 +172,38 @@ async fn seule_une_echeance_encore_due_est_signalee() {
     c.changer_de_statut("active").await;
     c.passer_les_echeances().await;
     assert_eq!(c.retards(&c.ecole.parent).await.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_rappel_suit_l_echeancier_accorde_a_la_famille() {
+    let _seul = PASSAGE.lock().await;
+    let c = contexte().await;
+    c.creer_frais(c.saisie_frais("MIN", "USD", &[(5, 6_000), (90, 4_000)]))
+        .await;
+    let facture = c.facture_ancienne(c.ecole.eleves_a[0].id).await;
+    c.echeancier(&facture, &[(15, 3_333), (45, 6_667)]).await;
+    c.passer_les_echeances().await;
+    assert!(
+        c.retards(&c.ecole.parent).await.is_empty(),
+        "la date des frais ne compte plus"
+    );
+
+    // La première date accordée est passée sans paiement : un seul rappel.
+    c.laisser_passer(16).await;
+    c.passer_les_echeances().await;
+    let recus = c.retards(&c.ecole.parent).await;
+    assert_eq!(recus.len(), 1, "{recus:?}");
+    let jour = c.dans(-1).format("%d/%m/%Y").to_string();
+    assert!(recus[0].0.contains(&jour), "{}", recus[0].0);
+
+    // Réglée, elle n'en vaut plus d'autre ; l'échéancier retiré, la date des
+    // frais compte de nouveau.
+    c.encaisser(&facture, 3_333).await;
+    let vue = c.relire(&facture).await;
+    assert_eq!(vue["overdue"], false);
+    let (statut, corps) = c.retirer_echeancier(&c.comptable, &vue).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    c.passer_les_echeances().await;
+    assert_eq!(c.retards(&c.ecole.parent).await.len(), 2);
 }

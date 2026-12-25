@@ -95,6 +95,7 @@ export type Remise = {
   id: string;
   student: EleveRef;
   class: ClasseRef | null;
+  year: { id: string; name: string };
   fee: Reference;
   discount_type: "percentage" | "fixed";
   percentage: string | null;
@@ -104,9 +105,12 @@ export type Remise = {
   applied: { currency: Currency; amount_minor: number; invoice_count: number }[];
   reason: string;
   status: "pending" | "approved" | "rejected";
+  /** Absents pour une famille, comme qui a décidé. */
   requested_by: Auteur;
   decided_by: Auteur;
   decided_at: string | null;
+  /** Mot écrit à la famille avec la décision. */
+  decision_note: string | null;
   created_at: string;
 };
 
@@ -169,6 +173,16 @@ export type EcheanceFacture = {
   overdue: boolean;
 };
 
+/** Dates de paiement accordées à une famille, à la place de celles des frais. */
+export type Echeancier = {
+  /** Reste à payer réparti le jour de l'accord. */
+  amount_minor: number;
+  reason: string;
+  granted_at: string;
+  /** Absent pour une famille. */
+  granted_by?: Auteur;
+};
+
 export type EncaissementFacture = {
   payment_id: string;
   number: string;
@@ -194,7 +208,10 @@ export type Avoir = {
 
 export type FactureDetaillee = Facture & {
   lines: LigneFacture[];
+  /** Échéances en vigueur : celles de l'échéancier accordé, sinon des frais. */
   installments: EcheanceFacture[];
+  /** Absent d'une réponse ancienne : aucun. */
+  payment_plan?: Echeancier | null;
   payments: EncaissementFacture[];
   credit_notes?: Avoir[];
   created_by?: Auteur;

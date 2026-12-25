@@ -17,6 +17,7 @@ const remise = (partiel: object) => ({
   id: "d-1",
   student: { id: "e-1", matricule: "M-1", display_name: "Kabila Aline" },
   class: { id: "c-1", display_name: "1re A" },
+  year: { id: "a-2026", name: "2026-2027" },
   fee: null,
   discount_type: "percentage",
   percentage: "50.00",
@@ -29,6 +30,7 @@ const remise = (partiel: object) => ({
   requested_by: { user_id: "u-9", label: "Grâce Kalala" },
   decided_by: null,
   decided_at: null,
+  decision_note: null,
   created_at: "2026-12-20T08:00:00Z",
   ...partiel,
 });
@@ -76,6 +78,39 @@ describe("remises", () => {
     await user.click(within(dialogue).getByRole("button", { name: "Approuver la remise" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(appels.mock.calls.some(([a]) => a.chemin === "/finance/discounts/d-1/approve")).toBe(true);
+  });
+
+  it("laisse écrire un mot à la famille avec un refus, puis le montre sur la fiche", async () => {
+    const user = userEvent.setup();
+    const mot = "La bourse communale couvre déjà ces frais.";
+    let decidee = false;
+    const refusee = remise({
+      status: "rejected",
+      decided_by: { user_id: "u-1", label: "Moi" },
+      decided_at: "2026-12-25T08:00:00Z",
+      decision_note: mot,
+    });
+    const appels = simulerApi({
+      "GET /finance/discounts": () => page([decidee ? refusee : remise({})]),
+      "POST /finance/discounts/d-1/reject": () => {
+        decidee = true;
+        return { corps: refusee };
+      },
+    });
+    rendreEcran(<EcranRemises />, { url: "/finances/remises", session: SESSION });
+    const tableau = await screen.findByRole("table", { name: "Remises et exonérations" });
+    await user.click(within(tableau).getByRole("button", { name: /^Refuser la remise de/ }));
+    const dialogue = await screen.findByRole("alertdialog");
+    const champ = within(dialogue).getByLabelText("Mot pour la famille (facultatif)");
+    expect(champ).toHaveAccessibleDescription("Elle le lira avec la décision, sans votre nom.");
+    await user.type(champ, `  ${mot} `);
+    await user.click(within(dialogue).getByRole("button", { name: "Refuser la remise" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(appels.mock.calls.find(([a]) => a.methode === "POST")![0].corps).toEqual({ note: mot });
+
+    await user.click(within(tableau).getByRole("button", { name: "Kabila Aline" }));
+    const fiche = await screen.findByRole("dialog", { name: "Remise : Kabila Aline" });
+    expect(fiche).toHaveTextContent(`Mot à la famille${mot}`);
   });
 
   it("envoie une remise fixe en unité mineure, après contrôle de la saisie", async () => {

@@ -303,6 +303,8 @@ const CAISSE: Caisse = {
   campus: null,
   active: true,
   used: true,
+  cashiers: [],
+  can_open: true,
   open_session: null,
   last_closing_balance_minor: 2_000,
   version: 3,
@@ -385,6 +387,12 @@ describe("caisse", () => {
     ).toHaveValue("20,00");
     unmount();
 
+    simulerApi({
+      ...reponses,
+      "GET /finance/cash-registers": {
+        corps: { items: [{ ...CAISSE, can_open: false }] },
+      },
+    });
     rendreEcran(<EcranCaisse />, {
       url: "/finances/caisse",
       session: { permissions: ["expense.read"] },

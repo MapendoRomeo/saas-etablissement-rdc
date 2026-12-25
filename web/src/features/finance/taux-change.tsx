@@ -239,7 +239,7 @@ function TauxDuJour({
         </h2>
         {courant.rate ? (
           <>
-            <GrandChiffre className="text-[clamp(3rem,7vw,5.5rem)] leading-none tracking-tighter">
+            <GrandChiffre className="text-taux leading-none tracking-tighter">
               {formatTaux(courant.rate)}
             </GrandChiffre>
             <p className="flex flex-wrap gap-x-1.5 text-small">

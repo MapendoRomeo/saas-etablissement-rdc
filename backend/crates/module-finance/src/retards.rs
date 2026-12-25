@@ -46,7 +46,7 @@ async fn signaler(base: &TenantDb, tenant_id: Uuid) -> Result<usize, sqlx::Error
         "SELECT DISTINCT i.id AS facture, i.number AS numero, i.student_id AS eleve,
                 x.due_date AS jour
          FROM invoices i
-         JOIN invoice_installments x ON x.tenant_id = i.tenant_id AND x.invoice_id = i.id
+         JOIN echeances_en_vigueur x ON x.tenant_id = i.tenant_id AND x.invoice_id = i.id
          WHERE i.tenant_id = $1 AND i.status IN ('issued', 'partially_paid')
            AND x.paid_minor < x.amount_minor AND x.due_date < $2
          ORDER BY i.id, x.due_date",

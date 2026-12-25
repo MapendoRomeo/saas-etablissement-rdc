@@ -17,6 +17,7 @@ import {
 } from "@/components/patterns/status-badge";
 import { formatDecimal, formatMontant, type Currency } from "@/lib/format";
 import type {
+  Caissier,
   GenreMode,
   StatutDepense,
   StatutPaiement,
@@ -93,6 +94,11 @@ export const EtatRemboursement = ({
 export const EtatDepense = ({ statut }: { statut: StatutDepense }) => (
   <EtatEnLigne {...DEPENSES[statut]} />
 );
+
+/** « Grâce Kalala, Henri Ngoy et Ruth Kabeya ». */
+export function nomsCaissiers(caissiers: readonly Caissier[]): string {
+  return new Intl.ListFormat("fr").format(caissiers.map(({ label }) => label));
+}
 
 /** « 1 USD = 2 847,55 CDF ». */
 export function phraseTaux(

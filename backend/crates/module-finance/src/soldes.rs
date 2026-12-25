@@ -32,10 +32,10 @@ macro_rules! factures_dues {
              LEFT JOIN LATERAL (
                  SELECT sum(x.amount_minor - x.paid_minor) AS montant,
                         min(x.due_date) AS plus_ancienne
-                 FROM invoice_installments x
-                 WHERE x.tenant_id = i.tenant_id AND x.invoice_id = i.id
-                   AND x.paid_minor < x.amount_minor AND x.due_date < $2
-             ) r ON i.status IN ('issued', 'partially_paid')
+                 FROM echeances_en_vigueur x
+                 WHERE i.status IN ('issued', 'partially_paid') AND x.tenant_id = i.tenant_id
+                   AND x.invoice_id = i.id AND x.paid_minor < x.amount_minor AND x.due_date < $2
+             ) r ON true
              WHERE i.tenant_id = $1 AND i.academic_year_id = $3
                AND i.status NOT IN ('draft', 'void')
                AND ($4 OR e.class_id = ANY($5) OR i.student_id = ANY($6))) "
@@ -322,7 +322,8 @@ pub async fn synthese(
     .bind(&perimetre.eleves)
     .fetch_one(&mut *op)
     .await?;
-    let avec_paiements = op.peut("payment.read");
+    // Les paiements suivent leur propre permission, qui peut venir d'un autre rôle.
+    let paiements = op.perimetre("payment.read").await?;
     let mouvements: Vec<Mouvement> = sqlx::query_as(concat!(
         "SELECT m.kind, m.id, m.number, m.nombre, CASE WHEN m.eleve_id IS NOT NULL THEN ",
         nom_personne!(),
@@ -361,8 +362,8 @@ pub async fn synthese(
               LEFT JOIN enrollments e ON e.tenant_id = q.tenant_id AND e.student_id = q.student_id
                    AND e.academic_year_id = q.academic_year_id AND e.status = 'active'
               LEFT JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
-              WHERE q.tenant_id = $1 AND q.academic_year_id = $2 AND $6
-                AND ($3 OR e.class_id = ANY($4) OR q.student_id = ANY($5))
+              WHERE q.tenant_id = $1 AND q.academic_year_id = $2
+                AND ($6 OR e.class_id = ANY($7) OR q.student_id = ANY($8))
               ORDER BY coalesce(q.reversed_at, q.paid_at) DESC LIMIT 10)) m
          LEFT JOIN students s ON s.tenant_id = $1 AND s.id = m.eleve_id
          LEFT JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
@@ -373,7 +374,9 @@ pub async fn synthese(
     .bind(perimetre.complet)
     .bind(&classes)
     .bind(&perimetre.eleves)
-    .bind(avec_paiements)
+    .bind(paiements.complet)
+    .bind(paiements.classes_visibles())
+    .bind(&paiements.eleves)
     .fetch_all(&mut *op)
     .await?;
     let auteurs = if familiale {

@@ -191,13 +191,21 @@ export function EcranDepenses() {
             cle: "description",
             titre: "Objet",
             rendu: (d) => (
-              <button
-                type="button"
-                onClick={() => setPanneau({ type: "voir", depense: d })}
-                className="text-left font-medium hover:underline"
-              >
-                {d.description}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPanneau({ type: "voir", depense: d })}
+                  className="text-left font-medium hover:underline"
+                >
+                  {d.description}
+                </button>
+                {/* Avant 1280 px, le bénéficiaire n'a pas la place d'une colonne. */}
+                {d.vendor ? (
+                  <span className="hidden text-caption text-texte-2 md:max-xl:block">
+                    Bénéficiaire : {d.vendor}
+                  </span>
+                ) : null}
+              </>
             ),
           },
           {
@@ -214,15 +222,14 @@ export function EcranDepenses() {
           {
             cle: "vendor",
             titre: "Bénéficiaire",
-            secondaire: true,
-            mobile: "masquee",
+            mobile: "precision",
+            className: "hidden xl:table-cell",
             rendu: (d) => d.vendor ?? "—",
           },
           {
             cle: "category",
             titre: "Catégorie",
-            secondaire: true,
-            mobile: "masquee",
+            mobile: "precision",
             rendu: (d) => <Rubrique nom={d.category.name} />,
           },
           {
