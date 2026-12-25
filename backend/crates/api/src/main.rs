@@ -6,10 +6,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use axum::Router;
+use socle::garde_fous;
 use socle::metrics::Metrics;
 use socle::state::{AppState, AuthConfig, ReadinessConfig};
-use socle::{composer, garde_fous};
 use sqlx::postgres::PgPoolOptions;
 use tenant_db::TenantDb;
 use tracing_subscriber::EnvFilter;
@@ -78,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
         garde_fous,
     };
 
-    let app = composer(state, modules());
+    let app = api::application(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -113,28 +112,6 @@ fn connexions_max() -> anyhow::Result<u32> {
             .filter(|n| (1..=200).contains(n))
             .context("API_DB_MAX_CONNECTIONS doit être un entier entre 1 et 200"),
     }
-}
-
-/// Routes de tous les modules métier.
-fn modules() -> Router<AppState> {
-    Router::new()
-        .merge(module_tenant::routes())
-        .merge(module_academic::routes())
-        .merge(module_people::routes())
-        .merge(module_staff::routes())
-        .merge(module_timetable::routes())
-        .merge(module_attendance::routes())
-        .merge(module_assessment::routes())
-        .merge(module_reportcard::routes())
-        .merge(module_finance::routes())
-        .merge(module_cash::routes())
-        .merge(module_payroll::routes())
-        .merge(module_document::routes())
-        .merge(module_notification::routes())
-        .merge(module_reporting::routes())
-        .merge(module_platform::routes())
-        .merge(module_family::routes())
-        .merge(module_sync::routes())
 }
 
 async fn shutdown_signal() {

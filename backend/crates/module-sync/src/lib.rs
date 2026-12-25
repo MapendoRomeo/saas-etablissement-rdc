@@ -14,6 +14,28 @@ mod curseur;
 mod pull;
 mod push;
 
+use sqlx::PgConnection;
+
+/// Modules ouverts à l'établissement. La synchronisation porte les saisies de
+/// deux modules facultatifs : la garde des routes ne les distingue pas.
+struct Modules(Vec<String>);
+
+impl Modules {
+    async fn charger(connexion: &mut PgConnection) -> Result<Self, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT array(SELECT jsonb_array_elements_text(
+                              saas_modules_etablissement() -> 'modules'))",
+        )
+        .fetch_one(connexion)
+        .await
+        .map(Self)
+    }
+
+    fn ouvert(&self, module: &str) -> bool {
+        self.0.iter().any(|code| code == module)
+    }
+}
+
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {
     Router::new()

@@ -62,6 +62,7 @@ dependencies = [
  "module-sync",
  "module-tenant",
  "module-timetable",
+ "serde_json",
  "socle",
  "sqlx",
  "tenant-db",

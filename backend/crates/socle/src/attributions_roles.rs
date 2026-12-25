@@ -660,6 +660,27 @@ pub async fn exiger_permission(
     }
 }
 
+/// Comme [`exiger_permission`], pour une donnée commune à tout l'établissement.
+pub async fn exiger_permission_partout(
+    conn: &mut PgConnection,
+    context: &RequestContext,
+    session: &ContexteSession,
+    permission: &str,
+    message_refus: &'static str,
+) -> Result<(), Response> {
+    match crate::utilisateurs::acteur_detient_partout(conn, session, permission).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(reponse_erreur(
+            context,
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            message_refus,
+            vec![],
+        )),
+        Err(err) => Err(erreur_interne(context, &err)),
+    }
+}
+
 fn reponse_utilisateur_introuvable(context: &RequestContext) -> Response {
     reponse_erreur(
         context,

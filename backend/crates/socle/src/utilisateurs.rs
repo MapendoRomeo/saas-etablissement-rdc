@@ -164,6 +164,18 @@ fn statut_api(statut: &str) -> String {
     }
 }
 
+/// Comme [`acteur_detient`], pour une donnée commune à tout l'établissement : un
+/// rôle limité à certaines classes n'y donne pas accès (US-03-03).
+pub async fn acteur_detient_partout(
+    conn: &mut PgConnection,
+    session: &ContexteSession,
+    permission: &str,
+) -> Result<bool, sqlx::Error> {
+    let perimetre =
+        crate::perimetre::charger(conn, session.tenant_id, session.user_id, permission).await?;
+    Ok(perimetre.complet)
+}
+
 /// Indique si l'acteur détient la permission donnée dans l'établissement
 /// courant (droits résolus depuis l'appartenance active, US-03-04).
 pub async fn acteur_detient(
@@ -341,7 +353,7 @@ pub async fn lister_utilisateurs(
         Err(err) => return erreur_interne(&context, &err),
     };
 
-    match acteur_detient(&mut tx, &session, PERMISSION_USER_READ).await {
+    match acteur_detient_partout(&mut tx, &session, PERMISSION_USER_READ).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = tx.rollback().await;
@@ -445,7 +457,7 @@ pub async fn lire_utilisateur(
         Err(err) => return erreur_interne(&context, &err),
     };
 
-    match acteur_detient(&mut tx, &session, PERMISSION_USER_READ).await {
+    match acteur_detient_partout(&mut tx, &session, PERMISSION_USER_READ).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = tx.rollback().await;
@@ -503,7 +515,7 @@ async fn transition_membre(
         Err(err) => return erreur_interne(context, &err),
     };
 
-    match acteur_detient(&mut tx, session, PERMISSION_USER_DISABLE).await {
+    match acteur_detient_partout(&mut tx, session, PERMISSION_USER_DISABLE).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = tx.rollback().await;
@@ -732,7 +744,7 @@ pub async fn lister_sessions_membre(
         Err(err) => return erreur_interne(&context, &err),
     };
 
-    match acteur_detient(&mut tx, &session, PERMISSION_USER_READ).await {
+    match acteur_detient_partout(&mut tx, &session, PERMISSION_USER_READ).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = tx.rollback().await;
@@ -827,7 +839,7 @@ pub async fn revoquer_sessions_membre(
         Err(err) => return erreur_interne(&context, &err),
     };
 
-    match acteur_detient(&mut tx, &session, PERMISSION_USER_SESSION_REVOKE).await {
+    match acteur_detient_partout(&mut tx, &session, PERMISSION_USER_SESSION_REVOKE).await {
         Ok(true) => {}
         Ok(false) => {
             let _ = tx.rollback().await;

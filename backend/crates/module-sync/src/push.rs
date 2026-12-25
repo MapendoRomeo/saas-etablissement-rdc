@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use socle::synchro::{Mutation, ResultatMutation, StatutMutation};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 
-use crate::conflits;
+use crate::{Modules, conflits};
 
 const LOT_MAX: usize = 100;
 /// Un interblocage ou un verrou occupé se règle en rejouant la saisie.
@@ -36,15 +36,20 @@ pub async fn recevoir(
     // Aucune permission globale : chaque saisie est jugée, pour que l'appareil
     // conserve et explique celles qui sont devenues interdites.
     let mut op = acteur.ouvrir_membre(&etat).await?;
+    let modules = Modules::charger(&mut op).await?;
     let mut resultats = Vec::with_capacity(lot.mutations.len());
     for brute in lot.mutations {
-        resultats.push(traiter(&mut op, brute).await?);
+        resultats.push(traiter(&mut op, &modules, brute).await?);
     }
     op.valider().await?;
     Ok(Json(json!({ "results": resultats })).into_response())
 }
 
-async fn traiter(op: &mut Operation<'_>, brute: Value) -> Result<Value, ErreurApi> {
+async fn traiter(
+    op: &mut Operation<'_>,
+    modules: &Modules,
+    brute: Value,
+) -> Result<Value, ErreurApi> {
     let identifiant = brute
         .get("client_mutation_id")
         .cloned()
@@ -56,6 +61,17 @@ async fn traiter(op: &mut Operation<'_>, brute: Value) -> Result<Value, ErreurAp
             "Cette saisie est incomplète ou illisible.",
         ));
     };
+    let module = match mutation.type_mutation.as_str() {
+        module_attendance::TYPE_MUTATION => "attendance",
+        _ => "assessment",
+    };
+    if !modules.ouvert(module) {
+        return Ok(refus(
+            identifiant,
+            "MODULE_NOT_SUBSCRIBED",
+            "Ce module n'est pas inclus dans l'abonnement de votre établissement.",
+        ));
+    }
     for essai in 1..=ESSAIS {
         sqlx::query("SAVEPOINT saisie").execute(&mut **op).await?;
         let erreur = match appliquer(op, &mutation).await {

@@ -236,6 +236,20 @@ pub async fn creer_session(
 /// Valide l'en-tête `Authorization: Bearer <jeton>` côté serveur : signature,
 /// type, expiration puis état de la session, du compte, du tenant et de
 /// l'appartenance en base. Toute anomalie renvoie `401 SESSION_INVALID`.
+/// Établissement porté par un jeton d'accès bien signé et non expiré. Ne prouve
+/// pas que la session est encore ouverte : le handler la valide de toute façon.
+pub fn etablissement_du_jeton(state: &AppState, headers: &HeaderMap) -> Option<Uuid> {
+    let jeton = headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?
+        .trim();
+    verify_access_token(state.auth.secret(), jeton, maintenant_unix())
+        .ok()
+        .map(|claims| claims.tenant_id.as_uuid())
+}
+
 pub async fn valider_bearer(
     state: &AppState,
     context: &RequestContext,

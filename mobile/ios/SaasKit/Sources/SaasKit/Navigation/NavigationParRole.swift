@@ -46,6 +46,16 @@ public enum Onglet: String, CaseIterable, Hashable, Sendable {
         default: return nil
         }
     }
+
+    /// Module d'abonnement sans lequel le serveur refuserait l'écran.
+    var module: String? {
+        switch self {
+        case .presences: return "attendance"
+        case .notes: return "assessment"
+        case .paiements: return "finance"
+        default: return nil
+        }
+    }
 }
 
 /// Calcul de l'affichage d'après `GET /api/v1/me` (ux-design § 5.3). Il ne protège rien :
@@ -75,7 +85,9 @@ public enum NavigationParRole {
         case .eleve: souhaites = [.accueil, .notifications, .profil]
         case .consultation: souhaites = [.notifications, .classes, .profil]
         }
-        return souhaites.filter { onglet in onglet.permission.map(profil.peut) ?? true }
+        return souhaites.filter { onglet in
+            (onglet.permission.map(profil.peut) ?? true) && (onglet.module.map(profil.aLeModule) ?? true)
+        }
     }
 
     /// L'espace mémorisé reste actif tant que le compte y a droit.

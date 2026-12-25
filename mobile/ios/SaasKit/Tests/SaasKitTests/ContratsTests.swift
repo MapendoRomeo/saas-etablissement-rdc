@@ -14,16 +14,17 @@ final class ContratsTests: XCTestCase {
     private let b = "01900000-0000-7000-8000-0000000000bb"
 
     static func profil(
-        roles: [String], permissions: [String] = [], proprietaire: Bool = false,
+        roles: [String], permissions: [String] = [], modules: [String]? = nil, proprietaire: Bool = false,
         enseignant: Bool = false, tuteur: Bool = false, eleve: Bool = false
     ) throws -> ProfilUtilisateur {
         let id = "01900000-0000-7000-8000-0000000000aa"
         let codes = roles.map { #"{"kind":"system","code":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
         let droits = permissions.map { "\"\($0)\"" }.joined(separator: ",")
+        let souscrits = modules.map { "[" + $0.map { "\"\($0)\"" }.joined(separator: ",") + "]" } ?? "null"
         return try CodageJson.decoder(ProfilUtilisateur.self, depuis: Data("""
         {"user":{"id":"\(id)","email":"a@b.cd"},
          "tenant":{"id":"\(id)","name":"École Lumière","status":"active","base_currency":"USD","timezone":"Africa/Kinshasa"},
-         "membership_id":"\(id)","is_owner":\(proprietaire),"roles":[\(codes)],"permissions":[\(droits)],"platform_permissions":[],
+         "membership_id":"\(id)","is_owner":\(proprietaire),"roles":[\(codes)],"permissions":[\(droits)],"modules":\(souscrits),"platform_permissions":[],
          "person":null,
          "profiles":{"teacher_id":\(enseignant ? "\"\(id)\"" : "null"),"student_id":\(eleve ? "\"\(id)\"" : "null"),"guardian_id":\(tuteur ? "\"\(id)\"" : "null"),"employee_id":null},
          "current_year":{"id":"\(id)","name":"2026-2027","status":"active"},
@@ -244,6 +245,15 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(NavigationParRole.onglets(.enseignant, complet), [.accueil, .classes, .presences, .notes, .plus])
         let sansNotes = try ContratsTests.profil(roles: ["ENSEIGNANT"], permissions: ["academic.class.read", "attendance.read"], enseignant: true)
         XCTAssertEqual(NavigationParRole.onglets(.enseignant, sansNotes), [.accueil, .classes, .presences, .plus])
+    }
+
+    func testUnModuleNonSouscritNAPasDOnglet() throws {
+        let enseignantLimite = try ContratsTests.profil(
+            roles: ["ENSEIGNANT"], permissions: enseignant, modules: ["school", "people", "staff", "attendance"], enseignant: true
+        )
+        XCTAssertEqual(NavigationParRole.onglets(.enseignant, enseignantLimite), [.accueil, .classes, .presences, .plus])
+        let parentLimite = try ContratsTests.profil(roles: ["PARENT"], permissions: [], modules: ["family"], tuteur: true)
+        XCTAssertEqual(NavigationParRole.onglets(.parent, parentLimite), [.accueil, .enfants, .notifications, .profil])
     }
 
     func testUnParentNaQueLesOngletsFamiliaux() throws {

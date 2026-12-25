@@ -168,3 +168,65 @@ async fn la_numerotation_est_continue_meme_sous_concurrence() {
         ["FAC-2026-00002", "FAC-2026-00003", "FAC-2026-00004"]
     );
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_a_une_classe_ne_voit_ni_les_comptes_ni_le_journal() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let ecole = banc.ecole().await;
+    let limite = banc.compte("DIRECTEUR").await;
+    let chemins = ["/api/v1/users", "/api/v1/audit/events"];
+    for chemin in chemins {
+        let (statut, corps) = banc.appeler("GET", chemin, &limite, None).await;
+        assert_eq!(statut, 200, "avant limitation : {corps}");
+    }
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         SELECT gen_random_uuid(), a.tenant_id, a.id, 'class', $3
+           FROM membership_role_assignments a WHERE a.tenant_id = $1 AND a.membership_id = $2",
+    )
+    .bind(banc.tenant)
+    .bind(limite.membership_id)
+    .bind(ecole.classe_a)
+    .execute(&banc.admin)
+    .await
+    .expect("portée");
+    for chemin in chemins {
+        let (statut, corps) = banc.appeler("GET", chemin, &limite, None).await;
+        assert_eq!(statut, 403, "{chemin} : {corps}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_parametre_illisible_garde_l_enveloppe_d_erreur() {
+    async fn lire(
+        axum::extract::Query(_): axum::extract::Query<std::collections::HashMap<String, u8>>,
+    ) -> &'static str {
+        "lu"
+    }
+    let banc = Banc::nouveau(Router::new().route("/api/v1/essai", axum::routing::get(lire))).await;
+    let (statut, corps) = banc
+        .appeler("GET", "/api/v1/essai?page=abc", &banc.directeur, None)
+        .await;
+    assert_eq!(statut, 400);
+    assert_eq!(corps["code"], "INVALID_PARAMETERS", "{corps}");
+    assert_eq!(
+        corps["message"],
+        "Un paramètre de la demande est manquant ou invalide."
+    );
+    assert!(corps["request_id"].is_string(), "{corps}");
+    let (statut, _, octets) = banc
+        .appeler_brut(
+            "GET",
+            "/api/v1/essai?page=2",
+            Some(&banc.directeur),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(
+        (statut.as_u16(), octets.as_slice()),
+        (200, b"lu".as_slice())
+    );
+}

@@ -32,6 +32,8 @@ public struct ProfilUtilisateur: Decodable, Equatable, Sendable {
     public let isOwner: Bool
     public let roles: [Role]
     public let permissions: Set<String>
+    /// Modules souscrits par l'école ; absent d'un profil gardé par une version antérieure.
+    public let modules: Set<String>?
     public let person: ReferencePersonne?
     public let profiles: Profils
     public let currentYear: Annee?
@@ -41,6 +43,9 @@ public struct ProfilUtilisateur: Decodable, Equatable, Sendable {
     public func peut(_ permission: String) -> Bool {
         permissions.contains(permission) || (isOwner && !permission.hasPrefix("saas."))
     }
+
+    /// Une école n'ouvre que les modules de son abonnement.
+    public func aLeModule(_ module: String) -> Bool { modules?.contains(module) ?? true }
 
     public func aLeRole(_ codes: String...) -> Bool {
         roles.contains { $0.kind == "system" && codes.contains($0.code) }

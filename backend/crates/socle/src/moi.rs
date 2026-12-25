@@ -92,6 +92,10 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
             .fetch_all(&mut *op)
             .await?;
 
+    let modules: Value = sqlx::query_scalar("SELECT saas_modules_etablissement() -> 'modules'")
+        .fetch_one(&mut *op)
+        .await?;
+
     let permissions: Vec<&String> = op.droits().permissions.iter().collect();
     let (personne, profils) = match &profils {
         Some((id, nom, enseignant, eleve, tuteur, employe)) => (
@@ -121,6 +125,7 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
         })).collect::<Vec<_>>(),
         "permissions": permissions,
         "platform_permissions": globales,
+        "modules": modules,
         "person": personne,
         "profiles": profils,
         "current_year": annee.as_ref().map(|(id, name, status)| json!({

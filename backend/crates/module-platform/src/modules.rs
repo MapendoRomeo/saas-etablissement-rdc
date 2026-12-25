@@ -5,8 +5,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use socle::observability::RequestContext;
-use socle::session::valider_bearer;
+use socle::session::etablissement_du_jeton;
 use socle::{AppState, ErreurApi};
 
 use crate::saisie::Anomalies;
@@ -40,8 +39,14 @@ const DOMAINES: &[(&str, &str)] = &[
     ("reports", "reporting"),
 ];
 
+/// L'accueil de chacun, y compris sans le module « Rapports ».
+const ACCUEIL: &str = "/api/v1/reports/dashboard";
+
 /// Module facultatif servant ce chemin, s'il y en a un.
 fn module_du_chemin(chemin: &str) -> Option<&'static str> {
+    if chemin == ACCUEIL {
+        return None;
+    }
     let domaine = chemin.strip_prefix("/api/v1/")?.split('/').next()?;
     DOMAINES
         .iter()
@@ -72,14 +77,11 @@ pub async fn exiger_module_souscrit(
     let Some(module) = module_du_chemin(requete.uri().path()) else {
         return suite.run(requete).await;
     };
-    let Some(contexte) = requete.extensions().get::<RequestContext>().cloned() else {
-        return suite.run(requete).await;
-    };
-    let Ok(session) = valider_bearer(&etat, &contexte, requete.headers()).await else {
+    let Some(etablissement) = etablissement_du_jeton(&etat, requete.headers()) else {
         return suite.run(requete).await;
     };
     let ouvert: Result<bool, sqlx::Error> = sqlx::query_scalar("SELECT saas_module_ouvert($1, $2)")
-        .bind(session.tenant_id)
+        .bind(etablissement)
         .bind(module)
         .fetch_one(etat.pool())
         .await;
@@ -111,6 +113,11 @@ mod tests {
         assert_eq!(module_du_chemin("/api/v1/payroll/runs"), Some("payroll"));
         assert_eq!(module_du_chemin("/api/v1/report-cards"), Some("assessment"));
         assert_eq!(module_du_chemin("/api/v1/students"), None);
+        assert_eq!(
+            module_du_chemin("/api/v1/reports/finance"),
+            Some("reporting")
+        );
+        assert_eq!(module_du_chemin("/api/v1/reports/dashboard"), None);
         assert_eq!(module_du_chemin("/api/v1/subscriptions/current"), None);
         assert_eq!(module_du_chemin("/health/live"), None);
     }

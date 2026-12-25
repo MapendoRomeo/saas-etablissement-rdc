@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use socle::{Acteur, AppState, ErreurApi, Operation, Perimetre, Resultat};
 use uuid::Uuid;
 
+use crate::Modules;
 use crate::curseur::{Curseur, FLUX, Position};
 
 const LIGNES_PAR_PAGE: i64 = 500;
@@ -334,8 +335,16 @@ struct Portee {
 impl Portee {
     async fn charger(op: &mut Operation<'_>, annee: Uuid) -> Result<Self, ErreurApi> {
         let tenant = op.acteur.tenant_id();
-        let presences = op.perimetre("attendance.read").await?;
-        let notes = op.perimetre("grade.read").await?;
+        let modules = Modules::charger(op).await?;
+        // Un module fermé ne livre plus rien ; l'appareil purge ce qu'il avait.
+        let presences = match modules.ouvert("attendance") {
+            true => op.perimetre("attendance.read").await?,
+            false => Perimetre::default(),
+        };
+        let notes = match modules.ouvert("assessment") {
+            true => op.perimetre("grade.read").await?,
+            false => Perimetre::default(),
+        };
         let isoles: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT id, class_id FROM class_subjects
              WHERE tenant_id = $1 AND id = ANY($2) AND NOT class_id = ANY($3)",

@@ -32,3 +32,7 @@ tenant-db.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+socle = { workspace = true, features = ["banc-essai"] }

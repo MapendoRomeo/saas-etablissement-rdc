@@ -29,8 +29,8 @@ use std::ops::{Deref, DerefMut};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::DroitsActeur;
 use kernel::{TenantId, UserId};
@@ -273,6 +273,36 @@ impl IntoResponse for ErreurApi {
     }
 }
 
+/// Un paramètre d'URL ou un corps illisible est refusé par axum en texte brut et
+/// en anglais, avant tout handler : il prend ici l'enveloppe d'erreur commune.
+pub async fn envelopper_refus(reponse: Response) -> Response {
+    let texte_brut = reponse
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|valeur| valeur.to_str().ok())
+        .is_some_and(|type_mime| type_mime.starts_with("text/plain"));
+    if !texte_brut {
+        return reponse;
+    }
+    let statut = reponse.status();
+    let (code, message) = match statut {
+        StatusCode::BAD_REQUEST => (
+            "INVALID_PARAMETERS",
+            "Un paramètre de la demande est manquant ou invalide.",
+        ),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+            "UNSUPPORTED_MEDIA_TYPE",
+            "Le corps de la demande doit être au format JSON.",
+        ),
+        StatusCode::UNPROCESSABLE_ENTITY => (
+            "VALIDATION_ERROR",
+            "Le corps de la demande est incomplet ou invalide.",
+        ),
+        _ => return reponse,
+    };
+    ErreurApi::nouvelle(statut, code, message).into_response()
+}
+
 /// Utilisateur authentifié dans son établissement courant. L'extracteur
 /// revalide la session en base à chaque requête.
 pub struct Acteur {
@@ -323,6 +353,22 @@ impl Acteur {
     ) -> Result<Operation<'a>, ErreurApi> {
         let op = self.ouvrir_membre(etat).await?;
         if permissions.iter().any(|permission| op.peut(permission)) {
+            Ok(op)
+        } else {
+            Err(ErreurApi::interdit())
+        }
+    }
+
+    /// Ouvre une opération sur une donnée commune à tout l'établissement (paie,
+    /// taux de change…) : un rôle limité à certaines classes n'y accède pas,
+    /// même avec la permission (US-03-03, FR-IAM-014).
+    pub async fn ouvrir_etablissement<'a>(
+        &'a self,
+        etat: &'a AppState,
+        permission: &str,
+    ) -> Result<Operation<'a>, ErreurApi> {
+        let mut op = self.ouvrir(etat, permission).await?;
+        if op.perimetre(permission).await?.complet {
             Ok(op)
         } else {
             Err(ErreurApi::interdit())

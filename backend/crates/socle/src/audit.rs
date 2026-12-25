@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::attributions_roles::exiger_permission;
+use crate::attributions_roles::exiger_permission_partout;
 use crate::iam::{erreur_interne, reponse_erreur};
 use crate::observability::RequestContext;
 use crate::session::valider_bearer;
@@ -493,7 +493,7 @@ pub async fn lister_evenements(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
-    if let Err(reponse) = exiger_permission(
+    if let Err(reponse) = exiger_permission_partout(
         &mut tx,
         &context,
         &session,
@@ -599,7 +599,7 @@ pub async fn exporter_evenements(
         Ok(tx) => tx,
         Err(err) => return erreur_interne(&context, &err),
     };
-    if let Err(reponse) = exiger_permission(
+    if let Err(reponse) = exiger_permission_partout(
         &mut tx,
         &context,
         &session,

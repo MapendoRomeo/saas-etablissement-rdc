@@ -102,6 +102,7 @@ pub fn composer(state: AppState, modules: Router<AppState>) -> Router {
     routes()
         .merge(modules)
         .layer(DefaultBodyLimit::max(taille_max_corps))
+        .layer(middleware::map_response(requete::envelopper_refus))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             garde_fous::middleware,
