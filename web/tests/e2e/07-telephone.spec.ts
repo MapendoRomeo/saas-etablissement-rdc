@@ -1,4 +1,4 @@
-import { expect, seConnecter, test, type CompteEcole } from "./outils";
+import { expect, seConnecter, test, type Compte } from "./outils";
 
 const ECRANS: Record<string, readonly string[]> = {
   directeur: ["/espace", "/eleves", "/scolarite/emploi-du-temps", "/scolarite/presences", "/finances", "/rapports"],
@@ -8,7 +8,7 @@ const ECRANS: Record<string, readonly string[]> = {
 
 for (const [compte, chemins] of Object.entries(ECRANS)) {
   test(`au téléphone et au zoom de 200 %, aucun écran du compte ${compte} ne déborde`, async ({ page }) => {
-    await seConnecter(page, compte as CompteEcole);
+    await seConnecter(page, compte as Compte);
     // 640 px : un écran de 1 280 px agrandi à 200 %.
     for (const largeur of [360, 412, 640]) {
       await page.setViewportSize({ width: largeur, height: 780 });

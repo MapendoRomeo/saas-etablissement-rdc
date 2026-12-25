@@ -95,5 +95,6 @@ attendre "http://localhost:$port_site/connexion" "Le site"
 
 echo "Pile prête : site $port_site, API $port_api."
 export E2E_URL="http://localhost:$port_site" E2E_API_URL="http://127.0.0.1:$port_api"
+export E2E_CLES="$travail/cles-second-facteur.json"
 E2E_MOT_DE_PASSE="$(tr -d '\r\n' < "$mot_de_passe")"; export E2E_MOT_DE_PASSE
 "$@"

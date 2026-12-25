@@ -7,8 +7,10 @@
 #   scripts/backup/restore-postgres.sh ./backups/postgres-<horodatage>.dump.enc
 #
 # Vérifie l'empreinte SHA-256 du manifeste (si présent) avant de restaurer.
-# La base cible doit exister ; les objets existants sont remplacés
-# (--clean --if-exists), puis la restauration s'arrête à la première erreur.
+# La base cible doit exister, et le rôle app_rw avec elle
+# (scripts/db/init-app-role.sql) : la sauvegarde lui rend ses droits. Les objets
+# existants sont remplacés (--clean --if-exists), puis la restauration s'arrête à
+# la première erreur.
 
 set -euo pipefail
 
@@ -56,7 +58,6 @@ backup_log "Restauration PostgreSQL vers la base cible..."
 if ! pg_restore \
     --dbname="${DATABASE_URL}" \
     --no-owner \
-    --no-privileges \
     --clean \
     --if-exists \
     --exit-on-error \

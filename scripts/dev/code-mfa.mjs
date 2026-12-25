@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Second facteur des comptes de démonstration (développement uniquement).
 //
-// L'API impose le MFA au propriétaire d'un établissement et aux super
-// administrateurs. Ce script joue le rôle de l'application d'authentification :
+// L'API impose le MFA au propriétaire, au promoteur et au comptable d'un
+// établissement, et aux comptes de plateforme. Ce script joue le rôle de
+// l'application d'authentification :
 // il enrôle le compte par les vrais endpoints, garde sa clé TOTP dans un dossier
 // local ignoré par Git et donne le code du moment. Rien n'est contourné.
 //

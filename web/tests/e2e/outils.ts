@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { expect, test as base, type Page } from "@playwright/test";
 
 /** Comptes de l'école de démonstration (`scripts/db/jeu-demo.sql`). */
@@ -15,10 +15,15 @@ export type Compte =
   | "superadmin"
   | "supercomptable";
 
-/** Ceux qui entrent avec leur seul mot de passe ; `admin` possède l'école. */
-export type CompteEcole = Exclude<Compte, "admin" | "superadmin" | "supercomptable">;
+/** Second facteur obligatoire (FR-AUTH-006) ; `admin` possède l'école. */
+const AVEC_SECOND_FACTEUR: ReadonlySet<Compte> = new Set([
+  "admin",
+  "comptable",
+  "superadmin",
+  "supercomptable",
+]);
 
-export function motDePasse(): string {
+function motDePasse(): string {
   const valeur = process.env.E2E_MOT_DE_PASSE;
   if (!valeur) {
     throw new Error("Lancez les parcours par scripts/e2e/pile.sh, qui prépare la base et les comptes.");
@@ -33,20 +38,73 @@ export async function saisirIdentifiants(page: Page, compte: Compte): Promise<vo
   await page.getByRole("button", { name: "Se connecter" }).click();
 }
 
+/** Connexion complète, second facteur compris pour les comptes qui l'exigent. */
 export async function seConnecter(
   page: Page,
-  compte: CompteEcole,
+  compte: Compte,
   /** `depuisIci` : la page de connexion est déjà ouverte par une redirection. */
   { depuisIci = false }: { depuisIci?: boolean } = {},
 ): Promise<void> {
   if (!depuisIci) await page.goto("/connexion");
   await saisirIdentifiants(page, compte);
-  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  if (AVEC_SECOND_FACTEUR.has(compte)) await passerSecondFacteur(page, compte);
   await expect(page).not.toHaveURL(/connexion|mfa/);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+}
+
+/** Une action d'argent sensible redemande le mot de passe. */
+export async function confirmerIdentite(page: Page): Promise<void> {
+  const champ = page.locator("#step-up-password");
+  await champ.fill(motDePasse());
+  await page.getByRole("button", { name: "Confirmer", exact: true }).click();
+  await expect(champ).toHaveCount(0);
+}
+
+/* Fichier jetable de `pile.sh` : un essai manqué relance Playwright, qui doit
+   retrouver les clés des comptes déjà équipés. */
+const FICHIER_CLES = process.env.E2E_CLES ?? "";
+const FENETRE_MS = 30_000;
+
+type SecondFacteur = { cle: string; fenetre: number };
+
+function lireSecondsFacteurs(): Partial<Record<Compte, SecondFacteur>> {
+  return existsSync(FICHIER_CLES) ? JSON.parse(readFileSync(FICHIER_CLES, "utf8")) : {};
+}
+
+function retenir(compte: Compte, facteur: SecondFacteur): void {
+  writeFileSync(FICHIER_CLES, JSON.stringify({ ...lireSecondsFacteurs(), [compte]: facteur }));
+}
+
+/** Un code qui n'a pas encore servi, dès que le serveur l'accepte. */
+export async function prochainCode(page: Page, compte: Compte): Promise<string> {
+  const { cle, fenetre: derniere } = lireSecondsFacteurs()[compte]!;
+  const fenetre = Math.max(derniere + 1, Math.floor(Date.now() / FENETRE_MS));
+  const attente = (fenetre - 1) * FENETRE_MS - Date.now();
+  if (attente > 0) await page.waitForTimeout(attente);
+  retenir(compte, { cle, fenetre });
+  return codeUnique(cle, fenetre * FENETRE_MS);
+}
+
+/** Active le second facteur à la première connexion, le présente ensuite. */
+async function passerSecondFacteur(page: Page, compte: Compte): Promise<void> {
+  if (lireSecondsFacteurs()[compte]) {
+    await expect(page).toHaveURL(/\/connexion\/mfa/);
+    await page.getByLabel("Code à 6 chiffres").fill(await prochainCode(page, compte));
+    await page.getByRole("button", { name: "Vérifier", exact: true }).click();
+    return;
+  }
+  await expect(page).toHaveURL(/\/mfa\/configuration/);
+  await page.getByRole("button", { name: "Configurer l'authentification multifacteur" }).click();
+  const cle = await page.locator('[data-slot="cle-manuelle"]').innerText();
+  retenir(compte, { cle, fenetre: 0 });
+  await page.getByLabel("Code à 6 chiffres").fill(await prochainCode(page, compte));
+  await page.getByRole("button", { name: "Activer l'authentification multifacteur" }).click();
+  await expect(page.getByRole("list", { name: "Codes de secours" })).toBeVisible();
+  await page.getByRole("button", { name: /^J'ai enregistré mes codes/ }).click();
 }
 
 /** Code à usage unique d'une clé en base 32 (RFC 6238), comme le fait un téléphone. */
-export function codeUnique(cle: string, instant: number): string {
+function codeUnique(cle: string, instant: number): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
   const bits = [...cle.toUpperCase().replace(/[^A-Z2-7]/g, "")]
     .map((lettre) => alphabet.indexOf(lettre).toString(2).padStart(5, "0"))
@@ -57,23 +115,6 @@ export function codeUnique(cle: string, instant: number): string {
   const empreinte = createHmac("sha1", secret).update(compteur).digest();
   const valeur = empreinte.readUInt32BE(empreinte.at(-1)! & 0xf) & 0x7fffffff;
   return String(valeur % 1_000_000).padStart(6, "0");
-}
-
-/** Première connexion : le compte se dote d'un second facteur ; rend sa clé. */
-export async function activerSecondFacteur(page: Page, compte: Compte): Promise<string> {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/connexion");
-  await saisirIdentifiants(page, compte);
-  await expect(page).toHaveURL(/\/mfa\/configuration/);
-  await page.getByRole("button", { name: "Configurer l'authentification multifacteur" }).click();
-  const cle = await page.locator('[data-slot="cle-manuelle"]').innerText();
-  await page.getByLabel("Code à 6 chiffres").fill(codeUnique(cle, Date.now()));
-  await page.getByRole("button", { name: "Activer l'authentification multifacteur" }).click();
-  await expect(page.getByRole("list", { name: "Codes de secours" })).toBeVisible();
-  await page.getByRole("button", { name: /^J'ai enregistré mes codes/ }).click();
-  await expect(page).not.toHaveURL(/\/mfa\//);
-  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  return cle;
 }
 
 const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");

@@ -39,9 +39,10 @@ if [ -n "${BACKUP_MANIFEST_FILE:-}" ]; then
     [ -f "${BACKUP_MANIFEST_FILE}" ] || backup_die "manifeste introuvable : ${BACKUP_MANIFEST_FILE}"
     expected="$(sed -n 's/.*"object_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${BACKUP_MANIFEST_FILE}" | head -n 1)"
     [ -n "${expected}" ] || backup_die "object_count illisible dans le manifeste : ${BACKUP_MANIFEST_FILE}"
+    # `--output json` : en texte, un nombre par page de 1 000 objets, pas le total.
     actual="$(aws "${endpoint[@]}" s3api list-objects-v2 \
         --bucket "${src_bucket}" --prefix "${src_prefix}" \
-        --query 'length(Contents || `[]`)' --output text)"
+        --query 'length(Contents || `[]`)' --output json)"
     [ "${expected}" = "${actual}" ] \
         || backup_die "nombre d'objets sauvegardés non concordant (manifeste=${expected}, réel=${actual})"
     backup_log "Manifeste vérifié : ${actual} objets dans la sauvegarde."

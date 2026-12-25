@@ -1,17 +1,8 @@
-import type { Page } from "@playwright/test";
-import { activerSecondFacteur, expect, motDePasse, seConnecter, test, type CompteEcole } from "./outils";
-
-/** Approuver et verser une paie redemandent le mot de passe. */
-async function confirmerIdentite(page: Page): Promise<void> {
-  const champ = page.locator("#step-up-password");
-  await champ.fill(motDePasse());
-  await page.getByRole("button", { name: "Confirmer", exact: true }).click();
-  await expect(champ).toHaveCount(0);
-}
+import { confirmerIdentite, expect, seConnecter, test, type Compte } from "./outils";
 
 test("la paie passe par trois personnes : préparer, approuver, verser", async ({ browser }) => {
   test.setTimeout(180_000);
-  const ouvrir = async (compte: CompteEcole) => {
+  const ouvrir = async (compte: Compte) => {
     const page = await (await browser.newContext()).newPage();
     await seConnecter(page, compte);
     return page;
@@ -57,9 +48,7 @@ test("la paie passe par trois personnes : préparer, approuver, verser", async (
     comptable.getByText("Vous avez créé ce cycle : une autre personne doit le verser."),
   ).toBeVisible();
 
-  // Le propriétaire de l'école verse ; son compte exige un second facteur.
-  const administrateur = await (await browser.newContext()).newPage();
-  await activerSecondFacteur(administrateur, "admin");
+  const administrateur = await ouvrir("admin");
   await administrateur.goto(cycle);
   await administrateur.getByRole("button", { name: "Enregistrer le versement" }).click();
   const versement = administrateur.getByRole("dialog", { name: "Enregistrer le versement des salaires" });

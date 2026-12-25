@@ -452,10 +452,6 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      DATABASE_URL: postgres://saas:ci_postgres_password@localhost:5432/saas_etablissement
-      RESTORE_DATABASE_URL: postgres://saas:ci_postgres_password@localhost:5432/saas_etablissement_restore
-      PGPASSWORD: ci_postgres_password
-      BACKUP_ENCRYPTION_KEY: ci_backup_encryption_key
       AWS_ACCESS_KEY_ID: ci_minio
       AWS_SECRET_ACCESS_KEY: ci_minio_password
       AWS_DEFAULT_REGION: us-east-1
@@ -465,8 +461,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Vérifier la syntaxe des scripts de sauvegarde
-        run: bash -n scripts/backup/*.sh
+      # Un par un : `bash -n a b` ne lit que le premier fichier.
+      - name: Vérifier la syntaxe des scripts
+        run: |
+          for script in scripts/backup/*.sh scripts/db/*.sh scripts/charge/*.sh; do bash -n "$script"; done
+          node --check scripts/charge/charge.mjs
+
+      - name: Vérifier que la matrice des droits suit le code
+        run: node scripts/securite/matrice-permissions.mjs --verifier
+
+      - name: Toolchain Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+
+      - name: Outils de données (migrations, école de démonstration)
+        working-directory: backend
+        run: cargo build -p worker --bin migrate --bin seed-demo
 
       - name: Installer le client PostgreSQL 17 (dépôt PGDG)
         run: |
@@ -483,56 +497,12 @@ jobs:
           pg_dump --version
           aws --version
 
-      - name: Préparer la base source et la base de restauration
-        run: |
-          set -euo pipefail
-          psql -h localhost -U saas -d postgres -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE saas_etablissement_restore;'
-          psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f backend/migrations/0001_initial_schema.sql
-          psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 <<'SQL'
-          INSERT INTO tenants (id, code, name, status, activated_at)
-          VALUES ('01900000-0000-7000-8000-000000000001', 'demo-backup', 'École sauvegarde', 'active', now());
-          INSERT INTO users (id, email, password_hash, email_verified_at, status)
-          VALUES ('01900000-0000-7000-8000-000000000002', 'backup@example.rdc', 'hash-de-test', now(), 'active');
-          INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, joined_at)
-          VALUES ('01900000-0000-7000-8000-000000000003', '01900000-0000-7000-8000-000000000001', '01900000-0000-7000-8000-000000000002', 'active', true, now());
-          SQL
-
-      - name: Sauvegarde PostgreSQL chiffrée et manifeste
-        run: |
-          set -euo pipefail
-          BACKUP_DIR="$PWD/backup-out" BACKUP_TIMESTAMP=ci bash scripts/backup/backup-postgres.sh
-          test -f backup-out/postgres-ci.dump.enc
-          test -f backup-out/postgres-ci.manifest.json
-          # Le contenu chiffré ne doit pas exposer les données en clair.
-          if grep -a -q 'backup@example.rdc' backup-out/postgres-ci.dump.enc; then
-            echo "Les données apparaissent en clair dans la sauvegarde chiffrée." >&2
-            exit 1
-          fi
-          # Altération volontaire : la restauration doit refuser le fichier.
-          cp backup-out/postgres-ci.dump.enc backup-out/postgres-ci-bad.dump.enc
-          cp backup-out/postgres-ci.manifest.json backup-out/postgres-ci-bad.manifest.json
-          printf 'x' >> backup-out/postgres-ci-bad.dump.enc
-          if DATABASE_URL="${RESTORE_DATABASE_URL}" bash scripts/backup/restore-postgres.sh \
-            backup-out/postgres-ci-bad.dump.enc; then
-            echo "La restauration aurait dû refuser une sauvegarde altérée." >&2
-            exit 1
-          fi
-
-      - name: Restauration PostgreSQL complète et vérification
-        run: |
-          set -euo pipefail
-          DATABASE_URL="${RESTORE_DATABASE_URL}" bash scripts/backup/restore-postgres.sh \
-            backup-out/postgres-ci.dump.enc
-          source_counts="$(psql "${DATABASE_URL}" -Atc \
-            "SELECT (SELECT count(*) FROM tenants)||','||(SELECT count(*) FROM users)||','||(SELECT count(*) FROM tenant_memberships)")"
-          restore_counts="$(psql "${RESTORE_DATABASE_URL}" -Atc \
-            "SELECT (SELECT count(*) FROM tenants)||','||(SELECT count(*) FROM users)||','||(SELECT count(*) FROM tenant_memberships)")"
-          echo "Lignes source=${source_counts} restaurées=${restore_counts}"
-          test "${source_counts}" = "${restore_counts}"
-          restored_code="$(psql "${RESTORE_DATABASE_URL}" -Atc \
-            "SELECT code FROM tenants WHERE id = '01900000-0000-7000-8000-000000000001'")"
-          test "${restored_code}" = "demo-backup"
+      # Toutes les migrations, deux écoles remplies ; le résultat, durée de
+      # restauration comprise, s'affiche dans le résumé de l'exécution.
+      - name: Sauvegarde et restauration PostgreSQL, puis comparaison complète
+        env:
+          RESTAURATION_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
+        run: RESTAURATION_RESULTAT="$GITHUB_STEP_SUMMARY" bash scripts/db/essai-restauration.sh
 
       - name: Sauvegarde et restauration du stockage objet (MinIO)
         run: |
@@ -544,21 +514,24 @@ jobs:
           done
           mkdir -p fixtures/source/documents
           printf 'bulletin 2026 eleve A\n' > fixtures/source/documents/bulletin-a.txt
-          printf 'recu paiement 125 USD\n' > fixtures/source/documents/recu-1.txt
+          # Plus de 1 000 objets : au-delà, le stockage répond en plusieurs pages.
+          for numero in $(seq 1 1000); do
+            printf 'recu paiement %s USD\n' "${numero}" > "fixtures/source/documents/recu-${numero}.txt"
+          done
           aws ${endpoint} s3 sync fixtures/source/documents s3://saas-source/documents --only-show-errors
-          source_hashes="$(cd fixtures/source/documents && sha256sum *.txt | sort)"
+          source_hashes="$(cd fixtures/source/documents && sha256sum *.txt | sort | sha256sum)"
           BACKUP_MANIFEST_DIR="$PWD/backup-out" BACKUP_TIMESTAMP=ci \
             bash scripts/backup/backup-storage.sh \
             s3://saas-source/documents s3://saas-backup/daily/ci/documents
           test -f backup-out/storage-ci.manifest.json
-          grep -q '"object_count": 2' backup-out/storage-ci.manifest.json
+          grep -q '"object_count": 1001$' backup-out/storage-ci.manifest.json
           # Simule la perte du stockage source puis restaure vers un compartiment vierge.
           aws ${endpoint} s3 rm s3://saas-source/documents --recursive --only-show-errors
           BACKUP_MANIFEST_FILE="$PWD/backup-out/storage-ci.manifest.json" \
             bash scripts/backup/restore-storage.sh \
             s3://saas-backup/daily/ci/documents s3://saas-restore/documents
           aws ${endpoint} s3 sync s3://saas-restore/documents fixtures/restored --only-show-errors
-          restored_hashes="$(cd fixtures/restored && sha256sum *.txt | sort)"
+          restored_hashes="$(cd fixtures/restored && sha256sum *.txt | sort | sha256sum)"
           echo "Empreintes source : ${source_hashes}"
           echo "Empreintes restaurées : ${restored_hashes}"
           test "${source_hashes}" = "${restored_hashes}"

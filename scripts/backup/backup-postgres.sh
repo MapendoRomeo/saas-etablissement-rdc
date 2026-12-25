@@ -47,7 +47,6 @@ if ! pg_dump \
     --dbname="${DATABASE_URL}" \
     --format=custom \
     --no-owner \
-    --no-privileges \
     --file="${partial}"; then
     backup_die "pg_dump a échoué"
 fi
