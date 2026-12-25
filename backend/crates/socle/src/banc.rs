@@ -9,6 +9,9 @@
 //!
 //! Chaque banc crée son propre établissement : les tests d'une même base
 //! tournent en parallèle sans se voir. Exige `DATABASE_URL` (rôle propriétaire).
+//! Chaque réponse est comparée à la documentation de l'API (`banc/contrat.rs`).
+
+mod contrat;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -34,6 +37,17 @@ use crate::state::{AppState, AuthConfig, ReadinessConfig};
 
 const MOT_DE_PASSE_APP_RW: &str = "app_rw_test_password";
 static PREPARATION: OnceCell<()> = OnceCell::const_new();
+
+/// Fait passer par [`contrat`] les réponses d'une application de test. Un
+/// binaire ordinaire compilé avec les tests n'a pas préparé de banc : il reste
+/// intact. Une mesure de vitesse ne paie pas ce contrôle.
+pub(crate) fn observer(app: Router) -> Router {
+    if cfg!(debug_assertions) && (cfg!(test) || PREPARATION.initialized()) {
+        app.layer(axum::middleware::from_fn(contrat::observer))
+    } else {
+        app
+    }
+}
 
 /// Compte de test avec une session ouverte.
 #[derive(Debug, Clone)]
@@ -281,6 +295,35 @@ impl Banc {
             .await
             .expect("corps");
         (statut, entetes, octets.to_vec())
+    }
+
+    /// Contrôle la pagination d'une liste (US-25-01) et en rend tous les
+    /// éléments : cent au plus par page, total exact même après la dernière, et
+    /// aucun élément perdu ni répété d'une page à l'autre.
+    pub async fn parcourir(&self, chemin: &str, compte: &Compte, total: usize) -> Vec<Value> {
+        let lire = async |page: &str| {
+            let lien = if chemin.contains('?') { '&' } else { '?' };
+            let adresse = format!("{chemin}{lien}{page}");
+            let (statut, corps) = self.appeler("GET", &adresse, compte, None).await;
+            assert_eq!(statut, StatusCode::OK, "{adresse} : {corps}");
+            assert_eq!(corps["total"], total, "{adresse}");
+            let elements = corps["items"].as_array().expect("items").clone();
+            (elements, corps["page_size"].as_i64())
+        };
+        let (premiers, taille) = lire("page=1").await;
+        assert_eq!((premiers.len(), taille), (total.min(100), Some(100)));
+        assert_eq!(lire("page_size=1000").await, (premiers.clone(), taille));
+        assert_eq!(lire("page=9999").await.0, Vec::<Value>::new());
+        let mut elements = Vec::new();
+        for page in 1..=total.div_ceil(40) {
+            elements.extend(lire(&format!("page={page}&page_size=40")).await.0);
+        }
+        assert_eq!(elements.len(), total, "{chemin}");
+        assert_eq!(elements[..premiers.len()], premiers, "ordre instable");
+        let distincts: std::collections::HashSet<String> =
+            elements.iter().map(Value::to_string).collect();
+        assert_eq!(distincts.len(), total, "élément répété : {chemin}");
+        elements
     }
 
     /// Nombre d'événements d'audit d'une action dans l'établissement du banc.

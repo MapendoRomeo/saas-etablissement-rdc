@@ -71,6 +71,10 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
 | 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
+| 12 — Développement | Runbook infrastructure AWS (Terraform), coût et premier accès à la plateforme | [`docs/runbooks/infrastructure.md`](docs/runbooks/infrastructure.md) |
+| 12 — Développement | Runbook alertes : règles, seuils et procédures | [`docs/runbooks/alertes.md`](docs/runbooks/alertes.md) |
+| 12 — Développement | Runbook incidents : astreinte, gravité, communication | [`docs/runbooks/incidents.md`](docs/runbooks/incidents.md) |
+| 12 — Développement | Runbook notifications des téléphones (Firebase, Apple) | [`docs/runbooks/notifications-push.md`](docs/runbooks/notifications-push.md) |
 | 12 — Développement | Runbook isolation multi-tenant (RLS, contexte tenant, caches, stockage et jobs — US-04-01 à US-04-04) | [`docs/runbooks/multi-tenant-rls.md`](docs/runbooks/multi-tenant-rls.md) |
 | 12 — Développement | Runbook suite de tests d'isolation croisée (base, HTTP, Redis, MinIO, jobs) | [`docs/runbooks/isolation-tests.md`](docs/runbooks/isolation-tests.md) |
 | 12 — Développement | Runbook garde-fous réseau et sécurité (limitation de débit, en-têtes de sécurité, délais et taille maximale de requête — US-04-05) | [`docs/runbooks/garde-fous-reseau.md`](docs/runbooks/garde-fous-reseau.md) |

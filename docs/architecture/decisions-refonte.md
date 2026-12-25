@@ -122,21 +122,44 @@ Ils sont listés et justifiés dans la [direction artistique](../ux/direction-ar
 (§ 2.3, § 8.3 et § 11) : choix explicite du thème sur le web, bouton d'envoi qui reste
 actif quand un champ obligatoire manque.
 
-## 13. PDF servis par l'API, sans URL signée (écart à valider)
+## 13. PDF ouverts par un lien signé, servi par l'API
 
-**Constat.** Cinq stories (US-12-06, US-14-06, US-21-06, US-21-08, US-22-06, US-22-08)
-demandent que les bulletins, reçus, factures et fiches de paie se téléchargent par une
-URL signée à durée limitée.
+**Constat.** Six stories (US-12-06, US-14-06, US-21-06, US-21-08, US-22-06, US-22-08)
+demandent que les bulletins, fiches de paie, reçus et factures se téléchargent par une URL
+signée à durée limitée, et que chaque accès soit audité. Une URL signée ordinaire mène à un
+fichier déjà prêt : elle reste bonne après le retrait d'un droit, et son usage ne laisse
+aucune trace.
 
-**Choix.** L'API les produit et les sert elle-même : à chaque demande, elle revérifie la
-session, le droit et le lien avec l'élève ou l'employé, puis inscrit le téléchargement
-au journal d'audit. Une URL signée reste utilisable par quiconque la reçoit tant
-qu'elle est valable, et son usage n'est pas journalisé. Les fichiers déposés gardent
-leur URL signée de cinq minutes : ils peuvent peser plusieurs mégaoctets.
+**Choix.** `POST /downloads` échange une session contre un lien de cinq minutes vers un seul
+document. L'API le sert elle-même et ne lui fait pas confiance :
 
-**Conséquence.** L'écart touche des critères P0 : il doit être validé par le
-propriétaire du produit (règle RP-10). D'ici là, ces stories restent « partielles »
-dans l'[état d'avancement](../planning/etat-avancement.md).
+- Le lien porte la session, la personne, l'école, le chemin et l'échéance, sans donnée
+  personnelle. Son type de jeton est propre : aucun autre n'est admis à cette adresse, et
+  celui-ci n'est admis nulle part ailleurs.
+- Il n'accorde aucun droit. À l'usage, l'API vérifie la signature et l'échéance, puis rejoue la
+  demande sur la route directe avec un accès interne à cette session. Session encore ouverte,
+  abonnement, droit, périmètre, lien avec l'élève et journal d'audit sont donc ceux de
+  l'instant, et ces contrôles n'existent qu'une fois dans le code.
+- Lien expiré, modifié, ou session fermée depuis : toujours `401 DOWNLOAD_LINK_EXPIRED`, sans
+  dire ce qui a manqué. Droit retiré depuis : la réponse de la route directe.
+- Seules cinq familles de chemins sont admises : bulletin, fiche de paie, reçu, facture, avoir.
+  Tous les bulletins d'une classe en un fichier (`/report-cards/pdf`), que l'école imprime, et
+  les exports de rapports gardent leur route directe, avec la session.
+- Le jeton ne s'écrit nulle part : le journal technique et les mesures ne gardent que le
+  gabarit de la route, l'audit nomme le document et la personne.
+
+Le site demande le lien en un seul endroit (`web/src/lib/api/client.ts`). La route directe
+reste, pour les applications déjà installées. Les fichiers déposés gardent l'adresse signée de
+leur stockage, de cinq minutes elle aussi : ils peuvent peser plusieurs mégaoctets.
+
+**Conséquence.** Qui reçoit le lien dans les cinq minutes ouvre ce document, et l'accès
+s'inscrit au nom de la personne qui l'a demandé : c'est le propre d'une URL signée. Se
+déconnecter le ferme aussitôt. Un mandataire placé devant l'API ne doit pas garder l'adresse
+complète de `/api/v1/downloads/` dans ses journaux.
+
+Un téléphone ouvre le lien sans session : l'ouverture compte pour l'adresse, et non pour la
+personne comme au § 33. Au-delà de 300 par minute, ceux qui partagent l'adresse d'un opérateur
+reçoivent un `429`. Le relais du site présente la session : il n'est pas concerné.
 
 ## 14. L'abonnement est contrôlé à l'assemblage
 
@@ -162,6 +185,9 @@ pourtant à lui, car seule la permission était vérifiée.
 **Choix.** `Acteur::ouvrir_etablissement` exige une permission sans limite de portée. Un
 guichetier limité lit encore les frais, les taux et les modes de paiement, dont il a
 besoin pour encaisser ; il ne peut pas les modifier.
+
+Un document de l'établissement est une donnée commune : un rôle limité à certaines classes
+le lit, sans en déposer ni en supprimer. L'enseignant dépose pour sa classe ou ses élèves.
 
 ## 16. Ex æquo : nom, prénom, post-nom
 
@@ -434,3 +460,160 @@ identifiant.
 **Choix.** Ces modules appellent la règle de lecture des documents
 (`module_document::acces::est_lisible`) au lieu d'en écrire une seconde. Une remise ne cite pas
 de document : ses pièces s'y rattachent par le module Documents, qui contrôle déjà le droit.
+
+## 35. Les valeurs visuelles s'écrivent à un seul endroit, et la CI le vérifie
+
+**Constat.** Trente valeurs visuelles étaient écrites dans les composants : quatre fonds `bg-white`, des tailles de texte (11, 15 et 22 px, chiffres qui suivent la largeur, unités), des rayons (4, 5, 7 et 26 px) et deux halos de champ. Rien n'empêchait d'en ajouter. L'option active des menus, des listes et des recherches n'avait qu'un fond pâle, à 1,1 pour 1 ; il en faut 3 (WCAG 1.4.11).
+
+**Choix.**
+- Chaque valeur a un jeton nommé d'après son rôle dans `web/src/app/globals.css` : `papier` (ce qui s'imprime, blanc aussi en sombre), `pouce`, `etiquette`, `chiffre`, `case`, `halo`… La liste et la règle sont dans `docs/ux/design-system-states.md`.
+- `web/tests/unit/jetons.test.ts` relit toutes les sources de `web/src` et refuse une couleur, une taille de texte, un espacement hors de l'échelle, un rayon ou une ombre écrits ailleurs. Quatre exceptions y sont nommées avec leur raison : la couleur de l'onglet, son icône, les chiffres tracés dans les dessins de la connexion et des erreurs, la taille d'un montant calculée d'après sa longueur.
+- La feuille de style ferme les échelles livrées par Tailwind (`--color-*: initial`, puis `text`, `radius`, `shadow`) : une classe comme `bg-red-500` ou `text-sm` ne produit plus rien. Les anciens noms (`brand`, `neutral`, `surface`…), que plus aucun écran n'employait, sont retirés.
+- L'option active porte un trait plein de 3 px à gauche (`trait-actif`), sarcelle, ou rouge sur une action qui détruit : 6,2 pour 1 au moins en clair, 6,8 en sombre ; 5,4 et 6,7 en rouge. Un trait plutôt qu'un contour : la direction artistique refuse les cadres, et un contour qui suit la souris d'une ligne à l'autre serait lourd. Il est tracé par une bordure, donc il reste visible quand le système impose ses couleurs (contraste forcé).
+- Sur une surface à l'encre (onglet ouvert, prochaine étape de la mise en service, notification brève), le contour de focus est clair : la sarcelle n'y donnait que 2,1 pour 1.
+
+## 36. Une caisse réservée à ses caissiers
+
+**Constat.** Toute personne qui peut encaisser ouvrait n'importe quelle caisse : l'école ne pouvait pas dire qui en répond.
+
+**Choix.** Une caisse a une liste de caissiers. Vide, elle reste ouverte à toute personne qui encaisse : rien ne change pour les caisses existantes. Remplie, elle vaut pour tout le monde, propriétaire compris ; qui configure les caisses peut s'y ajouter, et l'audit le garde.
+
+- La liste vide ouvre la caisse à tous : elle n'est donc jamais le résultat d'un effacement. Un caissier suspendu, ou qui n'encaisse plus, reste dans la liste, où l'écran le signale. La caisse reste alors fermée plutôt qu'ouverte à tous.
+- La base rattache l'appartenance à l'école, pas le compte : le membre d'une autre école y est impossible.
+- L'ouverture relit la liste après avoir verrouillé la caisse : un retrait en cours d'enregistrement l'emporte.
+- L'audit garde des identifiants : le libellé d'un compte sans fiche est son adresse e-mail, que le journal ne doit pas retenir.
+- Le site n'envoie la liste que si elle a changé : une caisse dont un caissier est parti se renomme ou se ferme sans buter sur lui.
+
+**Limite.** La liste règle l'ouverture. Une fois la caisse ouverte par l'un de ses caissiers, une autre personne qui a `payment.create` peut encore y encaisser ou la clôturer, comme avant.
+
+## 37. Un salaire se verse fiche par fiche, une paie s'annule par son inverse
+
+**Constat.** Un cycle n'avait qu'un versement global : l'échec d'un seul virement ne pouvait être ni noté, ni signalé. Et un cycle approuvé s'annulait d'un geste de la personne qui l'avait approuvé, sans écriture inverse ni second regard ; versé, il ne s'annulait plus.
+
+**Choix.** Chaque fiche a ses tentatives de versement, une seule en vigueur, garanti par la base. Le versement global reste : c'est l'ordre passé à la banque.
+- Le versement ne fait plus partie de l'instantané de la fiche (`FDP-2`) : il arrive après l'émission. L'empreinte ne change donc jamais, qu'un virement revienne ou que la paie soit annulée. Les fiches `FDP-1` gardent la leur.
+- Une avance n'est imputée qu'au versement réel de la fiche qui la retient ; d'ici là elle lui est réservée (`employee_advance_reservations`), et aucune autre paie ne retient la même somme.
+- Un correctif compte le mois comme réglé. Pour un salaire encore dû, il ferait d'une somme jamais reçue un trop-perçu : ce salaire se verse d'abord, ou l'employé est écarté du correctif avec un motif.
+- L'annulation d'une paie approuvée demande deux personnes. La demande est ouverte à qui prépare la paie comme à qui l'approuve : une petite école n'a souvent qu'un approbateur, qui ne pourrait sinon jamais approuver sa propre demande.
+- L'état `applied` d'un cycle inverse n'est ni `approved` ni `paid` : tout ce qui cherche une paie à verser ou versée (caisse, révision de salaire, saisie des heures) l'ignore de lui-même.
+- Ce qui a été versé devient une avance datée dans le mois annulé : la paie qui remplace ce mois ne verse que la différence.
+- La base refuse d'annuler un cycle approuvé sans cycle inverse appliqué, et des montants négatifs ailleurs que dans un cycle inverse.
+
+**Conséquence.** Un virement qui revient après l'annulation ne se signale plus sur la fiche : la somme rentrée se note comme un remboursement.
+
+## 38. Un téléphone suit sa session
+
+**Constat.** Un jeton de Firebase ou d'Apple permet d'écrire à un téléphone, et reste valable après la déconnexion. Laissé en place, il ferait sonner le téléphone d'un ancien employé, ou celui d'un parent pour une école qu'il a quittée. Une session se ferme par dix chemins différents (déconnexion, changement d'école, mot de passe réinitialisé, membre retiré, école suspendue…).
+
+**Choix.** Le jeton est lié à la session du téléphone. Un déclencheur sur `sessions` le retire quel que soit le chemin, et l'envoi revérifie de toute façon la session, le membre et le compte. Un jeton retiré est effacé ; seule son empreinte reste, pour reconnaître le téléphone qui revient. Un jeton n'a qu'un compte et une école : l'inscription dans l'un le retire à l'autre.
+
+Un message ne contient qu'un titre figé dans le code. Le texte de la notification n'y entre jamais : il ne peut donc pas se retrouver sur un écran verrouillé, chez Google ou chez Apple, même si un module y met un nom par erreur.
+
+Un jeton n'est condamné que par un refus qui le vise lui (`UNREGISTERED`, `BadDeviceToken`…). Une clé révoquée ou un identifiant d'application faux ne retirent aucun téléphone : une erreur de réglage ne doit pas rendre toute une école muette.
+
+Le worker seul détient les clés. L'API n'a que deux identifiants publics, qui lui suffisent à annoncer le canal ; un réglage incomplet arrête le worker et nomme ce qui manque.
+
+**Conséquence.** Après une connexion ou un changement d'école, l'application réinscrit son jeton. Si le worker s'arrête entre l'accord du fournisseur et l'écriture du résultat, le message repart : le téléphone remplace le premier (même `tag` ou `apns-collapse-id`) au lieu d'en montrer deux. Apple n'accepte que HTTP/2 : la bibliothèque HTTP l'active, et l'API accepte donc aussi HTTP/2 sans TLS sur son port interne ; derrière le répartiteur, rien ne change.
+
+## 39. Mesurer la base sans l'interroger à chaque lecture
+
+**Constat.** `/metrics` ne disait rien de la base ni de la file du worker, qui n'a pas de port. Lire la base à chaque
+appel de `/metrics` ferait attendre la collecte pendant une panne, au moment où elle sert le plus.
+**Choix.** Une tâche de l'API refait un relevé toutes les quinze secondes, avec sa propre connexion : une réserve de
+connexions épuisée n'est pas prise pour une base en panne. `/metrics` montre le dernier relevé. Base en panne :
+`db_up 0`, et les autres mesures lues en base disparaissent, car un zéro rassurerait à tort. Le worker note son passage
+en base, seulement s'il vient de lire la file ; l'API expose l'âge du dernier. La file reste fermée à `app_rw` : des
+fonctions `SECURITY DEFINER` ne lui rendent que des totaux par type, toutes écoles réunies.
+
+## 40. Les règles d'alerte sont du code testé
+
+**Constat.** Une règle qui lit une mesure renommée ne se déclenche plus jamais, sans erreur.
+**Choix.** `infra/alertes/regles.yml`, le tableau de bord, le runbook et les mesures exposées sont comparés par un test
+du serveur : nom, seuil, durée, gravité, propriétaire, procédure, existence de chaque mesure. Changer l'un sans les
+autres casse la CI.
+
+## 41. Le propriétaire des tables voit toutes les écoles, et c'est écrit
+
+**Constat.** L'isolation est forcée : elle s'applique aussi au propriétaire des tables. Il en a pourtant besoin pour migrer, sauvegarder, et prêter ses droits aux fonctions `SECURITY DEFINER` (chercher les écoles d'un compte avant qu'une seule soit choisie). Sur les postes et en CI, il est superutilisateur et y échappe. Le compte maître d'Amazon RDS n'en est pas un et ne peut pas le devenir : essayées avec un compte de mêmes droits, onze migrations échouaient, et avec elles la connexion et la sauvegarde.
+
+**Choix.** Une politique nommée, `proprietaire`, vise le seul propriétaire de chaque table (migration `0031`, reprise par `isoler_table`). Retirer `FORCE` aurait eu le même effet sans rien dire ; ici, tout autre compte reste isolé, y compris un futur propriétaire. L'exemption se lit dans `pg_policies`, et un test refuse qu'elle vise un autre compte.
+- La migration `0002` retirait ses droits à `app_rw` dans tous les cas, ce que seul un superutilisateur peut demander. Elle ne le fait plus que s'il en a trop. C'est une migration déjà appliquée ailleurs : `migrate` reconnaît son ancienne empreinte, et refuse toujours toute autre différence.
+- La CI rejoue tout avec des comptes de mêmes droits que RDS : migrations, connexion, isolation, sauvegarde, restauration par un autre compte.
+
+**Conséquence.** `pg_dump` se lance avec `--enable-row-security` ; une table sans cette politique fait échouer la sauvegarde au lieu de la rendre partielle. Le détail est dans [`multi-tenant-rls.md`](../runbooks/multi-tenant-rls.md) § 2.2.
+
+## 42. Le premier accès à la plateforme vient de l'exploitation
+
+**Constat.** Un établissement est créé par la plateforme, et ses comptes sont invités par lui. Rien ne donnait le tout premier accès : il aurait fallu écrire en base à la main, avec un mot de passe choisi pour quelqu'un d'autre.
+
+**Choix.** L'image du worker contient `compte-plateforme`, lancé comme `migrate`, avec le compte propriétaire de la base. Il donne ou retire un rôle de plateforme à une adresse, et l'inscrit au journal d'audit. Il ne crée ni n'affiche aucun mot de passe : la personne le choisit par « Mot de passe oublié », ce qui prouve son adresse, puis active son second facteur.
+- Une session appartient toujours à un établissement. Les comptes de la plateforme ont donc le leur, « Administration de la plateforme », sans aucune donnée d'école. Il paraît dans la liste des établissements.
+- Personne ne ferme l'établissement par lequel passe sa propre session (`409 OWN_TENANT`) : fermer celui-là couperait la plateforme à tous.
+
+**Limite.** Il faut un fournisseur d'e-mail en service pour que ce premier accès aboutisse.
+
+## 43. Lire les séances, puis leurs noms
+
+**Constat.** Placer un cours relit tout l'emploi du temps de l'année, avec les noms de la classe, de la matière, de l'enseignant et de la salle. Dans une seule requête de onze tables, PostgreSQL se trompait d'ordre : une requête préparée garde un plan calculé pour l'école moyenne, qui prévoit une séance là où une grande école en a 2 400. Selon les écoles voisines, le même geste prenait de 0,1 à plusieurs secondes ; en CI, un seul essai durait 640 s.
+
+**Choix.** Une première requête choisit les séances. Une seconde série lit chaque nom une fois, par identifiant (`avec_libelles`), et le serveur assemble. Le travail suit le nombre de séances quel que soit le plan retenu.
+
+Mesures du 25 décembre 2026 : PostgreSQL 17, base de 180 écoles remplies par les tests de trois modules, classe et créneaux d'une école de 60 classes et 2 400 séances, requête HTTP entière, médiane ; deux passages à tour de rôle sur une machine occupée.
+
+| | Requête d'origine | Séances choisies d'abord, noms joints | Deux lectures |
+|---|---|---|---|
+| Placer un cours, conflits compris | 167 et 230 ms | 224 et 586 ms | **157 et 143 ms** |
+| Vue d'ensemble de l'année | 577 et 866 ms | 568 et 3 202 ms | **464 et 319 ms** |
+| Publier une classe | 184 et 177 ms | 196 et 351 ms | **123 et 107 ms** |
+
+La colonne du milieu est la version livrée quelques heures plus tôt : elle avait réglé le cas de la CI, pas celui d'une base partagée. Une mesure se fait donc avec d'autres écoles dans la base.
+
+## 44. Ce qu'un iPhone ne garde pas
+
+**Constat.** L'application garde la dernière réponse de chaque écran pour la relire sans réseau. Un
+salaire, le motif d'une absence (souvent médical) et chaque nom cherché par la direction y seraient
+restés. Un PDF ouvert laissait aussi une copie jusqu'à la déconnexion.
+
+**Choix.** Ces lectures passent par `LecteurApi.enLigne`, qui n'écrit rien. Sans réseau, l'écran dit
+pourquoi il est vide au lieu d'afficher une erreur. La copie d'un PDF est effacée quand on referme
+la visionneuse, et au lancement suivant si le système a fermé l'application entre-temps. Tous les
+écrans restent masqués dans le sélecteur d'applications, par la même fenêtre qu'avant.
+
+**Conséquence.** Une fiche de paie demande une connexion à chaque lecture. Pour la garder, la
+personne l'enregistre elle-même depuis la visionneuse.
+
+## 45. Une liste dit ce qu'elle ne montre pas
+
+**Constat.** Huit listes rendaient tout, ou s'arrêtaient à 50 ou 200 lignes sans le dire, comme les bulletins d'une classe à 500. À 200, les crédits les plus récents disparaissaient. Des sélecteurs du site et l'application iPhone lisent ces routes sans demander de page.
+
+**Choix.** Même enveloppe partout, cent éléments au plus, total exact même sur une page vide, ordre terminé par l'identifiant. Sans `page_size`, ces routes en rendent cent et non vingt-cinq : un téléphone déjà installé ne perd rien tant que la liste tient en une page. Un choix dans une longue liste cherche sur le serveur, et le sélecteur écrit « 20 premiers sur 101 : précisez votre recherche ».
+
+La recherche de ces listes lit chaque ligne au lieu d'un index : elles ont la taille d'une école ou de la plateforme, pas celle d'un journal. Elle nomme elle-même les capitales accentuées, car `lower` les laisse telles quelles dans une base de locale `C` : « Électronique » restait introuvable par « electronique ».
+
+**Écarté.** Une migration avec une colonne normalisée ou un index. Les comptes et les établissements viennent de fonctions `SECURITY DEFINER` (`Function Scan` dans le plan) : aucun index ne s'y applique. Compter les cours qui contiennent deux mots, parmi deux mille, prend 28 ms au mieux et 50 ms en médiane de cinq passages, sur une machine de développement chargée (un passage à 978 ms). Ce n'est pas une mesure sous charge.
+
+## 46. Un échéancier se range à côté de la facture
+
+**Constat.** Les échéances ne se réglaient que par frais, pour toute l'école. Accorder des dates à une seule famille demandait de réécrire les échéances d'une facture émise, donc immuable.
+
+**Choix.** L'échéancier a ses propres tables, en ajout seul. La facture garde les échéances de son émission : retirer l'échéancier suffit à y revenir. Une vue, `echeances_en_vigueur`, dit lesquelles comptent, et tout ce qui parle d'échéance la lit : retards, rappels, soldes, guichet, accueil, rapports, familles, facture imprimée.
+
+- Un échéancier n'enregistre aucun paiement : son état se déduit du solde de la facture. Il ne peut donc jamais réclamer plus ni moins que la dette.
+- Un paiement règle les premières dates, son annulation les rouvre. Un avoir baisse les dernières : la famille garde les dates proches qu'elle a acceptées. Les échéances des frais, elles, restent couvertes dans l'ordre par un avoir (§ 21).
+- Si un paiement fait avant l'accord est annulé, la somme redevient due à part, à la première date accordée ; ce qui a été convenu ne change pas.
+- Un échéancier remplacé, retiré ou emporté par l'annulation de la facture garde sa ligne, avec qui l'a clos et pourquoi.
+- Il se décide seul, à la différence d'une remise : il ne fait rien perdre à l'école. La famille en est prévenue, et lit le motif, jamais l'auteur.
+
+**Limite.** Un échéancier porte sur une facture. Une famille qui en a plusieurs en reçoit un par facture.
+
+## 47. Une invitation rend l'accès qu'elle annonce, rien de plus
+
+**Constat.** Inviter un ancien membre lui rendait tous ses anciens rôles et la propriété de l'école, sans contrôle ni confirmation, alors que l'écran n'en annonçait qu'un. Le réinviter avec son ancien rôle échouait.
+
+**Choix.** Ses anciens rôles sont retirés à l'acceptation, et le journal les nomme (`roles_removed`). Une invitation envoyée avant le retrait de l'accès ne vaut plus rien. Rouvrir l'accès d'un employé depuis sa fiche (`module-staff`) garde ses rôles : ce geste ne passe pas par une invitation.
+
+## 48. Une bascule d'école vaut une connexion
+
+**Constat.** Elle ouvre une session neuve de trente jours, comme une connexion, sans vérifier que le second facteur imposé est actif.
+
+**Choix.** Elle est refusée tant que le second facteur imposé n'est pas actif. La réponse est celle d'une session finie, que le site et les téléphones savent déjà traduire en « Se reconnecter » ; c'est la connexion qui propose de l'activer.

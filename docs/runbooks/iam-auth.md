@@ -103,7 +103,9 @@
   de `AUTH_MFA_ENCRYPTION_KEY`, URI `otpauth://totp/…`) et types de jetons
   courts dans `backend/crates/iam/src/session.rs` (ticket de défi MFA `typ:
   mfa_challenge`, ticket d'enrôlement `typ: mfa_enrollment`, jeton de step-up
-  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min) ; catalogue RBAC
+  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min, lien de téléchargement
+  `typ: download`, 5 min, lié à `sub`/`sid`/`tenant_id` et à un seul PDF, qui
+  n'ouvre aucune session) ; catalogue RBAC
   (`backend/crates/iam/src/rbac.rs` : les 106 permissions du PRD § 9.1
   (`PERMISSIONS_PRD`), préfixe `saas.` réservé aux permissions globales,
   rôles SaaS réservés (`SUPER_ADMIN`, `SUPER_COMPTABLE`), rôles système de

@@ -197,6 +197,8 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("invoice.downloaded", "Facture téléchargée"),
             ("credit_note.issued", "Avoir émis"),
             ("credit_note.downloaded", "Avoir téléchargé"),
+            ("payment_plan.granted", "Échéancier accordé"),
+            ("payment_plan.removed", "Échéancier retiré"),
         ],
     },
     ActionsModule {
@@ -243,6 +245,7 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("payroll.advance_requested", "Avance demandée"),
             ("payroll.advance_approved", "Avance approuvée"),
             ("payroll.advance_cancelled", "Avance annulée"),
+            ("payroll.advance_repaid", "Avance remboursée"),
             ("payroll.variable_saved", "Absence ou heures enregistrées"),
             ("payroll.variable_deleted", "Absence ou heures retirées"),
             ("payroll.run_created", "Cycle de paie créé"),
@@ -250,6 +253,11 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("payroll.run_approved", "Paie approuvée"),
             ("payroll.run_paid", "Paie versée"),
             ("payroll.run_cancelled", "Cycle de paie annulé"),
+            ("payroll.payslip_paid", "Salaire versé"),
+            (
+                "payroll.payslip_payment_failed",
+                "Virement de salaire non abouti",
+            ),
             ("payslip.downloaded", "Fiche de paie téléchargée"),
         ],
     },
@@ -272,6 +280,14 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             (
                 "notification.preferences_updated",
                 "Préférences de notification modifiées",
+            ),
+            (
+                "notification.device_registered",
+                "Téléphone inscrit aux notifications",
+            ),
+            (
+                "notification.device_removed",
+                "Téléphone retiré des notifications",
             ),
         ],
     },

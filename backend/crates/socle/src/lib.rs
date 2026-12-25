@@ -7,7 +7,7 @@
 //! celles des crates `module-*` avec [`composer`]. Un module ne dépend que du
 //! socle, jamais d'un autre module métier.
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
@@ -24,11 +24,13 @@ pub mod banc;
 pub mod echeances;
 pub mod email_verification;
 pub mod etablissement;
+pub mod exploitation;
 pub mod garde_fous;
 pub mod health;
 pub mod iam;
 pub mod idempotence;
 pub mod journal_audit;
+pub mod liens_signes;
 pub mod mail;
 pub mod metrics;
 pub mod mfa;
@@ -49,7 +51,10 @@ pub mod version;
 
 pub use idempotence::CleIdempotence;
 pub use perimetre::Perimetre;
-pub use requete::{Acteur, Corps, ErreurApi, Operation, Pagination, Resultat, page};
+pub use requete::{
+    Acteur, Corps, ErreurApi, Operation, Pagination, PaginationLarge, Resultat, mots_recherche,
+    page,
+};
 pub use state::AppState;
 
 #[cfg(test)]
@@ -69,6 +74,8 @@ mod auth_tests;
 #[cfg(test)]
 mod email_verification_tests;
 #[cfg(test)]
+mod exploitation_tests;
+#[cfg(test)]
 mod garde_fous_tests;
 #[cfg(test)]
 mod iam_tests;
@@ -76,6 +83,8 @@ mod iam_tests;
 mod isolation_modules_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod liens_signes_tests;
 #[cfg(test)]
 mod mfa_tests;
 #[cfg(test)]
@@ -105,8 +114,11 @@ mod utilisateurs_tests;
 ///    toujours la plus externe pour corréler y compris les refus.
 pub fn composer(state: AppState, modules: Router<AppState>) -> Router {
     let taille_max_corps = state.garde_fous.config.taille_max_corps;
-    routes()
+    // Un lien signé rejoue sa demande sur ces routes, contrôle de l'abonnement compris.
+    let documents = liens_signes::Documents(modules.clone().with_state(state.clone()));
+    let app = routes()
         .merge(modules)
+        .layer(Extension(documents))
         .layer(DefaultBodyLimit::max(taille_max_corps))
         .layer(middleware::map_response(requete::envelopper_refus))
         .layer(middleware::from_fn_with_state(
@@ -117,7 +129,11 @@ pub fn composer(state: AppState, modules: Router<AppState>) -> Router {
             state.clone(),
             observability::observe,
         ))
-        .with_state(state)
+        .with_state(state);
+    // Tests seulement : leurs réponses suivent la documentation de l'API.
+    #[cfg(any(test, feature = "banc-essai"))]
+    let app = banc::observer(app);
+    app
 }
 
 /// Application réduite aux routes du socle.
@@ -132,6 +148,8 @@ fn routes() -> Router<AppState> {
         .route("/health/ready", get(health::ready))
         .route("/version", get(version::endpoint))
         .route("/api/v1/me", get(moi::lire))
+        .route("/api/v1/downloads", post(liens_signes::creer))
+        .route("/api/v1/downloads/{token}", get(liens_signes::telecharger))
         .route("/api/v1/auth/login", post(auth::connecter))
         .route(
             "/api/v1/auth/select-tenant",
@@ -174,7 +192,10 @@ fn routes() -> Router<AppState> {
         .route("/api/v1/auth/mfa/confirm", post(mfa::confirmer_enrolement))
         .route("/api/v1/auth/mfa/verify", post(mfa::verifier_mfa))
         .route("/api/v1/auth/step-up", post(mfa::step_up))
-        .route("/api/v1/invitations", post(iam::creer_invitation))
+        .route(
+            "/api/v1/invitations",
+            get(utilisateurs::lister_invitations).post(iam::creer_invitation),
+        )
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
         .route("/api/v1/users", get(utilisateurs::lister_utilisateurs))
         .route(
@@ -266,7 +287,7 @@ async fn metrics_endpoint(State(state): State<AppState>) -> impl IntoResponse {
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        state.metrics.render_prometheus(),
+        state.metrics.render_prometheus() + &exploitation::exposer(&state),
     )
 }
 

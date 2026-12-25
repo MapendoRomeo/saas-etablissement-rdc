@@ -20,9 +20,9 @@ dans la cour et au parent chez lui. Le reste se fait sur le site, par choix.
 | Voir et fermer ses autres appareils | `auth/sessions` | Oui | Oui | Oui | |
 | Activer un compte invité | `invitations/accept` | Oui | Non | Non | Voulu : le lien reçu ouvre le site |
 | Verrou par empreinte ou visage | sur l'appareil | Sans objet | Oui | Oui | |
-| Ses fiches de paie | `payroll/me/payslips` | Oui | Non | Non | **À combler** : utile à tout le personnel |
+| Ses fiches de paie | `payroll/me/payslips` | Oui | Oui | Oui | Sur téléphone, en ligne seulement |
 | Notifications, lues et non lues | `notifications*` | Oui | Oui | Oui | |
-| Choisir ce qu'on reçoit | `notifications/preferences` | Oui | Non | Non | À combler, peu coûteux |
+| Choisir ce qu'on reçoit | `notifications/preferences` | Oui | Oui | Oui | |
 | Notification sur l'écran verrouillé | aucune | Non | Non | Non | Extérieur : comptes Firebase et Apple (US-21-07, US-22-07) |
 
 ## 2. Enseignant
@@ -47,10 +47,10 @@ dans la cour et au parent chez lui. Le reste se fait sur le site, par choix.
 |---|---|:-:|:-:|:-:|---|
 | Appels du jour, classe par classe | `attendance/today` | Oui | Oui | Oui | L'iPhone ouvre sur un accueil, Android sur les présences |
 | Emploi du temps d'une classe | `timetable/classes/{id}` | Oui | Oui | Oui | |
-| Chercher un élève | `students` | Oui | Oui (direction) | Non | **À combler** sur iPhone |
-| Consulter les notes | `assessment/evaluations` | Oui | Non (direction) | Oui | À combler sur Android |
+| Chercher un élève | `students` | Oui | Oui (direction) | Oui (direction) | Sur iPhone, depuis l'onglet Classes et en ligne |
+| Consulter les notes | `assessment/evaluations` | Oui | Oui | Oui | Sur Android, depuis la classe : ses matières, leurs évaluations, chaque note, en lecture |
 | Classes pour un autre rôle | `academics/classes` | Oui | Non | Oui | À combler sur Android |
-| Traiter un justificatif d'absence | `attendance/justifications` | Oui | Non | Non | À combler : c'est un geste du surveillant |
+| Traiter un justificatif d'absence | `attendance/justifications` | Oui | Oui | Oui | |
 | Tableau de bord de direction | `reports/dashboard` | Oui | Non | Non | Voulu pour cette version |
 | Structure, élèves, personnel, paie, réglages, rapports, journal | divers | Oui | Non | Non | Voulu |
 
@@ -71,8 +71,9 @@ bibliothèque n'existe encore nulle part.
 | Absences et retards | `…/attendance` | Oui | Oui | Oui | Le choix des dates manque sur Android |
 | Emploi du temps | `…/timetable` | Oui | Oui | Oui | |
 | Factures, reçus, soldes par devise | `…/finance`, PDF | Oui | Oui | Oui | |
+| Remises décidées, échéancier accordé | `finance/discounts`, `…/finance` | Oui | Oui | Oui | |
 | Documents partagés par l'école | `documents`, `…/download` | Oui | Oui | Oui | |
-| Justifier une absence | `attendance/justifications` | Non | Non | Non | Aucune exigence lue ne le demande ; les parents le demanderont |
+| Justifier une absence | `attendance/justifications` | Non | Non | Non | Aucune exigence lue ne le demande ; les parents le demanderont. L'API le réserve à qui traite les justificatifs (`attendance.justify`) |
 | Payer en ligne | aucune | Non | Non | Non | Hors de cette version |
 
 Partout, un module que l'école n'a pas souscrit disparaît (Présences, Notes, Paiements). L'onglet
@@ -82,11 +83,11 @@ Enfants et l'emploi du temps d'une classe restent affichés sur les deux télép
 
 | Point | Site | Android | iPhone |
 |---|---|---|---|
-| Contraste des textes, 4,5 au moins | axe, WCAG 2.1 A et AA, en clair et en sombre, sur les écrans de quatre comptes (`web/tests/e2e/06-accessibilite.spec.ts`) | Toutes les paires de la palette (`ThemeTokensTest`) | Boutons et statuts seulement (`DesignTokensTests`) |
-| Contour des champs, 3 au moins | axe ne le mesure pas | Oui (`ThemeTokensTest`) | Pas de test |
-| Taille à toucher | Boutons et choix de 44 px (`components/ui/button.tsx`), sans test | 48 dp, mesurés à chaque écran parcouru (`controler`, `EcransTest`) | Pas de test ; 48 points imposés à la connexion, composants du système ailleurs |
-| Élément actionnable sans nom | axe | Refusé à chaque écran parcouru (`EcransTest`) | Pas de test ; libellés écrits pour l'appel, les notes et les montants (`testLaDeviseEstLueEnToutesLettresParVoiceOver`) |
-| Texte agrandi | Zoom de 200 % et 360 px sans débordement, onze écrans (`07-telephone.spec.ts`) | Texte doublé, espaces enseignant et famille (`EcransTest`) | Styles de texte du système ; pas de test |
+| Contraste des textes, 4,5 au moins | axe, WCAG 2.1 A et AA, en clair et en sombre, sur les écrans de quatre comptes (`web/tests/e2e/06-accessibilite.spec.ts`) | Toutes les paires de la palette (`ThemeTokensTest`) | Boutons, statuts et aplats (`DesignTokensTests`) |
+| Contour des champs, 3 au moins | axe ne le mesure pas | Oui (`ThemeTokensTest`) | Oui (`DesignTokensTests`) |
+| Taille à toucher | Boutons et choix de 44 px (`components/ui/button.tsx`), sans test | 48 dp, mesurés à chaque écran parcouru (`controler`, `EcransTest`) | 44 points, mesurés sur les lignes et commandes communes aux écrans (`AccessibiliteTests`), pas écran par écran |
+| Élément actionnable sans nom | axe | Refusé à chaque écran parcouru (`EcransTest`) | Refusé sur ces mêmes vues (`AccessibiliteTests`), sauf si le simulateur ne construit pas l'arbre d'accessibilité : le test est alors ignoré |
+| Texte agrandi | Zoom de 200 % et 360 px sans débordement, onze écrans (`07-telephone.spec.ts`) | Texte doublé, espaces enseignant, direction et famille (`EcransTest`) | Plus grand réglage du système sur 320 points de large, sur ces mêmes vues (`AccessibiliteTests`) |
 | Clavier et retour du focus | `a11y-keyboard.test.tsx`, `retour-focus.test.tsx` | Sans objet | Sans objet |
 | Animations réduites | Coupées par `prefers-reduced-motion` (`globals.css`) ; l'audit s'exécute dans cet état | Durées que le système ramène à zéro ; pas de test | Aucune animation propre à l'application |
 | État dit autrement que par la couleur | Pastille avec son texte (`status-badge.test.tsx`) | Libellé sur chaque statut | Libellé sur chaque statut |
@@ -106,14 +107,11 @@ d'avancement signale que l'audit du site a encore échoué (US-19-05) : son dern
 
 ## 8. À combler, dans l'ordre
 
-1. Ses fiches de paie sur téléphone : la route existe déjà.
-2. Traiter un justificatif depuis le téléphone du surveillant.
-3. Mêmes onglets de direction des deux côtés : Élèves sur iPhone, Notes sur Android, Classes pour les
-   autres rôles sur Android.
-4. iPhone : mesurer les zones à toucher, les libellés et le texte agrandi, comme Android le fait.
-5. Android : préparer l'appareil par `sync/pull`, comme l'iPhone.
-6. Dire au comptable que son travail se fait sur le site.
-7. Choix des notifications reçues, puis appel par cours.
+1. Classes pour les autres rôles sur Android, comme sur iPhone.
+2. iPhone : mesurer l'accessibilité écran par écran, dans l'application lancée, comme Android.
+3. Android : préparer l'appareil par `sync/pull`, comme l'iPhone.
+4. Dire au comptable que son travail se fait sur le site.
+5. Appel par cours, sur les deux téléphones.
 
 La story reste ouverte : les parcours sur appareils réels ne sont pas faits, et les écarts ci-dessus
 ne sont ni comblés ni acceptés par le propriétaire du produit.

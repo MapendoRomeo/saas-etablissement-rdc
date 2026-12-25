@@ -266,6 +266,8 @@ pub const ACTION_ROLE_SCOPE_UPDATED: &str = "iam.role_scope_updated";
 pub const ACTION_ROLE_ACTIVATED: &str = "iam.role_activated";
 pub const ACTION_ROLE_DEACTIVATED: &str = "iam.role_deactivated";
 pub const ACTION_ROLE_DELETED: &str = "iam.role_deleted";
+pub const ACTION_PLATFORM_ACCESS_GRANTED: &str = "iam.platform_access_granted";
+pub const ACTION_PLATFORM_ACCESS_REVOKED: &str = "iam.platform_access_revoked";
 pub const ACTION_USER_DEACTIVATED: &str = "iam.user_deactivated";
 pub const ACTION_USER_ARCHIVED: &str = "iam.user_archived";
 pub const ACTION_EDUCATION_LEVELS_UPDATED: &str = "tenant.education_levels_updated";
@@ -499,6 +501,20 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         libelle: "Niveaux d'enseignement de l'établissement modifiés",
         fichier_test: "backend/crates/socle/src/attributions_roles_tests.rs",
         test: "niveaux_d_enseignement_et_acceptation_d_invitation",
+    },
+    ActionAudit {
+        code: ACTION_PLATFORM_ACCESS_GRANTED,
+        categorie: CategorieAudit::RolesPermissions,
+        libelle: "Accès à la plateforme donné",
+        fichier_test: "backend/crates/worker/tests/compte_plateforme.rs",
+        test: "le_premier_compte_de_la_plateforme_se_cree_sans_mot_de_passe",
+    },
+    ActionAudit {
+        code: ACTION_PLATFORM_ACCESS_REVOKED,
+        categorie: CategorieAudit::RolesPermissions,
+        libelle: "Accès à la plateforme retiré",
+        fichier_test: "backend/crates/worker/tests/compte_plateforme.rs",
+        test: "le_premier_compte_de_la_plateforme_se_cree_sans_mot_de_passe",
     },
     ActionAudit {
         code: ACTION_TENANT_PROVISIONED,
