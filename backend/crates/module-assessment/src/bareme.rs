@@ -28,6 +28,8 @@ pub struct BaremeConfigure {
     pub seuil: Decimal,
     pub absence: RegleAbsence,
     pub repechage: Option<RegleRepechage>,
+    /// Pourcentage du cours à partir duquel le repêchage n'est plus ouvert.
+    pub repechage_sous: Option<Decimal>,
     /// Dans l'ordre du bulletin.
     pub categories: Vec<CategorieConfiguree>,
 }
@@ -46,6 +48,7 @@ impl BaremeConfigure {
                 .collect(),
             absence: self.absence,
             repechage: self.repechage,
+            repechage_sous: self.repechage_sous,
         }
     }
 
@@ -63,6 +66,7 @@ struct Ligne {
     absence_rule: String,
     remedial_enabled: bool,
     remedial_rule: String,
+    remedial_max_percentage: Option<Decimal>,
     category_id: Option<Uuid>,
     code: Option<String>,
     name: Option<String>,
@@ -79,8 +83,8 @@ pub async fn charger(
 ) -> Result<Vec<BaremeConfigure>, ErreurApi> {
     let lignes: Vec<Ligne> = sqlx::query_as(
         "SELECT s.id, s.section_id, s.subject_id, s.pass_threshold, s.absence_rule,
-                s.remedial_enabled, s.remedial_rule, k.id AS category_id, k.code, k.name, k.kind,
-                w.max_score
+                s.remedial_enabled, s.remedial_rule, s.remedial_max_percentage,
+                k.id AS category_id, k.code, k.name, k.kind, w.max_score
          FROM assessment_schemes s
          LEFT JOIN category_weights w
            ON w.tenant_id = s.tenant_id AND w.assessment_scheme_id = s.id
@@ -112,6 +116,7 @@ pub async fn charger(
                 seuil: ligne.pass_threshold,
                 absence,
                 repechage: ligne.remedial_enabled.then_some(repechage),
+                repechage_sous: ligne.remedial_max_percentage,
                 categories: Vec::new(),
             });
         }
@@ -158,6 +163,7 @@ mod tests {
             seuil: Decimal::from(50),
             absence: RegleAbsence::Exclure,
             repechage: None,
+            repechage_sous: None,
             categories: Vec::new(),
         }
     }

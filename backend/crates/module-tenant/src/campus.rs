@@ -141,7 +141,9 @@ pub async fn creer(
     Corps(corps): Corps<SaisieCampus>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, "tenant.settings.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "tenant.settings.update")
+        .await?;
     let champs = corps.verifier()?;
     // Le premier campus est d'office le principal.
     let principal_existe: bool = sqlx::query_scalar(
@@ -189,7 +191,9 @@ pub async fn modifier(
     Corps(corps): Corps<SaisieCampus>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, "tenant.settings.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "tenant.settings.update")
+        .await?;
     let id = identifiant(&id, ABSENT)?;
     let avant = charger_un(&mut op, tenant_id, id).await?;
     let champs = corps.verifier()?;

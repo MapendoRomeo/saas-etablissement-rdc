@@ -277,6 +277,18 @@ impl Dossier {
     }
 }
 
+/// La permission vaut-elle pour cet élève ? Diriger une classe n'ouvre pas les
+/// dossiers d'une autre, où l'on ne fait qu'enseigner.
+async fn peut_pour(
+    op: &mut Operation<'_>,
+    permission: &str,
+    eleve: Uuid,
+) -> Result<bool, ErreurApi> {
+    let tenant = op.acteur.tenant_id();
+    let perimetre = op.perimetre(permission).await?;
+    Ok(perimetre.couvre_eleve(op, tenant, eleve).await?)
+}
+
 /// Fiche complète selon les droits de l'acteur : les tuteurs exigent
 /// `parent.read`, les observations internes et l'état du compte
 /// `student.update`, et seules les personnes ayant accès à tout
@@ -289,10 +301,10 @@ pub async fn fiche(
     let dossier = Dossier::charger(op, eleve).await?;
     let mut inscriptions = inscriptions::historique(op, eleve, perimetre.complet).await?;
     let en_cours = inscriptions::en_cours(&inscriptions);
-    if !op.peut("enrollment.read") {
+    if !peut_pour(op, "enrollment.read", eleve).await? {
         inscriptions.retain(|inscription| inscription["status"] == "active");
     }
-    let tuteurs_visibles = op.peut("parent.read");
+    let tuteurs_visibles = peut_pour(op, "parent.read", eleve).await?;
     let tuteurs = if tuteurs_visibles {
         tuteurs::liens_de_l_eleve(op, eleve).await?
     } else {
@@ -305,7 +317,7 @@ pub async fn fiche(
         dossier.middle_name.as_deref(),
         &dossier.first_name,
     );
-    let interne = op.peut("student.update");
+    let interne = peut_pour(op, "student.update", eleve).await?;
     let complement = json!({
         "person_id": dossier.person_id,
         "gender": dossier.gender,

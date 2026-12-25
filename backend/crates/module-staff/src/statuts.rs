@@ -15,7 +15,10 @@ use uuid::Uuid;
 
 use crate::acces::{self, Compte};
 use crate::affectations::{self, Retrait, Touchee, identifiants};
-use crate::commun::{Controle, Filtres, Identifiant, aujourd_hui, exiger_version, jour};
+use crate::avis;
+use crate::commun::{
+    Controle, Filtres, Identifiant, aujourd_hui, exiger_partout, exiger_version, jour, partout,
+};
 use crate::employes::fiche;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +310,19 @@ fn statut_demande(code: Option<&str>) -> Result<Statut, ErreurApi> {
 
 const GESTION: [&str; 2] = ["employee.update", "employee.archive"];
 
+async fn ouvrir_gestion<'a>(
+    acteur: &'a Acteur,
+    etat: &'a AppState,
+) -> Result<Operation<'a>, ErreurApi> {
+    let mut op = acteur.ouvrir_avec_une(etat, &GESTION).await?;
+    for permission in GESTION {
+        if partout(&mut op, permission).await? {
+            return Ok(op);
+        }
+    }
+    Err(ErreurApi::interdit())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StatutVise {
     status: Option<String>,
@@ -320,12 +336,13 @@ pub async fn prevoir(
     Identifiant(id): Identifiant,
     Filtres(vise): Filtres<StatutVise>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir_avec_une(&etat, &GESTION).await?;
+    let mut op = ouvrir_gestion(&acteur, &etat).await?;
     let vers = statut_demande(vise.status.as_deref())?;
     let dossier = dossier(&mut op, id).await?;
-    op.exiger(transition(dossier.statut()?, vers)?)?;
+    exiger_partout(&mut op, transition(dossier.statut()?, vers)?).await?;
     let effets = Effets::calculer(&mut op, &dossier, vers).await?;
-    let corps = effets.en_json(op.peut("contract.read"), op.peut("user.read"));
+    let contrats = partout(&mut op, "contract.read").await?;
+    let corps = effets.en_json(contrats, op.peut("user.read"));
     op.valider().await?;
     Ok(Json(corps).into_response())
 }
@@ -357,11 +374,11 @@ pub async fn changer(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Changement>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir_avec_une(&etat, &GESTION).await?;
+    let mut op = ouvrir_gestion(&acteur, &etat).await?;
     let vers = statut_demande(saisie.status.as_deref())?;
     let dossier = dossier(&mut op, id).await?;
     let de = dossier.statut()?;
-    op.exiger(transition(de, vers)?)?;
+    exiger_partout(&mut op, transition(de, vers)?).await?;
     exiger_version(saisie.version, dossier.version)?;
     if dossier.user_id == Some(acteur.user_id()) && !vers.en_activite() {
         return Err(ErreurApi::conflit(
@@ -396,6 +413,20 @@ pub async fn changer(
     let effets = Effets::calculer(&mut op, &dossier, vers).await?;
     let acces_retire = appliquer_acces(&mut op, &effets, saisie.account_action).await?;
     appliquer_affectations(&mut op, &effets, effet).await?;
+    let repris = effets
+        .affectations
+        .cours
+        .iter()
+        .any(|cours| cours.restorable);
+    if vers == Statut::Actif && repris {
+        avis::prevenir(
+            &mut op,
+            dossier.person_id,
+            "Vos cours vous sont de nouveau confiés.",
+            None,
+        )
+        .await?;
+    }
     appliquer_contrats(&mut op, &effets, effet, motif.as_deref()).await?;
     let tenant_id = acteur.tenant_id();
     sqlx::query(
@@ -441,12 +472,12 @@ pub async fn changer(
         Some(&apres),
     )
     .await?;
-    if !op.peut("contract.read")
+    if !partout(&mut op, "contract.read").await?
         && let Some(objet) = resume.as_object_mut()
     {
         objet.remove("contracts");
     }
-    let mut corps = if op.peut("employee.read") {
+    let mut corps = if partout(&mut op, "employee.read").await? {
         fiche(&mut op, id).await?
     } else {
         json!({ "id": id, "status": vers.code() })
@@ -491,7 +522,7 @@ async fn appliquer_acces(
                 "L'accès famille ne peut être gardé qu'après retrait des rôles professionnels de ce compte.",
             ));
         }
-        if !op.peut("user.disable") {
+        if !partout(op, "user.disable").await? {
             return Err(ErreurApi::nouvelle(
                 axum::http::StatusCode::FORBIDDEN,
                 "FORBIDDEN",
@@ -510,7 +541,7 @@ async fn appliquer_acces(
         });
     }
     if effets.rouvre_l_activite() && action == Some(ActionCompte::Restore) {
-        op.exiger("user.update")?;
+        exiger_partout(op, "user.update").await?;
         if acces::retablir(op, compte).await? {
             return Ok(AccesRetire {
                 effet: "restored",

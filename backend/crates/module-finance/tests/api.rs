@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use socle::banc::{Banc, Compte, Ecole};
 use uuid::Uuid;
 
+#[path = "api/retards.rs"]
+mod retards;
+
 const TAUX: &str = "/api/v1/finance/exchange-rates";
 const FRAIS: &str = "/api/v1/finance/fees";
 const REMISES: &str = "/api/v1/finance/discounts";
@@ -71,6 +74,22 @@ impl Contexte {
                 &[("Idempotency-Key", cle)],
             )
             .await
+    }
+
+    /// Comptable dont le rôle est limité à la classe B.
+    async fn comptable_limite(&self) -> Compte {
+        let limite = self.banc.compte("COMPTABLE").await;
+        sqlx::query(
+            "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), tenant_id, id, 'class', $2
+             FROM membership_role_assignments WHERE membership_id = $1",
+        )
+        .bind(limite.membership_id)
+        .bind(self.ecole.classe_b)
+        .execute(&self.banc.admin)
+        .await
+        .expect("portée");
+        limite
     }
 
     fn dans(&self, jours: i64) -> NaiveDate {
@@ -1363,21 +1382,35 @@ async fn un_autre_etablissement_ne_voit_ni_ne_modifie_rien() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn un_joker_saisi_dans_la_recherche_reste_un_caractere() {
+    let c = contexte().await;
+    c.frais_simple("MIN", "USD", 10_000).await;
+    c.facture_emise(c.ecole.eleves_a[0].id).await;
+    for (saisie, attendues) in [
+        ("kabila", 1),
+        ("fac-", 1),
+        ("%25", 0),
+        ("_", 0),
+        ("k%25a", 0),
+    ] {
+        let (_, liste) = c
+            .lire(&format!("{FACTURES}?q={saisie}"), &c.comptable)
+            .await;
+        assert_eq!(liste["total"], attendues, "{saisie} : {liste}");
+    }
+    for (saisie, attendus) in [("kabila", 1), ("k%25a", 0)] {
+        let (_, liste) = c.lire(&format!("{SOLDES}?q={saisie}"), &c.comptable).await;
+        assert_eq!(liste["total"], attendus, "{saisie} : {liste}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_portee_de_classe_limite_aussi_la_facturation() {
     let c = contexte().await;
     c.frais_simple("MIN", "USD", 10_000).await;
     c.facturer(LOT, json!({ "grade_id": c.ecole.grade })).await;
-    let limite = c.banc.compte("COMPTABLE").await;
-    sqlx::query(
-        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
-         SELECT gen_random_uuid(), tenant_id, id, 'class', $2
-         FROM membership_role_assignments WHERE membership_id = $1",
-    )
-    .bind(limite.membership_id)
-    .bind(c.ecole.classe_b)
-    .execute(&c.banc.admin)
-    .await
-    .expect("portée");
+    let limite = c.comptable_limite().await;
     let (_, liste) = c.lire(FACTURES, &limite).await;
     assert_eq!(liste["total"], 2, "{liste}");
     let (statut, _) = c
@@ -1388,6 +1421,62 @@ async fn une_portee_de_classe_limite_aussi_la_facturation() {
         .poster(APERCU, &limite, json!({ "grade_id": c.ecole.grade }))
         .await;
     assert_eq!(apercu["student_count"], 2);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_lit_les_frais_et_les_taux_sans_les_changer() {
+    let c = contexte().await;
+    let limite = c.comptable_limite().await;
+    let frais = c.frais_simple("MIN", "USD", 10_000).await;
+    let taux = |valeur: &str| json!({ "rate": valeur, "source": "Banque centrale" });
+    let (statut, brouillon) = c.poster(TAUX, &c.comptable, taux("2850")).await;
+    assert_eq!(statut, StatusCode::CREATED, "{brouillon}");
+    // Encaisser suppose de lire les frais et le taux.
+    for chemin in [
+        FRAIS.to_string(),
+        TAUX.to_string(),
+        format!("{TAUX}/current"),
+    ] {
+        let (statut, corps) = c.lire(&chemin, &limite).await;
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");
+    }
+    let (un_frais, un_taux) = (
+        format!("{FRAIS}/{}", id(&frais)),
+        format!("{TAUX}/{}", id(&brouillon)),
+    );
+    let mut modifie = c.saisie_frais("MIN", "USD", &[(30, 99_000)]);
+    modifie["version"] = frais["version"].clone();
+    // Un frais ou un taux vaut pour toute l'école, donc aussi hors de sa classe.
+    for (methode, chemin, corps) in [
+        (
+            "POST",
+            FRAIS.to_string(),
+            c.saisie_frais("NEUF", "USD", &[(30, 1_000)]),
+        ),
+        ("PUT", un_frais.clone(), modifie),
+        ("POST", format!("{un_frais}/archive"), json!({})),
+        ("POST", TAUX.to_string(), taux("9")),
+        ("PUT", un_taux.clone(), taux("9")),
+        ("POST", format!("{un_taux}/validate"), json!({})),
+    ] {
+        let (statut, reponse) = c.banc.appeler(methode, &chemin, &limite, Some(corps)).await;
+        assert_eq!(
+            statut,
+            StatusCode::FORBIDDEN,
+            "{methode} {chemin} : {reponse}"
+        );
+    }
+    // Une remise vise un élève : elle suit la portée du rôle, comme avant.
+    let (statut, _) = c
+        .poster(
+            REMISES,
+            &limite,
+            json!({ "student_id": c.ecole.eleves_a[0].id, "reason": "Fratrie",
+                    "discount_type": "percentage", "percentage": "10" }),
+        )
+        .await;
+    assert_ne!(statut, StatusCode::CREATED, "élève d'une autre classe");
 }
 
 // --- Soldes ---------------------------------------------------------------

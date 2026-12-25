@@ -1,5 +1,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use socle::banc::{Banc, Compte};
+use uuid::Uuid;
 
 use crate::{banc, creer, dernier_audit, details, id, noms, nouvel_eleve, refuse};
 
@@ -689,6 +691,60 @@ async fn les_categories_se_creent_et_s_affichent_sur_la_fiche() {
     assert_eq!(eleve["category"]["name"], "Boursier");
     let (_, liste) = banc.appeler("GET", chemin, &banc.directeur, None).await;
     assert_eq!(id(&liste["items"][0]["id"]), id(&categorie["id"]));
+}
+
+/// Ajoute au compte un second rôle, limité à une classe.
+async fn second_role(banc: &Banc, compte: &Compte, role: &str, classe: Uuid) {
+    let attribution = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         VALUES ($1, $2, $3, 'system', $4, $5)",
+    )
+    .bind(attribution)
+    .bind(banc.tenant)
+    .bind(compte.membership_id)
+    .bind(role)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("second rôle");
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         VALUES (gen_random_uuid(), $1, $2, 'class', $3)",
+    )
+    .bind(banc.tenant)
+    .bind(attribution)
+    .bind(classe)
+    .execute(&banc.admin)
+    .await
+    .expect("portée");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn diriger_une_classe_n_ouvre_pas_les_dossiers_de_celle_ou_l_on_enseigne() {
+    let (banc, ecole) = banc().await;
+    // Enseigne en classe A et dirige la classe B.
+    let compte = &ecole.enseignant;
+    second_role(&banc, compte, "DIRECTEUR", ecole.classe_b).await;
+    let lire = async |eleve: Uuid| {
+        let (statut, fiche) = banc
+            .appeler("GET", &format!("/api/v1/students/{eleve}"), compte, None)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{fiche}");
+        fiche
+    };
+    let enseigne = lire(ecole.eleves_a[0].id).await;
+    assert_eq!(enseigne["guardians_visible"], false, "{enseigne}");
+    assert_eq!(enseigne["guardians"], json!([]));
+    assert_eq!(
+        (&enseigne["notes"], &enseigne["account"]),
+        (&Value::Null, &Value::Null)
+    );
+    let dirige = lire(ecole.eleves_b[0].id).await;
+    assert_eq!(dirige["guardians_visible"], true, "{dirige}");
+    assert!(dirige["account"].is_object(), "{dirige}");
 }
 
 #[tokio::test]

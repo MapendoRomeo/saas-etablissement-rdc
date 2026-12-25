@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::commun::{PAIEMENTS, REMBOURSEMENTS, SESSIONS, Scene, id, refuse};
+use crate::commun::{CAISSES, PAIEMENTS, REMBOURSEMENTS, SESSIONS, Scene, id, refuse};
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
@@ -116,6 +116,84 @@ async fn deux_guichets_ne_depassent_jamais_le_solde_d_une_facture() {
         assert!(scene.etat_facture(facture).await.1 >= 0);
     }
     scene.verifier_equilibre().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_reference_saisie_a_deux_guichets_n_est_encaissee_qu_une_fois() {
+    let scene = Scene::ouverte().await;
+    for tour in 0..5 {
+        // Sans facture affectée : aucune facture commune ne fait attendre l'un
+        // des deux guichets.
+        let mut mobile = scene.especes(1_000, "USD", &[]);
+        mobile["payment_method_id"] = json!(scene.mobile);
+        mobile["cash_register_id"] = json!(null);
+        mobile["reference"] = json!(format!("MP261224.1830.A0{tour}"));
+        let (a, b) = tokio::join!(
+            scene.poster_cle(PAIEMENTS, &scene.comptable, mobile.clone()),
+            scene.poster_cle(PAIEMENTS, &scene.collegue, mobile.clone()),
+        );
+        let (cree, refuse_) = if a.0 == StatusCode::CREATED {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(cree.0, StatusCode::CREATED, "{}", cree.1);
+        refuse(refuse_, StatusCode::CONFLICT, "REFERENCE_ALREADY_USED");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_caisse_en_cours_d_ouverture_ne_se_desactive_pas() {
+    let scene = Scene::nouvelle().await;
+    // L'ouverture a réservé la caisse et créé sa session, sans avoir validé.
+    let mut ouverture = scene.banc.admin.begin().await.expect("transaction");
+    let processus: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM cash_registers WHERE tenant_id = $1 AND id = $2 FOR SHARE",
+    )
+    .bind(scene.banc.tenant)
+    .bind(scene.caisse_usd)
+    .fetch_one(&mut *ouverture)
+    .await
+    .expect("réservation");
+    sqlx::query(
+        "INSERT INTO cash_sessions
+             (id, tenant_id, cash_register_id, cashier_user_id, opening_balance_minor)
+         VALUES (gen_random_uuid(), $1, $2, $3, 0)",
+    )
+    .bind(scene.banc.tenant)
+    .bind(scene.caisse_usd)
+    .bind(scene.collegue.user_id)
+    .execute(&mut *ouverture)
+    .await
+    .expect("session");
+    let chemin = format!("{CAISSES}/{}", scene.caisse_usd);
+    let desactivation = scene.banc.appeler(
+        "PUT",
+        &chemin,
+        &scene.comptable,
+        Some(json!({ "name": "Guichet USD", "currency": "USD", "active": false, "version": 1 })),
+    );
+    let validation = async {
+        for _ in 0..200 {
+            let attendue: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                 WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(processus)
+            .fetch_one(&scene.banc.admin)
+            .await
+            .expect("attente");
+            if attendue {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        ouverture.commit().await.expect("ouverture");
+    };
+    let (reponse, ()) = tokio::join!(desactivation, validation);
+    refuse(reponse, StatusCode::CONFLICT, "CASH_SESSION_OPEN");
 }
 
 #[tokio::test]

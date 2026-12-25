@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::acces::exiger_classe;
 use crate::composition::{Bulletin, composer};
 use crate::dossier::{Dossier, Eleve};
-use crate::instantane::Instantane;
+use crate::instantane::{Genre, Instantane};
 
 /// Élèves cités dans un contrôle ; au-delà, seul le nombre est donné.
 const CITES: usize = 60;
@@ -64,7 +64,15 @@ pub struct Bilan {
     pub avertissements: Vec<Controle>,
 }
 
-/// Résultats plus anciens que les notes qu'ils résument.
+/// Résultats de la classe qui ne correspondent plus à ce qu'ils résument :
+///
+/// - note ou évaluation publiée après le calcul ;
+/// - note d'un élève arrivé d'une autre classe, absente du calcul : elle le suit
+///   par l'offre de matière, commune aux deux classes ;
+/// - coefficient changé depuis.
+///
+/// Une période verrouillée garde ses résultats : son coefficient d'alors reste
+/// le bon, et une note absente n'y compte que pour la synthèse annuelle.
 pub async fn resultats_perimes(
     op: &mut Operation<'_>,
     dossier: &Dossier,
@@ -72,22 +80,54 @@ pub async fn resultats_perimes(
     let blocs: Vec<Uuid> = dossier.blocs.iter().map(|bloc| bloc.id).collect();
     let inscriptions: Vec<Uuid> = dossier.eleves.iter().map(|e| e.enrollment_id).collect();
     Ok(sqlx::query_scalar(
-        "SELECT count(DISTINCT r.id)
-         FROM subject_results r
-         JOIN evaluations ev
-           ON ev.tenant_id = r.tenant_id AND ev.class_subject_id = r.class_subject_id
-          AND ev.status = 'published'
-         JOIN academic_periods pe ON pe.tenant_id = ev.tenant_id AND pe.id = ev.period_id
-          AND (pe.id = r.period_id OR pe.parent_period_id = r.period_id)
-         LEFT JOIN marks m
-           ON m.tenant_id = ev.tenant_id AND m.evaluation_id = ev.id
-          AND m.enrollment_id = r.enrollment_id
-         WHERE r.tenant_id = $1 AND r.period_id = ANY($2) AND r.enrollment_id = ANY($3)
-           AND (m.updated_at > r.computed_at OR ev.published_at > r.computed_at)",
+        "SELECT count(*) FROM (
+             SELECT n.enrollment_id, cours.id, bloc.id
+             FROM marks n
+             JOIN enrollments i ON i.tenant_id = n.tenant_id AND i.id = n.enrollment_id
+             JOIN evaluations ev ON ev.tenant_id = n.tenant_id AND ev.id = n.evaluation_id
+              AND ev.status = 'published'
+             JOIN evaluation_categories k ON k.tenant_id = ev.tenant_id AND k.id = ev.category_id
+             JOIN academic_periods pe ON pe.tenant_id = ev.tenant_id AND pe.id = ev.period_id
+             JOIN academic_periods bloc ON bloc.tenant_id = pe.tenant_id AND bloc.id = ANY($2)
+              AND bloc.id IN (pe.id, pe.parent_period_id)
+             JOIN class_subjects origine
+               ON origine.tenant_id = ev.tenant_id AND origine.id = ev.class_subject_id
+             JOIN class_subjects cours ON cours.tenant_id = origine.tenant_id
+              AND cours.subject_offering_id = origine.subject_offering_id
+              AND cours.class_id = $4 AND cours.active
+             LEFT JOIN subject_results r
+               ON r.tenant_id = n.tenant_id AND r.enrollment_id = n.enrollment_id
+              AND r.class_subject_id = cours.id AND r.period_id = bloc.id
+             WHERE n.tenant_id = $1 AND n.enrollment_id = ANY($3)
+               AND (n.updated_at > r.computed_at
+                    OR (r.id IS NULL AND n.score IS NOT NULL AND k.kind <> 'remedial'
+                        AND i.class_id = $4 AND i.status IN ('active', 'completed')
+                        AND (bloc.status <> 'locked' OR $5)))
+             UNION
+             SELECT r.enrollment_id, r.class_subject_id, r.period_id
+             FROM subject_results r
+             JOIN academic_periods bloc ON bloc.tenant_id = r.tenant_id AND bloc.id = r.period_id
+             JOIN class_subjects cours ON cours.tenant_id = r.tenant_id
+              AND cours.id = r.class_subject_id AND cours.class_id = $4 AND cours.active
+             JOIN subject_offerings o
+               ON o.tenant_id = cours.tenant_id AND o.id = cours.subject_offering_id
+             WHERE r.tenant_id = $1 AND r.period_id = ANY($2) AND r.enrollment_id = ANY($3)
+               AND ((bloc.status <> 'locked'
+                     AND r.coefficient <> coalesce(cours.coefficient_override, o.coefficient))
+                    OR EXISTS (
+                        SELECT 1 FROM evaluations ev
+                        JOIN academic_periods pe
+                          ON pe.tenant_id = ev.tenant_id AND pe.id = ev.period_id
+                         AND r.period_id IN (pe.id, pe.parent_period_id)
+                        WHERE ev.tenant_id = r.tenant_id AND ev.class_subject_id = cours.id
+                          AND ev.status = 'published' AND ev.published_at > r.computed_at))
+         ) perimes",
     )
     .bind(op.acteur.tenant_id())
     .bind(&blocs)
     .bind(&inscriptions)
+    .bind(dossier.classe.id)
+    .bind(dossier.genre == Genre::Annual)
     .fetch_one(&mut **op)
     .await?)
 }
@@ -201,7 +241,8 @@ pub fn controler(dossier: &Dossier, bulletins: &[Bulletin], perimes: i64) -> Bil
         bilan.publication.push(
             Controle::nouveau(
                 "RESULTS_OUTDATED",
-                "Des notes ont changé depuis le dernier calcul des résultats. Recalculez-les.",
+                "Des notes, des coefficients ou la composition de la classe ont changé depuis le \
+                 dernier calcul des résultats. Recalculez-les.",
                 usize::try_from(perimes).unwrap_or(usize::MAX),
             )
             .vers(resultats.clone()),

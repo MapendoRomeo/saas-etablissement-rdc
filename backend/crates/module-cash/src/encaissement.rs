@@ -267,8 +267,8 @@ pub async fn recalculer_factures(
 }
 
 /// Une même référence d'opération bancaire ou mobile pour le même élève est une
-/// double saisie. Vérifié après les verrous : deux saisies simultanées sur la
-/// même facture se voient.
+/// double saisie. La référence est réservée avant la recherche : deux saisies
+/// simultanées se voient, même sans facture commune.
 async fn refuser_doublon(
     op: &mut Operation<'_>,
     eleve: Uuid,
@@ -281,6 +281,16 @@ async fn refuser_doublon(
         return Ok(());
     }
     let tenant_id = op.acteur.tenant_id();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+             concat_ws(':', 'reference', $1::text, $2::text, $3::text, lower($4)), 0))",
+    )
+    .bind(tenant_id)
+    .bind(eleve)
+    .bind(versement.mode.id)
+    .bind(reference)
+    .execute(&mut **op)
+    .await?;
     let precedent: Option<String> = sqlx::query_scalar(
         "SELECT number FROM payments
          WHERE tenant_id = $1 AND student_id = $2 AND payment_method_id = $3

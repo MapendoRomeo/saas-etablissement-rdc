@@ -370,7 +370,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let plage = saisie.controler(&mut op).await?;
     let (niveau, jour) = (saisie.education_level_id, saisie.day_of_week);
     refuser_chevauchement(&mut op, niveau, jour, &plage, None).await?;
@@ -395,7 +395,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(modification): Corps<Modification>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let avant = charger_un(&mut op, id).await?;
     let saisie = &modification.creneau;
     let plage = saisie.controler(&mut op).await?;
@@ -564,7 +564,7 @@ pub async fn supprimer(
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let creneau = charger_un(&mut op, id).await?;
     sqlx::query("DELETE FROM time_slots WHERE tenant_id = $1 AND id = $2")
         .bind(acteur.tenant_id())

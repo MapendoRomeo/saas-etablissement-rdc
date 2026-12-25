@@ -88,6 +88,58 @@ async fn un_parent_ne_lit_que_les_bulletins_publies_de_ses_enfants() {
     assert_eq!(ouvertures, attendues);
 }
 
+/// Fait d'un membre du personnel le tuteur vérifié d'un élève, sans lui donner
+/// le rôle PARENT : c'est ce que fait le rattachement d'un compte existant.
+async fn rendre_parent(jeu: &Jeu, compte: &Compte, eleve: Uuid) {
+    let personne = jeu
+        .banc
+        .personne("Ilunga", "Rose", Some(compte.user_id))
+        .await;
+    let tuteur = Uuid::now_v7();
+    sqlx::query("INSERT INTO guardians (id, tenant_id, person_id) VALUES ($1, $2, $3)")
+        .bind(tuteur)
+        .bind(jeu.banc.tenant)
+        .bind(personne)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("tuteur");
+    sqlx::query(
+        "INSERT INTO guardian_students
+             (id, tenant_id, guardian_id, student_id, verified_by, relationship_type, verified_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'mother', now())",
+    )
+    .bind(jeu.banc.tenant)
+    .bind(tuteur)
+    .bind(eleve)
+    .bind(jeu.banc.directeur.user_id)
+    .execute(&jeu.banc.admin)
+    .await
+    .expect("lien vérifié");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_agent_aussi_parent_ouvre_le_bulletin_de_son_enfant() {
+    let jeu = Jeu::complet().await;
+    jeu.generer().await;
+    let ids = jeu.ids().await;
+    let (ilunga, kabila) = (&ids[0], &ids[1]);
+    // L'enseignant détient `reportcard.read` pour sa classe, la comptable non.
+    let agents = [
+        (jeu.banc.compte("ENSEIGNANT").await, StatusCode::NOT_FOUND),
+        (jeu.banc.compte("COMPTABLE").await, StatusCode::FORBIDDEN),
+    ];
+    for (agent, refus) in &agents {
+        rendre_parent(&jeu, agent, jeu.ecole.eleves_a[2].id).await;
+        assert_eq!(pdf(&jeu, agent, ilunga).await.0, *refus, "non publié");
+    }
+    jeu.publier(&ids).await;
+    for (agent, refus) in &agents {
+        assert_eq!(pdf(&jeu, agent, ilunga).await.0, StatusCode::OK);
+        assert_eq!(pdf(&jeu, agent, kabila).await.0, *refus, "autre élève");
+    }
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_enseignant_ne_voit_que_les_bulletins_de_sa_classe_titulaire() {
@@ -293,4 +345,61 @@ async fn la_liste_exige_une_classe_ou_un_eleve() {
     let cible = format!("{}&type=final", jeu.cible());
     jeu.refuser("GET", &cible, None, (422, "VALIDATION_ERROR"))
         .await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn chaque_consultation_a_l_ecran_laisse_une_trace_nominative() {
+    let jeu = Jeu::complet().await;
+    sqlx::query("UPDATE homeroom_assignments SET class_id = $2 WHERE tenant_id = $1")
+        .bind(jeu.banc.tenant)
+        .bind(jeu.ecole.classe_a)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("titulaire");
+    jeu.generer().await;
+    let ids = jeu.ids().await;
+    let kabila = &ids[1];
+    let traces = async || -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "SELECT actor_user_id FROM audit_events
+             WHERE tenant_id = $1 AND action = 'reportcard.viewed'
+               AND resource_type = 'report_card' AND resource_id = $2::uuid
+             ORDER BY created_at, id",
+        )
+        .bind(jeu.banc.tenant)
+        .bind(kabila.as_str())
+        .fetch_all(&jeu.banc.admin)
+        .await
+        .expect("audit")
+    };
+    let ouvrir = async |compte: &Compte| jeu.appeler("GET", &chemin(kabila), compte, None).await.0;
+    let (directeur, titulaire, comptable) = (
+        &jeu.banc.directeur,
+        &jeu.ecole.enseignant_b,
+        jeu.banc.compte("COMPTABLE").await,
+    );
+
+    // La liste de la classe et un refus n'ouvrent aucun bulletin.
+    jeu.appeler("GET", &jeu.cible(), directeur, None).await;
+    assert_eq!(ouvrir(titulaire).await, StatusCode::NOT_FOUND, "brouillon");
+    assert_eq!(ouvrir(&comptable).await, StatusCode::FORBIDDEN);
+    let (_, voisin) = jeu.banc.autre_etablissement().await;
+    assert_eq!(ouvrir(&voisin).await, StatusCode::NOT_FOUND);
+    assert!(traces().await.is_empty());
+
+    // Brouillon par la direction, puis bulletin publié par le titulaire, deux
+    // fois : trois consultations, trois traces.
+    assert_eq!(ouvrir(directeur).await, StatusCode::OK);
+    jeu.publier(&ids).await;
+    for _ in 0..2 {
+        assert_eq!(ouvrir(titulaire).await, StatusCode::OK);
+    }
+    assert_eq!(
+        traces().await,
+        [directeur.user_id, titulaire.user_id, titulaire.user_id]
+    );
+    // Consulter n'est pas télécharger : la famille garde son « non lu ».
+    assert_eq!(jeu.banc.audits("reportcard.viewed").await, 3);
+    assert_eq!(jeu.banc.audits("reportcard.downloaded").await, 0);
 }

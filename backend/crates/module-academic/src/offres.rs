@@ -14,6 +14,7 @@ use kernel::texte::normaliser;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use socle::attributions_roles::charger_attributions_effectives;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
@@ -238,6 +239,50 @@ async fn controler_cible(
     }
 }
 
+/// Une offre appartient à un niveau, un grade et parfois une section : un rôle
+/// limité ne change que celles de sa portée (US-03-03, FR-IAM-014). Une classe
+/// ou un campus ne suffit pas, car l'offre fixe les coefficients de toutes les
+/// classes du grade.
+async fn exiger_portee(
+    op: &mut Operation<'_>,
+    grade: Uuid,
+    section: Option<Uuid>,
+) -> Result<(), ErreurApi> {
+    if op.perimetre(ECRITURE).await?.complet {
+        return Ok(());
+    }
+    let tenant_id = op.acteur.tenant_id();
+    let membre = op.acteur.session.membership_id;
+    let niveau: Uuid = sqlx::query_scalar(
+        "SELECT c.education_level_id FROM grades g
+         JOIN cycles c ON c.tenant_id = g.tenant_id AND c.id = g.cycle_id
+         WHERE g.tenant_id = $1 AND g.id = $2",
+    )
+    .bind(tenant_id)
+    .bind(grade)
+    .fetch_one(&mut **op)
+    .await?;
+    let attributions = charger_attributions_effectives(op, tenant_id, membre).await?;
+    let couverte = attributions
+        .iter()
+        .filter(|attribution| attribution.permissions.iter().any(|p| p == ECRITURE))
+        .flat_map(|attribution| &attribution.portees)
+        .any(|portee| {
+            let coordonnee = match portee.scope_type.as_str() {
+                "education_level" => Some(niveau),
+                "grade" => Some(grade),
+                "section" => section,
+                _ => None,
+            };
+            coordonnee.is_some_and(|id| portee.scope_id.is_none_or(|cible| cible == id))
+        });
+    if couverte {
+        Ok(())
+    } else {
+        Err(ErreurApi::interdit())
+    }
+}
+
 /// `PUT /academics/offerings` : remplace l'offre d'un grade et d'une section.
 pub async fn remplacer(
     acteur: Acteur,
@@ -249,6 +294,7 @@ pub async fn remplacer(
     let annee = annee_modifiable(&mut op, saisie.academic_year_id).await?;
     let section = saisie.section_id;
     let grade = controler_cible(&mut op, saisie.grade_id, section).await?;
+    exiger_portee(&mut op, grade, section).await?;
     let lignes = controler_lignes(&saisie.items)?;
 
     let avant = charger(&mut op, annee, Some(grade), section, true, false).await?;
@@ -402,7 +448,7 @@ pub async fn reprendre(
     Corps(saisie): Corps<SaisieReprise>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let cible = annee_modifiable(&mut op, saisie.academic_year_id).await?;
     let source: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM academic_years WHERE tenant_id = $1 AND id = $2 AND id <> $3",

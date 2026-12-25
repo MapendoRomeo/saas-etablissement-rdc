@@ -84,7 +84,7 @@ macro_rules! filtre {
     () => {
         " WHERE d.tenant_id = $1 AND d.academic_year_id = $2
             AND ($3::uuid IS NULL OR d.student_id = $3) AND ($4::text IS NULL OR d.status = $4)
-            AND ($5::text IS NULL OR p.search_name LIKE '%' || $5 || '%' OR lower(s.matricule) LIKE '%' || $5 || '%')
+            AND ($5::text IS NULL OR strpos(p.search_name, $5) > 0 OR strpos(lower(s.matricule), $5) > 0)
             AND ($6 OR c.id = ANY($7) OR (d.student_id = ANY($8) AND d.status <> 'pending')) "
     };
 }

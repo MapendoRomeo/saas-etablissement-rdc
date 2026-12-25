@@ -29,6 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::alertes_compte::{Alerte, alerter};
 use crate::auth::{auditer_evenement, charger_appartenances};
 use crate::email_verification::{auditer_dans_tenants_actifs, url_web_publique};
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
@@ -369,6 +370,7 @@ pub async fn reinitialiser(
                     );
                 }
             }
+            alerter(&state, &context, user_id, &memberships, &Alerte::MotDePasse).await;
 
             (StatusCode::OK, Json(json!({ "reset": true }))).into_response()
         }

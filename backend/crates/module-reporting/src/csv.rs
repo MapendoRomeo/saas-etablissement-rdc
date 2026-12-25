@@ -212,6 +212,14 @@ mod tests {
     }
 
     #[test]
+    fn un_pourcentage_est_arrondi_depuis_sa_valeur_exacte() {
+        let mut ligne = vec![mois(), Cellule::Vide, Cellule::Vide, Cellule::Vide];
+        ligne.push(Cellule::part(3_988, 4_227));
+        let csv = rendre(&tableau(vec![ligne]));
+        assert!(csv.ends_with("12/2026;;;;94,35\r\n"), "{csv}");
+    }
+
+    #[test]
     fn les_formules_sont_neutralisees_et_les_champs_echappes() {
         assert_eq!(echapper("Kabila Aline"), "Kabila Aline");
         assert_eq!(echapper("=1+1"), "'=1+1");

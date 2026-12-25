@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::outils::{
-    banc, code, details, ecrire, employe, employe_de, id, lire, refuser, reussir, type_contrat,
-    version,
+    banc, code, details, ecrire, employe, employe_de, id, limiter, lire, refuser, reussir,
+    type_contrat, version,
 };
 
 const INTROUVABLE: (StatusCode, &str) = (StatusCode::NOT_FOUND, "NOT_FOUND");
@@ -632,6 +632,73 @@ async fn chaque_acces_exige_sa_permission() {
         assert!(fiche.get(champ).is_none(), "{champ}");
     }
     assert_eq!(fiche["has_account"], true);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_a_une_classe_n_ouvre_pas_le_fichier_du_personnel() {
+    let banc = banc().await;
+    let ecole = banc.ecole().await;
+    let agent = id(&employe(&banc, "Mukendi", "Paul", "Intendant").await);
+    let limitee = banc.compte("DIRECTEUR").await;
+    limiter(&banc, &limitee, ecole.classe_a).await;
+    let fiche = format!("/employees/{agent}");
+    for chemin in [
+        "/employees".to_string(),
+        "/functions".to_string(),
+        "/accounts".to_string(),
+        fiche.clone(),
+        format!("{fiche}/status-impact?status=on_leave"),
+    ] {
+        let (statut, corps) = banc
+            .appeler("GET", &format!("/api/v1/staff{chemin}"), &limitee, None)
+            .await;
+        assert_eq!((statut, code(&corps)), INTERDIT, "{chemin} : {corps}");
+    }
+    let libre = banc.compte_sans_role().await.user_id;
+    for (methode, chemin, corps) in [
+        (
+            "POST",
+            "/employees".to_string(),
+            json!({ "last_name": "Kasongo", "first_name": "Rose", "function_title": "Caissière",
+                    "hire_date": "2026-09-01" }),
+        ),
+        (
+            "PUT",
+            fiche.clone(),
+            json!({ "function_title": "Portier", "version": 2 }),
+        ),
+        (
+            "POST",
+            format!("{fiche}/status"),
+            json!({ "status": "on_leave", "reason": "Congé annuel", "version": 2 }),
+        ),
+        (
+            "POST",
+            format!("{fiche}/account"),
+            json!({ "user_id": libre }),
+        ),
+        (
+            "POST",
+            "/contract-types".to_string(),
+            json!({ "code": "STG", "name": "Stage" }),
+        ),
+        (
+            "POST",
+            "/teachers".to_string(),
+            json!({ "last_name": "Tshala", "first_name": "Marie", "teacher_type": "both" }),
+        ),
+        (
+            "PUT",
+            format!("/teachers/{}", ecole.enseignant_b_id),
+            json!({ "code": "PRIS", "teacher_type": "both", "version": 1 }),
+        ),
+    ] {
+        refuser(&banc, &limitee, methode, &chemin, corps, INTERDIT).await;
+    }
+    // Affecter les enseignants de sa classe suppose de lire leur liste.
+    let enseignants = lire(&banc, &limitee, "/teachers").await;
+    assert_eq!(enseignants["total"], 2, "{enseignants}");
 }
 
 #[tokio::test]

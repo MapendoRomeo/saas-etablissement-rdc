@@ -72,12 +72,16 @@ private struct ClasseView: View {
                 }
                 Section(Pluriel.texte(eleves.count, "élève")) {
                     ForEach(visibles) { eleve in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(eleve.student.displayName)
-                            if let matricule = eleve.student.matricule {
-                                Text(matricule).font(.footnote.monospaced()).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Initiales(nom: eleve.student.displayName)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(eleve.student.displayName)
+                                if let matricule = eleve.student.matricule {
+                                    Text(matricule).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .accessibilityElement(children: .combine)
                     }
                     if visibles.isEmpty {
                         Text(eleves.isEmpty ? "Aucun élève n’est inscrit dans cette classe." : "Aucun élève ne correspond.")

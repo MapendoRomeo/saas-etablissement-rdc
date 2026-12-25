@@ -5,6 +5,8 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::perimetre;
+
 /// Notification à déposer. Le texte ne contient ni note, ni montant, ni donnée
 /// médicale : le détail se lit dans l'application, après contrôle des droits.
 #[derive(Debug, Clone)]
@@ -75,6 +77,65 @@ pub async fn comptes_des_eleves(
     .bind(eleves)
     .fetch_all(&mut *conn)
     .await
+}
+
+/// Comptes des tuteurs dont le lien avec l'élève est actif et vérifié. Celui de
+/// l'élève n'y est pas.
+pub async fn comptes_des_tuteurs(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    eleves: &[Uuid],
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT DISTINCT p.user_id, gs.student_id
+         FROM guardian_students gs
+         JOIN guardians g ON g.tenant_id = gs.tenant_id AND g.id = gs.guardian_id
+         JOIN persons p ON p.tenant_id = g.tenant_id AND p.id = g.person_id
+         WHERE gs.tenant_id = $1 AND gs.student_id = ANY($2) AND gs.status = 'active'
+           AND gs.verified_at IS NOT NULL AND g.status = 'active' AND p.user_id IS NOT NULL
+         ORDER BY p.user_id, gs.student_id",
+    )
+    .bind(tenant_id)
+    .bind(eleves)
+    .fetch_all(&mut *conn)
+    .await
+}
+
+/// Comptes dont un rôle accorde `permission` pour la classe donnée ou, sans
+/// classe, pour tout l'établissement (et les propriétaires).
+pub async fn comptes_habilites(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    permission: &str,
+    classe: Option<Uuid>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let candidats: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT m.user_id
+         FROM tenant_memberships m
+         LEFT JOIN membership_role_assignments a
+           ON a.tenant_id = m.tenant_id AND a.membership_id = m.id
+         WHERE m.tenant_id = $1 AND m.status = 'active'
+           AND (m.is_owner
+                OR a.role_code IN (SELECT role_code FROM iam_lister_roles_systeme()
+                                    WHERE permission_code = $2)
+                OR EXISTS (SELECT 1 FROM custom_role_permissions c
+                            WHERE c.tenant_id = a.tenant_id AND c.role_id = a.custom_role_id
+                              AND c.permission_code = $2))",
+    )
+    .bind(tenant_id)
+    .bind(permission)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut habilites = Vec::new();
+    for compte in candidats {
+        // Rôle désactivé, réservé au secondaire ou limité à d'autres classes :
+        // le périmètre tranche comme il le fait pour une requête.
+        let perimetre = perimetre::charger(conn, tenant_id, compte, permission).await?;
+        if classe.map_or(perimetre.complet, |classe| perimetre.couvre_classe(classe)) {
+            habilites.push(compte);
+        }
+    }
+    Ok(habilites)
 }
 
 /// Comptes détenant l'un des rôles système donnés (et les propriétaires).

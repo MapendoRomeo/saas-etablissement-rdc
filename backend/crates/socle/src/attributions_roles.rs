@@ -73,6 +73,7 @@ use sqlx::PgConnection;
 use tenant_db::TenantTx;
 use uuid::Uuid;
 
+use crate::alertes_compte::droits_modifies;
 use crate::iam::{erreur_interne, est_violation_unique, masquer_email, reponse_erreur};
 use crate::observability::RequestContext;
 use crate::roles_personnalises::{
@@ -1387,6 +1388,18 @@ pub async fn attribuer_role_membre(
         let _ = tx.rollback().await;
         return erreur_interne(&context, &err);
     }
+    if let Err(err) = droits_modifies(
+        &mut tx,
+        session.tenant_id,
+        session.user_id,
+        &[cible_user_id],
+        &format!("Le rôle « {} » vous a été attribué.", role.name()),
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
     if let Err(err) = tx.commit().await {
         return erreur_interne(&context, &err);
     }
@@ -1621,6 +1634,18 @@ pub async fn retirer_role_membre(
         Some(&avant_retrait),
         Some(&apres_retrait),
         &metadata,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
+    if let Err(err) = droits_modifies(
+        &mut tx,
+        session.tenant_id,
+        session.user_id,
+        &[cible_user_id],
+        &format!("Le rôle « {role_nom} » vous a été retiré."),
     )
     .await
     {

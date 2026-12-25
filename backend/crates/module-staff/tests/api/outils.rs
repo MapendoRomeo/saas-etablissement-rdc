@@ -154,3 +154,18 @@ pub async fn cours_accessibles(banc: &Banc, compte: &Compte) -> Vec<Uuid> {
     tx.commit().await.expect("fin de lecture");
     perimetre.cours
 }
+
+/// Limite les rôles d'un compte à une classe, comme l'écran des utilisateurs.
+pub async fn limiter(banc: &Banc, compte: &Compte, classe: Uuid) {
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         SELECT gen_random_uuid(), tenant_id, id, 'class', $3
+         FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = $2",
+    )
+    .bind(banc.tenant)
+    .bind(compte.membership_id)
+    .bind(classe)
+    .execute(&banc.admin)
+    .await
+    .expect("portée");
+}

@@ -31,6 +31,7 @@ fn bareme(tj: &str, examen: &str) -> Bareme {
         ],
         absence: RegleAbsence::Exclure,
         repechage: None,
+        repechage_sous: None,
     }
 }
 
@@ -317,6 +318,41 @@ fn le_repechage_est_ignore_s_il_est_desactive() {
             .all(|c| c.nature != Nature::Repechage),
         "aucune colonne de repêchage"
     );
+}
+
+#[test]
+fn le_repechage_ne_concerne_que_les_eleves_eligibles() {
+    let etendue = Etendue::semestre(id(S1), Vec::new());
+    // 5/10 aux travaux journaliers et `examen`/20, puis 18/20 au repêchage.
+    let calculer = |seuil: Option<&str>, examen: Note| {
+        let mut regles = avec_repechage(RegleRepechage::Meilleure);
+        regles.repechage_sous = seuil.map(d);
+        let epreuves = [
+            epreuve(S1, TJ, "10", "1", note("5")),
+            epreuve(S1, EXAMEN, "20", "1", examen),
+            epreuve(S1, REPECHAGE, "20", "1", note("18")),
+        ];
+        resultat_cours(&regles, &etendue, &epreuves)
+    };
+    let repeche = |resultat: &ResultatCours| {
+        let colonne = resultat
+            .categories
+            .iter()
+            .any(|c| c.nature == Nature::Repechage);
+        assert_eq!(colonne, resultat.avant_repechage.is_some());
+        colonne
+    };
+    // 15/30 avant repêchage, soit exactement 50 %.
+    assert!(repeche(&calculer(None, note("10"))), "aucune règle réglée");
+    assert!(repeche(&calculer(Some("50.01"), note("10"))));
+    let refuse = calculer(Some("50"), note("10"));
+    assert!(
+        !repeche(&refuse),
+        "le seuil atteint n'ouvre pas de repêchage"
+    );
+    assert_eq!(total(&refuse), ("15".into(), "30".into(), "50.00".into()));
+    // Absent à l'examen : 50 % des travaux journaliers ne jugent pas le cours.
+    assert!(repeche(&calculer(Some("50"), Note::Absent)));
 }
 
 #[test]

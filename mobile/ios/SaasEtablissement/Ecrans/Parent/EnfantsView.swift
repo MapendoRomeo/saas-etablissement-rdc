@@ -19,12 +19,15 @@ private struct ListeDesEnfants: View {
         AvecEnfant(famille: famille) { _ in
             List(famille.enfants ?? []) { enfant in
                 NavigationLink(value: RouteEnfant(enfant: enfant.id)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(enfant.student.displayName).font(.headline)
-                        if let classe = enfant.classe {
-                            Text(classe.displayName).font(.subheadline).foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 12) {
+                        Initiales(nom: enfant.student.displayName)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(enfant.student.displayName).font(.headline)
+                            if let classe = enfant.classe {
+                                Text(classe.displayName).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            AlertesEnfant(enfant: enfant)
                         }
-                        AlertesEnfant(enfant: enfant)
                     }
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .combine)

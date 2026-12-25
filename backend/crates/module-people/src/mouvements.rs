@@ -9,6 +9,7 @@ use serde_json::json;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
+use crate::annonces;
 use crate::classes::{Classe, verrouiller_classe};
 use crate::commun::{Controle, Identifiant, aujourdhui, exiger_id};
 use crate::inscriptions::{Ligne, affecter, lire_une, verrouiller};
@@ -190,7 +191,8 @@ pub async fn deplacer(
             "student_id": ligne.student_id,
         })),
     )
-    .await
+    .await?;
+    annonces::changement(op, ligne.student_id, &classe.display_name, changement.date).await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -355,6 +357,9 @@ async fn sortir(
         })),
     )
     .await?;
+    if sortie != Sortie::Fin {
+        annonces::depart(&mut op, ligne.student_id, &ligne.class_name, date).await?;
+    }
     let corps = lire_une(&mut op, id).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())

@@ -331,6 +331,121 @@ async fn le_repechage_ne_compte_que_s_il_est_active() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn le_repechage_suit_l_eligibilite_reglee_par_l_ecole() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let directeur = &contexte.banc.directeur;
+    let examen = json!({
+        "title": "Examen", "period_id": ecole.semestres[0], "category_id": contexte.categories[1],
+        "evaluation_date": "2027-01-15",
+    });
+    // Aline 8/20, soit 40 % ; Benoît 12/20, soit 60 %.
+    contexte
+        .publiee(ecole.cours_a[0], &["8", "12"], examen)
+        .await;
+    let chemin = format!("/schemes/{}", contexte.bareme);
+    let regler = async |version: i64, eligibilite: Option<Value>| {
+        let mut saisie = json!({
+            "grade_id": ecole.grade, "pass_threshold": "50", "maxima_scheme": "custom",
+            "absence_rule": "exclude", "remedial_enabled": true, "remedial_rule": "best",
+            "version": version,
+            "categories": [
+                { "category_id": contexte.categories[0], "max_score": "20" },
+                { "category_id": contexte.categories[1], "max_score": "20" },
+                { "category_id": contexte.categories[2], "max_score": "20" },
+            ],
+        });
+        if let Some(valeur) = eligibilite {
+            saisie["remedial_max_percentage"] = valeur;
+        }
+        contexte
+            .appeler("PUT", &chemin, directeur, Some(saisie))
+            .await
+    };
+    for refuse in [json!("0"), json!("101"), json!("49.999")] {
+        let (statut, corps) = regler(1, Some(refuse)).await;
+        assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{corps}");
+        assert!(
+            corps["details"][0]
+                .as_str()
+                .is_some_and(|detail| detail.starts_with("remedial_max_percentage")),
+            "{corps}"
+        );
+    }
+    let (statut, corps) = regler(1, Some(json!("50"))).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["remedial_max_percentage"], "50.00");
+    // Un client qui ignore ce réglage ne l'efface pas ; `null` le retire.
+    let (_, corps) = regler(2, None).await;
+    assert_eq!(corps["remedial_max_percentage"], "50.00");
+    let (_, corps) = regler(3, Some(Value::Null)).await;
+    assert_eq!(corps["remedial_max_percentage"], Value::Null);
+    let (_, corps) = regler(4, Some(json!("50"))).await;
+    assert_eq!(corps["version"], 5);
+    let historique: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT before_data ->> 'remedial_max_percentage',
+                after_data ->> 'remedial_max_percentage'
+         FROM audit_events WHERE tenant_id = $1 AND action = 'grading.scheme_saved'
+           AND resource_id = $2 AND before_data IS NOT NULL
+         ORDER BY created_at, id",
+    )
+    .bind(contexte.banc.tenant)
+    .bind(contexte.bareme)
+    .fetch_all(&contexte.banc.admin)
+    .await
+    .expect("historique");
+    let valeur = |texte: &str| Some(texte.to_string());
+    assert_eq!(
+        historique,
+        [
+            (None, valeur("50.00")),
+            (valeur("50.00"), valeur("50.00")),
+            (valeur("50.00"), None),
+            (None, valeur("50.00")),
+        ]
+    );
+
+    let repechage = json!({
+        "title": "Repêchage", "period_id": ecole.semestres[0],
+        "category_id": contexte.categories[2], "evaluation_date": "2027-01-28",
+    });
+    contexte
+        .publiee(ecole.cours_a[0], &["14", "19"], repechage)
+        .await;
+    let corps = contexte
+        .resultats(directeur, ecole.classe_a, ecole.semestres[0])
+        .await;
+    assert_eq!(
+        eleve(&corps, "Kabila Aline")["results"][1]["total"],
+        "14.00",
+        "éligible : repêchée"
+    );
+    assert_eq!(
+        eleve(&corps, "Mbuyi Benoît")["results"][1]["total"],
+        "12.00",
+        "non éligible : la note de repêchage ne compte pas"
+    );
+    // Le bulletin lit ces catégories : la colonne n'existe que pour Aline.
+    let repeches: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT r.enrollment_id FROM subject_results r
+         WHERE r.tenant_id = $1 AND r.category_totals @> '[{\"kind\": \"remedial\"}]'::jsonb",
+    )
+    .bind(contexte.banc.tenant)
+    .fetch_all(&contexte.banc.admin)
+    .await
+    .expect("résultats");
+    assert_eq!(repeches, [ecole.eleves_a[0].inscription]);
+
+    // Un repêchage publié fige la règle avec laquelle il a été jugé.
+    let (statut, corps) = regler(5, Some(json!("70"))).await;
+    assert_eq!(
+        (statut, corps["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SCHEME_LOCKED"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn un_changement_de_coefficient_rend_les_resultats_perimes() {
     let contexte = Contexte::nouveau().await;
     let ecole = &contexte.ecole;
@@ -519,21 +634,7 @@ async fn les_notes_suivent_un_eleve_qui_change_de_classe() {
     contexte
         .publiee(ecole.cours_a[0], &["18", "10", "10", "10"], json!({}))
         .await;
-    let inscription = ecole.eleves_a[0].inscription;
-    contexte
-        .executer(
-            "UPDATE enrollments SET class_id = $3 WHERE tenant_id = $1 AND id = $2",
-            &[inscription, ecole.classe_b],
-        )
-        .await;
-    contexte
-        .executer(
-            "INSERT INTO enrollment_class_history
-                 (id, tenant_id, enrollment_id, class_id, changed_by, start_date)
-             VALUES (gen_random_uuid(), $1, $2, $3, $4, DATE '2026-10-25')",
-            &[inscription, ecole.classe_b, contexte.banc.directeur.user_id],
-        )
-        .await;
+    changer_de_classe(&contexte, ecole.eleves_a[0].inscription).await;
     let corps = contexte
         .resultats(&contexte.banc.directeur, ecole.classe_b, ecole.periodes[0])
         .await;
@@ -552,6 +653,162 @@ async fn les_notes_suivent_un_eleve_qui_change_de_classe() {
     assert_eq!(
         (&kabila["total"], &kabila["missing_marks"]),
         (&json!("18.00"), &json!(0))
+    );
+}
+
+/// Note d'un élève à une évaluation : identifiant et version.
+async fn note_de(contexte: &Contexte, evaluation: Uuid, inscription: Uuid) -> (Uuid, i64) {
+    sqlx::query_as(
+        "SELECT id, version FROM marks
+         WHERE tenant_id = $1 AND evaluation_id = $2 AND enrollment_id = $3",
+    )
+    .bind(contexte.banc.tenant)
+    .bind(evaluation)
+    .bind(inscription)
+    .fetch_one(&contexte.banc.admin)
+    .await
+    .expect("note")
+}
+
+async fn corriger(contexte: &Contexte, (note, version): (Uuid, i64), valeur: &str) {
+    let (statut, corps) = contexte
+        .appeler(
+            "POST",
+            &format!("/marks/{note}/correct"),
+            &contexte.banc.directeur,
+            Some(json!({ "score": valeur, "reason": "Erreur de report", "version": version })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+/// Inscrit un élève de la classe A dans la classe B, comme le module Élèves.
+async fn changer_de_classe(contexte: &Contexte, inscription: Uuid) {
+    let classe = contexte.ecole.classe_b;
+    contexte
+        .executer(
+            "UPDATE enrollments SET class_id = $3 WHERE tenant_id = $1 AND id = $2",
+            &[inscription, classe],
+        )
+        .await;
+    contexte
+        .executer(
+            "INSERT INTO enrollment_class_history
+                 (id, tenant_id, enrollment_id, class_id, changed_by, start_date)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, DATE '2026-10-25')",
+            &[inscription, classe, contexte.banc.directeur.user_id],
+        )
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn deux_corrections_simultanees_d_un_cours_comptent_toutes_les_deux() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let kabila = ecole.eleves_a[0].inscription;
+    let mut notes = Vec::new();
+    for titre in ["Interrogation 1", "Interrogation 2"] {
+        let evaluation = contexte
+            .publiee(
+                ecole.cours_a[0],
+                &["10", "12", "12", "12"],
+                json!({ "title": titre }),
+            )
+            .await;
+        notes.push(note_de(&contexte, evaluation, kabila).await);
+    }
+    // Un verrou extérieur amène les deux corrections au même point : chacune a
+    // changé sa note, aucune n'a encore enregistré les résultats du cours.
+    let mut barriere = contexte.banc.admin.begin().await.expect("transaction");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('resultats:' || $1::text, 0))")
+        .bind(ecole.classe_a)
+        .execute(&mut *barriere)
+        .await
+        .expect("verrou");
+    let ouvrir = async {
+        for _ in 0..200 {
+            let en_attente: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks
+                 WHERE locktype = 'advisory' AND NOT granted
+                   AND (classid::bigint << 32) | objid::bigint
+                       = hashtextextended('resultats:' || $1::text, 0)",
+            )
+            .bind(ecole.classe_a)
+            .fetch_one(&contexte.banc.admin)
+            .await
+            .expect("verrous");
+            if en_attente == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        barriere.commit().await.expect("barrière");
+    };
+    tokio::join!(
+        corriger(&contexte, notes[0], "20"),
+        corriger(&contexte, notes[1], "16"),
+        ouvrir
+    );
+    // (20 + 16) / 40 du maximum 20, et première place.
+    let corps = contexte
+        .resultats(&contexte.banc.directeur, ecole.classe_a, ecole.periodes[0])
+        .await;
+    let maths = &eleve(&corps, "Kabila Aline")["results"][1];
+    assert_eq!(
+        (&maths["total"], &maths["rank"], &corps["stale"]),
+        (&json!("18.00"), &json!(1), &json!(false)),
+        "aucune des deux corrections n'est perdue"
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_note_de_l_ancienne_classe_met_a_jour_les_resultats_de_la_nouvelle() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let directeur = &contexte.banc.directeur;
+    let (maths, kabila) = (ecole.cours_a[0], ecole.eleves_a[0].inscription);
+    let publiee = contexte
+        .publiee(maths, &["18", "10", "10", "10"], json!({}))
+        .await;
+    // Notée avant le départ de l'élève, publiée après.
+    let tardive = contexte
+        .creer(directeur, maths, json!({ "title": "Interrogation 2" }))
+        .await;
+    contexte
+        .noter(directeur, tardive, &["6", "10", "10", "10"])
+        .await;
+    changer_de_classe(&contexte, kabila).await;
+    let lire = || async {
+        let corps = contexte
+            .resultats(directeur, ecole.classe_b, ecole.periodes[0])
+            .await;
+        let cellule = &eleve(&corps, "Kabila Aline")["results"][1];
+        (cellule["total"].clone(), corps["stale"].clone())
+    };
+    let (statut, corps) = contexte
+        .appeler(
+            "POST",
+            "/results/compute",
+            directeur,
+            Some(json!({ "class_id": ecole.classe_b, "period_id": ecole.periodes[0] })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(lire().await, (json!("18.00"), json!(false)));
+
+    corriger(&contexte, note_de(&contexte, publiee, kabila).await, "12").await;
+    assert_eq!(
+        lire().await,
+        (json!("12.00"), json!(false)),
+        "la correction atteint la classe actuelle"
+    );
+    contexte.publier(tardive).await;
+    assert_eq!(
+        lire().await,
+        (json!("9.00"), json!(false)),
+        "la publication atteint la classe actuelle"
     );
 }
 

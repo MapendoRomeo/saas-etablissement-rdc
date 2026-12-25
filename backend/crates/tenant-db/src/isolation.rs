@@ -477,6 +477,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         table: "notification_deliveries",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-notification/tests/api.rs",
     },
+    ModuleExpose {
+        code: "notification.deadline_notices",
+        table: "deadline_notices",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/socle/src/notifier_tests.rs",
+    },
 ];
 
 /// Vecteurs d'attaque couverts par la suite d'isolation (architecture § 6.6) :

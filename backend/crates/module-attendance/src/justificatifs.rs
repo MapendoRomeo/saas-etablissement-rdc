@@ -9,9 +9,11 @@ use axum::response::IntoResponse;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use socle::notifier::{Notification, comptes_habilites};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
+use crate::absences::annoncer_decision;
 use crate::regles::auteurs;
 
 #[derive(sqlx::FromRow)]
@@ -63,18 +65,29 @@ macro_rules! sql_justificatifs {
     };
 }
 
+/// `equipe` : l'acteur traite les justificatifs de cette classe. Sinon il est de
+/// la famille : il reconnaît ses propres demandes et suit la décision, sans
+/// savoir quel agent l'a saisie ou prise.
 async fn en_json(
     op: &mut Operation<'_>,
     justificatifs: &[Justificatif],
+    equipe: impl Fn(&Justificatif) -> bool,
 ) -> Result<Vec<Value>, ErreurApi> {
+    let moi = op.acteur.user_id();
+    let visible = |ligne: &Justificatif, compte: Uuid| compte == moi || equipe(ligne);
     let comptes = justificatifs
         .iter()
-        .flat_map(|ligne| [Some(ligne.submitted_by), ligne.reviewed_by])
-        .flatten()
+        .flat_map(|ligne| {
+            [Some(ligne.submitted_by), ligne.reviewed_by]
+                .into_iter()
+                .flatten()
+                .filter(|compte| visible(ligne, *compte))
+        })
         .collect();
     let auteurs = auteurs(op, comptes).await?;
-    let auteur = |compte: Option<Uuid>| {
+    let auteur = |ligne: &Justificatif, compte: Option<Uuid>| {
         compte
+            .filter(|compte| visible(ligne, *compte))
             .and_then(|compte| auteurs.get(&compte).cloned())
             .unwrap_or(Value::Null)
     };
@@ -94,9 +107,9 @@ async fn en_json(
                 "reason": ligne.reason,
                 "document_id": ligne.document_id,
                 "status": ligne.status,
-                "submitted_by": auteur(Some(ligne.submitted_by)),
+                "submitted_by": auteur(ligne, Some(ligne.submitted_by)),
                 "created_at": ligne.created_at,
-                "reviewed_by": auteur(ligne.reviewed_by),
+                "reviewed_by": auteur(ligne, ligne.reviewed_by),
                 "reviewed_at": ligne.reviewed_at,
                 "review_note": ligne.review_note,
                 "unjustified_count": ligne.unjustified_count,
@@ -146,7 +159,10 @@ pub async fn lister(
     .fetch_all(&mut *op)
     .await?;
     let total = lignes.first().map_or(0, |ligne| ligne.total);
-    let items = en_json(&mut op, &lignes).await?;
+    let items = en_json(&mut op, &lignes, |ligne| {
+        traitement.couvre_classe(ligne.class_id)
+    })
+    .await?;
     op.valider().await?;
     Ok(Json(page(items, total, &pagination)).into_response())
 }
@@ -285,6 +301,25 @@ pub async fn deposer(
         })),
     )
     .await?;
+    let mut traitants = comptes_habilites(
+        &mut op,
+        tenant,
+        "attendance.justify",
+        Some(inscription.class_id),
+    )
+    .await?;
+    traitants.retain(|compte| *compte != auteur);
+    op.notifier(
+        &traitants,
+        &Notification {
+            type_code: "attendance.justification_submitted",
+            titre: "Justificatif à traiter",
+            corps: "Un justificatif d'absence attend une décision.",
+            lien: Some("/scolarite/presences?onglet=justificatifs&status=pending"),
+            donnees: json!({ "justification_id": id }),
+        },
+    )
+    .await?;
     let corps = relire(&mut op, id).await?;
     op.valider().await?;
     Ok((StatusCode::CREATED, Json(corps)).into_response())
@@ -298,7 +333,7 @@ async fn relire(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
             .bind(id)
             .fetch_one(&mut **op)
             .await?;
-    Ok(en_json(op, &[ligne]).await?.remove(0))
+    Ok(en_json(op, &[ligne], |_| true).await?.remove(0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -442,6 +477,8 @@ pub async fn traiter(
         })),
     )
     .await?;
+    let accepte = traitement.status == Decision::Accepted;
+    annoncer_decision(&mut op, inscription, (debut, fin), accepte).await?;
     let mut corps = relire(&mut op, id).await?;
     op.valider().await?;
     corps["justified_records"] = json!(justifiees.len());

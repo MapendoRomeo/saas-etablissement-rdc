@@ -130,9 +130,9 @@ macro_rules! filtres_liste {
           AND ($8::uuid IS NULL OR e.class_id = $8)
           AND ($9::text IS NULL OR i.status = $9)
           AND (NOT $10 OR r.montant > 0)
-          AND ($11::text IS NULL OR p.search_name LIKE '%' || $11 || '%'
-               OR lower(s.matricule) LIKE '%' || $11 || '%'
-               OR lower(i.number) LIKE '%' || $12 || '%')
+          AND ($11::text IS NULL OR strpos(p.search_name, nullif($11, '')) > 0
+               OR strpos(lower(s.matricule), nullif($11, '')) > 0
+               OR strpos(lower(i.number), $12) > 0)
           AND ($13::text IS NULL OR i.currency = $13) "
     };
 }

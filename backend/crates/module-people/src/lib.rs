@@ -4,6 +4,7 @@ use axum::Router;
 use axum::routing::{get, post, put};
 use socle::AppState;
 
+mod annonces;
 mod classes;
 mod commun;
 mod comptes;

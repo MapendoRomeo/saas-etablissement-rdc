@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{Controle, Identifiant, Montants, introuvable, regle_champ, taux_json};
+use crate::commun::{
+    Controle, Identifiant, Montants, exiger_partout, introuvable, regle_champ, taux_json,
+};
 
 #[derive(sqlx::FromRow)]
 struct Rubrique {
@@ -103,8 +105,8 @@ async fn une(op: &mut Operation<'_>, id: Uuid) -> Result<Rubrique, ErreurApi> {
 }
 
 pub async fn lister(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
-    let montants = Montants::de(&op);
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    let montants = Montants::de(&mut op).await?;
     let rubriques = charger(&mut op, None).await?;
     op.valider().await?;
     let items: Vec<Value> = rubriques.iter().map(|r| r.json(montants)).collect();
@@ -219,7 +221,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let saisie = saisie.controler()?;
     let id = Uuid::now_v7();
     sqlx::query(
@@ -253,7 +255,7 @@ pub async fn creer(
         Some(&rubrique.trace()),
     )
     .await?;
-    let corps = rubrique.json(Montants::de(&op));
+    let corps = rubrique.json(Montants::de(&mut op).await?);
     op.valider().await?;
     Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
@@ -264,10 +266,10 @@ pub async fn modifier(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     // Le formulaire renvoie tous les champs : sans voir le montant habituel, on
     // l'effacerait en croyant ne changer que le libellé.
-    op.exiger("salary.read")?;
+    exiger_partout(&mut op, "salary.read").await?;
     let avant = une(&mut op, id).await?;
     let saisie = saisie.controler()?;
     let version = saisie.version.ok_or_else(|| {
@@ -323,7 +325,7 @@ pub async fn modifier(
         Some(&trace),
     )
     .await?;
-    let corps = apres.json(Montants::de(&op));
+    let corps = apres.json(Montants::de(&mut op).await?);
     op.valider().await?;
     Ok(Json(corps).into_response())
 }
@@ -346,7 +348,7 @@ pub async fn appliquer(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Application>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let tenant_id = acteur.tenant_id();
     let rubrique = une(&mut op, id).await?;
     if !rubrique.active {

@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use crate::commun::{CAISSES, CATEGORIES, DEPENSES, MODES, Scene, id, refuse};
+use crate::commun::{CAISSES, CATEGORIES, DEPENSES, MODES, PAIEMENTS, SESSIONS, Scene, id, refuse};
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
@@ -49,6 +49,43 @@ async fn un_mode_de_paiement_se_cree_se_modifie_et_se_desactive() {
         .await;
     assert_eq!(actifs["items"].as_array().map(Vec::len), Some(2));
     assert_eq!(scene.banc.audits("payment_method.saved").await, 4);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_encaisse_sans_changer_la_configuration() {
+    let scene = Scene::nouvelle().await;
+    let limite = scene.comptable_limite().await;
+    for chemin in [MODES, CAISSES] {
+        let (statut, liste) = scene.lire(chemin, &limite).await;
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {liste}");
+    }
+    let (mode, caisse) = (
+        json!({ "name": "Carte", "kind": "card", "version": 1 }),
+        json!({ "name": "Guichet pris", "currency": "USD", "version": 1 }),
+    );
+    for (methode, chemin, corps) in [
+        ("POST", MODES.to_string(), mode.clone()),
+        ("PUT", format!("{MODES}/{}", scene.mobile), mode),
+        ("POST", CAISSES.to_string(), caisse.clone()),
+        ("PUT", format!("{CAISSES}/{}", scene.caisse_usd), caisse),
+    ] {
+        let reponse = scene
+            .banc
+            .appeler(methode, &chemin, &limite, Some(corps))
+            .await;
+        refuse(reponse, StatusCode::FORBIDDEN, "FORBIDDEN");
+    }
+    // Ouvrir sa session et encaisser pour un élève de sa classe reste possible.
+    let ouverture = json!({ "cash_register_id": scene.caisse_usd, "opening_balance_minor": 0 });
+    let (statut, session) = scene
+        .poster(&format!("{SESSIONS}/open"), &limite, ouverture)
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{session}");
+    let (statut, paiement) = scene
+        .poster_cle(PAIEMENTS, &limite, scene.especes(1_000, "USD", &[]))
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{paiement}");
 }
 
 #[tokio::test]

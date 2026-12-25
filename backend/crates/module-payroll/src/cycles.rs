@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use crate::calcul::Periode;
 use crate::commun::{
-    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, introuvable, taux_json,
+    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, exiger_partout, introuvable,
+    ouvrir_avec_une, taux_json,
 };
 use crate::format::libelle_mois;
 
@@ -92,7 +93,7 @@ impl Cycle {
 
     fn json(&self, montants: Montants, auteurs: &Auteurs) -> Value {
         let mut totaux = self.totals.clone();
-        if !montants.visibles {
+        if !montants.totaux {
             masquer(&mut totaux);
         }
         json!({
@@ -113,8 +114,8 @@ impl Cycle {
             "employee_count": self.effectif(),
             "excluded_count": self.excluded_count,
             "totals": totaux,
-            "total_gross_base_minor": montants.json(self.total_gross_base_minor),
-            "total_net_base_minor": montants.json(self.total_net_base_minor),
+            "total_gross_base_minor": montants.total(self.total_gross_base_minor),
+            "total_net_base_minor": montants.total(self.total_net_base_minor),
             "blocking_count": self.compter("blocking"),
             "warning_count": self.compter("warning"),
             "corrects_run_id": self.corrects_run_id,
@@ -131,6 +132,7 @@ impl Cycle {
             "paid_at": self.paid_at,
             "cancelled_at": self.cancelled_at,
             "amounts_visible": montants.visibles,
+            "totals_visible": montants.totaux,
             "version": self.version,
         })
     }
@@ -240,8 +242,8 @@ pub async fn lister(
     Filtres(pagination): Filtres<Pagination>,
     Filtres(filtre): Filtres<FiltreStatut>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
-    let montants = Montants::de(&op);
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    let montants = Montants::de(&mut op).await?;
     let statut = filtre.status.as_deref().filter(|statut| !statut.is_empty());
     let bornes = (pagination.limite(), pagination.decalage());
     let cycles = charger(&mut op, None, statut, bornes).await?;
@@ -254,6 +256,7 @@ pub async fn lister(
         .collect();
     let mut corps = page(items, total, &pagination);
     corps["amounts_visible"] = json!(montants.visibles);
+    corps["totals_visible"] = json!(montants.totaux);
     Ok(Json(corps).into_response())
 }
 
@@ -262,7 +265,7 @@ pub async fn lire(
     State(etat): State<AppState>,
     Identifiant(id): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
     let corps = representer(&mut op, id).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
@@ -277,7 +280,7 @@ type Versement = (NaiveDate, String, String, i64, Option<Uuid>, DateTime<Utc>);
 /// versement et actions permises à cet utilisateur.
 pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    let montants = Montants::de(op);
+    let montants = Montants::de(op).await?;
     let cycle = lire_cycle(op, id).await?;
 
     let repartition: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
@@ -377,7 +380,7 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
                 "payment_date": date,
                 "method": mode,
                 "reference": reference,
-                "base_amount_minor": montants.json(montant),
+                "base_amount_minor": montants.total(montant),
                 "document_id": piece,
                 "recorded_at": le,
             })
@@ -448,7 +451,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Creation>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.create").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.create").await?;
     let ecole = Etablissement::lire(&mut op).await?;
     let mut controle = Controle::default();
     if Periode::mois(saisie.period_start, saisie.period_end).is_none() {
@@ -559,7 +562,7 @@ pub async fn corriger(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Motif>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.create").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.create").await?;
     let motif = saisie.controler()?;
     let origine = verrouiller(&mut op, id).await?;
     if origine.corrects_run_id.is_some() {
@@ -639,9 +642,7 @@ pub async fn annuler(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Motif>,
 ) -> Resultat {
-    let mut op = acteur
-        .ouvrir_avec_une(&etat, &["payroll.create", "payroll.approve"])
-        .await?;
+    let mut op = ouvrir_avec_une(&acteur, &etat, &["payroll.create", "payroll.approve"]).await?;
     let motif = saisie.controler()?;
     let cycle = verrouiller(&mut op, id).await?;
     if saisie
@@ -652,7 +653,7 @@ pub async fn annuler(
     }
     match cycle.status.as_str() {
         "draft" | "calculated" => {}
-        "approved" => op.exiger("payroll.approve")?,
+        "approved" => exiger_partout(&mut op, "payroll.approve").await?,
         "paid" => {
             return Err(ErreurApi::conflit(
                 "PAYROLL_ALREADY_PAID",
@@ -732,8 +733,8 @@ pub async fn lignes(
     Filtres(pagination): Filtres<Pagination>,
     Filtres(filtres): Filtres<Recherche>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
-    let montants = Montants::de(&op);
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    let montants = Montants::de(&mut op).await?;
     lire_cycle(&mut op, id).await?;
     let recherche = filtres
         .q
@@ -761,8 +762,8 @@ pub async fn lignes(
          JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
          LEFT JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
          WHERE i.tenant_id = $1 AND i.payroll_run_id = $2
-           AND ($3::text IS NULL OR p.search_name LIKE '%' || $3 || '%'
-                OR lower(e.employee_number) LIKE '%' || $3 || '%')
+           AND ($3::text IS NULL OR strpos(p.search_name, $3) > 0
+                OR strpos(lower(e.employee_number), $3) > 0)
          ORDER BY p.search_name, e.employee_number
          LIMIT $4 OFFSET $5",
     )

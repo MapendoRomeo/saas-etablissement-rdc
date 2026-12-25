@@ -187,9 +187,18 @@ async fn un_module_non_souscrit_est_refuse_par_le_serveur() {
         corps["modules"].as_array().expect("modules").len()
     };
 
+    // Les tâches du worker sautent un module fermé, comme l'API le refuse.
+    let parcouru = async |module: &str| {
+        socle::echeances::etablissements(&p.banc.etat.tenant_db, module)
+            .await
+            .expect("établissements")
+            .contains(&client.id)
+    };
+
     // Sans abonnement, aucun module n'est fermé.
     assert_eq!(statut_de("/api/v1/payroll/runs").await.0, StatusCode::OK);
     assert_eq!(modules_ouverts().await, 11);
+    assert!(parcouru("finance").await);
 
     let offre = p.offre(json!({ "modules": ["attendance"] })).await;
     let abonnement = p.abonner(&client, &offre, false).await;
@@ -202,6 +211,7 @@ async fn un_module_non_souscrit_est_refuse_par_le_serveur() {
     );
     assert_eq!(statut_de("/api/v1/students").await.0, StatusCode::OK);
     assert_eq!(modules_ouverts().await, 4);
+    assert!(!parcouru("finance").await && parcouru("staff").await);
 
     // L'ajustement est propre à l'établissement : l'offre ne change pas.
     let saisie = json!({

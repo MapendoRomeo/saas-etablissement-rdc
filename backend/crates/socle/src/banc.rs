@@ -258,6 +258,26 @@ impl Banc {
             .expect("lecture de l'audit")
     }
 
+    /// Notifications d'un type reçues par ce compte dans l'établissement du
+    /// banc, de la plus ancienne à la plus récente : `(texte, lien, données)`.
+    pub async fn notifications(
+        &self,
+        compte: &Compte,
+        type_code: &str,
+    ) -> Vec<(String, Option<String>, Value)> {
+        sqlx::query_as(
+            "SELECT title || ' ' || body, link, data FROM notifications
+             WHERE tenant_id = $1 AND recipient_user_id = $2 AND notification_type = $3
+             ORDER BY created_at, id",
+        )
+        .bind(self.tenant)
+        .bind(compte.user_id)
+        .bind(type_code)
+        .fetch_all(&self.admin)
+        .await
+        .expect("lecture des notifications")
+    }
+
     /// Crée une personne et la rattache éventuellement à un compte.
     pub async fn personne(&self, nom: &str, prenom: &str, compte: Option<Uuid>) -> Uuid {
         let id = Uuid::now_v7();

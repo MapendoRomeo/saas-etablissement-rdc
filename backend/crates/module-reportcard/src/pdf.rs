@@ -14,7 +14,7 @@ use serde_json::Value;
 use socle::{Acteur, AppState, ErreurApi, Resultat};
 use uuid::Uuid;
 
-use crate::acces::{Acces, bulletin_introuvable};
+use crate::acces::{Acces, bulletin_introuvable, de_sa_famille};
 use crate::calcul::{afficher, afficher_court};
 use crate::instantane::{Bloc, Case, Colonne, Genre, Instantane, Ligne, empreinte};
 
@@ -570,9 +570,9 @@ pub async fn imprimer(
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir_avec_une(&etat, &LECTURE).await?;
+    let mut op = acteur.ouvrir_membre(&etat).await?;
     let acces = Acces::charger(&mut op).await?;
-    let ligne: LigneBulletin = sqlx::query_as(
+    let ligne: Option<LigneBulletin> = sqlx::query_as(
         "SELECT rc.id, rc.status, rc.class_id, e.student_id, rc.snapshot, rc.checksum
          FROM report_cards rc
          JOIN enrollments e ON e.tenant_id = rc.tenant_id AND e.id = rc.enrollment_id
@@ -581,9 +581,19 @@ pub async fn imprimer(
     .bind(op.acteur.tenant_id())
     .bind(id)
     .fetch_optional(&mut *op)
-    .await?
-    .filter(|ligne: &LigneBulletin| acces.voit(&ligne.status, ligne.class_id, ligne.student_id))
-    .ok_or_else(bulletin_introuvable)?;
+    .await?;
+    let ligne = match ligne {
+        Some(ligne) if acces.voit(&ligne.status, ligne.class_id, ligne.student_id) => ligne,
+        Some(ligne)
+            if ligne.status == "published" && de_sa_famille(&mut op, ligne.student_id).await? =>
+        {
+            ligne
+        }
+        _ if LECTURE.iter().any(|permission| op.peut(permission)) => {
+            return Err(bulletin_introuvable());
+        }
+        _ => return Err(ErreurApi::interdit()),
+    };
     let (bulletin, empreinte, etat_bulletin) = ligne.verifier()?;
     // Cette trace dit aussi au portail Famille que le bulletin a été ouvert.
     op.auditer("reportcard.downloaded", "report_card", Some(id), None, None)

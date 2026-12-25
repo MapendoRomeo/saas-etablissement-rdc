@@ -249,8 +249,13 @@ pub async fn corriger(
             "Cette période est verrouillée : la direction doit la rouvrir avant toute correction.",
         ));
     }
-    // Après la fin de la saisie, seule la direction corrige encore.
-    if evaluation.fenetre().saisie_ouverte().is_err() && !op.peut("grade.publish") {
+    // Après la fin de la saisie, seule la direction de la classe corrige encore.
+    if evaluation.fenetre().saisie_ouverte().is_err()
+        && !op
+            .perimetre("grade.publish")
+            .await?
+            .couvre_classe(evaluation.class_id)
+    {
         return Err(ErreurApi::regle(
             PERIODE_VERROUILLEE,
             "La saisie de cette période est fermée : adressez-vous à la direction.",

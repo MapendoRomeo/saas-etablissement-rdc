@@ -20,6 +20,7 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Perimetre, Resultat};
 use uuid::Uuid;
 
 use crate::annees::{self, Annee, Visee};
+use crate::avis;
 use crate::commun::{
     Auteurs, Controle, Filtres, Identifiant, Personne, aujourd_hui, jour, regle_champ,
 };
@@ -365,9 +366,13 @@ pub async fn lister_cours(
     lister(&acteur, &etat, filtres, COURS).await
 }
 
-async fn une(op: &mut Operation<'_>, requete: &'static str, id: Uuid) -> Result<Value, ErreurApi> {
+async fn relire(
+    op: &mut Operation<'_>,
+    requete: &'static str,
+    id: Uuid,
+) -> Result<LigneAffectation, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    let ligne: LigneAffectation = sqlx::query_as(requete)
+    Ok(sqlx::query_as(requete)
         .bind(tenant_id)
         .bind(id)
         .bind(None::<Uuid>)
@@ -376,9 +381,50 @@ async fn une(op: &mut Operation<'_>, requete: &'static str, id: Uuid) -> Result<
         .bind(None::<Uuid>)
         .bind(None::<String>)
         .fetch_one(&mut **op)
-        .await?;
+        .await?)
+}
+
+async fn une(op: &mut Operation<'_>, requete: &'static str, id: Uuid) -> Result<Value, ErreurApi> {
+    let ligne = relire(op, requete, id).await?;
     let auteurs = Auteurs::charger(op, &[ligne.created_by]).await?;
     Ok(ligne.en_json(&auteurs))
+}
+
+/// Prévient l'enseignant qui reçoit ou quitte cette affectation.
+async fn prevenir(
+    op: &mut Operation<'_>,
+    requete: &'static str,
+    id: Uuid,
+) -> Result<(), ErreurApi> {
+    let ligne = relire(op, requete, id).await?;
+    let classe = &ligne.class_name;
+    let recue = ligne.status == "active";
+    let date = jour(if recue {
+        ligne.start_date
+    } else {
+        ligne.end_date.unwrap_or(ligne.start_date)
+    });
+    let corps = match (&ligne.subject_name, recue) {
+        (Some(matiere), true) => {
+            format!("Le cours {matiere} de la classe {classe} vous est confié à partir du {date}.")
+        }
+        (Some(matiere), false) => {
+            format!(
+                "Le cours {matiere} de la classe {classe} ne vous est plus confié après le {date}."
+            )
+        }
+        (None, true) => format!("Vous êtes titulaire de la classe {classe} à partir du {date}."),
+        (None, false) => {
+            format!("Vous n'êtes plus titulaire de la classe {classe} après le {date}.")
+        }
+    };
+    avis::prevenir(
+        op,
+        ligne.personne.person_id,
+        &corps,
+        recue.then_some(ligne.class_id),
+    )
+    .await
 }
 
 /// Ce que l'audit retient d'une affectation.
@@ -504,6 +550,10 @@ pub async fn designer_titulaire(
         Some(&pour_audit(&corps)),
     )
     .await?;
+    if let Some(remplacee) = &en_place {
+        prevenir(&mut op, TITULARIATS, remplacee.id).await?;
+    }
+    prevenir(&mut op, TITULARIATS, id).await?;
     op.valider().await?;
     corps["replaced_id"] = json!(en_place.map(|affectation| affectation.id));
     corps["warnings"] = json!(
@@ -653,6 +703,10 @@ pub async fn affecter_cours(
         Some(&pour_audit(&corps)),
     )
     .await?;
+    if let Some(remplacee) = &en_place {
+        prevenir(&mut op, COURS, remplacee.id).await?;
+    }
+    prevenir(&mut op, COURS, id).await?;
     let mut alertes: Vec<Value> = cible
         .classe
         .alerte_niveau(&enseignant)
@@ -768,6 +822,7 @@ pub async fn terminer_titulariat(
         Some(&pour_audit(&corps)),
     )
     .await?;
+    prevenir(&mut op, TITULARIATS, id).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
 }
@@ -810,6 +865,7 @@ pub async fn terminer_cours(
         Some(&pour_audit(&corps)),
     )
     .await?;
+    prevenir(&mut op, COURS, id).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
 }
@@ -962,6 +1018,19 @@ pub async fn retirer(
     let retrait = en_cours(op, employe).await?;
     changer_cours(op, &identifiants(&retrait.cours), "ended", Some(fin)).await?;
     terminer_titulariats(op, &identifiants(&retrait.titulariats), fin).await?;
+    if !(retrait.cours.is_empty() && retrait.titulariats.is_empty()) {
+        let personne: Uuid =
+            sqlx::query_scalar("SELECT person_id FROM employees WHERE tenant_id = $1 AND id = $2")
+                .bind(op.acteur.tenant_id())
+                .bind(employe)
+                .fetch_one(&mut **op)
+                .await?;
+        let corps = format!(
+            "Vos cours et vos classes vous sont retirés après le {}, à la fin de votre contrat.",
+            jour(fin)
+        );
+        avis::prevenir(op, personne, &corps, None).await?;
+    }
     Ok(retrait)
 }
 

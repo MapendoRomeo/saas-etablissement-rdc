@@ -78,12 +78,24 @@ const fn actif() -> bool {
     true
 }
 
+/// Réserve la caisse, puis la lit : une ouverture de session en cours se termine
+/// avant que la session ouverte et l'usage de la caisse soient relus.
+async fn verrouiller(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query("SELECT 1 FROM cash_registers WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&mut **op)
+        .await?;
+    lire(op, id).await
+}
+
 async fn lire(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     sqlx::query_scalar(concat!(
         "SELECT ",
         caisse_json!(),
-        " WHERE g.tenant_id = $1 AND g.id = $2 FOR UPDATE OF g"
+        " WHERE g.tenant_id = $1 AND g.id = $2"
     ))
     .bind(tenant_id)
     .bind(id)
@@ -125,7 +137,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieCaisse>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     let mut controle = Controle::default();
     let nom = controle.texte("name", &saisie.name, 2, 60);
     let code = controle.code(saisie.code.as_deref(), &nom);
@@ -166,7 +178,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<SaisieCaisse>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     let mut controle = Controle::default();
     let nom = controle.texte("name", &saisie.name, 2, 60);
     let devise = controle.devise("currency", &saisie.currency);
@@ -175,7 +187,7 @@ pub async fn modifier(
     }
     controle.conclure()?;
     exiger_campus(&mut op, saisie.campus_id).await?;
-    let avant = lire(&mut op, id).await?;
+    let avant = verrouiller(&mut op, id).await?;
     if avant["version"] != json!(saisie.version) {
         return Err(ErreurApi::version_perimee());
     }

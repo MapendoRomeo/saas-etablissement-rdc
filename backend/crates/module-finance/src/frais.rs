@@ -472,7 +472,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieFrais>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     let annee = annee(&mut op, saisie.year_id).await?;
     annee.exiger_ouverte()?;
     let frais = saisie.verifier(&annee)?;
@@ -521,7 +521,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<SaisieFrais>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     let annee = annee_du_frais(&mut op, id).await?;
     annee.exiger_ouverte()?;
     let Some(version) = saisie.version else {
@@ -571,7 +571,7 @@ pub async fn archiver(
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     annee_du_frais(&mut op, id).await?.exiger_ouverte()?;
     let archivees = sqlx::query(
         "UPDATE fees SET active = false, updated_at = now(), version = version + 1

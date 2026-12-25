@@ -98,8 +98,8 @@ pub async fn lister(
               AND a.academic_year_id = $3 AND a.status = 'active'
          LEFT JOIN classes c ON c.tenant_id = a.tenant_id AND c.id = a.class_id
          WHERE ($7::uuid IS NULL OR c.id = $7)
-           AND ($8::text IS NULL OR p.search_name LIKE '%' || $8 || '%'
-                OR lower(s.matricule) LIKE '%' || $8 || '%')
+           AND ($8::text IS NULL OR strpos(p.search_name, $8) > 0
+                OR strpos(lower(s.matricule), $8) > 0)
          GROUP BY d.student_id, s.matricule, p.last_name, p.middle_name, p.first_name,
                   p.search_name, c.id, c.display_name
          HAVING sum(d.solde) > 0 AND (NOT $9 OR sum(d.retard) > 0)

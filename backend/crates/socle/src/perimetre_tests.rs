@@ -195,6 +195,13 @@ async fn un_role_limite_a_une_classe_ne_voit_ni_les_comptes_ni_le_journal() {
         let (statut, corps) = banc.appeler("GET", chemin, &limite, None).await;
         assert_eq!(statut, 403, "{chemin} : {corps}");
     }
+    // Les clients savent que ces droits ne valent que pour certaines classes.
+    let (_, moi) = banc.appeler("GET", "/api/v1/me", &limite, None).await;
+    assert_eq!(moi["limited_permissions"], moi["permissions"], "{moi}");
+    let (_, moi) = banc
+        .appeler("GET", "/api/v1/me", &banc.directeur, None)
+        .await;
+    assert_eq!(moi["limited_permissions"], Value::Array(vec![]), "{moi}");
 }
 
 #[tokio::test]

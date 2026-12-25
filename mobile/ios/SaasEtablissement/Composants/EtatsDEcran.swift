@@ -150,7 +150,7 @@ struct Etiquette: View {
         .foregroundStyle(ton.texte)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(ton.fond, in: RoundedRectangle(cornerRadius: 6))
+        .background(ton.fond, in: Capsule())
     }
 }
 
@@ -187,6 +187,7 @@ struct BoutonPrincipal: View {
             .frame(maxWidth: .infinity, minHeight: 28)
         }
         .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
         .controlSize(.large)
         .tint(Couleurs.bouton)
         .disabled(enCours)

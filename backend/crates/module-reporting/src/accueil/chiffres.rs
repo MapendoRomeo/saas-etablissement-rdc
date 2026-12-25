@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{Portees, Vue, compter};
 use crate::contexte::{Contexte, Portee, date_fr};
 use crate::finances::debut_du_mois;
-use crate::rapport::{deux_decimales, mois_fr, pourcentage};
+use crate::rapport::{mois_fr, pourcentage, pourcentage_transmis};
 use crate::resultats;
 
 /// Semaines montrées par le graphique des encaissements.
@@ -224,7 +224,7 @@ impl Mesures {
             "label": "Présence",
             "period": quand,
             "type": "percent",
-            "value": jour.taux().map(deux_decimales),
+            "value": jour.taux().map(pourcentage_transmis),
             "details": [
                 compter(absents, "absent", "absents"),
                 compter(jour.appels, "appel validé", "appels validés"),
@@ -277,7 +277,7 @@ impl Mesures {
             "period": notes.fin_de_periode.as_ref().map(|(nom, _)| nom),
             "type": "percent",
             "value": pourcentage(notes.attendues - notes.manquantes, notes.attendues)
-                .map(deux_decimales),
+                .map(pourcentage_transmis),
             "details": [compter(notes.manquantes, "manquante", "manquantes")],
             "definition": "Notes ou absences saisies ÷ notes attendues, pour les évaluations \
                            passées des périodes ouvertes.",
@@ -296,7 +296,7 @@ impl Mesures {
                 details.splice(0..0, r.reussite.clone());
                 json!({
                     "code": "results", "label": "Moyenne générale", "period": r.periode,
-                    "type": "percent", "value": deux_decimales(r.moyenne), "details": details,
+                    "type": "percent", "value": pourcentage_transmis(r.moyenne), "details": details,
                     "definition": definition, "href": lien(contexte, "results"),
                 })
             }
@@ -318,7 +318,7 @@ impl Mesures {
                 json!({
                     "currency": ligne.devise,
                     "amount_minor": ligne.reste,
-                    "rate": pourcentage(ligne.regle, ligne.facture).map(deux_decimales),
+                    "rate": pourcentage(ligne.regle, ligne.facture).map(pourcentage_transmis),
                     "invoiced_minor": ligne.facture,
                     "paid_minor": ligne.regle,
                     "overdue_minor": ligne.retard,
@@ -413,7 +413,7 @@ impl Mesures {
             "code": "attendance",
             "type": "percent",
             "points": self.jours.iter().rev().map(|jour| json!({
-                "from": jour.jour, "to": jour.jour, "value": jour.taux().map(deux_decimales),
+                "from": jour.jour, "to": jour.jour, "value": jour.taux().map(pourcentage_transmis),
             })).collect::<Vec<_>>(),
             "definition": "Taux de présence des derniers jours où des appels ont été validés.",
             "href": lien(contexte, "attendance"),

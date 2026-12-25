@@ -13,6 +13,7 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre
 use sqlx::FromRow;
 use uuid::Uuid;
 
+use crate::annonces;
 use crate::classes::{Classe, verrouiller_classe};
 use crate::commun::{
     Controle, Identifiant, classe_ref, eleve_ref, exiger_id, motif_contenu, motifs_recherche,
@@ -114,6 +115,7 @@ pub async fn inscrire(
         })),
     )
     .await?;
+    annonces::inscription(op, eleve, classe).await?;
     Ok(id)
 }
 

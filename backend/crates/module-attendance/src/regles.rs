@@ -227,6 +227,7 @@ pub fn classe_introuvable() -> ErreurApi {
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Cadre {
+    pub class_id: Uuid,
     pub display_name: String,
     pub class_status: String,
     pub academic_year_id: Uuid,
@@ -247,7 +248,7 @@ impl Cadre {
     ) -> Result<Self, ErreurApi> {
         let tenant = op.acteur.tenant_id();
         sqlx::query_as(
-            "SELECT c.display_name, c.status AS class_status, c.academic_year_id,
+            "SELECT c.id AS class_id, c.display_name, c.status AS class_status, c.academic_year_id,
                     y.status AS year_status, y.start_date AS year_start, y.end_date AS year_end,
                     (now() AT TIME ZONE t.timezone)::date AS today,
                     EXISTS (SELECT 1 FROM academic_periods p
@@ -270,8 +271,12 @@ impl Cadre {
 
     /// Une date future, hors année ou d'une période close n'accepte pas
     /// d'écriture. Après la clôture de la période, seule la gestion de l'année
-    /// scolaire permet encore de corriger (US-10-02).
-    pub fn verifier_ecriture(&self, op: &Operation<'_>, date: NaiveDate) -> Result<(), ErreurApi> {
+    /// scolaire, pour cette classe, permet encore de corriger (US-10-02).
+    pub async fn verifier_ecriture(
+        &self,
+        op: &mut Operation<'_>,
+        date: NaiveDate,
+    ) -> Result<(), ErreurApi> {
         let refus = |code: &'static str, message: &'static str| {
             Err(ErreurApi::regle(code, message).avec_details(vec![format!("date : {message}")]))
         };
@@ -299,7 +304,12 @@ impl Cadre {
                 "Cette classe est archivée : ses présences ne changent plus.",
             );
         }
-        if self.period_closed && !op.peut("academic.year.manage") {
+        if self.period_closed
+            && !op
+                .perimetre("academic.year.manage")
+                .await?
+                .couvre_classe(self.class_id)
+        {
             return refus(
                 "ATTENDANCE_PERIOD_CLOSED",
                 "La période est clôturée : seule la direction peut encore corriger ses présences.",
@@ -319,7 +329,7 @@ pub async fn trouver_ou_creer(
         return Ok((feuille, false));
     }
     let cadre = Cadre::charger(op, cle.class_id, cle.date).await?;
-    cadre.verifier_ecriture(op, cle.date)?;
+    cadre.verifier_ecriture(op, cle.date).await?;
     let cours = match cle.slot_id {
         Some(creneau) => cours_du_creneau(op, cle, creneau).await?,
         None => None,

@@ -167,16 +167,23 @@ async fn approbations(
     portees: &Portees,
     liste: &mut Liste,
 ) -> Result<(), ErreurApi> {
-    let droits = [
-        op.peut("payroll.approve"),
-        op.peut("payroll.pay"),
-        op.peut("expense.manage"),
-        op.peut("payment.refund"),
-        op.peut("exchange_rate.manage"),
-    ];
+    // Paies, dépenses et taux sont communs à l'école : un rôle limité à une
+    // classe n'y accède pas, le lien le mènerait à un refus.
+    let mut droits = [
+        "payroll.approve",
+        "payroll.pay",
+        "expense.manage",
+        "exchange_rate.manage",
+    ]
+    .map(|permission| (permission, false));
+    for (permission, partout) in &mut droits {
+        *partout = op.perimetre(permission).await?.complet;
+    }
+    let droits = droits.map(|(_, partout)| partout);
+    let remboursables = !portees.remboursements.est_vide();
     let remises = !portees.remises.est_vide();
     let justificatifs = !portees.justificatifs.est_vide();
-    if !droits.contains(&true) && !remises && !justificatifs {
+    if !droits.contains(&true) && !remboursables && !remises && !justificatifs {
         return Ok(());
     }
     // CASE n'évalue pas une sous-requête interdite.
@@ -200,7 +207,11 @@ async fn approbations(
                CASE WHEN $5 THEN (SELECT count(*) FROM expenses d WHERE d.tenant_id = $1
                  AND d.status = 'submitted' AND d.created_by <> $2) END,
                CASE WHEN $6 THEN (SELECT count(*) FROM refunds r WHERE r.tenant_id = $1
-                 AND r.status = 'requested' AND r.requested_by <> $2) END,
+                 AND r.status = 'requested' AND r.requested_by <> $2 AND ($14 OR EXISTS (
+                   SELECT 1 FROM payments p
+                   JOIN enrollments e ON e.tenant_id = p.tenant_id AND e.student_id = p.student_id
+                   WHERE p.tenant_id = r.tenant_id AND p.id = r.payment_id
+                     AND e.status = 'active' AND e.class_id = ANY($15)))) END,
                CASE WHEN $7 THEN (SELECT count(*) FROM exchange_rates x WHERE x.tenant_id = $1
                  AND x.status = 'draft') END,
                CASE WHEN $8 THEN (SELECT count(*) FROM discounts r WHERE r.tenant_id = $1
@@ -217,21 +228,27 @@ async fn approbations(
                CASE WHEN $5 THEN (SELECT count(*) FROM expenses d WHERE d.tenant_id = $1
                  AND d.status = 'approved') END,
                CASE WHEN $6 THEN (SELECT count(*) FROM refunds r WHERE r.tenant_id = $1
-                 AND r.status = 'approved') END",
+                 AND r.status = 'approved' AND ($14 OR EXISTS (
+                   SELECT 1 FROM payments p
+                   JOIN enrollments e ON e.tenant_id = p.tenant_id AND e.student_id = p.student_id
+                   WHERE p.tenant_id = r.tenant_id AND p.id = r.payment_id
+                     AND e.status = 'active' AND e.class_id = ANY($15)))) END",
     )
     .bind(op.acteur.tenant_id())
     .bind(op.acteur.user_id())
     .bind(droits[0])
     .bind(droits[1])
     .bind(droits[2])
+    .bind(remboursables)
     .bind(droits[3])
-    .bind(droits[4])
     .bind(remises)
     .bind(portees.remises.tout)
     .bind(&portees.remises.classes)
     .bind(justificatifs)
     .bind(portees.justificatifs.tout)
     .bind(&portees.justificatifs.classes)
+    .bind(portees.remboursements.tout)
+    .bind(&portees.remboursements.classes)
     .fetch_one(&mut **op)
     .await?;
     let demandes: [(&'static str, Option<i64>, &str, &str, &str); 10] = [

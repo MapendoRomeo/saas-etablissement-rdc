@@ -51,6 +51,7 @@ use kernel::TenantId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::alertes_compte::signaler_appareil;
 use crate::auth::{
     AppartenanceActive, appartenances_en_json, auditer_evenement, charger_appartenances,
     filtrer_appartenances_actives,
@@ -498,6 +499,15 @@ pub async fn selectionner_etablissement(
     {
         return reponse;
     }
+    signaler_appareil(
+        &state,
+        &context,
+        sub,
+        tenant_id,
+        jetons.session_id,
+        agent.as_deref(),
+    )
+    .await;
 
     (
         StatusCode::OK,

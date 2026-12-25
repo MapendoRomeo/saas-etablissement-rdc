@@ -317,7 +317,9 @@ pub async fn enregistrer(
     Corps(corps): Corps<SaisieNumerotations>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, "tenant.settings.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "tenant.settings.update")
+        .await?;
     let avant = charger(&mut op, tenant_id).await?;
     let changements = changements(&corps.items, &avant)?;
     for changement in &changements {

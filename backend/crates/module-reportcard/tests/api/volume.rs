@@ -66,8 +66,11 @@ async fn une_classe_de_soixante_eleves_et_quinze_cours_se_genere_en_secondes() {
         "INSERT INTO subject_results
              (id, tenant_id, enrollment_id, class_subject_id, period_id, category_totals, total,
               max_total, percentage, coefficient, weighted_points, weighted_max)
-         SELECT gen_random_uuid(), $1, e.id, cs.id, $3, $4, 26.5, 40, 66.25, 2, 53, 80
-         FROM enrollments e JOIN class_subjects cs ON cs.class_id = e.class_id
+         SELECT gen_random_uuid(), $1, e.id, cs.id, $3, $4, 26.5, 40, 66.25, o.coefficient,
+                26.5 * o.coefficient, 40 * o.coefficient
+         FROM enrollments e
+         JOIN class_subjects cs ON cs.class_id = e.class_id
+         JOIN subject_offerings o ON o.id = cs.subject_offering_id
          WHERE e.tenant_id = $1 AND e.class_id = $2",
     )
     .bind(tenant)

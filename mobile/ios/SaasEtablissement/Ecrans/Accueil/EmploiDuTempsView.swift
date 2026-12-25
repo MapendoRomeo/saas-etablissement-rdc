@@ -54,16 +54,22 @@ struct LigneCours: View {
     let cours: EmploiDuTemps.Cours
     let montrerClasse: Bool
 
+    /// Un cours est un aplat de la couleur de sa matière, la même que dans les notes et sur le site.
     var body: some View {
+        let aplat = Aplat.matiere(cours.subject.name)
         VStack(alignment: .leading, spacing: 4) {
             Text(cours.subject.name).font(.headline)
             Text([cours.horaire, cours.room?.name].compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline.monospacedDigit())
             if let complement = montrerClasse ? cours.classe?.displayName : cours.teacher?.displayName {
-                Text(complement).font(.subheadline).foregroundStyle(.secondary)
+                Text(complement).font(.subheadline)
             }
         }
-        .padding(.vertical, 4)
+        .foregroundStyle(aplat.encre)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(aplat.fond, in: RoundedRectangle(cornerRadius: 16))
+        .listRowSeparator(.hidden)
         .accessibilityElement(children: .combine)
     }
 }

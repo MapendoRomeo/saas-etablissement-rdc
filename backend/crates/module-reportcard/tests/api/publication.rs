@@ -199,6 +199,136 @@ async fn une_note_plus_recente_que_le_calcul_bloque_la_publication() {
     .await;
 }
 
+/// Codes des contrôles qui bloquent la publication de la classe A.
+async fn bloquants(jeu: &Jeu) -> Vec<Value> {
+    let controles = jeu
+        .reussir("GET", &format!("/checks{}", jeu.cible()), None)
+        .await;
+    controles["blocking"]
+        .as_array()
+        .expect("contrôles")
+        .iter()
+        .map(|controle| controle["code"].clone())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_coefficient_change_apres_le_calcul_bloque_la_publication() {
+    let jeu = Jeu::complet().await;
+    jeu.generer().await;
+    let ids = jeu.ids().await;
+    let lot = json!({ "ids": ids });
+    jeu.reussir("POST", "/review", Some(lot.clone())).await;
+    let coefficient = async |valeur: i32| {
+        sqlx::query(
+            "UPDATE class_subjects SET coefficient_override = $3 WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(jeu.banc.tenant)
+        .bind(jeu.ecole.cours_a[1])
+        .bind(valeur)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("coefficient");
+    };
+    assert!(bloquants(&jeu).await.is_empty());
+    // Le français passe de 1 à 4 : les résultats enregistrés gardent l'ancien.
+    coefficient(4).await;
+    assert_eq!(bloquants(&jeu).await, ["RESULTS_OUTDATED"]);
+    jeu.refuser(
+        "POST",
+        "/publish",
+        Some(lot.clone()),
+        (409, "RESULTS_OUTDATED"),
+    )
+    .await;
+
+    // Une période verrouillée garde ses résultats : rien n'est à recalculer.
+    jeu.statut_periode(0, "locked").await;
+    assert!(bloquants(&jeu).await.is_empty());
+    jeu.statut_periode(0, "closed").await;
+
+    coefficient(1).await;
+    assert!(bloquants(&jeu).await.is_empty());
+    let publies = jeu.reussir("POST", "/publish", Some(lot)).await;
+    assert_eq!(publies["published"], 4);
+}
+
+/// Évaluation publiée du cours de mathématiques de la classe B, et la note
+/// qu'y a obtenue un élève. Publiée et notée la veille du calcul.
+async fn note_en_classe_b(jeu: &Jeu, inscription: Uuid) -> Uuid {
+    let evaluation = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO evaluations
+             (id, tenant_id, academic_year_id, class_subject_id, period_id, category_id, title,
+              evaluation_date, max_score, status, published_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'Interrogation', DATE '2026-10-01', 10, 'published',
+                 now() - interval '1 day', $7)",
+    )
+    .bind(evaluation)
+    .bind(jeu.banc.tenant)
+    .bind(jeu.ecole.annee)
+    .bind(jeu.ecole.cours_b[0])
+    .bind(jeu.ecole.periodes[0])
+    .bind(jeu.travaux)
+    .bind(jeu.banc.directeur.user_id)
+    .execute(&jeu.banc.admin)
+    .await
+    .expect("évaluation");
+    sqlx::query_scalar(
+        "INSERT INTO marks (id, tenant_id, evaluation_id, enrollment_id, score, status, entered_by,
+                            published_at, updated_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, 9, 'published', $4, now() - interval '1 day',
+                 now() - interval '1 day')
+         RETURNING id",
+    )
+    .bind(jeu.banc.tenant)
+    .bind(evaluation)
+    .bind(inscription)
+    .bind(jeu.banc.directeur.user_id)
+    .fetch_one(&jeu.banc.admin)
+    .await
+    .expect("note")
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_notes_d_un_eleve_arrive_d_une_autre_classe_doivent_etre_comptees() {
+    let jeu = Jeu::complet().await;
+    let arrive = &jeu.ecole.eleves_b[0];
+    let note = note_en_classe_b(&jeu, arrive.inscription).await;
+    assert!(
+        bloquants(&jeu).await.is_empty(),
+        "il est encore en classe B"
+    );
+    sqlx::query("UPDATE enrollments SET class_id = $3 WHERE tenant_id = $1 AND id = $2")
+        .bind(jeu.banc.tenant)
+        .bind(arrive.inscription)
+        .bind(jeu.ecole.classe_a)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("changement de classe");
+    assert_eq!(
+        bloquants(&jeu).await,
+        ["RESULTS_OUTDATED"],
+        "sa note de mathématiques n'est dans aucun résultat de la classe A"
+    );
+    jeu.resultat(arrive, jeu.ecole.cours_a[0], 0, [Some("9"), None, None])
+        .await;
+    assert!(bloquants(&jeu).await.is_empty(), "recalculés");
+    // Corrigée ensuite dans son ancienne classe.
+    sqlx::query(
+        "UPDATE marks SET score = 5, status = 'corrected', updated_at = now()
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(jeu.banc.tenant)
+    .bind(note)
+    .execute(&jeu.banc.admin)
+    .await
+    .expect("correction");
+    assert_eq!(bloquants(&jeu).await, ["RESULTS_OUTDATED"]);
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_avenant_remplace_le_bulletin_a_sa_publication_et_garde_l_ancien() {

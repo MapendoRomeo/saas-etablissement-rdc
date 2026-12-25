@@ -73,6 +73,23 @@ impl Scene {
         scene
     }
 
+    /// Comptable dont le rôle est limité à la classe A.
+    pub async fn comptable_limite(&self) -> Compte {
+        let limite = self.banc.compte("COMPTABLE").await;
+        sqlx::query(
+            "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), tenant_id, id, 'class', $3
+             FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = $2",
+        )
+        .bind(self.banc.tenant)
+        .bind(limite.membership_id)
+        .bind(self.ecole.classe_a)
+        .execute(&self.banc.admin)
+        .await
+        .expect("portée");
+        limite
+    }
+
     async fn caisse(&self, nom: &str, devise: &str) -> Uuid {
         id(&self
             .creer(CAISSES, json!({ "name": nom, "currency": devise }))

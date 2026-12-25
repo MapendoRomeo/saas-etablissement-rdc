@@ -73,6 +73,7 @@ use sqlx::PgConnection;
 use tenant_db::TenantTx;
 use uuid::Uuid;
 
+use crate::alertes_compte::role_modifie;
 use crate::attributions_roles::{
     PERMISSION_ROLE_CREATE, PERMISSION_ROLE_DELETE, PERMISSION_ROLE_READ, PERMISSION_ROLE_UPDATE,
     charger_droits_acteur, exiger_permission,
@@ -1413,6 +1414,24 @@ pub async fn modifier_role_personnalise(
             return erreur_interne(&context, &err);
         }
     };
+    let droits_changes = !(ajoutees.is_empty()
+        && retirees.is_empty()
+        && portees_ajoutees.is_empty()
+        && portees_retirees.is_empty());
+    if role.active
+        && droits_changes
+        && let Err(err) = role_modifie(
+            &mut tx,
+            session.tenant_id,
+            session.user_id,
+            role_id,
+            &format!("Les droits du rôle « {} » ont été modifiés.", saisie.name),
+        )
+        .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
     if let Err(err) = tx.commit().await {
         return erreur_interne(&context, &err);
     }
@@ -1516,6 +1535,17 @@ async fn basculer_activation(
             &metadata,
         )
         .await
+        {
+            let _ = tx.rollback().await;
+            return erreur_interne(context, &err);
+        }
+        let corps = if actif {
+            format!("Le rôle « {name} » est de nouveau actif : il vous rend ses droits.")
+        } else {
+            format!("Le rôle « {name} » est désactivé : il ne vous donne plus aucun droit.")
+        };
+        if let Err(err) =
+            role_modifie(&mut tx, session.tenant_id, session.user_id, role_id, &corps).await
         {
             let _ = tx.rollback().await;
             return erreur_interne(context, &err);
@@ -1712,6 +1742,19 @@ pub async fn supprimer_role_personnalise(
         return erreur_interne(&context, &err);
     }
 
+    // Avant la suppression, qui efface aussi les attributions.
+    if let Err(err) = role_modifie(
+        &mut tx,
+        session.tenant_id,
+        session.user_id,
+        role_id,
+        &format!("Le rôle « {name} » est supprimé : il ne vous donne plus aucun droit."),
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
     if let Err(err) = sqlx::query("DELETE FROM custom_roles WHERE id = $1")
         .bind(role_id)
         .execute(&mut *tx)

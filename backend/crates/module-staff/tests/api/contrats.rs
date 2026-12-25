@@ -6,7 +6,7 @@ use socle::banc::{Banc, Compte};
 use uuid::Uuid;
 
 use crate::outils::{
-    banc, compter, details, employe, employe_de, id, lire, refuser, reussir, type_contrat,
+    banc, compter, details, employe, employe_de, id, limiter, lire, refuser, reussir, type_contrat,
 };
 
 const NON_BROUILLON: (StatusCode, &str) = (StatusCode::CONFLICT, "CONTRACT_NOT_DRAFT");
@@ -316,6 +316,42 @@ async fn les_montants_ne_sortent_jamais_sans_salary_read() {
     .await
     .expect("audit");
     assert!(audits.iter().all(|ligne| !ligne.contains("98765")));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_a_une_classe_ne_voit_aucun_contrat() {
+    let banc = banc().await;
+    let ecole = banc.ecole().await;
+    let agent = id(&employe(&banc, "Mukendi", "Paul", "Intendant").await);
+    let cdi = type_contrat(&banc, "CDI").await;
+    let contrats = format!("/employees/{agent}/contracts");
+    let mut saisie = contrat(cdi, "2026-09-01", Value::Null);
+    saisie["activate"] = json!(true);
+    let actif = id(&reussir(&banc, &banc.directeur, "POST", &contrats, saisie.clone()).await);
+    // Une comptable du primaire, par exemple : `contract.read` et `salary.read`,
+    // mais pour une partie des classes seulement.
+    let limitee = banc.compte("COMPTABLE").await;
+    limiter(&banc, &limitee, ecole.classe_a).await;
+    for chemin in [
+        contrats.clone(),
+        format!("/contracts/{actif}"),
+        format!("/contracts/{actif}/salary-revisions"),
+    ] {
+        let (statut, corps) = banc
+            .appeler("GET", &format!("/api/v1/staff{chemin}"), &limitee, None)
+            .await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{chemin} : {corps}");
+    }
+    refuser(
+        &banc,
+        &limitee,
+        "POST",
+        &format!("/contracts/{actif}/salary-revisions"),
+        json!({ "effective_date": "2027-01-01", "base_salary_minor": 90000, "reason": "Hausse" }),
+        (StatusCode::FORBIDDEN, "FORBIDDEN"),
+    )
+    .await;
 }
 
 #[tokio::test]

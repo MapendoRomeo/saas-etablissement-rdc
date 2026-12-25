@@ -755,7 +755,7 @@
 - **En tant que** direction, **je veux** un classement équitable, **afin de** respecter
   le règlement.
 - **Critères d'acceptation**
-  - [ ] Les ex aequo sont départagés par nom, post-nom puis prénom.
+  - [ ] Les ex aequo sont départagés par nom, prénom puis post-nom (DRC-017).
   - [ ] Le rang et l'effectif classé sont affichés.
   - [ ] Le classement est calculé sur la même base que le pourcentage publié.
   - [ ] Le test de non-régression couvre les ex aequo.

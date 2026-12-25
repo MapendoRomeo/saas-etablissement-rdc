@@ -92,7 +92,9 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieType>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.create").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "contract.create")
+        .await?;
     let (code, name, description) = saisie.valider()?;
     let cree: TypeContrat = sqlx::query_as(
         "INSERT INTO contract_types (id, tenant_id, code, name, description, active)
@@ -129,7 +131,9 @@ pub async fn modifier(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<SaisieType>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "contract.update")
+        .await?;
     let (code, name, description) = saisie.valider()?;
     let avant: TypeContrat = sqlx::query_as(
         "SELECT id, code, name, description, active FROM contract_types

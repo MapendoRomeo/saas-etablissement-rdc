@@ -41,6 +41,22 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for Filtres<T> {
     }
 }
 
+/// La permission vaut-elle pour tout l'établissement ? Un employé, un contrat et
+/// un salaire n'appartiennent à aucune classe : un rôle limité à une classe, un
+/// niveau ou un campus n'y donne pas accès, même avec la permission (US-03-03,
+/// FR-IAM-014).
+pub async fn partout(op: &mut Operation<'_>, permission: &str) -> Result<bool, ErreurApi> {
+    Ok(op.perimetre(permission).await?.complet)
+}
+
+pub async fn exiger_partout(op: &mut Operation<'_>, permission: &str) -> Result<(), ErreurApi> {
+    if partout(op, permission).await? {
+        Ok(())
+    } else {
+        Err(ErreurApi::interdit())
+    }
+}
+
 /// Recherche saisie par l'utilisateur, découpée pour la clé `search_name`.
 pub fn recherche(saisie: Option<&str>) -> Option<String> {
     saisie.map(normaliser).filter(|texte| !texte.is_empty())

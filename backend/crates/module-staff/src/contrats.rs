@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use crate::affectations;
 use crate::commun::{
-    Auteurs, Controle, Identifiant, aujourd_hui, exiger_version, jour, regle_champ,
+    Auteurs, Controle, Identifiant, aujourd_hui, exiger_partout, exiger_version, jour, partout,
+    regle_champ,
 };
 
 /// Situation d'un contrat aujourd'hui. Aucune tâche ne ferme un contrat arrivé
@@ -124,7 +125,7 @@ async fn en_json(
     lignes: Vec<LigneContrat>,
 ) -> Result<Vec<Value>, ErreurApi> {
     let jour = aujourd_hui(op).await?;
-    let montants = op.peut("salary.read");
+    let montants = partout(op, "salary.read").await?;
     let comptes: Vec<Uuid> = lignes.iter().map(|ligne| ligne.created_by).collect();
     let auteurs = Auteurs::charger(op, &comptes).await?;
     Ok(lignes
@@ -137,7 +138,7 @@ async fn en_json(
 pub async fn courant(op: &mut Operation<'_>, employe: Uuid) -> Result<Option<Value>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let jour = aujourd_hui(op).await?;
-    let montants = op.peut("salary.read");
+    let montants = partout(op, "salary.read").await?;
     let lignes: Vec<LigneContrat> = sqlx::query_as(contrats!(
         "c.employee_id = $4 AND c.status IN ('active', 'suspended')
          ORDER BY daterange(c.start_date, c.end_date, '[]') @> $2::date DESC, c.start_date DESC
@@ -155,7 +156,7 @@ pub async fn courant(op: &mut Operation<'_>, employe: Uuid) -> Result<Option<Val
 async fn un(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let jour = aujourd_hui(op).await?;
-    let montants = op.peut("salary.read");
+    let montants = partout(op, "salary.read").await?;
     let lignes: Vec<LigneContrat> = sqlx::query_as(contrats!("c.id = $4"))
         .bind(tenant_id)
         .bind(jour)
@@ -175,7 +176,7 @@ pub async fn lister(
     State(etat): State<AppState>,
     Identifiant(employe): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "contract.read").await?;
     let existe: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM employees WHERE tenant_id = $1 AND id = $2)",
     )
@@ -187,7 +188,7 @@ pub async fn lister(
         return Err(ErreurApi::introuvable("Employé introuvable."));
     }
     let jour = aujourd_hui(&mut op).await?;
-    let montants = op.peut("salary.read");
+    let montants = partout(&mut op, "salary.read").await?;
     let lignes: Vec<LigneContrat> = sqlx::query_as(contrats!(
         "c.employee_id = $4 ORDER BY c.start_date DESC, c.created_at DESC"
     ))
@@ -208,7 +209,7 @@ pub async fn lire(
     State(etat): State<AppState>,
     Identifiant(id): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "contract.read").await?;
     let contrat = un(&mut op, id).await?;
     op.valider().await?;
     Ok(Json(contrat).into_response())
@@ -238,10 +239,10 @@ pub struct Contrat {
 }
 
 impl SaisieContrat {
-    pub fn exiger_droits(&self, op: &Operation<'_>) -> Result<(), ErreurApi> {
-        op.exiger("contract.create")?;
+    pub async fn exiger_droits(&self, op: &mut Operation<'_>) -> Result<(), ErreurApi> {
+        exiger_partout(op, "contract.create").await?;
         if self.activate {
-            op.exiger("contract.update")?;
+            exiger_partout(op, "contract.update").await?;
         }
         Ok(())
     }
@@ -478,8 +479,10 @@ pub async fn creer(
     Identifiant(employe): Identifiant,
     Corps(saisie): Corps<SaisieContrat>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.create").await?;
-    saisie.exiger_droits(&op)?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "contract.create")
+        .await?;
+    saisie.exiger_droits(&mut op).await?;
     let (embauche, statut) = verrouiller_employe(&mut op, employe).await?;
     exiger_en_activite(&statut)?;
     let mut controle = Controle::default();
@@ -555,7 +558,9 @@ pub async fn modifier(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<ModificationContrat>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "contract.update")
+        .await?;
     let (_, embauche, _, avant) = verrouiller(&mut op, id).await?;
     exiger_version(saisie.version, avant.version)?;
     exiger_brouillon(&avant.status)?;
@@ -619,7 +624,9 @@ pub async fn activer(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<VersionLue>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "contract.update")
+        .await?;
     let (employe, embauche, statut, avant) = verrouiller(&mut op, id).await?;
     exiger_version(saisie.version, avant.version)?;
     exiger_brouillon(&avant.status)?;
@@ -683,7 +690,9 @@ pub async fn terminer(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<FinContrat>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "contract.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "contract.update")
+        .await?;
     let (employe, _, _, avant) = verrouiller(&mut op, id).await?;
     exiger_version(saisie.version, avant.version)?;
     if !matches!(avant.status.as_str(), "active" | "suspended") {

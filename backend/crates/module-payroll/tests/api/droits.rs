@@ -34,10 +34,25 @@ async fn sans_salary_read_aucun_montant_n_est_rendu() {
     let cycle = paie.cycle().await;
     paie.calculer(cycle).await;
 
+    // La direction approuve : elle voit la masse salariale du cycle
+    // (UC-PAY-002), et rien qui se rapporte à un salarié.
     let direction = &paie.directeur;
+    for chemin in [CYCLES.to_string(), format!("{CYCLES}/{cycle}")] {
+        let (statut, corps) = paie.lire(&chemin, direction).await;
+        assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");
+        assert_eq!(corps["totals_visible"], true, "{chemin}");
+        assert_eq!(corps["amounts_visible"], false, "{chemin}");
+        let detail = corps.get("items").map_or(&corps, |cycles| &cycles[0]);
+        // 400 USD, moins 5 % de retenue et 50 USD d'avance ; l'autre salarié,
+        // dont les retenues dépassent le brut, ne touche rien.
+        assert_eq!(detail["totals"][0]["net_minor"], 33_000, "{chemin}");
+        assert_eq!(detail["total_net_base_minor"], 33_000, "{chemin}");
+        for rubrique in detail["breakdown"].as_array().into_iter().flatten() {
+            assert_eq!(rubrique["amount_minor"], Value::Null, "{rubrique}");
+        }
+        assert_eq!(montants_visibles(&detail["findings"]), Vec::<String>::new());
+    }
     for chemin in [
-        CYCLES.to_string(),
-        format!("{CYCLES}/{cycle}"),
         format!("{CYCLES}/{cycle}/items"),
         RUBRIQUES.to_string(),
         AVANCES.to_string(),
@@ -290,6 +305,130 @@ async fn un_autre_etablissement_ne_voit_et_ne_touche_rien() {
         )
         .await;
     assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// Limite le rôle d'un compte à une classe, comme l'écran des utilisateurs.
+async fn limiter(paie: &Paie, compte: &Compte, classe: Uuid) {
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         SELECT gen_random_uuid(), tenant_id, id, 'class', $3
+         FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = $2",
+    )
+    .bind(paie.banc.tenant)
+    .bind(compte.membership_id)
+    .bind(classe)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("portée");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_a_une_classe_n_ouvre_pas_la_paie() {
+    let paie = Paie::nouvelle().await;
+    let (employe, contrat) = paie.salarie("Kabila", 40_000).await;
+    let verse = paie.cycle_verse().await;
+    let fiche: Uuid = sqlx::query_scalar("SELECT id FROM payslips WHERE tenant_id = $1")
+        .bind(paie.banc.tenant)
+        .fetch_one(&paie.banc.admin)
+        .await
+        .expect("fiche");
+    let limitee = paie.banc.compte("COMPTABLE").await;
+    limiter(&paie, &limitee, paie.banc.ecole().await.classe_a).await;
+    for chemin in [
+        CYCLES.to_string(),
+        format!("{CYCLES}/{verse}"),
+        format!("{CYCLES}/{verse}/items"),
+        RUBRIQUES.to_string(),
+        AVANCES.to_string(),
+        "/api/v1/payroll/employees".to_string(),
+        format!("/api/v1/payroll/contracts/{contrat}/components"),
+    ] {
+        let (statut, corps) = paie.lire(&chemin, &limitee).await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{chemin} : {corps}");
+    }
+    for (chemin, corps) in [
+        (CYCLES, paie.mois()),
+        (
+            AVANCES,
+            json!({ "employee_id": employe, "amount_minor": 100, "currency": "USD",
+                    "reason": "Hors de sa portée" }),
+        ),
+    ] {
+        let (statut, corps) = paie.poster(chemin, &limitee, corps).await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{chemin} : {corps}");
+    }
+    let (statut, corps) = paie
+        .lire(&format!("/api/v1/payroll/payslips/{fiche}"), &limitee)
+        .await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
+    // Ses propres fiches ne dépendent d'aucun rôle.
+    let (statut, _) = paie.lire(MES_FICHES, &limitee).await;
+    assert_eq!(statut, StatusCode::OK);
+
+    // Un second rôle, sans `salary.read`, n'hérite pas des montants du premier.
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         VALUES (gen_random_uuid(), $1, $2, 'system', 'DIRECTEUR', $3)",
+    )
+    .bind(paie.banc.tenant)
+    .bind(limitee.membership_id)
+    .bind(paie.banc.directeur.user_id)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("second rôle");
+    let (statut, corps) = paie.lire("/api/v1/payroll/employees", &limitee).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(montants_visibles(&corps), Vec::<String>::new());
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn diriger_une_classe_ne_permet_pas_d_annuler_une_paie_approuvee() {
+    let paie = Paie::nouvelle().await;
+    let (employe, _) = paie.salarie("Kabila", 40_000).await;
+    let cycle = paie.cycle().await;
+    paie.calculer(cycle).await;
+    paie.approuver(cycle).await;
+    let avance = paie.avance(employe, 5_000).await;
+    // La comptable prépare la paie de l'école ; elle dirige aussi une classe.
+    let attribution = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         VALUES ($1, $2, $3, 'system', 'DIRECTEUR', $4)",
+    )
+    .bind(attribution)
+    .bind(paie.banc.tenant)
+    .bind(paie.comptable.membership_id)
+    .bind(paie.banc.directeur.user_id)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("second rôle");
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         VALUES (gen_random_uuid(), $1, $2, 'class', $3)",
+    )
+    .bind(paie.banc.tenant)
+    .bind(attribution)
+    .bind(paie.banc.ecole().await.classe_a)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("portée");
+    for chemin in [
+        format!("{CYCLES}/{cycle}/cancel"),
+        format!("{AVANCES}/{avance}/cancel"),
+    ] {
+        let (statut, corps) = paie
+            .poster(
+                &chemin,
+                &paie.comptable,
+                json!({ "reason": "Je reviens sur l'approbation" }),
+            )
+            .await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{chemin} : {corps}");
+    }
 }
 
 async fn activer_mfa(paie: &Paie, compte: &Compte, mot_de_passe: &str) {

@@ -14,8 +14,11 @@ mod facture_pdf;
 mod factures;
 mod frais;
 mod remises;
+mod retards;
 mod soldes;
 mod taux;
+
+pub use retards::signaler_retards;
 
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {

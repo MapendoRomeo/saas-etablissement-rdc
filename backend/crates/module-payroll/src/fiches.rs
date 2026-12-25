@@ -314,7 +314,8 @@ async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
     .bind(user_id)
     .fetch_optional(&mut **op)
     .await?;
-    let gestion = op.peut("payroll.read") && op.peut("salary.read");
+    let gestion =
+        op.perimetre("payroll.read").await?.complet && op.perimetre("salary.read").await?.complet;
     let (instantane, checksum, emise_le, personnelle) = ligne
         .filter(|(.., personnelle)| *personnelle || gestion)
         .ok_or_else(|| ErreurApi::introuvable("Fiche de paie introuvable."))?;

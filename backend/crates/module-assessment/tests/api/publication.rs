@@ -336,6 +336,58 @@ async fn corriger_suit_la_periode_et_le_perimetre() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn diriger_une_classe_ne_rouvre_pas_la_saisie_de_celle_ou_l_on_enseigne() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let id = contexte
+        .creer(&ecole.enseignant, ecole.cours_a[0], json!({}))
+        .await;
+    let corps = contexte.noter(&ecole.enseignant, id, &["11"]).await;
+    let note = mark_id(&corps, "Kabila Aline");
+    contexte.publier(id).await;
+    contexte
+        .executer(
+            "UPDATE academic_periods SET status = 'closed' WHERE tenant_id = $1 AND id = $2",
+            &[ecole.periodes[0]],
+        )
+        .await;
+    // L'enseignant de la classe A devient aussi préfet, pour la classe B seulement.
+    contexte
+        .executer(
+            "WITH role AS (
+                 INSERT INTO membership_role_assignments
+                     (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+                 VALUES (gen_random_uuid(), $1, $2, 'system', 'PREFET_ETUDES', $4)
+                 RETURNING id)
+             INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), $1, role.id, 'class', $3 FROM role",
+            &[
+                ecole.enseignant.membership_id,
+                ecole.classe_b,
+                contexte.banc.directeur.user_id,
+            ],
+        )
+        .await;
+    let (statut, corps) = contexte
+        .appeler(
+            "POST",
+            &format!("/marks/{note}/correct"),
+            &ecole.enseignant,
+            Some(json!({ "score": "20", "reason": "Erreur de report", "version": 2 })),
+        )
+        .await;
+    assert_eq!(
+        (statut, corps["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("GRADE_PERIOD_LOCKED")
+        ),
+        "{corps}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn publier_pendant_une_saisie_ne_laisse_aucune_note_en_brouillon() {
     let contexte = Contexte::nouveau().await;
     let ecole = &contexte.ecole;

@@ -291,6 +291,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-reportcard` | `reportcard.reviewed` | Bulletin contrôlé |
 | `module-reportcard` | `reportcard.published` | Bulletins publiés |
 | `module-reportcard` | `reportcard.amended` | Bulletin corrigé par avenant |
+| `module-reportcard` | `reportcard.viewed` | Bulletin consulté à l'écran |
 | `module-reportcard` | `reportcard.downloaded` | Bulletin téléchargé |
 | `module-reportcard` | `reportcard.appraised` | Conduite et application saisies |
 | `module-finance` | `exchange_rate.entered` | Taux de change saisi |

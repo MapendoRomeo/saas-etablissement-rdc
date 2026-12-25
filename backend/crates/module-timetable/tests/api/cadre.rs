@@ -93,6 +93,66 @@ async fn une_salle_se_cree_se_modifie_et_n_est_plus_proposee_une_fois_indisponib
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn un_role_limite_a_une_classe_ne_change_pas_l_horaire_de_tous() {
+    let essai = Essai::nouveau().await;
+    let creneaux = essai.horaire().await;
+    let salle = essai.salle("S1").await;
+    let limite = essai.banc.compte("PREFET_ETUDES").await;
+    let classe = essai.ecole.classe_a;
+    essai.limiter_a_la_classe(&limite, classe).await;
+    let plage = json!({ "label": "Soir", "start_time": "16:00", "end_time": "16:50" });
+    let mut creneau = plage.clone();
+    creneau["day_of_week"] = json!(1);
+    creneau["version"] = json!(1);
+    for (methode, chemin, corps) in [
+        (
+            "POST",
+            "/rooms".to_string(),
+            Some(json!({ "code": "S2", "name": "Autre salle" })),
+        ),
+        (
+            "PUT",
+            format!("/rooms/{salle}"),
+            Some(json!({ "code": "S1", "name": "Salle prise", "version": 1 })),
+        ),
+        ("POST", "/slots".to_string(), Some(creneau.clone())),
+        ("PUT", format!("/slots/{}", creneaux[0]), Some(creneau)),
+        ("DELETE", format!("/slots/{}", creneaux[5]), None),
+        (
+            "PUT",
+            "/slots/day".to_string(),
+            Some(json!({ "education_level_id": null, "day_of_week": 3, "slots": [plage] })),
+        ),
+        (
+            "POST",
+            "/slots/duplicate".to_string(),
+            Some(json!({ "education_level_id": null, "day_of_week": 1, "target_days": [4] })),
+        ),
+    ] {
+        let (statut, reponse) = essai.appel(methode, &chemin, &limite, corps).await;
+        assert_eq!(
+            statut,
+            StatusCode::FORBIDDEN,
+            "{methode} {chemin} : {reponse}"
+        );
+    }
+    // Il élabore toujours l'emploi du temps de sa classe.
+    let (statut, vue) = essai
+        .appel(
+            "PUT",
+            &format!("/classes/{classe}/entries"),
+            &limite,
+            Some(
+                json!({ "slot_id": creneaux[0], "class_subject_id": essai.ecole.cours_a[0],
+                         "room_id": salle }),
+            ),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{vue}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_saisie_invalide_cite_chaque_champ() {
     let essai = Essai::nouveau().await;
     let refus = essai

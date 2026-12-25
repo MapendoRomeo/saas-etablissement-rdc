@@ -437,3 +437,4 @@ clés étrangères composites. Deux niveaux de preuve :
 | `payroll.payroll_run_exclusions` | `payroll_run_exclusions` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `notification.announcements` | `announcements` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `notification.notification_deliveries` | `notification_deliveries` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
+| `notification.deadline_notices` | `deadline_notices` | `isolation_modules_tests.rs`, `socle/src/notifier_tests.rs` |

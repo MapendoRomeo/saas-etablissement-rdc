@@ -259,7 +259,9 @@ pub async fn saisir(
     Corps(saisie): Corps<SaisieTaux>,
 ) -> Resultat {
     let saisie = saisie.verifier()?;
-    let mut op = acteur.ouvrir(&etat, "exchange_rate.manage").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "exchange_rate.manage")
+        .await?;
     let taux: Taux = sqlx::query_as(concat!(
         "INSERT INTO exchange_rates
              (id, tenant_id, from_currency, to_currency, rate, effective_at, source, entered_by)
@@ -312,7 +314,9 @@ pub async fn corriger(
     Corps(saisie): Corps<SaisieTaux>,
 ) -> Resultat {
     let saisie = saisie.verifier()?;
-    let mut op = acteur.ouvrir(&etat, "exchange_rate.manage").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "exchange_rate.manage")
+        .await?;
     let avant = verrouiller(&mut op, id).await?;
     if avant.status != "draft" {
         return Err(ErreurApi::conflit(
@@ -356,7 +360,9 @@ pub async fn valider(
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "exchange_rate.manage").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "exchange_rate.manage")
+        .await?;
     let avant = verrouiller(&mut op, id).await?;
     if avant.status != "draft" {
         return Err(ErreurApi::conflit(

@@ -215,7 +215,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let saisie = saisie.controler(&mut op).await?;
     let id = Uuid::now_v7();
     sqlx::query(
@@ -246,7 +246,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(modification): Corps<Modification>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let avant = charger_une(&mut op, id).await?.json();
     let saisie = modification.salle.controler(&mut op).await?;
     let ecrites = sqlx::query(

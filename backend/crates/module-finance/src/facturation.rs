@@ -17,7 +17,7 @@ use kernel::Devise;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use socle::notifier::Notification;
+use socle::notifier::{Notification, comptes_des_tuteurs};
 use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Perimetre, Resultat};
 use uuid::Uuid;
 
@@ -784,7 +784,12 @@ pub async fn emettre(
         .await?;
     }
     let eleves: Vec<Uuid> = emises.iter().map(|(_, _, eleve)| *eleve).collect();
-    let tuteurs = comptes_des_tuteurs(op, &eleves).await?;
+    // Le compte de l'élève n'est pas prévenu : son rôle n'ouvre pas les factures.
+    let tuteurs: Vec<Uuid> = comptes_des_tuteurs(&mut *op, tenant_id, &eleves)
+        .await?
+        .into_iter()
+        .map(|(compte, _)| compte)
+        .collect();
     // Un lot n'envoie qu'un avis par compte, même pour une fratrie.
     let (lien, donnees) = match emises.as_slice() {
         [(id, numero, eleve)] => (
@@ -809,27 +814,6 @@ pub async fn emettre(
         .into_iter()
         .map(|(id, numero, _)| (id, numero))
         .collect())
-}
-
-/// Comptes des tuteurs dont le lien est actif et vérifié. Le compte de l'élève
-/// n'est pas prévenu : son rôle n'ouvre pas les factures.
-async fn comptes_des_tuteurs(
-    op: &mut Operation<'_>,
-    eleves: &[Uuid],
-) -> Result<Vec<Uuid>, ErreurApi> {
-    let tenant_id = op.acteur.tenant_id();
-    Ok(sqlx::query_scalar(
-        "SELECT DISTINCT p.user_id
-         FROM guardian_students gs
-         JOIN guardians g ON g.tenant_id = gs.tenant_id AND g.id = gs.guardian_id
-         JOIN persons p ON p.tenant_id = g.tenant_id AND p.id = g.person_id
-         WHERE gs.tenant_id = $1 AND gs.student_id = ANY($2) AND gs.status = 'active'
-           AND gs.verified_at IS NOT NULL AND g.status = 'active' AND p.user_id IS NOT NULL",
-    )
-    .bind(tenant_id)
-    .bind(eleves)
-    .fetch_all(&mut **op)
-    .await?)
 }
 
 /// Aperçu sans écriture : ce qui serait facturé, élève par élève.

@@ -12,7 +12,7 @@ use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use socle::mfa::valider_jeton_step_up;
-use socle::{AppState, Corps, ErreurApi, Operation};
+use socle::{Acteur, AppState, Corps, ErreurApi, Operation};
 use uuid::Uuid;
 
 /// Plafond technique en unité mineure : très au-delà d'un salaire, il écarte
@@ -75,6 +75,31 @@ impl<S: Send + Sync, T: DeserializeOwned + Default> FromRequest<S> for CorpsFacu
         } else {
             Ok(Self(T::default()))
         }
+    }
+}
+
+/// Comme [`Acteur::ouvrir_etablissement`], avec une des permissions : un salaire
+/// n'appartient à aucune classe.
+pub async fn ouvrir_avec_une<'a>(
+    acteur: &'a Acteur,
+    etat: &'a AppState,
+    permissions: &[&str],
+) -> Result<Operation<'a>, ErreurApi> {
+    let mut op = acteur.ouvrir_avec_une(etat, permissions).await?;
+    for permission in permissions {
+        if op.perimetre(permission).await?.complet {
+            return Ok(op);
+        }
+    }
+    Err(ErreurApi::interdit())
+}
+
+/// Exige en plus une permission, elle aussi pour tout l'établissement.
+pub async fn exiger_partout(op: &mut Operation<'_>, permission: &str) -> Result<(), ErreurApi> {
+    if op.perimetre(permission).await?.complet {
+        Ok(())
+    } else {
+        Err(ErreurApi::interdit())
     }
 }
 
@@ -170,24 +195,38 @@ impl Etablissement {
     }
 }
 
-/// `salary.read` protège tous les montants : sans elle, ils valent `null`.
+/// `salary.read` protège tous les montants : sans elle, ou si elle ne vient que
+/// d'un rôle limité à certaines classes, ils valent `null`. Celui qui approuve
+/// un cycle en voit tout de même la masse salariale (UC-PAY-002), jamais le
+/// salaire de chacun.
 #[derive(Debug, Clone, Copy)]
 pub struct Montants {
     pub visibles: bool,
+    /// Totaux d'un cycle, par devise.
+    pub totaux: bool,
 }
 
 impl Montants {
-    pub fn de(op: &Operation<'_>) -> Self {
-        Self {
-            visibles: op.peut("salary.read"),
-        }
+    pub async fn de(op: &mut Operation<'_>) -> Result<Self, ErreurApi> {
+        let visibles = op.perimetre("salary.read").await?.complet;
+        Ok(Self {
+            visibles,
+            totaux: visibles || op.perimetre("payroll.approve").await?.complet,
+        })
     }
 
     pub fn json(self, montant: impl Into<Option<i64>>) -> Value {
-        match montant.into() {
-            Some(montant) if self.visibles => json!(montant),
-            _ => Value::Null,
-        }
+        Self::si(self.visibles, montant.into())
+    }
+
+    pub fn total(self, montant: impl Into<Option<i64>>) -> Value {
+        Self::si(self.totaux, montant.into())
+    }
+
+    fn si(visible: bool, montant: Option<i64>) -> Value {
+        montant
+            .filter(|_| visible)
+            .map_or(Value::Null, |montant| json!(montant))
     }
 }
 

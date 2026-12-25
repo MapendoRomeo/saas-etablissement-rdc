@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{Auteurs, Controle, Identifiant, conflit_champ, jour, regle_champ};
+use crate::commun::{Auteurs, Controle, Identifiant, conflit_champ, jour, partout, regle_champ};
 
 #[derive(sqlx::FromRow)]
 struct Revision {
@@ -35,7 +35,7 @@ pub async fn lister(
     State(etat): State<AppState>,
     Identifiant(contrat): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.read").await?;
     let revisions: Vec<Revision> = sqlx::query_as(
         "SELECT id, effective_date, base_salary_minor, currency, reason, approved_by, created_at
          FROM salary_revisions WHERE tenant_id = $1 AND contract_id = $2
@@ -170,7 +170,7 @@ pub async fn creer(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<NouvelleRevision>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let contrat: Contrat = sqlx::query_as(
         "SELECT c.status, c.start_date, c.end_date, c.currency, p.user_id AS beneficiaire,
                 (SELECT max(r.effective_date) FROM salary_revisions r
@@ -293,6 +293,7 @@ pub async fn creer(
         })),
     )
     .await?;
+    let montants = partout(&mut op, "salary.read").await?;
     let mut corps = json!({
         "id": revision,
         "contract_id": id,
@@ -300,9 +301,9 @@ pub async fn creer(
         "reason": motif,
         "retroactive": saisie.retroactive,
         "runs_to_correct": cycles.iter().map(CyclePaie::en_json).collect::<Vec<_>>(),
-        "salary_visible": op.peut("salary.read"),
+        "salary_visible": montants,
     });
-    if op.peut("salary.read") {
+    if montants {
         corps["salary"] = json!({ "amount_minor": montant, "currency": contrat.currency });
     }
     op.valider().await?;

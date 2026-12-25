@@ -210,6 +210,8 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
             "iam_revoquer_autres_sessions",
             "iam_revoquer_autres_sessions(uuid, uuid, text)",
         ),
+        ("iam_appareils_precedents", "iam_appareils_precedents(uuid)"),
+        ("etablissements_actifs", "etablissements_actifs(text)"),
         (
             "iam_preparer_reinitialisation_mot_de_passe",
             "iam_preparer_reinitialisation_mot_de_passe(uuid, text, integer)",

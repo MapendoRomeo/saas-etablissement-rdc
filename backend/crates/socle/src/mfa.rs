@@ -42,6 +42,7 @@ use kernel::TenantId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::alertes_compte::{Alerte, alerter};
 use crate::auth::{
     auditer_evenement, charger_appartenances, charger_identifiants, finaliser_connexion,
     reponse_trop_de_tentatives,
@@ -670,6 +671,14 @@ pub async fn confirmer_enrolement(
             "iam_mfa_enabled_audit_failed"
         );
     }
+    alerter(
+        &state,
+        &context,
+        identite.user_id,
+        &memberships,
+        &Alerte::DoubleAuthentification,
+    )
+    .await;
     tracing::info!(
         request_id = %context.request_id,
         user_id = %identite.user_id,

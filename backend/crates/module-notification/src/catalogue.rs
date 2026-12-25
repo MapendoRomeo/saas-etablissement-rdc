@@ -132,14 +132,14 @@ pub const TYPES: &[TypeNotification] = &[
     par_email(declarer(
         "enrollment.created",
         "enrollment",
-        Tous,
+        Familles,
         "Inscription enregistrée",
         "Un élève est inscrit dans une classe.",
     )),
     declarer(
         "enrollment.class_changed",
         "enrollment",
-        Tous,
+        Familles,
         "Changement de classe",
         "Un élève change de classe ou quitte l'établissement.",
     ),
@@ -440,9 +440,7 @@ mod tests {
         }
     }
 
-    /// Un type déposé sans être déclaré n'aurait ni libellé, ni préférence.
-    #[test]
-    fn chaque_type_depose_par_le_projet_est_declare() {
+    fn sources_du_projet() -> Vec<PathBuf> {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut fichiers = Vec::new();
         for entree in std::fs::read_dir(crates)
@@ -454,8 +452,52 @@ mod tests {
                 sources(&source, &mut fichiers);
             }
         }
+        fichiers
+    }
+
+    /// Un type déclaré que personne ne dépose promet un message qui n'arrive
+    /// jamais. Le code d'une action d'audit peut être le même : il ne compte pas.
+    #[test]
+    fn chaque_type_declare_est_depose_par_le_projet() {
+        let textes: Vec<String> = sources_du_projet()
+            .into_iter()
+            .filter(|fichier| {
+                let nom = fichier.file_name().and_then(|nom| nom.to_str());
+                let nom = nom.unwrap_or_default();
+                !["catalogue.rs", "audit_modules.rs", "audit_matrice.rs"].contains(&nom)
+                    && !nom.ends_with("_tests.rs")
+            })
+            .filter_map(|fichier| std::fs::read_to_string(fichier).ok())
+            .map(|texte| match texte.split_once("#[cfg(test)]") {
+                Some((code, _)) => code.to_string(),
+                None => texte,
+            })
+            .collect();
+        let est_depose = |code: &str| {
+            let motif = format!("\"{code}\"");
+            textes.iter().any(|texte| {
+                texte.match_indices(&motif).any(|(position, _)| {
+                    let avant = texte[..position].trim_end();
+                    let avant = avant.strip_suffix('(').unwrap_or(avant);
+                    !avant.ends_with("auditer") && !avant.ends_with("action:")
+                })
+            })
+        };
+        // Déposé avec les exports en arrière-plan (US-17-04).
+        let prevus = [TYPE_ANNONCE, "report.ready"];
+        let muets: Vec<&str> = TYPES
+            .iter()
+            .map(|type_connu| type_connu.code)
+            .filter(|code| !prevus.contains(code) && !est_depose(code))
+            .collect();
+        assert!(muets.is_empty(), "types jamais déposés : {muets:?}");
+    }
+
+    /// Un type déposé sans être déclaré n'aurait ni libellé, ni préférence.
+    #[test]
+    fn chaque_type_depose_par_le_projet_est_declare() {
         let mut inconnus = BTreeSet::new();
-        for fichier in fichiers {
+        for fichier in sources_du_projet() {
             let texte = std::fs::read_to_string(&fichier).unwrap_or_default();
             // `type_code: "…"`, ou une constante `NOTIFICATION_…: &str = "…"`.
             let directs = texte.split("type_code: \"").skip(1);

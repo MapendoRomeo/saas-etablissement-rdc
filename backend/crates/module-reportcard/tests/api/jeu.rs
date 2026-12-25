@@ -175,8 +175,8 @@ impl Jeu {
              ON CONFLICT ON CONSTRAINT subject_results_unique DO UPDATE
              SET category_totals = excluded.category_totals, total = excluded.total,
                  max_total = excluded.max_total, percentage = excluded.percentage,
-                 weighted_points = excluded.weighted_points, weighted_max = excluded.weighted_max,
-                 missing_marks = excluded.missing_marks, computed_at = now()",
+                 coefficient = excluded.coefficient, weighted_points = excluded.weighted_points,
+                 weighted_max = excluded.weighted_max, missing_marks = excluded.missing_marks, computed_at = now()",
         )
         .bind(self.banc.tenant)
         .bind(eleve.inscription)

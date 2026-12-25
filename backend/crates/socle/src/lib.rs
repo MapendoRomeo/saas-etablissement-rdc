@@ -13,6 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Router, middleware};
 
+pub mod alertes_compte;
 pub mod attributions_roles;
 pub mod audit;
 pub mod audit_matrice;
@@ -20,6 +21,7 @@ pub mod audit_modules;
 pub mod auth;
 #[cfg(any(test, feature = "banc-essai"))]
 pub mod banc;
+pub mod echeances;
 pub mod email_verification;
 pub mod etablissement;
 pub mod garde_fous;
@@ -51,6 +53,8 @@ pub use requete::{Acteur, Corps, ErreurApi, Operation, Pagination, Resultat, pag
 pub use state::AppState;
 
 #[cfg(test)]
+mod alertes_compte_tests;
+#[cfg(test)]
 mod attributions_roles_tests;
 #[cfg(test)]
 mod audit_tests;
@@ -74,6 +78,8 @@ mod isolation_modules_tests;
 mod isolation_tests;
 #[cfg(test)]
 mod mfa_tests;
+#[cfg(test)]
+mod notifier_tests;
 #[cfg(test)]
 mod password_reset_tests;
 #[cfg(test)]

@@ -15,8 +15,8 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat,
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Filtres, Identifiant, Personne, aujourd_hui, conflit_champ, exiger_version, jour,
-    recherche, regle_champ,
+    Controle, Filtres, Identifiant, Personne, aujourd_hui, conflit_champ, exiger_partout,
+    exiger_version, jour, partout, recherche, regle_champ,
 };
 use crate::contrats::{self, SaisieContrat};
 use crate::enseignants::{self, SaisieProfil};
@@ -136,7 +136,7 @@ pub async fn lister(
     Filtres(filtres): Filtres<FiltresListe>,
     Filtres(pagination): Filtres<Pagination>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "employee.read").await?;
     if filtres
         .status
         .as_deref()
@@ -169,7 +169,7 @@ pub async fn lister(
         .bind(pagination.decalage())
         .fetch_all(&mut *op)
         .await?;
-    let contrats_visibles = op.peut("contract.read");
+    let contrats_visibles = partout(&mut op, "contract.read").await?;
     op.valider().await?;
     let items: Vec<Value> = lignes
         .iter()
@@ -181,7 +181,7 @@ pub async fn lister(
 /// `GET /staff/functions` : fonctions déjà utilisées, pour le filtre et la
 /// saisie assistée.
 pub async fn lister_fonctions(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "employee.read").await?;
     let fonctions: Vec<(String, i64)> = sqlx::query_as(
         "SELECT function_title, count(*) FROM employees
          WHERE tenant_id = $1 AND status <> 'archived'
@@ -284,10 +284,11 @@ pub async fn fiche(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi>
     });
     // État civil, adresse et motif d'un changement de statut ne regardent que
     // qui gère le personnel : `employee.read` sert aussi à la bibliothèque.
-    if ["employee.update", "employee.archive", "contract.read"]
-        .iter()
-        .any(|permission| op.peut(permission))
-    {
+    let mut dossier = false;
+    for permission in ["employee.update", "employee.archive", "contract.read"] {
+        dossier = dossier || partout(op, permission).await?;
+    }
+    if dossier {
         valeur["gender"] = json!(ligne.gender);
         valeur["birth_date"] = json!(ligne.birth_date);
         valeur["birth_place"] = json!(ligne.birth_place);
@@ -295,7 +296,7 @@ pub async fn fiche(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi>
         valeur["address"] = json!(ligne.address);
         valeur["status_reason"] = json!(ligne.status_reason);
     }
-    if op.peut("user.read") {
+    if partout(op, "user.read").await? {
         let compte = acces::compte_de(op, ligne.personne.person_id).await?;
         valeur["account"] = compte.map_or(Value::Null, |compte| {
             json!({
@@ -306,7 +307,7 @@ pub async fn fiche(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi>
             })
         });
     }
-    if op.peut("contract.read") {
+    if partout(op, "contract.read").await? {
         valeur["current_contract"] = contrats::courant(op, id).await?.unwrap_or(Value::Null);
     }
     Ok(valeur)
@@ -318,7 +319,7 @@ pub async fn lire(
     State(etat): State<AppState>,
     Identifiant(id): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "employee.read").await?;
     let fiche = fiche(&mut op, id).await?;
     op.valider().await?;
     Ok(Json(fiche).into_response())
@@ -349,15 +350,17 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<NouvelEmploye>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.create").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "employee.create")
+        .await?;
     if saisie.teacher.is_some() {
-        op.exiger("teacher.manage")?;
+        exiger_partout(&mut op, "teacher.manage").await?;
     }
     if let Some(contrat) = &saisie.contract {
-        contrat.exiger_droits(&op)?;
+        contrat.exiger_droits(&mut op).await?;
     }
     if saisie.user_id.is_some() {
-        op.exiger("user.read")?;
+        exiger_partout(&mut op, "user.read").await?;
     }
     let jour_courant = aujourd_hui(&mut op).await?;
 
@@ -571,7 +574,9 @@ pub async fn modifier(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<ModificationEmploye>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "employee.update")
+        .await?;
     let avant: Avant = sqlx::query_as(
         "SELECT e.person_id, e.status, e.function_title, e.hire_date,
                 e.version + p.version AS version,

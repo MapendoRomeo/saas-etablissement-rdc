@@ -14,8 +14,8 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat,
 use uuid::Uuid;
 
 use crate::commun::{
-    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, introuvable, regle_champ,
-    separation,
+    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, exiger_partout, introuvable,
+    ouvrir_avec_une, regle_champ, separation,
 };
 
 #[derive(sqlx::FromRow)]
@@ -121,8 +121,8 @@ async fn charger(
          JOIN employees e ON e.tenant_id = a.tenant_id AND e.id = a.employee_id
          JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
          WHERE a.tenant_id = $1 AND ($2::uuid IS NULL OR a.id = $2)
-           AND ($3::text IS NULL OR p.search_name LIKE '%' || $3 || '%'
-                OR lower(e.employee_number) LIKE '%' || $3 || '%')
+           AND ($3::text IS NULL OR strpos(p.search_name, $3) > 0
+                OR strpos(lower(e.employee_number), $3) > 0)
            AND ($4::text IS NULL OR a.status = $4)
            AND ($5::uuid IS NULL OR a.employee_id = $5)
          ORDER BY (a.status = 'requested') DESC, a.request_date DESC, a.id DESC
@@ -156,7 +156,7 @@ async fn representer(op: &mut Operation<'_>, avances: &[Avance]) -> Result<Vec<V
         .iter()
         .flat_map(|avance| [Some(avance.requested_by), avance.approved_by]);
     let auteurs = Auteurs::lire(op, comptes).await?;
-    let montants = Montants::de(op);
+    let montants = Montants::de(op).await?;
     Ok(avances
         .iter()
         .map(|avance| avance.json(montants, &auteurs, op))
@@ -169,11 +169,11 @@ pub async fn lister(
     Filtres(pagination): Filtres<Pagination>,
     Filtres(filtres): Filtres<Recherche>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
     let bornes = (pagination.limite(), pagination.decalage());
     let avances = charger(&mut op, None, &filtres, bornes).await?;
     let items = representer(&mut op, &avances).await?;
-    let visibles = Montants::de(&op).visibles;
+    let visibles = Montants::de(&mut op).await?.visibles;
     op.valider().await?;
     let total = avances.first().map_or(0, |avance| avance.total);
     let mut corps = page(items, total, &pagination);
@@ -196,7 +196,7 @@ pub async fn demander(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Demande>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let tenant_id = acteur.tenant_id();
     let jour = Etablissement::lire(&mut op).await?.jour;
     let date = saisie.request_date.unwrap_or(jour);
@@ -295,7 +295,9 @@ pub async fn approuver(
     State(etat): State<AppState>,
     Identifiant(id): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.approve").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "payroll.approve")
+        .await?;
     verrouiller(&mut op, id).await?;
     let avance = une(&mut op, id).await?;
     if avance.status != "requested" {
@@ -357,9 +359,7 @@ pub async fn annuler(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Motif>,
 ) -> Resultat {
-    let mut op = acteur
-        .ouvrir_avec_une(&etat, &["salary.manage", "payroll.approve"])
-        .await?;
+    let mut op = ouvrir_avec_une(&acteur, &etat, &["salary.manage", "payroll.approve"]).await?;
     let mut controle = Controle::default();
     let motif = controle.texte(
         "reason",
@@ -374,7 +374,7 @@ pub async fn annuler(
         return Err(deja_traitee());
     }
     if avance.status == "approved" {
-        op.exiger("payroll.approve")?;
+        exiger_partout(&mut op, "payroll.approve").await?;
     }
     if !avance.annulable() {
         return Err(ErreurApi::conflit(

@@ -483,6 +483,8 @@ pub async fn supprimer(
         "SELECT EXISTS (SELECT 1 FROM schools WHERE tenant_id = $1 AND logo_document_id = $2)
              OR EXISTS (SELECT 1 FROM contracts WHERE tenant_id = $1 AND signed_document_id = $2)
              OR EXISTS (SELECT 1 FROM expenses WHERE tenant_id = $1 AND document_id = $2)
+             OR EXISTS (SELECT 1 FROM payroll_payments
+                         WHERE tenant_id = $1 AND document_id = $2)
              OR EXISTS (SELECT 1 FROM absence_justifications
                          WHERE tenant_id = $1 AND document_id = $2)",
     )
@@ -493,8 +495,8 @@ pub async fn supprimer(
     if reference {
         return Err(ErreurApi::conflit(
             "DOCUMENT_IN_USE",
-            "Ce document sert de pièce à un contrat, une dépense, un justificatif ou à l'identité \
-             de l'école. Remplacez-le d'abord.",
+            "Ce document sert de pièce à un contrat, une dépense, un versement de paie, un \
+             justificatif ou à l'identité de l'école. Remplacez-le d'abord.",
         ));
     }
     sqlx::query(

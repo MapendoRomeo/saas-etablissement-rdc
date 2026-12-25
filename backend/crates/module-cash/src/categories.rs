@@ -20,7 +20,7 @@ macro_rules! categorie_json {
 }
 
 pub async fn lister(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.read").await?;
     let items: Vec<Value> = sqlx::query_scalar(concat!(
         "SELECT ",
         categorie_json!(),
@@ -64,7 +64,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let mut controle = Controle::default();
     let nom = controle.texte("name", &saisie.name, 2, 80);
     let code = controle.code(saisie.code.as_deref(), &nom);
@@ -110,7 +110,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let mut controle = Controle::default();
     let nom = controle.texte("name", &saisie.name, 2, 80);
     controle.conclure()?;

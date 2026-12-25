@@ -236,7 +236,8 @@ pub async fn enregistrer(
     exiger_classe(&mut op, permission, &feuille).await?;
     Cadre::charger(&mut op, feuille.class_id, feuille.session_date)
         .await?
-        .verifier_ecriture(&op, feuille.session_date)?;
+        .verifier_ecriture(&mut op, feuille.session_date)
+        .await?;
 
     let correction = feuille.status != "open";
     let motif = saisie

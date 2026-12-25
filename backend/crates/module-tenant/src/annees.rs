@@ -145,7 +145,7 @@ pub async fn creer(
     Corps(corps): Corps<SaisieAnnee>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let (nom, debut, fin) = corps.verifier()?;
     exiger_dates_libres(&mut op, None, debut, fin).await?;
     let id = Uuid::now_v7();
@@ -183,7 +183,7 @@ pub async fn modifier(
     Corps(corps): Corps<SaisieAnnee>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, ANNEE_ABSENTE)?;
     let avant = verrouiller_annee(&mut op, tenant_id, id).await?;
     avant.exiger_modifiable()?;
@@ -367,7 +367,7 @@ pub async fn activer(
     State(etat): State<AppState>,
     Path(id): Path<String>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, ANNEE_ABSENTE)?;
     let annee = verrouiller_annee(&mut op, acteur.tenant_id(), id).await?;
     if annee.status == "active" {
@@ -383,7 +383,7 @@ pub async fn cloturer(
     State(etat): State<AppState>,
     Path(id): Path<String>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, ANNEE_ABSENTE)?;
     let annee = verrouiller_annee(&mut op, acteur.tenant_id(), id).await?;
     match annee.status.as_str() {
@@ -434,7 +434,7 @@ pub async fn rouvrir(
     Path(id): Path<String>,
     Corps(corps): Corps<Reouverture>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, ANNEE_ABSENTE)?;
     let annee = verrouiller_annee(&mut op, acteur.tenant_id(), id).await?;
     if annee.status != "closed" {

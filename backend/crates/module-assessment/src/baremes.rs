@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
@@ -52,6 +52,7 @@ struct Bareme {
     absence_rule: String,
     remedial_enabled: bool,
     remedial_rule: String,
+    remedial_max_percentage: Option<Decimal>,
     active: bool,
     version: i64,
     categories: Value,
@@ -65,7 +66,7 @@ macro_rules! sql_baremes {
             "SELECT b.id, b.academic_year_id, b.grade_id, g.name AS grade_name, b.section_id,
                     s.name AS section_name, b.subject_id, m.name AS subject_name,
                     b.pass_threshold, b.maxima_scheme, b.absence_rule, b.remedial_enabled,
-                    b.remedial_rule, b.active, b.version,
+                    b.remedial_rule, b.remedial_max_percentage, b.active, b.version,
                     coalesce((SELECT jsonb_agg(jsonb_build_object(
                                   'category_id', k.id, 'code', k.code, 'name', k.name,
                                   'kind', k.kind, 'max_score', w.max_score::text,
@@ -110,6 +111,7 @@ impl Bareme {
             "absence_rule": self.absence_rule,
             "remedial_enabled": self.remedial_enabled,
             "remedial_rule": self.remedial_rule,
+            "remedial_max_percentage": self.remedial_max_percentage,
             "active": self.active,
             "categories": self.categories,
             "locked": self.locked,
@@ -122,7 +124,8 @@ impl Bareme {
             "grade": self.grade_name, "section": self.section_name, "subject": self.subject_name,
             "pass_threshold": self.pass_threshold, "maxima_scheme": self.maxima_scheme,
             "absence_rule": self.absence_rule, "remedial_enabled": self.remedial_enabled,
-            "remedial_rule": self.remedial_rule, "active": self.active,
+            "remedial_rule": self.remedial_rule,
+            "remedial_max_percentage": self.remedial_max_percentage, "active": self.active,
             "categories": self.categories,
         })
     }
@@ -191,9 +194,17 @@ pub struct Saisie {
     #[serde(default)]
     remedial_enabled: bool,
     remedial_rule: Option<String>,
+    /// Absent : inchangé. `null` : aucune règle d'éligibilité.
+    #[serde(default, deserialize_with = "renseigne")]
+    remedial_max_percentage: Option<Option<Decimal>>,
     active: Option<bool>,
     categories: Vec<Maximum>,
     version: Option<i64>,
+}
+
+/// Distingue un champ absent (`None`) d'un champ envoyé à `null`.
+fn renseigne<'de, D: Deserializer<'de>>(lecteur: D) -> Result<Option<Option<Decimal>>, D::Error> {
+    Option::<Decimal>::deserialize(lecteur).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -228,6 +239,15 @@ fn verifier(saisie: &Saisie, natures: &[(Uuid, String)]) -> Result<(), ErreurApi
         .is_some_and(|regle| RegleRepechage::lire(regle).is_none())
     {
         erreurs.push("remedial_rule : choisissez une règle de repêchage.".to_string());
+    }
+    if let Some(Some(seuil)) = saisie.remedial_max_percentage {
+        pourcentage("remedial_max_percentage", seuil, &mut erreurs);
+        if seuil.is_zero() {
+            erreurs.push(
+                "remedial_max_percentage : zéro n'ouvrirait le repêchage à personne ; laissez vide pour l'ouvrir à tous."
+                    .to_string(),
+            );
+        }
     }
     let mut vues = BTreeSet::new();
     let mut categories = Vec::new();
@@ -379,8 +399,9 @@ pub async fn creer(
     sqlx::query(
         "INSERT INTO assessment_schemes
              (id, tenant_id, academic_year_id, grade_id, section_id, subject_id, pass_threshold,
-              maxima_scheme, absence_rule, remedial_enabled, remedial_rule, active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+              maxima_scheme, absence_rule, remedial_enabled, remedial_rule, active,
+              remedial_max_percentage)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(id)
     .bind(acteur.tenant_id())
@@ -394,6 +415,7 @@ pub async fn creer(
     .bind(saisie.remedial_enabled)
     .bind(saisie.remedial_rule.as_deref().unwrap_or("best"))
     .bind(saisie.active.unwrap_or(true))
+    .bind(saisie.remedial_max_percentage.flatten())
     .execute(&mut *op)
     .await
     .map_err(|erreur| ErreurApi::contrainte(erreur, BAREME_PRIS))?;
@@ -465,9 +487,13 @@ pub async fn modifier(
         .remedial_rule
         .clone()
         .unwrap_or_else(|| avant.remedial_rule.clone());
+    let eligibilite = saisie
+        .remedial_max_percentage
+        .unwrap_or(avant.remedial_max_percentage);
     if avant.locked {
-        let repechage_change =
-            avant.remedial_enabled != saisie.remedial_enabled || avant.remedial_rule != regle;
+        let repechage_change = avant.remedial_enabled != saisie.remedial_enabled
+            || avant.remedial_rule != regle
+            || avant.remedial_max_percentage != eligibilite;
         if change_le_passe(&avant, &saisie, &natures)
             || (repechage_change && repechage_publie(&mut op, &avant).await?)
         {
@@ -478,7 +504,8 @@ pub async fn modifier(
         "UPDATE assessment_schemes
          SET grade_id = $4, section_id = $5, subject_id = $6, pass_threshold = $7,
              maxima_scheme = $8, absence_rule = $9, remedial_enabled = $10, remedial_rule = $11,
-             active = coalesce($12, active), updated_at = now(), version = version + 1
+             active = coalesce($12, active), remedial_max_percentage = $13, updated_at = now(),
+             version = version + 1
          WHERE tenant_id = $1 AND id = $2 AND version = $3",
     )
     .bind(acteur.tenant_id())
@@ -493,6 +520,7 @@ pub async fn modifier(
     .bind(saisie.remedial_enabled)
     .bind(&regle)
     .bind(saisie.active)
+    .bind(eligibilite)
     .execute(&mut *op)
     .await
     .map_err(|erreur| ErreurApi::contrainte(erreur, BAREME_PRIS))?
@@ -587,10 +615,11 @@ pub async fn dupliquer(
     let copies: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO assessment_schemes
              (id, tenant_id, academic_year_id, grade_id, section_id, subject_id, pass_threshold,
-              maxima_scheme, absence_rule, remedial_enabled, remedial_rule, active)
+              maxima_scheme, absence_rule, remedial_enabled, remedial_rule,
+              remedial_max_percentage, active)
          SELECT gen_random_uuid(), b.tenant_id, b.academic_year_id, x.grade, NULL, b.subject_id,
                 b.pass_threshold, b.maxima_scheme, b.absence_rule, b.remedial_enabled,
-                b.remedial_rule, true
+                b.remedial_rule, b.remedial_max_percentage, true
          FROM assessment_schemes b CROSS JOIN unnest($3::uuid[]) AS x(grade)
          WHERE b.tenant_id = $1 AND b.id = $2
          RETURNING id",
@@ -680,6 +709,7 @@ mod tests {
             absence_rule: "exclude".into(),
             remedial_enabled: repechage,
             remedial_rule: None,
+            remedial_max_percentage: None,
             active: None,
             categories: maxima
                 .iter()

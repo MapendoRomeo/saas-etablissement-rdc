@@ -234,3 +234,97 @@ async fn un_role_limite_a_une_section_n_ecrit_que_dans_sa_portee() {
     );
     assert_eq!(classe["homeroom_teacher"], Value::Null);
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_limite_ne_change_ni_les_offres_des_autres_ni_la_structure() {
+    let (banc, ecole) = preparer().await;
+    let prefet = banc.compte("PREFET_ETUDES").await;
+    let limiter = async |type_portee: &'static str, cible: Uuid| {
+        executer(
+            &banc,
+            "DELETE FROM membership_role_scopes WHERE tenant_id = $1",
+            &[],
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+             SELECT gen_random_uuid(), $1, id, $3, $4 FROM membership_role_assignments
+             WHERE tenant_id = $1 AND membership_id = $2",
+        )
+        .bind(banc.tenant)
+        .bind(prefet.membership_id)
+        .bind(type_portee)
+        .bind(cible)
+        .execute(&banc.admin)
+        .await
+        .expect("portée");
+    };
+    let lire = || async {
+        let chemin = format!(
+            "/offerings?grade_id={}&section_id={}",
+            ecole.grade, ecole.section
+        );
+        direction(&banc, "GET", &chemin, None, 200).await
+    };
+    let saisie = |lue: &Value, coefficient: &str| {
+        let versions: serde_json::Map<String, Value> = elements(lue)
+            .iter()
+            .map(|o| {
+                (
+                    o["id"].as_str().expect("id").to_owned(),
+                    o["version"].clone(),
+                )
+            })
+            .collect();
+        json!({
+            "grade_id": ecole.grade, "section_id": ecole.section, "versions": versions,
+            "items": ecole.matieres.iter()
+                .map(|matiere| json!({ "subject_id": matiere, "coefficient": coefficient }))
+                .collect::<Vec<_>>(),
+        })
+    };
+
+    // Une classe ne suffit pas : l'offre fixe le coefficient de tout le grade.
+    limiter("class", ecole.classe_a).await;
+    let (statut, corps) = appel(
+        &banc,
+        &prefet,
+        "PUT",
+        "/offerings",
+        Some(saisie(&lire().await, "9")),
+    )
+    .await;
+    assert_eq!(statut, 403, "{corps}");
+    for (chemin, corps) in [
+        (
+            "/subjects",
+            json!({ "code": "LAT", "name": "Latin", "default_coefficient": "1" }),
+        ),
+        (
+            "/sections",
+            json!({ "code": "LIT", "name": "Littéraire", "grade_ids": [] }),
+        ),
+        (
+            "/offerings/copy",
+            json!({ "from_year_id": ecole.annee, "academic_year_id": ecole.annee }),
+        ),
+    ] {
+        let (statut, corps) = appel(&banc, &prefet, "POST", chemin, Some(corps)).await;
+        assert_eq!(statut, 403, "{chemin} : {corps}");
+    }
+    // Sa section, son grade ou son niveau : il fixe les coefficients.
+    for (rang, (type_portee, cible)) in [
+        ("section", ecole.section),
+        ("grade", ecole.grade),
+        ("education_level", ecole.niveau),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        limiter(type_portee, cible).await;
+        let demande = saisie(&lire().await, &(rang + 2).to_string());
+        let (statut, corps) = appel(&banc, &prefet, "PUT", "/offerings", Some(demande)).await;
+        assert_eq!(statut, 200, "{type_portee} : {corps}");
+    }
+}

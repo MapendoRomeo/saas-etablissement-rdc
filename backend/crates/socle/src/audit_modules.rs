@@ -172,6 +172,7 @@ pub const ACTIONS_MODULES: &[ActionsModule] = &[
             ("reportcard.reviewed", "Bulletin contrôlé"),
             ("reportcard.published", "Bulletins publiés"),
             ("reportcard.amended", "Bulletin corrigé par avenant"),
+            ("reportcard.viewed", "Bulletin consulté à l'écran"),
             ("reportcard.downloaded", "Bulletin téléchargé"),
             ("reportcard.appraised", "Conduite et application saisies"),
         ],

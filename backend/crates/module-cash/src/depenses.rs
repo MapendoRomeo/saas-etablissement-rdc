@@ -168,7 +168,7 @@ pub async fn lister(
     Query(filtres): Query<Filtres>,
     Query(pagination): Query<Pagination>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.read").await?;
     let totaux: Vec<(String, String, i64, i64)> = lier!(
         sqlx::query_as(TOTAUX),
         acteur.tenant_id(),
@@ -198,7 +198,7 @@ pub async fn lister(
 }
 
 pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.read").await?;
     let corps = fiche(&mut op, id).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
@@ -294,7 +294,7 @@ pub async fn creer(
     entetes: HeaderMap,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     // La clé est facultative pour un brouillon, qui n'engage aucun paiement.
     let cle = entetes
         .get("idempotency-key")
@@ -413,7 +413,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let depense = verrouiller(&mut op, id).await?;
     depense.exiger_auteur(&acteur)?;
     depense.exiger_statut(
@@ -467,7 +467,7 @@ pub async fn soumettre(
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let depense = verrouiller(&mut op, id).await?;
     depense.exiger_auteur(&acteur)?;
     depense.exiger_statut(&["draft"], "Seul un brouillon peut être soumis.")?;
@@ -519,7 +519,7 @@ pub async fn approuver(
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let depense = verrouiller(&mut op, id).await?;
     depense.exiger_statut(
         &["submitted"],
@@ -541,7 +541,7 @@ pub async fn refuser(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<Refus>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let mut controle = Controle::default();
     let note = controle.texte("note", &saisie.note, 5, 500);
     controle.conclure()?;
@@ -616,7 +616,7 @@ pub async fn payer(
     cle: CleIdempotence,
     Corps(saisie): Corps<SaisieVersement>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     if let Some(reponse) = op.reprendre(PORTEE_PAIEMENT, &cle, &(id, &saisie)).await? {
         return Ok(reponse);
     }
@@ -689,7 +689,7 @@ pub async fn contre_passer(
     entetes: HeaderMap,
     Corps(saisie): Corps<ContreEcriture>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "expense.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "expense.manage").await?;
     let motif = saisie.motif.verifier()?;
     let depense = verrouiller(&mut op, id).await?;
     depense.exiger_statut(

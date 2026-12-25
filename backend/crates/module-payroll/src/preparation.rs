@@ -730,7 +730,7 @@ pub async fn calculer_cycle(
     Identifiant(id): Identifiant,
     CorpsFacultatif(saisie): CorpsFacultatif<Saisie>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.create").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.create").await?;
     let cycle = verrouiller(&mut op, id).await?;
     if !matches!(cycle.status.as_str(), "draft" | "calculated") {
         return Err(ErreurApi::conflit(

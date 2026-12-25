@@ -21,9 +21,11 @@ use crate::sessions::solde_attendu;
 pub const PAIEMENT_INTROUVABLE: &str = "Paiement introuvable.";
 
 /// Champs communs au journal et à la fiche. Alias : `p` paiement, `m` mode,
-/// `s` élève, `pe` personne, `r` reçu, `o` auteur.
+/// `s` élève, `pe` personne, `r` reçu, `o` auteur. Une famille lit le nom du
+/// caissier, qui figure sur son reçu, mais ni son compte ni l'adresse e-mail qui
+/// lui sert de libellé à défaut de nom ; `$familiale` est ce paramètre.
 macro_rules! resume {
-    () => {
+    ($familiale:literal) => {
         concat!(
             "jsonb_build_object(
                 'id', p.id, 'number', p.number, 'status', p.status, 'paid_at', p.paid_at,
@@ -42,7 +44,12 @@ macro_rules! resume {
                 'base_amount_minor', p.base_amount_minor, 'base_currency', p.base_currency,
                 'method', jsonb_build_object('id', m.id, 'name', m.name, 'kind', m.kind),
                 'reference', p.reference,
-                'cashier', CASE WHEN o.user_id IS NOT NULL
+                'cashier', CASE WHEN ",
+            $familiale,
+            " THEN (SELECT jsonb_build_object('label', concat_ws(' ', q.first_name, q.last_name))
+                              FROM persons q
+                             WHERE q.tenant_id = p.tenant_id AND q.user_id = p.cashier_user_id)
+                    WHEN o.user_id IS NOT NULL
                     THEN jsonb_build_object('user_id', o.user_id, 'label', o.label) END,
                 'receipt', CASE WHEN r.id IS NOT NULL
                     THEN jsonb_build_object('id', r.id, 'number', r.number) END,
@@ -64,7 +71,7 @@ macro_rules! jointures {
 /// Paramètres : établissement, paiement, vue familiale (sans donnée interne).
 const FICHE: &str = concat!(
     "SELECT ",
-    resume!(),
+    resume!("$3"),
     " || jsonb_build_object(
         'cash_register', CASE WHEN g.id IS NOT NULL
             THEN jsonb_build_object('id', g.id, 'name', g.name) END,
@@ -180,6 +187,7 @@ macro_rules! conditions {
     };
 }
 
+/// `$14` et `$15` : limite et décalage ; `$16` : vue familiale.
 const PAGE: &str = concat!(
     "WITH retenus AS (
         SELECT p.id FROM payments p",
@@ -191,7 +199,7 @@ const PAGE: &str = concat!(
         SELECT DISTINCT p.cashier_user_id FROM payments p JOIN retenus x ON x.id = p.id
          WHERE p.tenant_id = $1)))
      SELECT ",
-    resume!(),
+    resume!("$16"),
     " FROM retenus x JOIN payments p ON p.tenant_id = $1 AND p.id = x.id",
     jointures!(),
     " LEFT JOIN auteurs o ON o.user_id = p.cashier_user_id
@@ -266,6 +274,7 @@ pub async fn lister(
     )
     .bind(pagination.limite())
     .bind(pagination.decalage())
+    .bind(vue_familiale(&perimetre))
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;

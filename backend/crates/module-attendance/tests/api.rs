@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use socle::banc::{Banc, Compte, Ecole, EleveTest};
 use uuid::Uuid;
 
+#[path = "api/avis.rs"]
+mod avis;
+
 const FEUILLES: &str = "/api/v1/attendance/sessions";
 const JUSTIFICATIFS: &str = "/api/v1/attendance/justifications";
 
@@ -776,6 +779,116 @@ async fn un_justificatif_accepte_justifie_les_absences_couvertes() {
     );
 }
 
+/// Ajoute au compte un second rôle, limité à une classe.
+async fn second_role(banc: &Banc, compte: &Compte, role: &str, classe: Uuid) {
+    let attribution = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         VALUES ($1, $2, $3, 'system', $4, $5)",
+    )
+    .bind(attribution)
+    .bind(banc.tenant)
+    .bind(compte.membership_id)
+    .bind(role)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("second rôle");
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         VALUES (gen_random_uuid(), $1, $2, 'class', $3)",
+    )
+    .bind(banc.tenant)
+    .bind(attribution)
+    .bind(classe)
+    .execute(&banc.admin)
+    .await
+    .expect("portée");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_famille_ne_voit_pas_quel_agent_a_traite_le_justificatif() {
+    let (banc, ecole) = banc().await;
+    justifier(&banc, &ecole.eleves_a[0], "2026-10-05", "2026-10-06").await;
+    justifier(&banc, &ecole.eleves_b[0], "2026-10-05", "2026-10-06").await;
+    let lire = async |compte: &Compte| {
+        let (statut, liste) = banc.appeler("GET", JUSTIFICATIFS, compte, None).await;
+        assert_eq!(statut, StatusCode::OK, "{liste}");
+        liste
+    };
+    let auteurs = |liste: &Value, eleve: &EleveTest| {
+        let ligne = liste["items"]
+            .as_array()
+            .expect("justificatifs")
+            .iter()
+            .find(|ligne| ligne["enrollment_id"] == json!(eleve.inscription))
+            .unwrap_or_else(|| panic!("justificatif attendu : {liste}"));
+        assert_eq!(ligne["status"], "accepted");
+        (
+            ligne["submitted_by"]["user_id"].clone(),
+            ligne["reviewed_by"]["user_id"].clone(),
+        )
+    };
+    let agent = json!(banc.directeur.user_id);
+    let vu = lire(&banc.directeur).await;
+    assert_eq!(
+        auteurs(&vu, &ecole.eleves_a[0]),
+        (agent.clone(), agent.clone())
+    );
+
+    // Une demande déposée par le parent lui-même reste signée de lui.
+    sqlx::query(
+        "INSERT INTO absence_justifications
+             (id, tenant_id, enrollment_id, start_date, end_date, reason, submitted_by)
+         VALUES (gen_random_uuid(), $1, $2, DATE '2026-10-12', DATE '2026-10-12', 'Fièvre', $3)",
+    )
+    .bind(banc.tenant)
+    .bind(ecole.eleves_a[0].inscription)
+    .bind(ecole.parent.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("demande du parent");
+    let vu = lire(&ecole.parent).await;
+    let la_sienne = &vu["items"][0];
+    assert_eq!(la_sienne["status"], "pending");
+    assert_eq!(
+        la_sienne["submitted_by"]["user_id"],
+        json!(ecole.parent.user_id)
+    );
+    sqlx::query("DELETE FROM absence_justifications WHERE tenant_id = $1 AND status = 'pending'")
+        .bind(banc.tenant)
+        .execute(&banc.admin)
+        .await
+        .expect("retrait de la demande");
+
+    // Le parent suit la décision et son motif, pas l'identité de l'agent.
+    let vu = lire(&ecole.parent).await;
+    assert_eq!(vu["total"], 1);
+    assert_eq!(auteurs(&vu, &ecole.eleves_a[0]), (Value::Null, Value::Null));
+    let texte = vu.to_string();
+    assert!(!texte.contains(&banc.directeur.email), "{texte}");
+    assert!(
+        !texte.contains(&banc.directeur.user_id.to_string()),
+        "{texte}"
+    );
+
+    // Aussi responsable de la discipline en classe B : il y voit qui a décidé,
+    // mais reste un parent pour son enfant de la classe A.
+    second_role(
+        &banc,
+        &ecole.parent,
+        "DIRECTEUR_DISCIPLINES",
+        ecole.classe_b,
+    )
+    .await;
+    let vu = lire(&ecole.parent).await;
+    assert_eq!(vu["total"], 2);
+    assert_eq!(auteurs(&vu, &ecole.eleves_a[0]), (Value::Null, Value::Null));
+    assert_eq!(auteurs(&vu, &ecole.eleves_b[0]), (agent.clone(), agent));
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_justificatif_se_traite_une_fois_et_ne_se_chevauche_pas() {
@@ -973,11 +1086,16 @@ async fn les_parents_sont_prevenus_une_seule_fois_et_sans_detail() {
     );
 
     // Une absence déjà justifiée ne déclenche rien ; une nouvelle date, si.
+    let absences = async || {
+        banc.notifications(&ecole.parent, "attendance.absence")
+            .await
+            .len()
+    };
     justifier(&banc, &ecole.eleves_a[0], "2026-10-06", "2026-10-06").await;
     appel_valide(&banc, &ecole, "2026-10-06", &[(0, "absent")]).await;
-    assert_eq!(notifications(&banc, &ecole.parent).await.len(), 1);
+    assert_eq!(absences().await, 1);
     appel_valide(&banc, &ecole, "2026-10-07", &[(0, "absent")]).await;
-    assert_eq!(notifications(&banc, &ecole.parent).await.len(), 2);
+    assert_eq!(absences().await, 2);
 }
 
 #[tokio::test]
@@ -1315,6 +1433,13 @@ async fn une_periode_close_n_est_corrigee_que_par_la_direction() {
         .appeler("GET", &chemin(&feuille, ""), &ecole.enseignant, None)
         .await;
     assert_eq!(vue["editable"], false);
+    refuse(
+        corriger(&ecole.enseignant).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ATTENDANCE_PERIOD_CLOSED",
+    );
+    // Diriger la classe B ne rouvre pas la classe A, où l'on enseigne.
+    second_role(&banc, &ecole.enseignant, "PREFET_ETUDES", ecole.classe_b).await;
     refuse(
         corriger(&ecole.enseignant).await,
         StatusCode::UNPROCESSABLE_ENTITY,

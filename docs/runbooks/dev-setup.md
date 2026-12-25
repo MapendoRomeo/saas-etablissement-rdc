@@ -232,7 +232,7 @@ MFA_UNAVAILABLE` (US-02-08).
 | `cargo run -p worker --bin migrate` | Applique `backend/migrations/*.sql` (suivi `_sqlx_migrations`) |
 | `cargo run -p worker --bin seed-demo` | Seed démo idempotent (tenant, utilisateur Argon2id, appartenance) |
 | `cargo run -p api` | API HTTP : `GET /health/live`, `GET /health/ready`, `GET /health/live/db`, `GET /version`, `GET /metrics` |
-| `cargo run -p worker --bin worker` | Processus worker (démarre et attend ; aucun job au sprint S1) |
+| `cargo run -p worker --bin worker` | Processus worker : e-mails des notifications, analyse des documents, échéances d'abonnement et purge horaires |
 
 Variables lues depuis `.env` (chargé via `dotenvy`) : `DATABASE_URL` (rôle
 propriétaire : `migrate`, `seed-demo`), `APP_DATABASE_URL` (rôle applicatif

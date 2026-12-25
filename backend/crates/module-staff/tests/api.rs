@@ -2,6 +2,8 @@
 
 #[path = "api/affectations.rs"]
 mod affectations;
+#[path = "api/avis.rs"]
+mod avis;
 #[path = "api/contrats.rs"]
 mod contrats;
 #[path = "api/employes.rs"]

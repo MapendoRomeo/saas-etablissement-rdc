@@ -17,7 +17,7 @@ use iam::portee::TypePortee;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::attributions_roles::charger_attributions_effectives;
+use crate::attributions_roles::{AttributionEffective, charger_attributions_effectives};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Perimetre {
@@ -94,6 +94,39 @@ impl Perimetre {
     }
 }
 
+/// Vrai si ce rôle vaut pour tout l'établissement : ni rôle de relation
+/// (parent, élève, enseignant), ni portée limitée à certaines classes.
+fn vaut_partout(attribution: &AttributionEffective) -> bool {
+    !matches!(
+        attribution.role_systeme.as_deref(),
+        Some("PARENT" | "ELEVE" | "ENSEIGNANT")
+    ) && (attribution.portees.is_empty()
+        || attribution.portees.iter().any(|portee| {
+            // « Toutes les classes », « tous les campus »… ou l'école, unique
+            // par établissement.
+            portee.scope_id.is_none() || portee.scope_type == TypePortee::School
+        }))
+}
+
+/// Permissions tenues seulement d'un rôle limité : l'API les refuse pour une
+/// donnée commune à tout l'établissement. Les clients masquent ces écrans.
+pub async fn permissions_limitees(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let attributions = charger_attributions_effectives(conn, tenant_id, membership_id).await?;
+    let (entieres, limitees): (Vec<_>, Vec<_>) = attributions.iter().partition(|a| vaut_partout(a));
+    let codes = |roles: Vec<&AttributionEffective>| -> BTreeSet<String> {
+        roles
+            .iter()
+            .flat_map(|role| role.permissions.iter().cloned())
+            .collect()
+    };
+    let entieres = codes(entieres);
+    Ok(codes(limitees).difference(&entieres).cloned().collect())
+}
+
 /// Calcule le périmètre accordé par `permission` ; vide si l'acteur ne la
 /// détient pas.
 pub async fn charger(
@@ -127,26 +160,19 @@ pub async fn charger(
         {
             continue;
         }
+        if vaut_partout(&attribution) {
+            return Ok(Perimetre::tout());
+        }
         match attribution.role_systeme.as_deref() {
             Some("PARENT") => parent = true,
             Some("ELEVE") => eleve = true,
             Some("ENSEIGNANT") => enseignant = true,
-            _ => {
-                if attribution.portees.is_empty() {
-                    return Ok(Perimetre::tout());
-                }
-                for portee in attribution.portees {
-                    match portee.scope_id {
-                        // « Toutes les classes », « tous les campus »… ou
-                        // l'école, unique par établissement.
-                        None => return Ok(Perimetre::tout()),
-                        Some(_) if portee.scope_type == TypePortee::School => {
-                            return Ok(Perimetre::tout());
-                        }
-                        Some(cible) => cibles.push((portee.scope_type, cible)),
-                    }
-                }
-            }
+            _ => cibles.extend(
+                attribution
+                    .portees
+                    .into_iter()
+                    .filter_map(|portee| portee.scope_id.map(|cible| (portee.scope_type, cible))),
+            ),
         }
     }
 

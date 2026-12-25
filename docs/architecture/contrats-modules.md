@@ -70,7 +70,7 @@ Formes partagées :
 | `module-sync` | aucune (via attendance et assessment) | `/sync` |
 | `edition` | — | mise en page PDF partagée |
 
-Migrations supplémentaires : numéros réservés `0029` platform, `0030` tenant, `0031` academic, `0032` people, `0033` staff, `0034` timetable, `0035` attendance/sync, `0036` assessment, `0037` reportcard, `0038` finance, `0039` cash, `0040` payroll, `0041` document, `0042` notification, `0043` reporting, `0044` family. Ne jamais modifier une migration existante.
+Migrations supplémentaires : numéros réservés `0029` platform, `0030` tenant, `0031` academic, `0032` people, `0033` staff, `0034` timetable, `0035` attendance/sync, `0036` assessment, `0037` reportcard, `0038` finance, `0039` cash, `0040` payroll, `0041` document, `0042` notification, `0043` reporting, `0044` family, `0045` échéances signalées et appareils connus, `0046` éligibilité au repêchage. Ne jamais modifier une migration existante.
 
 ## 4. Endpoints
 
@@ -127,6 +127,7 @@ P : `attendance.read|create|update|justify` + périmètre.
 ### 4.7 Évaluations et notes — `module-assessment`
 P : `exam.*` (évaluations), `grade.*` (notes) + périmètre (`cours`). Configuration : `tenant.settings.update`.
 - `/assessment/categories`, `/assessment/schemes`, `/assessment/appreciations`, `/assessment/decision-rules`.
+- Repêchage d'un barème : `remedial_enabled`, `remedial_rule` (`best` | `replace`) et `remedial_max_percentage` (`"50.00"` ou `null`). Un élève n'est éligible dans un cours que si son pourcentage, avant repêchage, est **inférieur** à ce seuil, ou s'il n'a pas de note d'examen ; sinon sa note de repêchage ne compte pas et la colonne n'apparaît ni dans ses résultats ni sur son bulletin. `null` (par défaut) : toute note de repêchage compte. En écriture, champ absent = inchangé, `null` = sans seuil ; `422` hors de ]0 ; 100]. Le seuil se fige avec la première note de repêchage publiée (`409 SCHEME_LOCKED`) et chaque changement figure au journal d'audit (`grading.scheme_saved`, avant et après).
 - `GET /assessment/courses` → cours accessibles à l'acteur : `{items: [{class_subject_id, class: ClassRef, subject: {id, name}, coefficient, teacher}]}`.
 - `GET /assessment/evaluations?class_subject_id=&period_id=`, `POST`, `GET|PUT|DELETE …/{id}`, `POST …/{id}/publish` (P : `grade.publish`) → `Evaluation = {id, title, class_subject_id, class: ClassRef, subject: {id, name}, period: {id, name, status}, category: {id, name, kind}, evaluation_date, max_score, weight, status, entered_count, student_count, version}`.
 - `GET /assessment/evaluations/{id}/marks` → `{evaluation: Evaluation, editable, marks: [{enrollment_id, student: StudentRef, mark_id|null, score|null, is_absent, comment, status, version|null}]}`.
@@ -136,6 +137,7 @@ P : `exam.*` (évaluations), `grade.*` (notes) + périmètre (`cours`). Configur
 
 ### 4.8 Bulletins — `module-reportcard`
 P : `reportcard.*` + périmètre. `GET /report-cards?class_id=&period_id=`, `GET /report-cards/checks?class_id=&period_id=` (contrôles bloquants et avertissements), `POST /report-cards/generate`, `GET /report-cards/{id}` (snapshot), `GET /report-cards/{id}/pdf`, `PUT /report-cards/{id}/appraisal` `{conduct, application}`, `POST /report-cards/review|publish` `{ids: []}`, `POST /report-cards/{id}/amend` `{reason}`, `GET|PUT /report-cards/template`, `GET /report-cards/annual?class_id=`.
+Ouvrir un bulletin (`GET /report-cards/{id}`) écrit `reportcard.viewed` au journal d'audit, le télécharger `reportcard.downloaded` : les écrans ne relisent pas le détail en boucle.
 
 ### 4.9 Finances — `module-finance` et `module-cash`
 - Taux : `GET|POST /finance/exchange-rates`, `POST …/{id}/validate`, `GET …/current?from=USD&to=CDF` (P : `exchange_rate.manage`, lecture `fee.read`).
@@ -150,12 +152,26 @@ P : `reportcard.*` + périmètre. `GET /report-cards?class_id=&period_id=`, `GET
 - Conversion : `USD→CDF` = `montant_usd × taux`, arrondi au plus proche à l'unité mineure de la devise cible, avec exposants 2 et 0 (`kernel::Devise`).
 
 ### 4.10 Paie — `module-payroll`
-`/payroll/components`, `/payroll/contracts/{id}/components`, `/payroll/advances` + `/approve|cancel`, `/payroll/runs` + `/{id}/calculate|approve|pay|cancel|correct`, `/payroll/runs/{id}/items`, `/payroll/payslips/{id}` et `/pdf`, `GET /payroll/me/payslips`. Aucune cotisation codée en dur (Q28) ; un cycle sans rubrique de retenue affiche un avertissement explicite.
+`/payroll/components`, `/payroll/contracts/{id}/components`, `/payroll/advances` + `/approve|cancel`, `/payroll/runs` + `/{id}/calculate|approve|pay|cancel|correct`, `/payroll/runs/{id}/items`, `/payroll/payslips/{id}` et `/pdf`, `GET /payroll/me/payslips`. Les totaux d'un cycle se lisent aussi avec `payroll.approve` (`totals_visible`), les montants de chacun avec `salary.read` seulement (`amounts_visible`). Aucune cotisation codée en dur (Q28) ; un cycle sans rubrique de retenue affiche un avertissement explicite.
 
 ### 4.11 Documents, notifications, rapports, plateforme
 - Documents : `POST /documents` → métadonnées + URL de téléversement signée ; `POST …/{id}/complete` ; `GET /documents?owner_type=&owner_id=&q=` ; `GET …/{id}/download` → `{url, expires_in}` ; `DELETE`.
 - Notifications : `GET /notifications?unread=true` (paginée) → `{id, notification_type, title, body, link, data, read_at, created_at}` ; `GET /notifications/count` → `{unread}` ; `POST …/{id}/read`, `POST /notifications/read-all` ; `GET|PUT /notifications/preferences` ; `POST /notifications/announcements` (P : `notification.send`).
-- Rapports : `GET /reports/dashboard?year_id=` (contenu selon les permissions), `GET /reports/{enrollments|attendance|results|finance|staff|payroll}` et `/export?format=csv|pdf` (P : `report.read`, `report.export`).
+- Types déposés, par destinataire (les familles seulement par un lien vérifié, jamais de montant, de motif ni de note dans le texte) :
+
+  | `notification_type` | Destinataires | `link` | `data` |
+  |---|---|---|---|
+  | `enrollment.created`, `enrollment.class_changed` (changement de classe, transfert, retrait) | élève et parents | `/famille/{élève}` | `{student_id}` |
+  | `attendance.absence`, `attendance.late` (une fois par élève et par jour) | parents | `/famille/{élève}?onglet=absences` | `{student_id, date}` |
+  | `attendance.justification_submitted` | comptes qui justifient les absences de la classe, sauf l'auteur | `/scolarite/presences?onglet=justificatifs&status=pending` | `{justification_id}` |
+  | `attendance.justification_reviewed` | parents | `/famille/{élève}?onglet=absences` | `{student_id}` |
+  | `invoice.overdue` (worker, une fois par échéance ; un seul avis par compte et par passage) | parents | `/famille/{élève}?onglet=paiements`, ou `/famille` pour plusieurs factures | `{invoice_id, student_id}` ou `{}` |
+  | `assignment.changed` | enseignant qui reçoit ou quitte le cours ou la classe | `/scolarite/classes/{classe}` ou `/espace` | `{class_id}` (`null` au retrait) |
+  | `contract.expiring` (worker, 60 jours avant le terme, sans contrat suivant, une fois par terme) | comptes ayant `contract.update` pour tout l'établissement | `/personnel/{employé}`, ou `/rapports?rapport=staff` pour plusieurs contrats | `{contract_id, employee_id}` ou `{}` |
+  | `account.roles_changed` | membre concerné, sauf l'auteur | `/espace` | `{}` |
+  | `account.security` | titulaire du compte ; e-mail toujours envoyé | `/compte/sessions` | `{event: "password_changed" \| "mfa_enabled" \| "new_device"}` |
+
+- Rapports : `GET /reports/dashboard?year_id=` (contenu selon les permissions), `GET /reports/{enrollments|attendance|results|finance|staff|payroll}` et `/export?format=csv|pdf` (P : `report.read`, `report.export`). Les pourcentages ont **quatre décimales** (`"94.3459"`) : le client arrondit une seule fois, à l'affichage.
 - Plateforme : `/platform/plans`, `/platform/subscriptions`, `/platform/invoices`, `/platform/support` (permissions `saas.*`) ; `GET /subscriptions/current` côté établissement (P : `tenant.subscription.read`).
 
 ### 4.12 Famille — `module-family` (parent et élève, lecture seule)

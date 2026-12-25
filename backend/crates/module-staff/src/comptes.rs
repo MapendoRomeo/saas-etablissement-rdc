@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{Filtres, Identifiant, exiger_version};
+use crate::commun::{Filtres, Identifiant, exiger_partout, exiger_version, partout};
 use crate::employes::fiche;
 
 #[derive(Debug, Deserialize)]
@@ -36,9 +36,9 @@ pub async fn lister(
     State(etat): State<AppState>,
     Filtres(filtres): Filtres<FiltresComptes>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "user.read").await?;
-    if !op.peut("employee.update") {
-        op.exiger("employee.create")?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "user.read").await?;
+    if !partout(&mut op, "employee.update").await? {
+        exiger_partout(&mut op, "employee.create").await?;
     }
     let comptes: Vec<LigneCompte> = sqlx::query_as(
         "SELECT m.user_id, m.email, p.id AS person_id,
@@ -199,8 +199,10 @@ pub async fn rattacher(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<Rattachement>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.update").await?;
-    op.exiger("user.read")?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "employee.update")
+        .await?;
+    exiger_partout(&mut op, "user.read").await?;
     let dossier = verrouiller(&mut op, id).await?;
     if !matches!(dossier.status.as_str(), "active" | "on_leave") {
         return Err(ErreurApi::conflit(
@@ -227,8 +229,10 @@ pub async fn detacher(
     Identifiant(id): Identifiant,
     Filtres(saisie): Filtres<Detachement>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "employee.update").await?;
-    op.exiger("user.read")?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "employee.update")
+        .await?;
+    exiger_partout(&mut op, "user.read").await?;
     let dossier = verrouiller(&mut op, id).await?;
     let Some(compte) = dossier.user_id else {
         return Err(ErreurApi::conflit(

@@ -51,8 +51,8 @@ pub async fn employes(
     Filtres(pagination): Filtres<Pagination>,
     Filtres(filtres): Filtres<Recherche>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.read").await?;
-    let montants = Montants::de(&op);
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    let montants = Montants::de(&mut op).await?;
     let recherche = filtres
         .q
         .as_deref()
@@ -85,8 +85,8 @@ pub async fn employes(
                AND r.effective_date <= current_date
              ORDER BY r.effective_date DESC, r.created_at DESC LIMIT 1) s ON true
          WHERE e.tenant_id = $1 AND e.status NOT IN ('terminated', 'archived')
-           AND ($2::text IS NULL OR p.search_name LIKE '%' || $2 || '%'
-                OR lower(e.employee_number) LIKE '%' || $2 || '%')
+           AND ($2::text IS NULL OR strpos(p.search_name, $2) > 0
+                OR strpos(lower(e.employee_number), $2) > 0)
          ORDER BY p.search_name, e.employee_number
          LIMIT $3 OFFSET $4",
     )
@@ -264,7 +264,7 @@ pub async fn rubriques(
     State(etat): State<AppState>,
     Identifiant(id): Identifiant,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.read").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.read").await?;
     let contrat = contrat(&mut op, id).await?;
     let lignes = rattachements(&mut op, id, None).await?;
     op.valider().await?;
@@ -314,7 +314,7 @@ pub async fn rattacher(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<SaisieRattachement>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let tenant_id = acteur.tenant_id();
     let contrat = contrat(&mut op, id).await?;
     let catalogue: Option<ValeursCatalogue> = sqlx::query_as(
@@ -436,7 +436,7 @@ pub async fn terminer(
     Identifiants(contrat_id, id): Identifiants,
     Corps(saisie): Corps<Fin>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let contrat = contrat(&mut op, contrat_id).await?;
     let avant = rattachements(&mut op, contrat_id, Some(id))
         .await?
@@ -485,7 +485,7 @@ pub async fn detacher(
     State(etat): State<AppState>,
     Identifiants(contrat_id, id): Identifiants,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "salary.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "salary.manage").await?;
     let avant = rattachements(&mut op, contrat_id, Some(id))
         .await?
         .pop()

@@ -108,6 +108,29 @@ pub struct Bareme {
     pub absence: RegleAbsence,
     /// `None` : repêchage désactivé, ses notes sont ignorées.
     pub repechage: Option<RegleRepechage>,
+    /// Le repêchage n'est ouvert qu'en dessous de ce pourcentage du cours.
+    /// `None` : l'école n'a pas réglé d'éligibilité, il est ouvert à tous.
+    pub repechage_sous: Option<Decimal>,
+}
+
+impl Bareme {
+    /// L'élève peut-il être repêché dans ce cours ? Sans note d'examen, son
+    /// résultat n'est pas encore établi : il le peut.
+    fn ouvre_le_repechage(
+        &self,
+        categories: &[TotalCategorie],
+        initial: Option<&TotalCours>,
+    ) -> bool {
+        let (Some(seuil), Some(initial)) = (self.repechage_sous, initial) else {
+            return true;
+        };
+        let mut examens = categories
+            .iter()
+            .filter(|c| c.nature == Nature::Examen)
+            .peekable();
+        let examen_sans_note = examens.peek().is_some() && examens.all(|c| c.points.is_none());
+        examen_sans_note || comparable(initial.pourcentage) < comparable(seuil)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +367,10 @@ pub fn resultat_cours(bareme: &Bareme, etendue: &Etendue, epreuves: &[Epreuve]) 
         TotalCours::nouveau(total, maximum)
     };
     let initial = sommer(&categories);
+    // Pour un élève non éligible, le repêchage n'existe pas : ni note, ni colonne.
+    if !bareme.ouvre_le_repechage(&categories, initial.as_ref()) {
+        categories.retain(|c| c.nature != Nature::Repechage);
+    }
     let repeche = bareme
         .repechage
         .is_some_and(|regle| appliquer_repechage(&mut categories, regle));

@@ -200,8 +200,8 @@ async fn verifier_actualite(
     if resultats_perimes(op, &dossier).await? > 0 {
         return Err(ErreurApi::conflit(
             "RESULTS_OUTDATED",
-            "Des notes ont changé depuis le dernier calcul. Recalculez les résultats, puis \
-             régénérez les bulletins.",
+            "Des notes, des coefficients ou la composition de la classe ont changé depuis le \
+             dernier calcul. Recalculez les résultats, puis régénérez les bulletins.",
         ));
     }
     let actuels: HashMap<Uuid, Instantane> = composer(&dossier)

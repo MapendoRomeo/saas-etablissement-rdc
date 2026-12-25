@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::outils::{
-    banc, compter, cours_accessibles, details, employe_de, id, lire, refuser, reussir, type_contrat,
+    banc, compter, cours_accessibles, details, employe_de, id, limiter, lire, refuser, reussir,
+    type_contrat,
 };
 
 const DEJA: (StatusCode, &str) = (StatusCode::CONFLICT, "ALREADY_ASSIGNED");
@@ -316,17 +317,7 @@ async fn un_role_borne_a_une_classe_ne_gere_que_celle_ci() {
     let banc = banc().await;
     let ecole = banc.ecole().await;
     let etudes = banc.compte("DIRECTEUR_ETUDES").await;
-    sqlx::query(
-        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
-         SELECT gen_random_uuid(), tenant_id, id, 'class', $3
-         FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = $2",
-    )
-    .bind(banc.tenant)
-    .bind(etudes.membership_id)
-    .bind(ecole.classe_a)
-    .execute(&banc.admin)
-    .await
-    .expect("portée");
+    limiter(&banc, &etudes, ecole.classe_a).await;
 
     let vue = lire(&banc, &etudes, "/assignments/overview").await;
     assert_eq!(vue["summary"]["classes"], 1);

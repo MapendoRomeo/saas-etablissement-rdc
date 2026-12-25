@@ -18,6 +18,28 @@ async fn saisie(scene: &Scene, montant: i64, devise: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn une_depense_ne_s_ouvre_pas_a_un_role_limite_a_une_classe() {
+    let scene = Scene::nouvelle().await;
+    let corps = saisie(&scene, 4_000, "USD").await;
+    let depense = scene.creer(DEPENSES, corps.clone()).await;
+    let limitee = scene.comptable_limite().await;
+    let fiche = format!("{DEPENSES}/{}", id(&depense));
+    for chemin in [DEPENSES, CATEGORIES, &fiche] {
+        refuse(
+            scene.lire(chemin, &limitee).await,
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+        );
+    }
+    refuse(
+        scene.poster(DEPENSES, &limitee, corps).await,
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_depense_suit_son_circuit_jusqu_au_paiement_en_especes() {
     let scene = Scene::nouvelle().await;
     scene.ouvrir(scene.caisse_usd, 10_000).await;

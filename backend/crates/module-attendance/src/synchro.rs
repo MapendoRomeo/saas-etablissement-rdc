@@ -145,7 +145,8 @@ async fn arbitrer(
     }
     Cadre::charger(op, feuille.class_id, feuille.session_date)
         .await?
-        .verifier_ecriture(op, feuille.session_date)?;
+        .verifier_ecriture(op, feuille.session_date)
+        .await?;
     if inscriptions_attendues(op, feuille.class_id, feuille.session_date, &[inscription])
         .await?
         .is_empty()

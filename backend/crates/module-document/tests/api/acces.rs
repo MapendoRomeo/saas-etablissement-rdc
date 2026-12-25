@@ -335,3 +335,113 @@ async fn une_piece_en_usage_ne_se_supprime_pas() {
     );
     assert_eq!(banc.audits("document.deleted").await, 0);
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_piece_d_un_versement_de_paie_ne_se_supprime_pas() {
+    let atelier = Atelier::nouveau(Some(Clamd::Normal)).await;
+    let banc = &atelier.banc;
+    let piece = atelier
+        .deposer_et_analyser(&banc.directeur, saisie("school", None, "regulation"))
+        .await;
+    let (mode, cycle, auteur) = (Uuid::now_v7(), Uuid::now_v7(), banc.directeur.user_id);
+    let requetes = [
+        sqlx::query(
+            "INSERT INTO payment_methods (id, tenant_id, code, name, kind)
+             VALUES ($1, $2, 'VIR', 'Virement', 'transfer')",
+        )
+        .bind(mode)
+        .bind(banc.tenant),
+        sqlx::query(
+            "INSERT INTO payroll_runs (id, tenant_id, period_label, period_start, period_end,
+                                       base_currency, created_by)
+             VALUES ($1, $2, 'Octobre 2026', DATE '2026-10-01', DATE '2026-10-31', 'USD', $3)",
+        )
+        .bind(cycle)
+        .bind(banc.tenant)
+        .bind(auteur),
+        sqlx::query(
+            "INSERT INTO payroll_payments (id, tenant_id, payroll_run_id, payment_method_id,
+                                           reference, base_amount_minor, paid_by, document_id)
+             VALUES ($1, $2, $3, $4, 'VIR-1', 27000, $5, $6)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(banc.tenant)
+        .bind(cycle)
+        .bind(mode)
+        .bind(auteur)
+        .bind(piece),
+    ];
+    for requete in requetes {
+        requete.execute(&banc.admin).await.expect("versement");
+    }
+    let (statut, corps) = banc
+        .appeler(
+            "DELETE",
+            &format!("{CHEMIN}/{piece}"),
+            &banc.directeur,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (statut, &corps["code"]),
+        (StatusCode::CONFLICT, &"DOCUMENT_IN_USE".into())
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn chaque_role_ne_vaut_que_pour_ses_classes() {
+    let atelier = Atelier::nouveau(Some(Clamd::Normal)).await;
+    let banc = &atelier.banc;
+    let ecole = banc.ecole().await;
+    let (en_a, en_b) = (ecole.eleves_a[0].id, ecole.eleves_b[0].id);
+    let pour = |eleve, categorie| saisie("student", Some(eleve), categorie);
+    let deposer = async |saisie| atelier.deposer_et_analyser(&banc.directeur, saisie).await;
+    let certificat_a = deposer(pour(en_a, "certificate")).await;
+    let medical_a = deposer(pour(en_a, "medical")).await;
+    let certificat_b = deposer(pour(en_b, "certificate")).await;
+    let medical_b = deposer(pour(en_b, "medical")).await;
+    // Enseigne en classe A, dirige la classe B : les pièces médicales de la
+    // classe A lui restent fermées.
+    let compte = &ecole.enseignant;
+    let role = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         VALUES ($1, $2, $3, 'system', 'DIRECTEUR', $4)",
+    )
+    .bind(role)
+    .bind(banc.tenant)
+    .bind(compte.membership_id)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("second rôle");
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         VALUES (gen_random_uuid(), $1, $2, 'class', $3)",
+    )
+    .bind(banc.tenant)
+    .bind(role)
+    .bind(ecole.classe_b)
+    .execute(&banc.admin)
+    .await
+    .expect("portée");
+    let mut attendus = vec![certificat_a, certificat_b, medical_b];
+    attendus.sort();
+    assert_eq!(visibles(&atelier, compte, "").await, attendus);
+    assert_eq!(
+        atelier.lire(compte, medical_a).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        atelier.telecharger(compte, medical_a).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // Il ne dépose pas non plus de pièce médicale pour un élève de la classe A.
+    let (statut, corps) = atelier.demander(compte, pour(en_a, "medical")).await;
+    assert_ne!(statut, StatusCode::CREATED, "{corps}");
+    let (statut, corps) = atelier.demander(compte, pour(en_b, "medical")).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+}

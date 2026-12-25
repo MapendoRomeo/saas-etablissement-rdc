@@ -3,7 +3,7 @@
 //! Seules les notes publiées comptent. Une classe entière se charge, se calcule
 //! et s'enregistre en un nombre constant de requêtes, quel que soit son effectif.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -346,11 +346,6 @@ impl Dossier {
         calculs: &[(Uuid, Vec<LigneResultat>)],
     ) -> Result<usize, ErreurApi> {
         let tenant = op.acteur.tenant_id();
-        // Deux calculs simultanés de la même classe se suivent.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('resultats:' || $1::text, 0))")
-            .bind(self.classe.id)
-            .execute(&mut **op)
-            .await?;
         let periodes: Vec<Uuid> = calculs.iter().map(|(periode, _)| *periode).collect();
         let cours: HashMap<Uuid, &InfoCours> =
             self.cours.iter().map(|cours| (cours.id, cours)).collect();
@@ -426,7 +421,8 @@ impl Dossier {
 
     /// Calcule et enregistre le semestre et ses périodes : la ligne du semestre
     /// reste ainsi toujours cohérente avec celles des périodes. Une période
-    /// verrouillée garde ses résultats.
+    /// verrouillée garde ses résultats. La classe est à [`reserver`] avant le
+    /// chargement du dossier.
     pub async fn recalculer(&self, op: &mut Operation<'_>) -> Result<usize, ErreurApi> {
         let calculs: Vec<(Uuid, Vec<LigneResultat>)> = self
             .periodes
@@ -458,18 +454,51 @@ struct Colonnes {
     manquantes: Vec<i32>,
 }
 
-/// Met à jour les résultats d'un cours après une publication ou une correction.
+/// Réserve les résultats d'une classe jusqu'à la fin de la transaction, **avant**
+/// d'en lire les notes : un calcul qui attend son tour relit ainsi celles que le
+/// précédent vient de valider, au lieu de les écraser avec sa lecture ancienne.
+pub async fn reserver(op: &mut Operation<'_>, classe: Uuid) -> Result<(), ErreurApi> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('resultats:' || $1::text, 0))")
+        .bind(classe)
+        .execute(&mut **op)
+        .await?;
+    Ok(())
+}
+
+/// Met à jour les résultats d'un cours après une publication ou une correction,
+/// dans la classe de l'évaluation et dans la classe actuelle des élèves partis
+/// avec leur note.
 pub async fn actualiser_cours(
     op: &mut Operation<'_>,
     evaluation: &EvaluationCiblee,
 ) -> Result<(), ErreurApi> {
-    let dossier = Dossier::charger(
-        op,
-        evaluation.class_id,
-        evaluation.period_id,
-        Some(evaluation.class_subject_id),
+    let ailleurs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT actuel.class_id, actuel.id
+         FROM marks n
+         JOIN enrollments i ON i.tenant_id = n.tenant_id AND i.id = n.enrollment_id
+              AND i.status IN ('active', 'completed') AND i.class_id <> $4
+         JOIN class_subjects origine ON origine.tenant_id = n.tenant_id AND origine.id = $3
+         JOIN class_subjects actuel ON actuel.tenant_id = i.tenant_id
+              AND actuel.class_id = i.class_id AND actuel.active
+              AND actuel.subject_offering_id = origine.subject_offering_id
+         WHERE n.tenant_id = $1 AND n.evaluation_id = $2",
     )
+    .bind(op.acteur.tenant_id())
+    .bind(evaluation.id)
+    .bind(evaluation.class_subject_id)
+    .bind(evaluation.class_id)
+    .fetch_all(&mut **op)
     .await?;
-    dossier.recalculer(op).await?;
+    let mut cours: BTreeMap<Uuid, Uuid> = ailleurs.into_iter().collect();
+    cours.insert(evaluation.class_id, evaluation.class_subject_id);
+    // Toujours dans le même ordre : deux mises à jour ne s'attendent pas l'une
+    // l'autre.
+    for classe in cours.keys() {
+        reserver(op, *classe).await?;
+    }
+    for (classe, cours) in cours {
+        let dossier = Dossier::charger(op, classe, evaluation.period_id, Some(cours)).await?;
+        dossier.recalculer(op).await?;
+    }
     Ok(())
 }

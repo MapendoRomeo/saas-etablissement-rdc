@@ -187,7 +187,7 @@ pub async fn initialiser(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieInitialisation>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let tenant_id = acteur.tenant_id();
     let actifs = charger_niveaux(&mut op).await?;
@@ -328,7 +328,7 @@ pub async fn creer_cycle(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieCycle>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let niveaux = charger_niveaux(&mut op).await?;
     let mut controle = Controle::default();
@@ -391,7 +391,7 @@ pub async fn modifier_cycle(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<SaisieCycle>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let actuel = charger_cycles(&mut op, Some(id))
         .await?
@@ -597,7 +597,7 @@ pub async fn creer_grade(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieGrade>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let mut controle = Controle::default();
     let code = controle.code("code", &saisie.code);
@@ -654,7 +654,7 @@ pub async fn modifier_grade(
     Corps(saisie): Corps<SaisieGrade>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let actuel = charger_grades(&mut op, Some(id))
         .await?
@@ -830,7 +830,7 @@ pub async fn creer_section(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieSection>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let secondaire = charger_niveaux(&mut op)
         .await?
@@ -886,7 +886,7 @@ pub async fn modifier_section(
     Corps(saisie): Corps<SaisieSection>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     verrouiller_structure(&mut op).await?;
     let actuelle = charger_sections(&mut op, Some(id))
         .await?

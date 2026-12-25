@@ -301,7 +301,9 @@ pub async fn valider(
     exiger_classe(&mut op, "attendance.create", &feuille).await?;
     if feuille.status == "open" {
         let cadre = Cadre::charger(&mut op, feuille.class_id, feuille.session_date).await?;
-        cadre.verifier_ecriture(&op, feuille.session_date)?;
+        cadre
+            .verifier_ecriture(&mut op, feuille.session_date)
+            .await?;
         exiger_appel_complet(&mut op, &feuille).await?;
         sqlx::query(
             "UPDATE attendance_sessions
@@ -534,6 +536,7 @@ pub async fn feuille_json(op: &mut Operation<'_>, feuille: &Feuille) -> Result<V
         && Cadre::charger(op, feuille.class_id, feuille.session_date)
             .await?
             .verifier_ecriture(op, feuille.session_date)
+            .await
             .is_ok();
     let verrouillable = feuille.status == "submitted"
         && op

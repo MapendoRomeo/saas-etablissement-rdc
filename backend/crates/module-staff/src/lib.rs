@@ -3,10 +3,12 @@
 mod acces;
 mod affectations;
 mod annees;
+mod avis;
 mod charge;
 mod commun;
 mod comptes;
 mod contrats;
+mod echeances;
 mod employes;
 mod enseignants;
 mod personnes;
@@ -17,6 +19,8 @@ mod types_contrat;
 use axum::Router;
 use axum::routing::{get, post, put};
 use socle::AppState;
+
+pub use echeances::signaler_contrats;
 
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {

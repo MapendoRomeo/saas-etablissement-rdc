@@ -1438,6 +1438,52 @@ async fn chaque_endpoint_exige_sa_permission() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn un_role_limite_a_une_classe_ne_touche_pas_a_l_annee_de_tous() {
+    let banc = banc().await;
+    let ecole = banc.ecole().await;
+    let prefet = banc.compte("PREFET_ETUDES").await;
+    let directeur = banc.compte("DIRECTEUR").await;
+    sqlx::query(
+        "INSERT INTO membership_role_scopes (id, tenant_id, assignment_id, scope_type, scope_id)
+         SELECT gen_random_uuid(), tenant_id, id, 'class', $3
+         FROM membership_role_assignments WHERE tenant_id = $1 AND membership_id = ANY($2)",
+    )
+    .bind(banc.tenant)
+    .bind([prefet.membership_id, directeur.membership_id])
+    .bind(ecole.classe_a)
+    .execute(&banc.admin)
+    .await
+    .expect("portée");
+    let annee = format!("{ANNEES}/{}", ecole.annee);
+    let p1 = format!("{PERIODES}/{}", ecole.periodes[0]);
+    for (compte, methode, chemin, corps) in [
+        (
+            &prefet,
+            "POST",
+            format!("{p1}/status"),
+            json!({ "status": "closed" }),
+        ),
+        (&prefet, "DELETE", p1.clone(), Value::Null),
+        (&prefet, "POST", format!("{annee}/close"), Value::Null),
+        (&directeur, "PUT", "/api/v1/school".to_string(), identite(0)),
+        (
+            &directeur,
+            "POST",
+            "/api/v1/school/campuses".to_string(),
+            json!({ "code": "ANN", "name": "Annexe" }),
+        ),
+    ] {
+        let corps = (!corps.is_null()).then_some(corps);
+        let (statut, reponse) = banc.appeler(methode, &chemin, compte, corps).await;
+        assert_eq!(statut.as_u16(), 403, "{methode} {chemin} : {reponse}");
+    }
+    // Lire l'année reste possible : tous les écrans en dépendent.
+    let (statut, _) = banc.appeler("GET", &annee, &prefet, None).await;
+    assert_eq!(statut.as_u16(), 200);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn un_autre_etablissement_ne_voit_ni_ne_touche_rien() {
     let banc = banc().await;
     let ecole = banc.ecole().await;

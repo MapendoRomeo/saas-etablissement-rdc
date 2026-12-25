@@ -716,3 +716,88 @@ async fn les_inscriptions_suivent_les_droits_et_le_perimetre() {
         .is_ok()
     );
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_famille_apprend_l_inscription_le_changement_de_classe_et_le_depart() {
+    let (banc, ecole) = banc().await;
+    let (aline, benoit) = (&ecole.eleves_a[0], &ecole.eleves_a[1]);
+    let (_, classe) = annee_suivante(&banc, &ecole).await;
+    let ecrire = async |chemin: String, corps: Value| {
+        let (statut, reponse) = banc
+            .appeler("POST", &chemin, &banc.directeur, Some(corps))
+            .await;
+        assert!(statut.is_success(), "{chemin} : {statut} {reponse}");
+    };
+    // Réinscription des deux enfants : seul le lien avec Aline est vérifié.
+    ecrire(
+        format!("{INSCRIPTIONS}/batch"),
+        json!({ "student_ids": [aline.id, benoit.id], "class_id": classe }),
+    )
+    .await;
+    for compte in [&ecole.parent, &ecole.eleve] {
+        let recues = banc.notifications(compte, "enrollment.created").await;
+        assert_eq!(recues.len(), 1, "{recues:?}");
+        let (texte, lien, donnees) = &recues[0];
+        assert!(
+            texte.contains("Kabila Aline")
+                && texte.contains("2e Électronique A")
+                && texte.contains("2027-2028"),
+            "{texte}"
+        );
+        assert_eq!(
+            lien.as_deref(),
+            Some(format!("/famille/{}", aline.id).as_str())
+        );
+        assert_eq!(donnees, &json!({ "student_id": aline.id }));
+    }
+
+    ecrire(
+        format!("{INSCRIPTIONS}/{}/change-class", aline.inscription),
+        json!({
+            "class_id": ecole.classe_b, "effective_date": "2026-10-05",
+            "reason": "Conflit avec un camarade",
+        }),
+    )
+    .await;
+    ecrire(
+        format!("{INSCRIPTIONS}/{}/withdraw", aline.inscription),
+        json!({ "exit_date": "2026-11-20", "reason": "Frais impayés" }),
+    )
+    .await;
+    for compte in [&ecole.parent, &ecole.eleve] {
+        let recues = banc.notifications(compte, "enrollment.class_changed").await;
+        assert_eq!(recues.len(), 2, "{recues:?}");
+        assert!(
+            recues[0].0.contains("1re Électronique B") && recues[0].0.contains("05/10/2026"),
+            "{}",
+            recues[0].0
+        );
+        assert!(recues[1].0.contains("20/11/2026"), "{}", recues[1].0);
+        for (texte, ..) in &recues {
+            assert!(
+                !texte.contains("camarade") && !texte.contains("impayés"),
+                "aucun motif dans le message : {texte}"
+            );
+        }
+    }
+
+    // Une fin d'inscription normale n'est pas un départ, et l'enseignant de la
+    // classe n'est pas de la famille.
+    ecrire(
+        format!("{INSCRIPTIONS}/{}/complete", benoit.inscription),
+        json!({ "exit_date": "2026-12-01" }),
+    )
+    .await;
+    assert_eq!(
+        banc.notifications(&ecole.parent, "enrollment.class_changed")
+            .await
+            .len(),
+        2
+    );
+    assert!(
+        banc.notifications(&ecole.enseignant, "enrollment.class_changed")
+            .await
+            .is_empty()
+    );
+}

@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::commun::{GUICHET, PAIEMENTS, SESSIONS, Scene, id, refuse};
+use crate::commun::{GUICHET, PAIEMENTS, RECUS, SESSIONS, Scene, id, refuse};
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
@@ -576,4 +576,61 @@ async fn le_journal_filtre_recherche_et_totalise_par_devise() {
         .lire(&format!("{PAIEMENTS}?q={numero}"), &scene.comptable)
         .await;
     assert_eq!(page["total"], 1);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_famille_lit_le_nom_du_caissier_jamais_son_compte() {
+    let scene = Scene::ouverte().await;
+    let parent = &scene.ecole.parent;
+    let encaisser = || scene.encaisser(scene.especes(1_000, "USD", &[]));
+    let anonyme = encaisser().await;
+    // Compte sans fiche de personne : son seul libellé est une adresse e-mail.
+    let vu_par_le_parent = async |paiement: &serde_json::Value| {
+        let (_, fiche) = scene
+            .lire(&format!("{PAIEMENTS}/{}", id(paiement)), parent)
+            .await;
+        let (_, liste) = scene.lire(PAIEMENTS, parent).await;
+        let ligne = liste["items"]
+            .as_array()
+            .expect("paiements")
+            .iter()
+            .find(|ligne| ligne["id"] == paiement["id"])
+            .expect("paiement de l'enfant")
+            .clone();
+        let recu = paiement["receipt"]["id"].as_str().expect("reçu");
+        let (_, recu) = scene.lire(&format!("{RECUS}/{recu}"), parent).await;
+        for corps in [&fiche, &liste, &recu] {
+            let texte = corps.to_string();
+            assert!(!texte.contains(&scene.comptable.email), "adresse : {texte}");
+            assert!(
+                !texte.contains(&scene.comptable.user_id.to_string()),
+                "compte : {texte}"
+            );
+        }
+        assert_eq!(fiche["cashier"], ligne["cashier"]);
+        (
+            fiche["cashier"].clone(),
+            recu["snapshot"]["cashier"].clone(),
+        )
+    };
+    assert_eq!(vu_par_le_parent(&anonyme).await, (json!(null), json!(null)));
+
+    scene
+        .banc
+        .personne("Nsimba", "Béatrice", Some(scene.comptable.user_id))
+        .await;
+    let signe = encaisser().await;
+    assert_eq!(
+        vu_par_le_parent(&signe).await,
+        (
+            json!({ "label": "Béatrice Nsimba" }),
+            json!("Béatrice Nsimba")
+        )
+    );
+    // L'école, elle, sait quel compte a encaissé.
+    let (_, fiche) = scene
+        .lire(&format!("{PAIEMENTS}/{}", id(&signe)), &scene.collegue)
+        .await;
+    assert_eq!(fiche["cashier"]["user_id"], json!(scene.comptable.user_id));
 }

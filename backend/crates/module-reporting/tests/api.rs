@@ -517,7 +517,7 @@ async fn la_direction_voit_ce_qui_demande_une_action_avec_son_lien() {
     let reste = chiffre(&accueil, "outstanding");
     assert_eq!(reste["amounts"][0]["currency"], "USD");
     assert_eq!(reste["amounts"][0]["amount_minor"], 8_000);
-    assert_eq!(reste["amounts"][0]["rate"], "20.00");
+    assert_eq!(reste["amounts"][0]["rate"], "20.0000");
     assert_eq!(reste["amounts"][1]["amount_minor"], 280_000);
     for indicateur in accueil["indicators"].as_array().expect("indicateurs") {
         assert!(indicateur["definition"].is_string(), "{indicateur}");
@@ -542,7 +542,7 @@ async fn chaque_role_a_son_accueil_et_rien_de_plus() {
     assert!(codes(&prefet["indicators"]).contains(&"marks_entered"));
     assert!(!codes(&prefet["indicators"]).contains(&"outstanding"));
     // Trois saisies sur quatre attendues : une absence saisie compte.
-    assert_eq!(chiffre(&prefet, "marks_entered")["value"], "75.00");
+    assert_eq!(chiffre(&prefet, "marks_entered")["value"], "75.0000");
 
     let comptable = lire(&banc, "dashboard", &banc.compte("COMPTABLE").await).await;
     assert_eq!(comptable["view"], "finance");
@@ -564,7 +564,7 @@ async fn chaque_role_a_son_accueil_et_rien_de_plus() {
         ["attendance", "absences", "late"]
     );
     // Quatre pointages validés : un absent et un justifié, donc 50 % de présence.
-    assert_eq!(chiffre(&surveillant, "attendance")["value"], "50.00");
+    assert_eq!(chiffre(&surveillant, "attendance")["value"], "50.0000");
     assert_eq!(chiffre(&surveillant, "absences")["value"], 2);
     assert_eq!(surveillant["cash"], Value::Null);
 
@@ -728,7 +728,7 @@ async fn deux_devises_ne_s_additionnent_jamais_sans_equivalent_fige() {
     );
     let classe = ligne(tableau(&rapport, "by_class"), "class", "1re Électronique A");
     assert_eq!(classe["overdue"], montant(3_000, "USD"));
-    assert_eq!(classe["rate"], "20.00");
+    assert_eq!(classe["rate"], "20.0000");
     assert!(rapport["notices"].to_string().contains("1 paiement annulé"));
 
     let francs = lire(&banc, "finance?currency=CDF", &comptable).await;
@@ -823,7 +823,7 @@ async fn les_effectifs_se_lisent_par_classe_sexe_et_section() {
         (&a["girls"], &a["boys"], &a["unspecified"], &a["total"]),
         (&json!(1), &json!(2), &json!(1), &json!(4))
     );
-    assert_eq!(a["occupancy"], "10.00");
+    assert_eq!(a["occupancy"], "10.0000");
     let b = ligne(classes, "class", "1re Électronique B");
     assert_eq!((&b["total"], &b["exits"]), (&json!(1), &json!(1)));
     assert_eq!(classes["totals"][0]["values"]["total"], 5);
@@ -866,7 +866,7 @@ async fn l_assiduite_ne_compte_que_les_appels_valides() {
         (&a["absent"], &a["justified"], &a["late"]),
         (&json!(1), &json!(1), &json!(1))
     );
-    assert_eq!(a["rate"], "50.00");
+    assert_eq!(a["rate"], "50.0000");
     assert_eq!(
         ligne(tableau(&rapport, "by_month"), "month", "2026-10")["sessions"],
         1
@@ -957,9 +957,12 @@ async fn les_resultats_sont_ceux_des_bulletins_publies() {
     assert_eq!(rapport["filters"][0], "Période 1");
     let classe = ligne(tableau(&rapport, "by_class"), "class", "1re Électronique A");
     assert_eq!(classe["published"], 2);
-    assert_eq!(classe["average"], "62.75");
-    assert_eq!(classe["threshold"], "50.00", "la règle du grade l'emporte");
-    assert_eq!(classe["pass_rate"], "50.00");
+    assert_eq!(classe["average"], "62.7500");
+    assert_eq!(
+        classe["threshold"], "50.0000",
+        "la règle du grade l'emporte"
+    );
+    assert_eq!(classe["pass_rate"], "50.0000");
     let maths = ligne(tableau(&rapport, "by_subject"), "subject", "Mathématiques");
     assert_eq!(maths["results"], 1);
     let tranche = ligne(
@@ -969,7 +972,7 @@ async fn les_resultats_sont_ceux_des_bulletins_publies() {
     );
     assert_eq!(tranche["count"], 1);
     let accueil = lire(&banc, "dashboard", &banc.directeur).await;
-    assert_eq!(chiffre(&accueil, "results")["value"], "62.75");
+    assert_eq!(chiffre(&accueil, "results")["value"], "62.7500");
 
     let detail = lire(&banc, &format!("results?class_id={a}"), &banc.directeur).await;
     let eleves = tableau(&detail, "by_student")["rows"]
@@ -1289,6 +1292,85 @@ async fn un_role_limite_a_une_classe_n_en_voit_pas_d_autre() {
     let csv = String::from_utf8(octets).expect("UTF-8");
     assert_eq!(csv.lines().count(), 5, "l'en-tête et quatre élèves : {csv}");
     assert!(!csv.contains("Lukusa"));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_accueil_d_un_role_limite_ne_compte_ni_les_paies_ni_les_depenses() {
+    let (banc, ecole) = banc().await;
+    let comptable = banc.compte("COMPTABLE").await;
+    argent(&banc, &ecole).await;
+    let rubrique = Uuid::now_v7();
+    sql(
+        &banc,
+        "INSERT INTO expense_categories (tenant_id, id, code, name) VALUES ($1, $2, 'F', 'Fournitures')",
+        &[rubrique],
+    )
+    .await;
+    sql(
+        &banc,
+        "INSERT INTO expenses (tenant_id, id, academic_year_id, number, category_id,
+                               description, amount_minor, currency, base_amount_minor,
+                               expense_date, status, created_by)
+         VALUES ($1, gen_random_uuid(), $2, 'D-1', $3, 'Craies', 500, 'USD', 500, current_date,
+                 'submitted', $4)",
+        &[ecole.annee, rubrique, comptable.user_id],
+    )
+    .await;
+    sql(
+        &banc,
+        "INSERT INTO payroll_runs (tenant_id, id, period_label, period_start, period_end,
+                                   base_currency, status, created_by)
+         VALUES ($1, gen_random_uuid(), 'Novembre', DATE '2026-11-01', DATE '2026-11-30', 'USD',
+                 'calculated', $2)",
+        &[comptable.user_id],
+    )
+    .await;
+    sql(
+        &banc,
+        "INSERT INTO refunds (tenant_id, id, payment_id, number, amount_minor, currency,
+                              base_amount_minor, reason, requested_by)
+         SELECT p.tenant_id, gen_random_uuid(), p.id, 'R-' || p.number, 100, p.currency, 100,
+                'Trop-perçu', $2
+         FROM payments p WHERE p.tenant_id = $1",
+        &[comptable.user_id],
+    )
+    .await;
+    let decisions = [
+        "payroll.approve",
+        "payroll.pay",
+        "expense.manage",
+        "payment.refund",
+        "exchange_rate.manage",
+    ];
+    let codes_vus = |accueil: &Value| {
+        [
+            "payroll_to_approve",
+            "expenses_to_approve",
+            "refunds_to_approve",
+        ]
+        .map(|code| action(accueil, code).map_or(json!(0), |action| action["count"].clone()))
+    };
+    let vus = codes_vus(&lire(&banc, "dashboard", &banc.directeur).await);
+    let remboursements = vus[2].as_i64().expect("remboursements");
+    assert_eq!(vus[..2], [json!(1), json!(1)]);
+    assert!(remboursements > 0);
+    // Paies et dépenses n'appartiennent à aucune classe ; un remboursement suit
+    // l'élève du paiement.
+    let limite = compte_limite(&banc, ecole.classe_a, &decisions).await;
+    let en_a: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM refunds r
+         JOIN payments p ON p.tenant_id = r.tenant_id AND p.id = r.payment_id
+         JOIN enrollments e ON e.tenant_id = p.tenant_id AND e.student_id = p.student_id
+         WHERE r.tenant_id = $1 AND e.class_id = $2 AND e.status = 'active'",
+    )
+    .bind(banc.tenant)
+    .bind(ecole.classe_a)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("remboursements de la classe");
+    let vus = codes_vus(&lire(&banc, "dashboard", &limite).await);
+    assert_eq!(vus, [json!(0), json!(0), json!(en_a)]);
 }
 
 #[tokio::test]

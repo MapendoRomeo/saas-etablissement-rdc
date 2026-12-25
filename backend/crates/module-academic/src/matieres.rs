@@ -143,7 +143,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieMatiere>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let fiche = controler(&saisie)?;
     let id = Uuid::now_v7();
     sqlx::query(
@@ -181,7 +181,7 @@ pub async fn modifier(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<SaisieMatiere>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, ECRITURE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, ECRITURE).await?;
     let actuelle = matiere_par_id(&mut op, id).await?;
     exiger_version(saisie.version, actuelle.version)?;
     let fiche = controler(&saisie)?;

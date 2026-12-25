@@ -120,6 +120,26 @@ task definition, rôles IAM et rotation :
 PostgreSQL et provisionnement du mot de passe `app_rw` :
 [`docs/runbooks/multi-tenant-rls.md`](multi-tenant-rls.md) § 2.1.
 
+### 5.1 Réglages des services
+
+Tous sont facultatifs : sans eux, le service démarre et la fonction correspondante
+reste indisponible, visiblement. Une valeur présente mais invalide empêche le
+démarrage.
+
+| Variable | `api` | `worker` | Effet |
+|---|:---:|:---:|---|
+| `SMTP_HOST`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD` | oui | oui | Invitations et mot de passe (`api`), notifications (`worker`). Sans `SMTP_HOST`, aucun e-mail ne part |
+| `SMTP_PORT`, `SMTP_TLS`, `SMTP_TIMEOUT_SECONDS` | oui | oui | `starttls` sur 587 par défaut ; `none` n'est accepté que vers `localhost` |
+| `WEB_PUBLIC_URL` | oui | oui | Base des liens envoyés par e-mail |
+| `S3_*` | oui | oui | Dépôt et téléchargement par URL signée, lecture par l'analyse |
+| `CLAMAV_ADDR` | | oui | `hôte:port` de clamd. Sans lui, un document déposé reste « en attente d'analyse » |
+| `WORKER_POLL_SECONDS` | | oui | Attente quand la file d'événements est vide (2 s) |
+| `API_DB_MAX_CONNECTIONS` | oui | | Connexions PostgreSQL au plus, 20 par défaut ; à dimensionner avec le nombre d'instances |
+
+`SMTP_USERNAME`, `SMTP_PASSWORD` et les clés S3 viennent de Secrets Manager, comme
+les autres secrets. Le worker supporte plusieurs instances : un événement n'est
+réclamé que par une seule à la fois.
+
 ## 6. Rollback (annulation de déploiement sans perte de données)
 
 1. `Actions → Deploy staging → Run workflow`.

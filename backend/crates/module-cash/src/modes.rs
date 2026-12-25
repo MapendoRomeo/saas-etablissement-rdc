@@ -102,7 +102,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<SaisieMode>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     let mut controle = Controle::default();
     let nom = controle.texte("name", &saisie.name, 2, 60);
     let code = controle.code(saisie.code.as_deref(), &nom);
@@ -144,7 +144,7 @@ pub async fn modifier(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<SaisieMode>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "fee.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "fee.manage").await?;
     let mut controle = Controle::default();
     let nom = controle.texte("name", &saisie.name, 2, 60);
     if !GENRES.contains(&saisie.kind.as_str()) {

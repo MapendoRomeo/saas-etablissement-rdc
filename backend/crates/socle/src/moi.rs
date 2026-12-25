@@ -4,12 +4,15 @@
 //! sections utiles. C'est un confort d'affichage : chaque endpoint revérifie
 //! la permission et le périmètre.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::perimetre;
 use crate::requete::{Acteur, Resultat};
 use crate::state::AppState;
 
@@ -96,6 +99,12 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
         .fetch_one(&mut *op)
         .await?;
 
+    let limitees = if proprietaire {
+        BTreeSet::new()
+    } else {
+        perimetre::permissions_limitees(&mut op, tenant_id, acteur.session.membership_id).await?
+    };
+
     let permissions: Vec<&String> = op.droits().permissions.iter().collect();
     let (personne, profils) = match &profils {
         Some((id, nom, enseignant, eleve, tuteur, employe)) => (
@@ -124,6 +133,7 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
             "kind": kind, "code": code, "name": name,
         })).collect::<Vec<_>>(),
         "permissions": permissions,
+        "limited_permissions": limitees,
         "platform_permissions": globales,
         "modules": modules,
         "person": personne,

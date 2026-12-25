@@ -376,7 +376,7 @@ pub async fn creer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<NouvelEnseignant>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "teacher.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "teacher.manage").await?;
     let mut controle = Controle::default();
     let profil_saisi = saisie.profil.valider(&mut controle, "");
     let tenant_id = acteur.tenant_id();
@@ -460,7 +460,7 @@ pub async fn modifier(
     Identifiant(id): Identifiant,
     Corps(saisie): Corps<ModificationEnseignant>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "teacher.manage").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "teacher.manage").await?;
     let avant: Avant = sqlx::query_as(
         "SELECT t.code, t.teacher_type, t.qualifications, t.status, t.version,
                 e.status AS employee_status,

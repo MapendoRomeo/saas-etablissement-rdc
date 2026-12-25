@@ -286,6 +286,10 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
         )
         .await?;
     let corps = detailler(&mut op, id).await?;
+    // Le détail porte les notes, le rang et la décision : l'ouvrir laisse la
+    // même trace que le télécharger (US-12-06).
+    op.auditer("reportcard.viewed", "report_card", Some(id), None, None)
+        .await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
 }

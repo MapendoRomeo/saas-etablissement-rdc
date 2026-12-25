@@ -36,7 +36,9 @@ pub async fn approuver(
     entetes: HeaderMap,
     Corps(saisie): Corps<Approbation>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.approve").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "payroll.approve")
+        .await?;
     let cycle = verrouiller(&mut op, id).await?;
     if cycle.status != "calculated" {
         return Err(statut_inattendu(&cycle, "approuver"));
@@ -204,7 +206,7 @@ pub async fn verser(
     entetes: HeaderMap,
     Corps(saisie): Corps<Versement>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "payroll.pay").await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.pay").await?;
     exiger_confirmation(&mut op, &etat, &entetes).await?;
     if let Some(reponse) = op.reprendre(PORTEE, &cle, &(id, &saisie)).await? {
         return Ok(reponse);

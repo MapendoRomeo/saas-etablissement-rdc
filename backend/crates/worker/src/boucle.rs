@@ -180,8 +180,9 @@ fn journaliser(
     }
 }
 
-/// Chaque heure : purge des événements traités et échéances d'abonnement.
-/// Rejouable, donc sans risque avec plusieurs workers.
+/// Chaque heure : purge des événements traités, échéances d'abonnement, factures
+/// en retard et contrats à terme. Rejouable, donc sans risque avec plusieurs
+/// workers.
 pub async fn entretenir(db: TenantDb, mut arret: watch::Receiver<bool>) {
     let mut horloge = interval(PERIODE_ENTRETIEN);
     horloge.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -198,6 +199,16 @@ pub async fn entretenir(db: TenantDb, mut arret: watch::Receiver<bool>) {
         match module_platform::traiter_echeances(&db).await {
             Ok(bilan) => tracing::info!(?bilan, "abonnements_echeances"),
             Err(erreur) => tracing::error!(%erreur, "abonnements_echeances_impossibles"),
+        }
+        match module_finance::signaler_retards(&db).await {
+            Ok(0) => {}
+            Ok(echeances) => tracing::info!(echeances, "factures_en_retard_signalees"),
+            Err(erreur) => tracing::error!(%erreur, "factures_en_retard_impossibles"),
+        }
+        match module_staff::signaler_contrats(&db).await {
+            Ok(0) => {}
+            Ok(contrats) => tracing::info!(contrats, "contrats_a_terme_signales"),
+            Err(erreur) => tracing::error!(%erreur, "contrats_a_terme_impossibles"),
         }
     }
 }

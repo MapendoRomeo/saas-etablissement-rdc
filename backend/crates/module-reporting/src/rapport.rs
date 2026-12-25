@@ -78,7 +78,10 @@ impl Cellule {
             Self::Vide => Value::Null,
             Self::Texte(texte) => json!(texte),
             Self::Entier(nombre) => json!(nombre),
-            Self::Decimal(nombre) => json!(deux_decimales(*nombre)),
+            Self::Decimal(nombre) if nature == Nature::Pourcentage => {
+                json!(pourcentage_transmis(*nombre))
+            }
+            Self::Decimal(nombre) => json!(fixer(*nombre, 2)),
             Self::Montant(mineur, devise) => {
                 json!({ "amount_minor": mineur, "currency": devise })
             }
@@ -110,10 +113,16 @@ pub fn pourcentage(partie: i64, total: i64) -> Option<Decimal> {
     (total > 0).then(|| Decimal::from(partie) * Decimal::ONE_HUNDRED / Decimal::from(total))
 }
 
-/// Deux décimales, arrondi au plus proche : « 95.50 ».
-pub fn deux_decimales(nombre: Decimal) -> String {
-    let arrondi = nombre.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
-    format!("{arrondi:.2}")
+/// Pourcentage tel que l'API le transmet : « 94.3459 ». L'écran arrondit à son
+/// tour ; avec deux décimales ici, 94,3459 devenait 94,35 puis 94,4.
+pub fn pourcentage_transmis(nombre: Decimal) -> String {
+    fixer(nombre, 4)
+}
+
+/// Nombre fixe de décimales, arrondi au plus proche.
+fn fixer(nombre: Decimal, decimales: u32) -> String {
+    let arrondi = nombre.round_dp_with_strategy(decimales, RoundingStrategy::MidpointAwayFromZero);
+    format!("{arrondi:.precision$}", precision = decimales as usize)
 }
 
 #[derive(Debug, Clone)]
@@ -307,9 +316,30 @@ mod tests {
         assert_eq!(Cellule::part(0, 0), Cellule::Vide);
         assert_eq!(
             Cellule::part(2, 3).en_json(Nature::Pourcentage),
-            json!("66.67")
+            json!("66.6667")
         );
-        assert_eq!(deux_decimales(Decimal::from(50)), "50.00");
+        assert_eq!(pourcentage_transmis(Decimal::from(50)), "50.0000");
+        assert_eq!(
+            Cellule::Decimal(Decimal::from(8)).en_json(Nature::Decimal),
+            json!("8.00")
+        );
+    }
+
+    #[test]
+    fn un_pourcentage_n_est_arrondi_qu_une_fois() {
+        // 3 988 présences sur 4 227 appels : 94,3459 %, donc 94,3 et non 94,4.
+        let presence = Cellule::part(3_988, 4_227);
+        let transmis = presence.en_json(Nature::Pourcentage);
+        assert_eq!(transmis, json!("94.3459"));
+        let lu: Decimal = transmis
+            .as_str()
+            .and_then(|texte| texte.parse().ok())
+            .expect("décimal");
+        assert_eq!(decimal_fr(lu), "94,3", "à l'écran");
+        let Cellule::Decimal(exact) = presence else {
+            panic!("pourcentage attendu");
+        };
+        assert_eq!(decimal_fr(exact), "94,3", "dans le PDF");
     }
 
     #[test]

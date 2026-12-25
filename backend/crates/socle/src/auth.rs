@@ -32,6 +32,7 @@ use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::alertes_compte::signaler_appareil;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
 use crate::mfa::charger_etat_mfa;
 use crate::observability::RequestContext;
@@ -738,6 +739,15 @@ pub async fn finaliser_connexion(
     )
     .await
     .map_err(|err| erreur_interne(context, &err))?;
+    signaler_appareil(
+        state,
+        context,
+        user_id,
+        *tenant_id,
+        jetons.session_id,
+        agent.as_deref(),
+    )
+    .await;
 
     Ok(payload_session_ouverte(
         user_id,

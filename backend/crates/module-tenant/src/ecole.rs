@@ -139,7 +139,9 @@ pub async fn enregistrer(
     State(etat): State<AppState>,
     Corps(corps): Corps<SaisieEcole>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "tenant.settings.update").await?;
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, "tenant.settings.update")
+        .await?;
     let (identite, devise) = corps.verifier()?;
     let avant = charger(&mut op).await?;
     if avant.version != corps.version {

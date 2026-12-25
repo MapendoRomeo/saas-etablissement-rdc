@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::commun::{PAIEMENTS, RECUS, Scene, id, refuse};
 
@@ -124,6 +125,51 @@ async fn un_recu_ne_se_modifie_pas_et_une_alteration_bloque_l_impression() {
         (statut, &corps["code"]),
         (StatusCode::INTERNAL_SERVER_ERROR, &json!("INTERNAL_ERROR"))
     );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_enseignant_aussi_parent_ouvre_le_recu_de_son_enfant() {
+    let scene = Scene::ouverte().await;
+    let mut recus = Vec::new();
+    for rang in [2, 3] {
+        let facture = scene.facture(rang, "USD", 1_000).await;
+        let mut corps = scene.especes(1_000, "USD", &[(facture, 1_000)]);
+        corps["student_id"] = json!(scene.ecole.eleves_a[rang].id);
+        recus.push(format!("{}/pdf", recu_de(&scene.encaisser(corps).await)));
+    }
+    // Lien vérifié, sans rôle PARENT : c'est le rattachement d'un compte existant.
+    let agent = &scene.ecole.enseignant;
+    let tuteur = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO guardians (id, tenant_id, person_id)
+         SELECT $1, tenant_id, id FROM persons WHERE tenant_id = $2 AND user_id = $3",
+    )
+    .bind(tuteur)
+    .bind(scene.banc.tenant)
+    .bind(agent.user_id)
+    .execute(&scene.banc.admin)
+    .await
+    .expect("tuteur");
+    sqlx::query(
+        "INSERT INTO guardian_students
+             (id, tenant_id, guardian_id, student_id, verified_by, relationship_type, verified_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'father', now())",
+    )
+    .bind(scene.banc.tenant)
+    .bind(tuteur)
+    .bind(scene.ecole.eleves_a[2].id)
+    .bind(scene.banc.directeur.user_id)
+    .execute(&scene.banc.admin)
+    .await
+    .expect("lien vérifié");
+    for (recu, attendu) in recus.iter().zip([StatusCode::OK, StatusCode::FORBIDDEN]) {
+        let (statut, _, _) = scene
+            .banc
+            .appeler_brut("GET", recu, Some(agent), None, &[])
+            .await;
+        assert_eq!(statut, attendu, "{recu}");
+    }
 }
 
 #[tokio::test]

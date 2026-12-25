@@ -36,7 +36,7 @@ pub async fn dupliquer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Duplication>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let mut details = Vec::new();
     controler_jour("day_of_week", saisie.day_of_week, &mut details);
     controler_niveau(
@@ -121,7 +121,7 @@ pub async fn composer(
     State(etat): State<AppState>,
     Corps(saisie): Corps<Journee>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, CADRE).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, CADRE).await?;
     let mut details = Vec::new();
     controler_jour("day_of_week", saisie.day_of_week, &mut details);
     controler_niveau(

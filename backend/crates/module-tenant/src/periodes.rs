@@ -58,7 +58,7 @@ pub async fn creer(
     Path(annee): Path<String>,
     Corps(mut corps): Corps<SaisiePeriode>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let annee = identifiant(&annee, ANNEE_ABSENTE)?;
     let annee = verrouiller_annee(&mut op, acteur.tenant_id(), annee).await?;
     annee.exiger_modifiable()?;
@@ -79,7 +79,7 @@ pub async fn modifier(
     Path(id): Path<String>,
     Corps(mut corps): Corps<SaisiePeriode>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, PERIODE_ABSENTE)?;
     let (annee, _) = verrouiller_par_periode(&mut op, id).await?;
     annee.exiger_modifiable()?;
@@ -98,7 +98,7 @@ pub async fn supprimer(
     Path(id): Path<String>,
 ) -> Resultat {
     let tenant_id = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, PERIODE_ABSENTE)?;
     let (annee, periode) = verrouiller_par_periode(&mut op, id).await?;
     annee.exiger_modifiable()?;
@@ -202,7 +202,7 @@ pub async fn changer_statut(
     Path(id): Path<String>,
     Corps(corps): Corps<ChangementStatut>,
 ) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, GESTION).await?;
+    let mut op = acteur.ouvrir_etablissement(&etat, GESTION).await?;
     let id = identifiant(&id, PERIODE_ABSENTE)?;
     let (annee, periode) = verrouiller_par_periode(&mut op, id).await?;
     if !matches!(
