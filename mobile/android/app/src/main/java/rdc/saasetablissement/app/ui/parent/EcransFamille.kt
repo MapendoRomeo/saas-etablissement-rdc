@@ -706,10 +706,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.lignesFinances(
             if (index > 0) Separateur()
             Ligne(
                 titre = facture.numero ?: "Facture",
-                detail = listOfNotNull(
-                    etatFacture(facture),
-                    Formats.lireDate(facture.echeance)?.let { "échéance ${Formats.dateCourte(it)}" },
-                ).joinToString(" · "),
+                detail = detailFacture(facture),
                 fin = { Valeur(Formats.montant(facture.total, facture.devise)) },
                 onClick = {
                     ouvrir(Route.Document(TypeDocument.Facture, facture.id, facture.numero ?: "Facture"))
@@ -756,11 +753,19 @@ private fun BlocDevise(total: TotalDevise) = SurAplat(
     )
     // Une devise soldée n'a pas de reste à montrer en grand.
     if (total.solde > 0) GrandChiffre(Formats.montant(total.solde, total.devise))
-    Avancement(partFaite(total.paye, total.facture))
+    // Le hachuré est ce qui reste dû : les avoirs n'en font plus partie.
+    val du = total.facture - total.avoirs
+    if (du > 0) Avancement(partFaite(total.paye, du))
     Text(
         "Payé ${Formats.montant(total.paye, total.devise)} sur ${Formats.montant(total.facture, total.devise)} facturés",
         style = MaterialTheme.typography.bodyMedium,
     )
+    if (total.avoirs > 0) {
+        Text(
+            "Avoirs déduits : ${Formats.montant(total.avoirs, total.devise)}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
     if (total.enRetard > 0) {
         StatutCapsule("Dont ${Formats.montant(total.enRetard, total.devise)} en retard", Ton.Danger)
     }
@@ -768,8 +773,25 @@ private fun BlocDevise(total: TotalDevise) = SurAplat(
 
 internal fun etatFacture(facture: Facture): String = when {
     facture.enRetard -> "En retard, reste ${Formats.montant(facture.solde, facture.devise)}"
+    facture.soldeeParAvoir -> "Soldée par avoir"
     facture.status == "paid" -> "Payée"
-    facture.status == "partially_paid" -> "Reste ${Formats.montant(facture.solde, facture.devise)}"
     facture.status == "void" -> "Annulée"
+    // Un avoir réduit le reste même quand rien n'est encore payé.
+    facture.status == "partially_paid" || facture.avoir > 0 ->
+        "Reste ${Formats.montant(facture.solde, facture.devise)}"
     else -> "À payer"
+}
+
+/** Sous le numéro : la remise que le total comprend déjà, puis l'avoir qui l'a baissé. */
+internal fun detailFacture(facture: Facture): String {
+    fun deduction(libelle: String, montant: Long) =
+        if (montant > 0) "$libelle : ${Formats.montant(montant, facture.devise)}" else null
+    return listOfNotNull(
+        deduction("Remise déjà comprise", facture.remise),
+        deduction("Avoir déduit", facture.avoir),
+        listOfNotNull(
+            etatFacture(facture),
+            Formats.lireDate(facture.echeance)?.let { "échéance ${Formats.dateCourte(it)}" },
+        ).joinToString(" · "),
+    ).joinToString("\n")
 }

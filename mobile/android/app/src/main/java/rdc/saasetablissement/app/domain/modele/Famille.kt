@@ -83,6 +83,7 @@ data class FinancesEnfant(
 data class TotalDevise(
     @SerialName("currency") val devise: String,
     @SerialName("invoiced_minor") val facture: Long = 0,
+    @SerialName("credited_minor") val avoirs: Long = 0,
     @SerialName("paid_minor") val paye: Long = 0,
     @SerialName("balance_minor") val solde: Long = 0,
     @SerialName("overdue_minor") val enRetard: Long = 0,
@@ -95,12 +96,19 @@ data class Facture(
     @SerialName("issue_date") val emission: String? = null,
     @SerialName("due_date") val echeance: String? = null,
     @SerialName("currency") val devise: String,
+    /** Remise déjà déduite du total. */
+    @SerialName("discount_minor") val remise: Long = 0,
     @SerialName("total_minor") val total: Long,
+    /** Avoirs, à déduire du total pour retrouver le reste. */
+    @SerialName("credited_minor") val avoir: Long = 0,
     @SerialName("paid_minor") val paye: Long = 0,
     @SerialName("balance_minor") val solde: Long = 0,
     val status: String = "",
     @SerialName("overdue") val enRetard: Boolean = false,
-)
+) {
+    /** Des avoirs couvrent tout : personne n'a payé, « Payée » serait faux. */
+    val soldeeParAvoir: Boolean get() = status == "paid" && avoir > 0 && avoir >= total
+}
 
 @Serializable
 data class PaiementRecu(

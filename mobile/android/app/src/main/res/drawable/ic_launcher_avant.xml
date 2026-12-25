@@ -1,16 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Le cahier et son étiquette : même dessin que l'icône du site et de l'iPhone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M52,45C47,41 40,39.5 33,39.5L33,64C40,64 47,65.5 52,69.5Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M56,45C61,41 68,39.5 75,39.5L75,64C68,64 61,65.5 56,69.5Z" />
-    <path
-        android:fillColor="#FFF2B705"
-        android:pathData="M64,40.8C66,40.2 68,39.9 70,39.7L70,52L67,49.4L64,52Z" />
+    <group
+        android:pivotX="53.2"
+        android:pivotY="54"
+        android:rotation="-8"
+        android:scaleX="0.8"
+        android:scaleY="0.8"
+        android:translateX="-0.4"
+        android:translateY="-0.4">
+        <path
+            android:fillColor="#FFF4F1E6"
+            android:pathData="M42.6,31.1h32a5.5,5.5 0 0 1 5.5,5.5v42a5.5,5.5 0 0 1 -5.5,5.5h-32a5.5,5.5 0 0 1 -5.5,-5.5v-42a5.5,5.5 0 0 1 5.5,-5.5z" />
+        <path
+            android:fillColor="#FFFFD873"
+            android:pathData="M37,26h36a6,6 0 0 1 6,6v44a6,6 0 0 1 -6,6H37z" />
+        <path
+            android:fillColor="#FFEEB93F"
+            android:pathData="M37.6,26H35a6,6 0 0 0 -6,6v44a6,6 0 0 0 6,6h2.6z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M47.5,35.5h21a4,4 0 0 1 4,4v11a4,4 0 0 1 -4,4h-21a4,4 0 0 1 -4,-4v-11a4,4 0 0 1 4,-4z" />
+        <path
+            android:pathData="M49,42h18M49,48.5h11"
+            android:strokeWidth="3"
+            android:strokeColor="#FF0F5C6E"
+            android:strokeLineCap="round" />
+    </group>
 </vector>

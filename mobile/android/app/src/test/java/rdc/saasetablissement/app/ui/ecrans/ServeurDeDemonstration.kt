@@ -166,13 +166,13 @@ class ServeurDeDemonstration(private val role: String) {
             {"date":"2026-10-08","session_type":"daily","status":"late","minutes_late":15,"note":null},
             {"date":"2026-10-12","session_type":"daily","status":"absent_justified","minutes_late":null,"note":null}]}"""
 
-        const val FINANCES = """{"currency_totals":[{"currency":"USD","invoiced_minor":120000,"paid_minor":60000,"balance_minor":60000,"overdue_minor":20000},
+        const val FINANCES = """{"currency_totals":[{"currency":"USD","invoiced_minor":120000,"credited_minor":20000,"paid_minor":40000,"balance_minor":60000,"overdue_minor":20000},
             {"currency":"CDF","invoiced_minor":125000,"paid_minor":125000,"balance_minor":0,"overdue_minor":0}],
             "invoices":[{"id":"f1","number":"FAC-2026-00031","issue_date":"2026-09-01","due_date":"2026-10-01","currency":"USD",
-             "total_minor":120000,"paid_minor":60000,"balance_minor":60000,"status":"partially_paid","overdue":true},
+             "discount_minor":15000,"total_minor":120000,"credited_minor":20000,"paid_minor":40000,"balance_minor":60000,"status":"partially_paid","overdue":true},
              {"id":"f2","number":"FAC-2026-00032","issue_date":"2026-09-01","due_date":"2026-10-01","currency":"CDF",
              "total_minor":125000,"paid_minor":125000,"balance_minor":0,"status":"paid","overdue":false}],
-            "payments":[{"id":"p1","number":"PAI-2026-00020","paid_at":"2026-09-15T08:00:00Z","amount_minor":60000,"currency":"USD",
+            "payments":[{"id":"p1","number":"PAI-2026-00020","paid_at":"2026-09-15T08:00:00Z","amount_minor":40000,"currency":"USD",
              "method":{"id":"x","name":"Espèces"},"receipt_id":"r1","receipt_number":"REC-2026-00020"}]}"""
 
         const val APPAREILS = """{"sessions":[{"id":"1","current":true,"device":"Navigateur · Android","ip_address":"192.0.2.10",

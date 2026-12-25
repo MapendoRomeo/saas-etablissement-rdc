@@ -132,6 +132,32 @@ final class ContratsTests: XCTestCase {
         XCTAssertEqual(finances.payments[0].method?.texte, "Espèces")
     }
 
+    func testUneFactureDitSaRemiseEtSesAvoirs() throws {
+        func facture(_ suite: String) throws -> FinancesEnfant.Facture {
+            try lire(FinancesEnfant.self, """
+            {"currency_totals":[],"payments":[],"invoices":[{"id":"\(a)","number":"FAC-2026-00001","currency":"USD",
+              "issue_date":"2026-09-10","due_date":"2026-10-10","overdue":false,"total_minor":12000,\(suite)}]}
+            """).invoices[0]
+        }
+
+        let corrigee = try facture("""
+        "discount_minor":2000,"credited_minor":3000,"paid_minor":0,"balance_minor":9000,"status":"issued",
+        "credit_notes":[{"id":"\(b)","number":"AV-2026-00001","amount_minor":3000,"released_minor":0,
+          "reason":"Erreur de tarif","issued_at":"2026-09-12T08:00:00Z"}]
+        """)
+        XCTAssertEqual(corrigee.deductions.map(\.libelle), ["Remise déjà comprise", "Avoir déduit"])
+        XCTAssertEqual(corrigee.deductions.map(\.montant.texte), ["20,00\u{00A0}USD", "30,00\u{00A0}USD"])
+        XCTAssertEqual(corrigee.libelleEtat, "À payer")
+
+        let couverte = try facture(#""credited_minor":12000,"paid_minor":0,"balance_minor":0,"status":"paid""#)
+        XCTAssertEqual(couverte.libelleEtat, "Soldée par avoir", "Personne n'a payé cette facture.")
+
+        // Une API plus ancienne ne parle ni de remise ni d'avoir.
+        let ancienne = try facture(#""paid_minor":12000,"balance_minor":0,"status":"paid""#)
+        XCTAssertTrue(ancienne.deductions.isEmpty)
+        XCTAssertEqual(ancienne.libelleEtat, "Payée")
+    }
+
     func testLEmploiDuTempsTrouveLeProchainCours() throws {
         let semaine = try lire(EmploiDuTemps.self, """
         {"slots":[],"status":"published","published_at":"2026-09-01T00:00:00Z","entries":[

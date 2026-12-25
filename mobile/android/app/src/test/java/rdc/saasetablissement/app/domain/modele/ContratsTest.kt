@@ -80,6 +80,25 @@ class ContratsTest {
         assertEquals(100_000L, finances.totaux.single().solde)
         assertTrue(finances.factures.single().enRetard)
         assertEquals("Espèces", finances.paiements.single().moyen)
+        // Une API plus ancienne ne parle pas d'avoirs.
+        assertEquals(0L, finances.totaux.single().avoirs)
+        assertEquals(0L, finances.factures.single().avoir)
+    }
+
+    @Test
+    fun `une facture porte sa remise et ses avoirs`() {
+        val finances: FinancesEnfant = lire(
+            """{"currency_totals":[{"currency":"USD","invoiced_minor":12000,"credited_minor":3000,"paid_minor":0,
+                "balance_minor":9000,"overdue_minor":0}],
+                "invoices":[{"id":"f1","number":"FAC-2026-00001","issue_date":"2026-09-01","due_date":"2026-10-01",
+                "currency":"USD","subtotal_minor":14000,"discount_minor":2000,"total_minor":12000,"credited_minor":3000,
+                "paid_minor":0,"balance_minor":9000,"status":"issued","overdue":false,
+                "credit_notes":[{"id":"a1","number":"AV-2026-00001","amount_minor":3000,"released_minor":0,
+                "reason":"Erreur de tarif","issued_at":"2026-09-10T08:00:00Z"}]}],"payments":[]}""",
+        )
+        assertEquals(3_000L, finances.totaux.single().avoirs)
+        assertEquals(2_000L, finances.factures.single().remise)
+        assertEquals(3_000L, finances.factures.single().avoir)
     }
 
     @Test

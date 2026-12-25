@@ -143,7 +143,11 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
         public let issueDate: JourCalendaire?
         public let dueDate: JourCalendaire?
         public let currency: String
+        /// Remise déjà déduite du total ; absente d'une API plus ancienne.
+        public let discountMinor: Int64?
         public let totalMinor: Int64
+        /// Avoirs, à déduire du total pour retrouver le reste ; absents d'une API plus ancienne.
+        public let creditedMinor: Int64?
         public let paidMinor: Int64
         public let balanceMinor: Int64
         public let status: Etat
@@ -153,16 +157,37 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
         public var regle: Montant { Montant(unitesMineures: paidMinor, devise: currency) }
         public var solde: Montant { Montant(unitesMineures: balanceMinor, devise: currency) }
 
+        /// Remise que le total comprend déjà, puis avoir qui l'a baissé ; vide quand il n'y en a pas.
+        public var deductions: [Deduction] {
+            [
+                Deduction(libelle: "Remise déjà comprise", montant: Montant(unitesMineures: discountMinor ?? 0, devise: currency)),
+                Deduction(libelle: "Avoir déduit", montant: Montant(unitesMineures: creditedMinor ?? 0, devise: currency)),
+            ].filter { $0.montant.unitesMineures > 0 }
+        }
+
+        /// Des avoirs couvrent tout : personne n'a payé, « Payée » serait faux.
+        private var soldeeParAvoir: Bool {
+            let avoirs = creditedMinor ?? 0
+            return avoirs > 0 && avoirs >= totalMinor
+        }
+
         public var libelleEtat: String {
             if overdue == true { return "En retard" }
             switch status {
             case .brouillon: return "Brouillon"
             case .emise: return "À payer"
             case .partielle: return "Partiellement payée"
-            case .payee: return "Payée"
+            case .payee: return soldeeParAvoir ? "Soldée par avoir" : "Payée"
             case .annulee: return "Annulée"
             case .inconnu: return "État inconnu"
             }
+        }
+
+        public struct Deduction: Equatable, Hashable, Identifiable, Sendable {
+            public let libelle: String
+            public let montant: Montant
+
+            public var id: String { libelle }
         }
     }
 

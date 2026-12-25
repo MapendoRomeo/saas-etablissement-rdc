@@ -79,6 +79,11 @@ private struct LigneFacture: View {
                 Spacer(minLength: 8)
                 Text(facture.total.texte).monospacedDigit().accessibilityLabel(facture.total.texteAccessible)
             }
+            ForEach(facture.deductions) { deduction in
+                Text("\(deduction.libelle) : \(deduction.montant.texte)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityLabel("\(deduction.libelle) : \(deduction.montant.texteAccessible)")
+            }
             StatutEnLigne(texte: facture.libelleEtat, ton: ton, symbole: facture.overdue == true ? "clock" : "hourglass")
             if facture.balanceMinor > 0, facture.balanceMinor != facture.totalMinor {
                 Text("Reste \(facture.solde.texte)").font(.subheadline).foregroundStyle(.secondary)

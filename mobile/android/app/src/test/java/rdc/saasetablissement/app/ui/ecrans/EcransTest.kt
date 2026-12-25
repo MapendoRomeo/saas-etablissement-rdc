@@ -218,6 +218,9 @@ class EcransTest {
 
         toucher("Paiements")
         attendre("FAC-2026-00031")
+        attendre("Avoirs déduits : 200,00")
+        attendre("Remise déjà comprise : 150,00")
+        attendre("Avoir déduit : 200,00")
         controler("parent-paiements")
 
         toucher("Notifications")
