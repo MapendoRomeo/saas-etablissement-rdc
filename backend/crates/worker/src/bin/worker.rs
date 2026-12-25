@@ -1,8 +1,8 @@
 //! Processus worker : racine de composition des traitements asynchrones.
 //!
 //! Il traite la file `outbox_events` (e-mails des notifications, contrôle et
-//! analyse des documents) et les tâches horaires, avec le rôle applicatif
-//! `app_rw` uniquement. Chaque service externe est facultatif ; une
+//! analyse des documents, gros exports) et les tâches horaires, avec le rôle
+//! applicatif `app_rw` uniquement. Chaque service externe est facultatif ; une
 //! configuration présente mais invalide empêche le démarrage.
 //!
 //! | Variable | Effet |
@@ -10,6 +10,7 @@
 //! | `SMTP_*` ou `MAIL_OUTBOX_DIR` | envoi des e-mails, sinon écartés |
 //! | `WEB_PUBLIC_URL` | liens des e-mails |
 //! | `S3_*` et `CLAMAV_ADDR` | analyse des documents, sinon reportée |
+//! | `S3_*` | préparation et effacement des gros exports, sinon reportés |
 //! | `WORKER_POLL_SECONDS` | attente quand la file est vide (2 par défaut) |
 
 use std::sync::Arc;
@@ -61,13 +62,15 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let (arreter, arret) = tokio::sync::watch::channel(false);
+    let fichiers = documents.stockage.clone();
     let taches = Arc::new(Taches {
         db: db.clone(),
         envois,
         documents,
+        etat: worker::etat_applicatif(db.clone())?,
     });
     let evenements = tokio::spawn(traiter_evenements(taches, attente()?, arret.clone()));
-    let entretien = tokio::spawn(entretenir(db, arret));
+    let entretien = tokio::spawn(entretenir(db, fichiers, arret));
     tracing::info!("worker démarré");
 
     signal_d_arret().await;

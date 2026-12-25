@@ -12,13 +12,17 @@ use module_document::Services;
 use module_document::analyse::{self, Demande, EVENEMENT_DEMANDE, EVENEMENT_RECU};
 use module_notification::envoi::{self, EVENEMENT_NOTIFICATION, Envois};
 use module_notification::evenements::{self, Evenement, Issue, TENTATIVES_MAX};
+use module_reporting::arriere_plan::{self, EVENEMENT_EXPORT, Fichiers};
+use socle::AppState;
 use tenant_db::TenantDb;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 /// Événements traités en même temps. Un document occupe jusqu'à 40 Mo.
 const SIMULTANES: usize = 8;
+/// Un gros export occupe plus de cent mégaoctets : jamais deux à la fois.
+static UN_EXPORT: Semaphore = Semaphore::const_new(1);
 const DELAI_TRAITEMENT: Duration = Duration::from_secs(240);
 const DELAI_ARRET: Duration = Duration::from_secs(30);
 const PERIODE_ENTRETIEN: Duration = Duration::from_secs(3600);
@@ -29,6 +33,8 @@ pub struct Taches {
     pub db: TenantDb,
     pub envois: Envois,
     pub documents: Services,
+    /// Rejoue un rapport avec les droits de la personne qui l'a demandé.
+    pub etat: AppState,
 }
 
 /// Traite les événements jusqu'à la demande d'arrêt, puis laisse finir ceux qui
@@ -121,20 +127,36 @@ async fn aiguiller(taches: &Taches, evenement: &Evenement) -> Result<Issue, Stri
     match evenement.event_type.as_str() {
         EVENEMENT_NOTIFICATION => envoi::traiter(&taches.envois, evenement).await,
         EVENEMENT_DEMANDE | EVENEMENT_RECU => {
-            let issue =
-                analyse::traiter(&taches.db, &taches.documents, &demande(evenement)).await?;
-            Ok(match issue {
-                analyse::Issue::Termine => Issue::Termine,
-                analyse::Issue::Reporte {
-                    delai_secondes,
-                    motif,
-                } => Issue::Reporte {
-                    delai_secondes,
-                    motif,
-                },
-            })
+            analyse::traiter(&taches.db, &taches.documents, &demande(evenement))
+                .await
+                .map(issue)
+        }
+        EVENEMENT_EXPORT => {
+            let Ok(_place) = UN_EXPORT.try_acquire() else {
+                return Ok(Issue::Reporte {
+                    delai_secondes: 15,
+                    motif: "un autre export est en préparation".to_string(),
+                });
+            };
+            let fichiers = &taches.documents.stockage;
+            arriere_plan::traiter(&taches.etat, fichiers, &demande(evenement))
+                .await
+                .map(issue)
         }
         autre => Err(format!("aucun traitement pour « {autre} »")),
+    }
+}
+
+fn issue(issue: analyse::Issue) -> Issue {
+    match issue {
+        analyse::Issue::Termine => Issue::Termine,
+        analyse::Issue::Reporte {
+            delai_secondes,
+            motif,
+        } => Issue::Reporte {
+            delai_secondes,
+            motif,
+        },
     }
 }
 
@@ -150,6 +172,10 @@ fn demande(evenement: &Evenement) -> Demande<'_> {
 async fn abandonner(taches: &Taches, evenement: &Evenement, motif: &str) -> Result<(), String> {
     match evenement.event_type.as_str() {
         EVENEMENT_NOTIFICATION => envoi::abandonner(&taches.envois, evenement, motif).await,
+        EVENEMENT_EXPORT => {
+            let fichiers = &taches.documents.stockage;
+            arriere_plan::abandonner(&taches.db, fichiers, &demande(evenement)).await
+        }
         _ => analyse::abandonner(&taches.db, &demande(evenement), motif).await,
     }
 }
@@ -181,9 +207,9 @@ fn journaliser(
 }
 
 /// Chaque heure : purge des événements traités, échéances d'abonnement, factures
-/// en retard et contrats à terme. Rejouable, donc sans risque avec plusieurs
-/// workers.
-pub async fn entretenir(db: TenantDb, mut arret: watch::Receiver<bool>) {
+/// en retard, contrats à terme et exports arrivés à échéance. Rejouable, donc
+/// sans risque avec plusieurs workers.
+pub async fn entretenir(db: TenantDb, fichiers: Fichiers, mut arret: watch::Receiver<bool>) {
     let mut horloge = interval(PERIODE_ENTRETIEN);
     horloge.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -209,6 +235,11 @@ pub async fn entretenir(db: TenantDb, mut arret: watch::Receiver<bool>) {
             Ok(0) => {}
             Ok(contrats) => tracing::info!(contrats, "contrats_a_terme_signales"),
             Err(erreur) => tracing::error!(%erreur, "contrats_a_terme_impossibles"),
+        }
+        match arriere_plan::effacer_echus(&db, &fichiers).await {
+            Ok(0) => {}
+            Ok(fichiers) => tracing::info!(fichiers, "exports_echus_effaces"),
+            Err(erreur) => tracing::error!(%erreur, "exports_echus_impossibles"),
         }
     }
 }

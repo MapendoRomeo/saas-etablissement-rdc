@@ -60,6 +60,7 @@ pub async fn construire(
     contexte: &Contexte,
     filtres: &Filtres,
     listes: bool,
+    limite: i64,
 ) -> Result<Rapport, ErreurApi> {
     for permission in ["payroll.read", "salary.read"] {
         if !op.perimetre(permission).await?.complet {
@@ -165,7 +166,7 @@ pub async fn construire(
     tableaux.push(par_fonction(op, filtres, (du, au)).await?);
     let detail_a_part = filtres.cycle_paie.is_none() && !verse.is_empty();
     if listes || filtres.cycle_paie.is_some() {
-        tableaux.push(par_employe(op, filtres, (du, au)).await?);
+        tableaux.push(par_employe(op, filtres, (du, au), limite).await?);
     }
     tableaux.retain(|tableau| !tableau.lignes.is_empty());
 
@@ -285,6 +286,7 @@ async fn par_employe(
     op: &mut Operation<'_>,
     filtres: &Filtres,
     (du, au): (NaiveDate, NaiveDate),
+    limite: i64,
 ) -> Result<Tableau, ErreurApi> {
     let employes: Vec<LigneEmploye> = sqlx::query_as(
         "SELECT e.id, r.period_label, e.employee_number,
@@ -299,12 +301,13 @@ async fn par_employe(
            AND CASE WHEN $2::uuid IS NULL
                     THEN r.status = 'paid' AND r.period_end >= $3 AND r.period_start <= $4
                     ELSE r.id = $2 AND r.status IN ('calculated', 'approved', 'paid') END
-         ORDER BY r.period_start, r.created_at, p.search_name, e.id LIMIT 20001",
+         ORDER BY r.period_start, r.created_at, p.search_name, e.id LIMIT $5",
     )
     .bind(op.acteur.tenant_id())
     .bind(filtres.cycle_paie)
     .bind(du)
     .bind(au)
+    .bind(limite)
     .fetch_all(&mut **op)
     .await?;
     let lignes = employes

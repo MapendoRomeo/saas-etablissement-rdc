@@ -79,6 +79,7 @@ pub async fn construire(
     contexte: &Contexte,
     filtres: &Filtres,
     listes: bool,
+    limite: i64,
 ) -> Result<Rapport, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let perimetre = op.perimetre("grade.read").await?;
@@ -168,7 +169,7 @@ pub async fn construire(
         }
     }
     if bulletins > 0 && (listes || filtres.classe.is_some()) {
-        tableaux.push(par_eleve(op, contexte, &portee, periode_id).await?);
+        tableaux.push(par_eleve(op, contexte, &portee, periode_id, limite).await?);
     }
     let avis = if tableaux.is_empty() {
         vec!["Aucun bulletin publié pour cette période.".to_string()]
@@ -394,6 +395,7 @@ async fn par_eleve(
     contexte: &Contexte,
     portee: &Portee,
     periode: Option<Uuid>,
+    limite: i64,
 ) -> Result<Tableau, ErreurApi> {
     let eleves: Vec<LigneEleve> = sqlx::query_as(
         "SELECT s.id, c.display_name, s.matricule,
@@ -407,13 +409,14 @@ async fn par_eleve(
          WHERE b.tenant_id = $1 AND c.academic_year_id = $2
            AND b.period_id IS NOT DISTINCT FROM $5 AND b.status = 'published'
            AND ($3 OR c.id = ANY($4))
-         ORDER BY c.display_name, b.rank NULLS LAST, p.search_name, s.id LIMIT 20001",
+         ORDER BY c.display_name, b.rank NULLS LAST, p.search_name, s.id LIMIT $6",
     )
     .bind(op.acteur.tenant_id())
     .bind(contexte.annee_id)
     .bind(portee.tout)
     .bind(&portee.classes)
     .bind(periode)
+    .bind(limite)
     .fetch_all(&mut **op)
     .await?;
     let lignes = eleves

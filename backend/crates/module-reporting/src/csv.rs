@@ -2,6 +2,7 @@
 //! avec BOM, points-virgules, virgule décimale, dates JJ/MM/AAAA.
 
 use kernel::Devise;
+use kernel::texte::champ_csv;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::contexte::date_fr;
@@ -20,8 +21,10 @@ enum PlaceDevise {
     Partagee,
 }
 
-pub fn rendre(tableau: &Tableau) -> String {
-    let places = placer_devises(tableau);
+/// Consomme le tableau : chaque ligne est libérée dès qu'elle est écrite, et un
+/// export de 200 000 lignes n'est jamais deux fois en mémoire.
+pub fn rendre(tableau: Tableau) -> String {
+    let places = placer_devises(&tableau);
     let mut sortie = String::from('\u{FEFF}');
     let mut entete = Vec::new();
     for (colonne, place) in tableau.colonnes.iter().zip(&places) {
@@ -37,8 +40,11 @@ pub fn rendre(tableau: &Tableau) -> String {
             _ => entete.push(colonne.titre.to_string()),
         }
     }
-    pousser_ligne(&mut sortie, entete.iter().map(|titre| echapper(titre)));
-    for ligne in &tableau.lignes {
+    pousser_ligne(
+        &mut sortie,
+        entete.iter().map(|titre| champ_csv(titre, SEPARATEUR)),
+    );
+    for ligne in tableau.lignes {
         let mut champs = Vec::with_capacity(entete.len());
         for ((colonne, cellule), place) in tableau.colonnes.iter().zip(&ligne.cellules).zip(&places)
         {
@@ -110,7 +116,7 @@ fn placer_devises(tableau: &Tableau) -> Vec<Option<PlaceDevise>> {
 fn champ(colonne: &Colonne, cellule: &Cellule) -> String {
     match cellule {
         Cellule::Vide => String::new(),
-        Cellule::Texte(texte) => echapper(texte),
+        Cellule::Texte(texte) => champ_csv(texte, SEPARATEUR),
         // Un nombre produit ici ne peut pas être une formule : il reste un
         // nombre, même négatif.
         Cellule::Entier(nombre) => nombre.to_string(),
@@ -126,25 +132,6 @@ fn champ(colonne: &Colonne, cellule: &Cellule) -> String {
 fn decimal(nombre: Decimal, decimales: u32) -> String {
     let arrondi = nombre.round_dp_with_strategy(decimales, RoundingStrategy::MidpointAwayFromZero);
     format!("{arrondi:.precision$}", precision = decimales as usize).replace('.', ",")
-}
-
-/// Échappe un champ (RFC 4180) et neutralise les formules de tableur, comme
-/// l'export du journal d'audit (`socle::audit`) : un nom « =CMD() » saisi dans
-/// une fiche ne s'exécute pas à l'ouverture du fichier.
-fn echapper(valeur: &str) -> String {
-    let formule = valeur
-        .trim_start_matches(' ')
-        .starts_with(['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠']);
-    let neutralisee = if formule {
-        format!("'{valeur}")
-    } else {
-        valeur.to_string()
-    };
-    if neutralisee.contains([SEPARATEUR, '"', '\n', '\r']) {
-        format!("\"{}\"", neutralisee.replace('"', "\"\""))
-    } else {
-        neutralisee
-    }
 }
 
 #[cfg(test)]
@@ -184,7 +171,7 @@ mod tests {
                 Cellule::part(1, 3),
             ]
         };
-        let csv = rendre(&tableau(vec![
+        let csv = rendre(tableau(vec![
             ligne(125_050, Devise::Usd),
             ligne(1_710_000, Devise::Cdf),
         ]));
@@ -198,7 +185,7 @@ mod tests {
 
     #[test]
     fn une_devise_unique_passe_dans_le_titre() {
-        let csv = rendre(&tableau(vec![vec![
+        let csv = rendre(tableau(vec![vec![
             mois(),
             Cellule::Montant(-500, Devise::Usd),
             Cellule::Vide,
@@ -215,19 +202,15 @@ mod tests {
     fn un_pourcentage_est_arrondi_depuis_sa_valeur_exacte() {
         let mut ligne = vec![mois(), Cellule::Vide, Cellule::Vide, Cellule::Vide];
         ligne.push(Cellule::part(3_988, 4_227));
-        let csv = rendre(&tableau(vec![ligne]));
+        let csv = rendre(tableau(vec![ligne]));
         assert!(csv.ends_with("12/2026;;;;94,35\r\n"), "{csv}");
     }
 
     #[test]
-    fn les_formules_sont_neutralisees_et_les_champs_echappes() {
-        assert_eq!(echapper("Kabila Aline"), "Kabila Aline");
-        assert_eq!(echapper("=1+1"), "'=1+1");
-        assert_eq!(echapper("  @SUM(A1)"), "'  @SUM(A1)");
-        assert_eq!(echapper("-5"), "'-5");
-        assert_eq!(echapper("＝1+1"), "'＝1+1");
-        assert_eq!(echapper("=CMD();x"), "\"'=CMD();x\"");
-        assert_eq!(echapper("il a dit \"non\""), "\"il a dit \"\"non\"\"\"");
-        assert_eq!(echapper("a,b"), "a,b");
+    fn un_texte_saisi_ne_devient_jamais_une_formule() {
+        let mut ligne = vec![mois(), Cellule::Vide, Cellule::Vide, Cellule::Vide];
+        ligne.push(Cellule::Texte("  =1+1; suite".to_string()));
+        let csv = rendre(tableau(vec![ligne]));
+        assert!(csv.ends_with(";;;;\"'  =1+1; suite\"\r\n"), "{csv}");
     }
 }

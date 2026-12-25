@@ -34,6 +34,7 @@ struct Cadre<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 struct Flux {
     facture: i64,
+    avoir: i64,
     reste_du: i64,
     encaisse: i64,
     encaisse_base: i64,
@@ -46,6 +47,7 @@ struct Flux {
 impl Flux {
     fn cumuler(&mut self, autre: Self) {
         self.facture += autre.facture;
+        self.avoir += autre.avoir;
         self.reste_du += autre.reste_du;
         self.encaisse += autre.encaisse;
         self.encaisse_base += autre.encaisse_base;
@@ -64,7 +66,7 @@ impl Flux {
     }
 }
 
-type LigneFlux = (NaiveDate, String, String, i64, i64, i64, i64);
+type LigneFlux = (NaiveDate, String, String, i64, i64, i64, i64, i64);
 
 pub async fn construire(
     op: &mut Operation<'_>,
@@ -174,7 +176,13 @@ fn definitions(base: &str) -> Vec<(&'static str, String)> {
         (
             "Facturé",
             "Total des factures émises dans l'intervalle, remises déduites, factures annulées \
-             exclues, dans la devise de la facture."
+             exclues, avant avoirs, dans la devise de la facture."
+                .into(),
+        ),
+        (
+            "Avoirs",
+            "Corrections accordées à ce jour sur ces mêmes factures. Facturé − avoirs − réglé = \
+             reste dû."
                 .into(),
         ),
         (
@@ -231,10 +239,11 @@ async fn flux_mensuels(
     acces: &Acces,
 ) -> Result<BTreeMap<(NaiveDate, String, String), Flux>, ErreurApi> {
     let mut flux: BTreeMap<(NaiveDate, String, String), Flux> = BTreeMap::new();
-    // Colonnes : mois, devise, référence, montant, équivalent, reste dû, nature.
+    // Colonnes : mois, devise, référence, montant, équivalent, reste dû, avoirs, nature.
     let lignes: Vec<LigneFlux> = sqlx::query_as(
         "SELECT date_trunc('month', i.issue_date)::date, i.currency, '',
-                sum(i.total_minor)::bigint, 0::bigint, sum(i.balance_minor)::bigint, 1::bigint
+                sum(i.total_minor)::bigint, 0::bigint, sum(i.balance_minor)::bigint,
+                sum(i.credited_minor)::bigint, 1::bigint
          FROM invoices i
          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
          WHERE i.tenant_id = $1 AND i.academic_year_id = $2
@@ -244,7 +253,8 @@ async fn flux_mensuels(
          GROUP BY 1, 2
          UNION ALL
          SELECT date_trunc('month', p.paid_at AT TIME ZONE $12)::date, p.currency, p.base_currency,
-                sum(p.amount_minor)::bigint, sum(p.base_amount_minor)::bigint, 0::bigint, 2::bigint
+                sum(p.amount_minor)::bigint, sum(p.base_amount_minor)::bigint, 0::bigint,
+                0::bigint, 2::bigint
          FROM payments p
          WHERE p.tenant_id = $1 AND p.academic_year_id = $2 AND p.status = 'validated'
            AND p.paid_at >= ($3::date::timestamp AT TIME ZONE $12)
@@ -258,7 +268,8 @@ async fn flux_mensuels(
          GROUP BY 1, 2, 3
          UNION ALL
          SELECT date_trunc('month', r.paid_at AT TIME ZONE $12)::date, r.currency, p.base_currency,
-                sum(r.amount_minor)::bigint, sum(r.base_amount_minor)::bigint, 0::bigint, 3::bigint
+                sum(r.amount_minor)::bigint, sum(r.base_amount_minor)::bigint, 0::bigint,
+                0::bigint, 3::bigint
          FROM refunds r
          JOIN payments p ON p.tenant_id = r.tenant_id AND p.id = r.payment_id
          WHERE r.tenant_id = $1 AND p.academic_year_id = $2 AND r.status = 'paid'
@@ -273,7 +284,8 @@ async fn flux_mensuels(
          GROUP BY 1, 2, 3
          UNION ALL
          SELECT date_trunc('month', d.paid_at AT TIME ZONE $12)::date, d.currency, $13,
-                sum(d.amount_minor)::bigint, sum(d.base_amount_minor)::bigint, 0::bigint, 4::bigint
+                sum(d.amount_minor)::bigint, sum(d.base_amount_minor)::bigint, 0::bigint,
+                0::bigint, 4::bigint
          FROM expenses d
          WHERE $11 AND d.tenant_id = $1 AND d.academic_year_id = $2 AND d.status = 'paid'
            AND d.paid_at >= ($3::date::timestamp AT TIME ZONE $12)
@@ -296,10 +308,11 @@ async fn flux_mensuels(
     .bind(&cadre.contexte.devise_base)
     .fetch_all(&mut **op)
     .await?;
-    for (mois, devise, base, montant, equivalent, reste_du, nature) in lignes {
+    for (mois, devise, base, montant, equivalent, reste_du, avoir, nature) in lignes {
         let ajout = match nature {
             1 => Flux {
                 facture: montant,
+                avoir,
                 reste_du,
                 ..Flux::default()
             },
@@ -329,6 +342,7 @@ fn synthese(par_devise: &BTreeMap<String, Flux>, depenses: bool) -> Tableau {
     let mut colonnes = vec![
         colonne("currency", "Devise", Nature::Texte),
         colonne("invoiced", "Facturé", Nature::Montant),
+        colonne("credited", "Avoirs", Nature::Montant),
         colonne("balance", "Reste dû", Nature::Montant),
         colonne("collected", "Encaissé", Nature::Montant),
         colonne("refunded", "Remboursé", Nature::Montant),
@@ -344,6 +358,7 @@ fn synthese(par_devise: &BTreeMap<String, Flux>, depenses: bool) -> Tableau {
             let mut cellules = vec![
                 Cellule::texte(devise),
                 Cellule::montant(flux.facture, devise),
+                Cellule::montant(flux.avoir, devise),
                 Cellule::montant(flux.reste_du, devise),
                 Cellule::montant(flux.encaisse, devise),
                 Cellule::montant(flux.rembourse, devise),
@@ -512,7 +527,7 @@ async fn par_mode(
     ))
 }
 
-type LigneClasse = (Uuid, String, String, i64, i64, i64, i64, i64, i64);
+type LigneClasse = (Uuid, String, String, i64, i64, i64, i64, i64, i64, i64);
 
 async fn par_classe(
     op: &mut Operation<'_>,
@@ -522,7 +537,8 @@ async fn par_classe(
     // Retard : même règle que le module des finances, échéance par échéance.
     let classes: Vec<LigneClasse> = sqlx::query_as(
         "SELECT c.id, c.display_name, i.currency, sum(i.total_minor)::bigint,
-                sum(i.paid_minor)::bigint, sum(i.balance_minor)::bigint,
+                sum(i.credited_minor)::bigint, sum(i.paid_minor)::bigint,
+                sum(i.balance_minor)::bigint,
                 coalesce(sum(t.retard), 0)::bigint, count(*) FILTER (WHERE t.retard > 0),
                 count(*)
          FROM invoices i
@@ -551,10 +567,10 @@ async fn par_classe(
     .bind(cadre.contexte.aujourdhui)
     .fetch_all(&mut **op)
     .await?;
-    let mut totaux: BTreeMap<String, [i64; 6]> = BTreeMap::new();
+    let mut totaux: BTreeMap<String, [i64; 7]> = BTreeMap::new();
     let mut lignes = Vec::with_capacity(classes.len());
-    for (id, nom, devise, facture, paye, reste, retard, en_retard, nombre) in classes {
-        let valeurs = [nombre, facture, paye, reste, retard, en_retard];
+    for (id, nom, devise, facture, avoir, paye, reste, retard, en_retard, nombre) in classes {
+        let valeurs = [nombre, facture, avoir, paye, reste, retard, en_retard];
         let total = totaux.entry(devise.clone()).or_default();
         for (cumul, valeur) in total.iter_mut().zip(valeurs) {
             *cumul += valeur;
@@ -574,6 +590,7 @@ async fn par_classe(
             colonne("class", "Classe", Nature::Texte),
             colonne("invoices", "Factures", Nature::Entier),
             colonne("invoiced", "Facturé", Nature::Montant),
+            colonne("credited", "Avoirs", Nature::Montant),
             colonne("paid", "Réglé", Nature::Montant),
             colonne("balance", "Reste dû", Nature::Montant),
             colonne("overdue", "En retard", Nature::Montant),
@@ -597,17 +614,19 @@ async fn par_classe(
     ))
 }
 
-fn ligne_recouvrement(premiere: Cellule, devise: &str, valeurs: [i64; 6]) -> Ligne {
-    let [nombre, facture, paye, reste, retard, en_retard] = valeurs;
+fn ligne_recouvrement(premiere: Cellule, devise: &str, valeurs: [i64; 7]) -> Ligne {
+    let [nombre, facture, avoir, paye, reste, retard, en_retard] = valeurs;
     Ligne::nouvelle(vec![
         premiere,
         Cellule::Entier(nombre),
         Cellule::montant(facture, devise),
+        Cellule::montant(avoir, devise),
         Cellule::montant(paye, devise),
         Cellule::montant(reste, devise),
         Cellule::montant(retard, devise),
         Cellule::Entier(en_retard),
-        Cellule::part(paye, facture),
+        // Un avoir n'est plus à recouvrer.
+        Cellule::part(paye, facture - avoir),
     ])
 }
 

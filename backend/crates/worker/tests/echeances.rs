@@ -87,7 +87,7 @@ async fn deux_workers_ne_signalent_une_echeance_qu_une_fois() {
 
     let (arreter, arret) = watch::channel(false);
     let base = &banc.etat.tenant_db;
-    let workers = [(); 2].map(|()| tokio::spawn(entretenir(base.clone(), arret.clone())));
+    let workers = [(); 2].map(|()| tokio::spawn(entretenir(base.clone(), None, arret.clone())));
     let recus = async || {
         (
             banc.notifications(&ecole.parent, "invoice.overdue")
@@ -119,7 +119,7 @@ async fn deux_workers_ne_signalent_une_echeance_qu_une_fois() {
 
     // Un worker relancé ne répète rien.
     let (arreter, arret) = watch::channel(false);
-    let relance = tokio::spawn(entretenir(base.clone(), arret));
+    let relance = tokio::spawn(entretenir(base.clone(), None, arret));
     tokio::time::sleep(Duration::from_millis(500)).await;
     arreter.send_replace(true);
     tokio::time::timeout(Duration::from_secs(60), relance)

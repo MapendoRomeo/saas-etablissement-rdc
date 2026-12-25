@@ -1,6 +1,8 @@
 //! Rendu PDF d'un rapport, avec la mise en page partagée (`edition`).
 
-use edition::{Cellule as CellulePdf, Colonne as ColonnePdf, Document, Format, Marges, Style};
+use edition::{
+    Bloc, Cellule as CellulePdf, Colonne as ColonnePdf, Document, Format, Image, Marges, Style,
+};
 
 use crate::contexte::{Contexte, date_fr};
 use crate::rapport::{
@@ -10,7 +12,12 @@ use crate::rapport::{
 /// Au-delà, les colonnes de montants ne tiennent plus en portrait.
 const COLONNES_PORTRAIT: usize = 6;
 
-pub fn rendre(rapport: &Rapport, tableaux: &[&Tableau], contexte: &Contexte) -> Vec<u8> {
+pub fn rendre(
+    rapport: &Rapport,
+    tableaux: &[&Tableau],
+    contexte: &Contexte,
+    logo: Option<Image>,
+) -> Vec<u8> {
     let largeur = tableaux
         .iter()
         .map(|tableau| tableau.colonnes.len())
@@ -34,11 +41,16 @@ pub fn rendre(rapport: &Rapport, tableaux: &[&Tableau], contexte: &Contexte) -> 
     ));
     document.rappel(contexte.etablissement.clone(), titre);
 
-    document.paragraphe(&contexte.etablissement, &Style::corps());
-    document.paragraphe(rapport.titre, &Style::titre());
     let mut precisions = vec![format!("Année {}", contexte.annee_nom)];
     precisions.extend(rapport.filtres.iter().cloned());
-    document.paragraphe(&precisions.join(" · "), &Style::corps().gris(0.3));
+    let blocs = vec![
+        Bloc::nouveau(1.0)
+            .ligne(&contexte.etablissement, Style::corps())
+            .ligne(rapport.titre, Style::titre())
+            .ligne(precisions.join(" · "), Style::corps().gris(0.3)),
+    ];
+    let logo = logo.map(|logo| document.ajouter_image(logo));
+    document.colonnes_avec_logo(logo, 36.0, 6.0, blocs);
     for avis in &rapport.avis {
         document.espace(1.5);
         document.paragraphe(avis, &Style::corps());

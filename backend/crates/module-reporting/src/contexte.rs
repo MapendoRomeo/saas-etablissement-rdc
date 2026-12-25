@@ -24,6 +24,20 @@ pub struct Contexte {
     pub annee_statut: String,
 }
 
+/// Fichier du logo actuel. Lu seulement pour imprimer : l'accueil et les rapports
+/// à l'écran n'ont pas à le charger.
+pub async fn logo(op: &mut Operation<'_>) -> Result<Option<Vec<u8>>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_scalar(
+        "SELECT l.content FROM schools s
+         JOIN school_images l ON l.tenant_id = s.tenant_id AND l.id = s.logo_image_id
+         WHERE s.tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut **op)
+    .await?)
+}
+
 impl Contexte {
     pub async fn charger(op: &mut Operation<'_>, annee: Option<Uuid>) -> Result<Self, ErreurApi> {
         let tenant_id = op.acteur.tenant_id();

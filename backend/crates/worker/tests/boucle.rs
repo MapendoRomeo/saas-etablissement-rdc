@@ -21,9 +21,10 @@ async fn publier(banc: &Banc, type_evenement: &str) -> Uuid {
         .begin(TenantId::from_uuid(banc.tenant), None)
         .await
         .expect("transaction");
+    let sujet = Uuid::now_v7();
     let id = sqlx::query_scalar("SELECT outbox_publier($1, $2)")
         .bind(type_evenement)
-        .bind(json!({ "document_id": Uuid::now_v7() }))
+        .bind(json!({ "document_id": sujet, "export_id": sujet }))
         .fetch_one(&mut *tx)
         .await
         .expect("événement");
@@ -67,6 +68,7 @@ async fn la_boucle_envoie_clot_reprend_et_s_arrete_proprement() {
             url_web: None,
         },
         documents: Services::default(),
+        etat: banc.etat.clone(),
     });
     let (arreter, arret) = watch::channel(false);
     let boucle = tokio::spawn(traiter_evenements(taches, Duration::from_millis(50), arret));
@@ -95,12 +97,15 @@ async fn la_boucle_envoie_clot_reprend_et_s_arrete_proprement() {
     tx.commit().await.expect("validation");
     let inconnu = publier(&banc, "essai.type_inconnu").await;
     let document_disparu = publier(&banc, "document.uploaded").await;
+    let export = publier(&banc, "report.export_requested").await;
 
     let debut = Instant::now();
     loop {
         let restants: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM outbox_events
-              WHERE tenant_id = $1 AND status <> 'done' AND event_type <> 'essai.type_inconnu'",
+              WHERE tenant_id = $1 AND status <> 'done'
+                AND (last_error IS NULL
+                     OR event_type NOT IN ('essai.type_inconnu', 'report.export_requested'))",
         )
         .bind(banc.tenant)
         .fetch_one(&banc.admin)
@@ -117,6 +122,15 @@ async fn la_boucle_envoie_clot_reprend_et_s_arrete_proprement() {
     }
     assert_eq!(banc.emails.messages().len(), 20);
     assert_eq!(etat(&banc, document_disparu).await.0, "done");
+    // Un gros export attend le stockage, sans perdre un de ses essais.
+    assert_eq!(
+        etat(&banc, export).await,
+        (
+            "pending".to_string(),
+            0,
+            Some("stockage S3 non configuré".to_string())
+        )
+    );
     let (statut, essais, motif) = etat(&banc, inconnu).await;
     assert_eq!((statut.as_str(), essais), ("pending", 1));
     assert!(motif.expect("motif").contains("essai.type_inconnu"));

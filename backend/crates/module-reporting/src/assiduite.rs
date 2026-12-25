@@ -56,6 +56,7 @@ pub async fn construire(
     contexte: &Contexte,
     filtres: &Filtres,
     listes: bool,
+    limite: i64,
 ) -> Result<Rapport, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let portee = Portee::eleves(&op.perimetre("attendance.read").await?);
@@ -161,7 +162,8 @@ pub async fn construire(
         .avec_totaux(total()),
     ];
     if listes || filtres.classe.is_some() {
-        tableaux.push(par_eleve(op, contexte, &portee, (du, au), filtres.classe.is_some()).await?);
+        let une_classe = filtres.classe.is_some();
+        tableaux.push(par_eleve(op, contexte, &portee, (du, au), une_classe, limite).await?);
     }
 
     let mut lisibles = vec![format!("Du {} au {}", date_fr(du), date_fr(au))];
@@ -215,6 +217,7 @@ async fn par_eleve(
     portee: &Portee,
     (du, au): (NaiveDate, NaiveDate),
     une_classe: bool,
+    limite: i64,
 ) -> Result<Tableau, ErreurApi> {
     let eleves: Vec<LigneEleve> = sqlx::query_as(
         "SELECT s.id, s.matricule, concat_ws(' ', p.last_name, p.middle_name, p.first_name),
@@ -238,7 +241,7 @@ async fn par_eleve(
          JOIN students s ON s.tenant_id = e.tenant_id AND s.id = e.student_id
          JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
          ORDER BY CASE WHEN $7 THEN 0 ELSE x.absent END DESC, p.search_name, s.id
-         LIMIT 20001",
+         LIMIT $8",
     )
     .bind(op.acteur.tenant_id())
     .bind(contexte.annee_id)
@@ -247,6 +250,7 @@ async fn par_eleve(
     .bind(portee.tout)
     .bind(&portee.classes)
     .bind(une_classe)
+    .bind(limite)
     .fetch_all(&mut **op)
     .await?;
     let mut colonnes = vec![

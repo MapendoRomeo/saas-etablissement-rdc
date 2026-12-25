@@ -1,5 +1,6 @@
 //! Lecture et export des rapports. Un export est limité aux droits de l'acteur,
-//! plafonné, inscrit dans `export_jobs` et audité (US-17-04).
+//! plafonné, inscrit dans `export_jobs` et audité (US-17-04). Au-delà du plafond,
+//! le même fichier se prépare en arrière-plan ([`crate::arriere_plan`]).
 
 use std::collections::HashMap;
 
@@ -7,20 +8,31 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
-use chrono::{DateTime, Utc};
+use chrono::NaiveDate;
+use edition::Image;
 use kernel::texte::normaliser;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::contexte::{Contexte, Filtres};
-use crate::rapport::{Rapport, Tableau};
+use crate::contexte::{self, Contexte, Filtres};
+use crate::rapport::{Cellule, Ligne, Rapport, milliers};
 use crate::{assiduite, csv, effectifs, finances, options, paie, pdf, personnel, resultats};
 
-/// Plafonds annoncés à l'utilisateur. Les listes nominatives s'arrêtent à une
-/// ligne de plus en SQL, ce qui suffit à constater le dépassement.
+/// Plafonds d'un export remis aussitôt, annoncés à l'utilisateur.
 const LIGNES_MAX_CSV: usize = 20_000;
 const LIGNES_MAX_PDF: usize = 2_000;
+/// Plafonds d'un export préparé par le worker : un CSV de quelques dizaines de
+/// mégaoctets, un PDF de quelques centaines de pages.
+const LIGNES_MAX_CSV_DIFFERE: usize = 200_000;
+const LIGNES_MAX_PDF_DIFFERE: usize = 20_000;
+
+/// Les listes s'arrêtent à une ligne de plus en SQL, ce qui suffit à constater
+/// le dépassement.
+fn limite_sql(plafond: usize) -> i64 {
+    i64::try_from(plafond + 1).unwrap_or(i64::MAX)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeRapport {
@@ -33,7 +45,7 @@ pub enum TypeRapport {
 }
 
 impl TypeRapport {
-    fn lire(code: &str) -> Result<Self, ErreurApi> {
+    pub fn lire(code: &str) -> Result<Self, ErreurApi> {
         Ok(match code {
             "enrollments" => Self::Effectifs,
             "attendance" => Self::Assiduite,
@@ -57,10 +69,36 @@ impl TypeRapport {
         }
     }
 
-    fn exiger(self, op: &Operation<'_>) -> Result<(), ErreurApi> {
+    /// Autres permissions qui changent le contenu, sans être exigées.
+    const fn permissions_facultatives(self) -> &'static [&'static str] {
+        match self {
+            Self::Effectifs => &["student.read"],
+            Self::Finances => &["expense.read"],
+            Self::Personnel => &["contract.read", "teacher.read", "assignment.manage"],
+            Self::Assiduite | Self::Resultats | Self::Paie => &[],
+        }
+    }
+
+    pub fn exiger(self, op: &Operation<'_>) -> Result<(), ErreurApi> {
+        op.exiger("report.read")?;
         self.permissions()
             .iter()
             .try_for_each(|permission| op.exiger(permission))
+    }
+
+    /// Empreinte de ce que l'acteur peut voir dans ce rapport : elle change si
+    /// une permission, une classe ou un cours lui est donné ou retiré.
+    pub async fn empreinte_des_droits(self, op: &mut Operation<'_>) -> Result<String, ErreurApi> {
+        let mut hachage = Sha256::new();
+        for permission in self
+            .permissions()
+            .iter()
+            .chain(self.permissions_facultatives())
+        {
+            let perimetre = op.perimetre(permission).await?;
+            hachage.update(format!("{permission} {perimetre:?}\n"));
+        }
+        Ok(hex::encode(hachage.finalize()))
     }
 
     async fn construire(
@@ -69,16 +107,76 @@ impl TypeRapport {
         contexte: &Contexte,
         filtres: &Filtres,
         listes: bool,
+        plafond: usize,
     ) -> Result<Rapport, ErreurApi> {
+        let limite = limite_sql(plafond);
         match self {
-            Self::Effectifs => effectifs::construire(op, contexte, filtres, listes).await,
-            Self::Assiduite => assiduite::construire(op, contexte, filtres, listes).await,
-            Self::Resultats => resultats::construire(op, contexte, filtres, listes).await,
-            Self::Finances => finances::construire(op, contexte, filtres, listes).await,
+            Self::Effectifs => effectifs::construire(op, contexte, filtres, listes, limite).await,
+            Self::Assiduite => assiduite::construire(op, contexte, filtres, listes, limite).await,
+            Self::Resultats => resultats::construire(op, contexte, filtres, listes, limite).await,
+            Self::Finances => {
+                let mut rapport = finances::construire(op, contexte, filtres, listes).await?;
+                completer_journal(op, contexte, filtres, &mut rapport, plafond).await?;
+                Ok(rapport)
+            }
             Self::Personnel => personnel::construire(op, contexte, filtres, listes).await,
-            Self::Paie => paie::construire(op, contexte, filtres, listes).await,
+            Self::Paie => paie::construire(op, contexte, filtres, listes, limite).await,
         }
     }
+}
+
+/// Le journal des encaissements se lit du plus récent au plus ancien et chaque
+/// lecture s'arrête à [`LIGNES_MAX_CSV`] lignes. Au-delà, la lecture suivante
+/// repart du dernier jour lu, repris en entier parce qu'il a pu être coupé.
+async fn completer_journal(
+    op: &mut Operation<'_>,
+    contexte: &Contexte,
+    filtres: &Filtres,
+    rapport: &mut Rapport,
+    plafond: usize,
+) -> Result<(), ErreurApi> {
+    let Some(journal) = rapport.tableaux.iter_mut().find(|t| t.code == JOURNAL) else {
+        return Ok(());
+    };
+    let lignes = &mut journal.lignes;
+    let mut tranche = lignes.len();
+    let mut filtres = filtres.clone();
+    while tranche > LIGNES_MAX_CSV && lignes.len() <= plafond {
+        let coupure = lignes.last().and_then(jour_de);
+        if coupure.is_none() || coupure == filtres.au {
+            // Un seul jour remplit la lecture : aucune date ne la découpe.
+            return Err(trop_long(plafond));
+        }
+        lignes.retain(|ligne| jour_de(ligne) != coupure);
+        filtres.au = coupure;
+        let suite = finances::construire(op, contexte, &filtres, true).await?;
+        let suite = suite.tableaux.into_iter().find(|t| t.code == JOURNAL);
+        let suite = suite.map(|tableau| tableau.lignes).unwrap_or_default();
+        tranche = suite.len();
+        lignes.extend(suite);
+    }
+    Ok(())
+}
+
+const JOURNAL: &str = "payments";
+
+fn jour_de(ligne: &Ligne) -> Option<NaiveDate> {
+    match ligne.cellules.first() {
+        Some(Cellule::Jour(jour)) => Some(*jour),
+        _ => None,
+    }
+}
+
+fn trop_long(plafond: usize) -> ErreurApi {
+    let limite = milliers(u64::try_from(plafond).unwrap_or(u64::MAX));
+    ErreurApi::regle(
+        "EXPORT_TOO_LARGE",
+        format!(
+            "Cet export dépasse {limite} lignes. Réduisez l'intervalle de dates ou choisissez \
+             une classe."
+        ),
+    )
+    .avec_donnees(json!({ "max_rows": plafond }))
 }
 
 /// `GET /reports/{report}`.
@@ -94,7 +192,7 @@ pub async fn lire(
     rapport.exiger(&op)?;
     let contexte = Contexte::charger(&mut op, filtres.annee).await?;
     let contenu = rapport
-        .construire(&mut op, &contexte, &filtres, false)
+        .construire(&mut op, &contexte, &filtres, false, LIGNES_MAX_CSV)
         .await?;
     let mut corps = contenu.en_json(&contexte);
     corps["options"] = options::charger(&mut op, &contexte, rapport).await?;
@@ -107,13 +205,23 @@ pub async fn lire(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FormatExport {
+pub enum FormatExport {
     Csv,
     Pdf,
 }
 
 impl FormatExport {
-    const fn code(self) -> &'static str {
+    pub fn lire(code: &str) -> Result<Self, ErreurApi> {
+        match code {
+            "csv" => Ok(Self::Csv),
+            "pdf" => Ok(Self::Pdf),
+            _ => Err(ErreurApi::validation(vec![
+                "format : choisissez csv ou pdf.".to_string(),
+            ])),
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
         match self {
             Self::Csv => "csv",
             Self::Pdf => "pdf",
@@ -127,7 +235,14 @@ impl FormatExport {
         }
     }
 
-    const fn type_mime(self) -> &'static str {
+    pub const fn plafond_differe(self) -> usize {
+        match self {
+            Self::Csv => LIGNES_MAX_CSV_DIFFERE,
+            Self::Pdf => LIGNES_MAX_PDF_DIFFERE,
+        }
+    }
+
+    pub const fn type_mime(self) -> &'static str {
         match self {
             Self::Csv => "text/csv; charset=utf-8",
             Self::Pdf => "application/pdf",
@@ -135,153 +250,157 @@ impl FormatExport {
     }
 }
 
-/// `GET /reports/{report}/export?format=csv|pdf&table=…`. Un CSV contient un
-/// seul tableau ; un PDF, tout le rapport ou le tableau demandé.
+/// Ce qui est demandé : un CSV contient un seul tableau ; un PDF, tout le
+/// rapport ou le tableau demandé.
+#[derive(Debug, Clone)]
+pub struct Commande {
+    pub rapport: TypeRapport,
+    pub format: FormatExport,
+    pub tableau: Option<String>,
+    pub filtres: Filtres,
+}
+
+pub struct Fichier {
+    pub rapport: &'static str,
+    pub titre: &'static str,
+    pub nom: String,
+    pub lignes: usize,
+    pub tableaux: Vec<&'static str>,
+    pub octets: Vec<u8>,
+}
+
+impl Commande {
+    /// Construit le fichier avec les droits que `op` vient de relire.
+    pub async fn produire(
+        &self,
+        op: &mut Operation<'_>,
+        plafond: usize,
+    ) -> Result<Fichier, ErreurApi> {
+        self.rapport.exiger(op)?;
+        let contexte = Contexte::charger(op, self.filtres.annee).await?;
+        let mut contenu = self
+            .rapport
+            .construire(
+                op,
+                &contexte,
+                &self.filtres,
+                self.tableau.is_some(),
+                plafond,
+            )
+            .await?;
+        match &self.tableau {
+            Some(code) => contenu.tableaux.retain(|tableau| tableau.code == code),
+            None if self.format == FormatExport::Csv => contenu.tableaux.truncate(1),
+            None => {}
+        }
+        if contenu.tableaux.is_empty() {
+            return Err(ErreurApi::regle(
+                "REPORT_EMPTY",
+                "Il n'y a rien à exporter avec ces filtres.",
+            ));
+        }
+        let lignes = contenu.tableaux.iter().map(|t| t.lignes.len()).sum();
+        if lignes > plafond {
+            return Err(trop_long(plafond));
+        }
+        Ok(Fichier {
+            rapport: contenu.code,
+            titre: contenu.titre,
+            nom: self.nom(&contenu, &contexte),
+            lignes,
+            tableaux: contenu.tableaux.iter().map(|t| t.code).collect(),
+            octets: match self.format {
+                FormatExport::Csv => csv::rendre(contenu.tableaux.swap_remove(0)).into_bytes(),
+                FormatExport::Pdf => {
+                    let logo = contexte::logo(op).await?;
+                    let logo = logo.and_then(|fichier| Image::lire(&fichier).ok());
+                    let tableaux: Vec<_> = contenu.tableaux.iter().collect();
+                    pdf::rendre(&contenu, &tableaux, &contexte, logo)
+                }
+            },
+        })
+    }
+
+    /// Trace d'un fichier remis ou rangé, pour le journal d'audit.
+    pub fn trace(&self, fichier: &Fichier) -> Value {
+        json!({
+            "report": fichier.rapport, "format": self.format.code(), "rows": fichier.lignes,
+            "filters": self.filtres.en_json(), "tables": fichier.tableaux,
+        })
+    }
+
+    /// « rapport-finances-par-classe-2026-2027.csv », sans accent ni espace.
+    fn nom(&self, rapport: &Rapport, contexte: &Contexte) -> String {
+        let tableau = self.tableau.as_ref().and(rapport.tableaux.first());
+        let brut = format!(
+            "rapport {} {} {}",
+            rapport.titre,
+            tableau
+                .map(|tableau| tableau.titre.as_str())
+                .unwrap_or_default(),
+            contexte.annee_nom
+        );
+        let nom = normaliser(&brut)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|partie| !partie.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        format!("{nom}.{}", self.format.code())
+    }
+}
+
+/// `GET /reports/{report}/export?format=csv|pdf&table=…`.
 pub async fn exporter(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(code): Path<String>,
     Query(parametres): Query<HashMap<String, String>>,
 ) -> Resultat {
-    let format = match parametres.get("format").map(String::as_str) {
-        None | Some("csv") => FormatExport::Csv,
-        Some("pdf") => FormatExport::Pdf,
-        Some(_) => {
-            return Err(ErreurApi::validation(vec![
-                "format : choisissez csv ou pdf.".to_string(),
-            ]));
-        }
-    };
+    let format = FormatExport::lire(parametres.get("format").map_or("csv", String::as_str))?;
     let filtres = Filtres::lire(&parametres)?;
-    let demande = parametres.get("table").filter(|table| !table.is_empty());
+    let tableau = parametres.get("table").filter(|table| !table.is_empty());
     let mut op = acteur.ouvrir(&etat, "report.export").await?;
-    op.exiger("report.read")?;
-    let rapport = TypeRapport::lire(&code)?;
-    rapport.exiger(&op)?;
-    let contexte = Contexte::charger(&mut op, filtres.annee).await?;
-    let contenu = rapport
-        .construire(&mut op, &contexte, &filtres, demande.is_some())
-        .await?;
-
-    let tableaux: Vec<&Tableau> = match demande {
-        Some(table) => contenu
-            .tableaux
-            .iter()
-            .filter(|tableau| tableau.code == table)
-            .collect(),
-        None if format == FormatExport::Csv => contenu.tableaux.iter().take(1).collect(),
-        None => contenu.tableaux.iter().collect(),
+    let commande = Commande {
+        rapport: TypeRapport::lire(&code)?,
+        format,
+        tableau: tableau.cloned(),
+        filtres,
     };
-    if tableaux.is_empty() {
-        return Err(ErreurApi::regle(
-            "REPORT_EMPTY",
-            "Il n'y a rien à exporter avec ces filtres.",
-        ));
-    }
-    let lignes: usize = tableaux.iter().map(|tableau| tableau.lignes.len()).sum();
-    if lignes > format.plafond() {
-        return Err(ErreurApi::regle(
-            "EXPORT_TOO_LARGE",
-            format!(
-                "Cet export dépasse {} lignes. Réduisez l'intervalle de dates ou choisissez \
-                 une classe.",
-                format.plafond()
-            ),
-        )
-        .avec_donnees(json!({ "max_rows": format.plafond() })));
-    }
-
-    let fichier = nom_de_fichier(&contenu, demande.and(tableaux.first().copied()), &contexte);
-    let octets = match format {
-        FormatExport::Csv => csv::rendre(tableaux[0]).into_bytes(),
-        FormatExport::Pdf => pdf::rendre(&contenu, &tableaux, &contexte),
-    };
+    let fichier = commande.produire(&mut op, format.plafond()).await?;
     let id = Uuid::now_v7();
-    let trace = filtres.en_json();
     sqlx::query(
         "INSERT INTO export_jobs
-             (id, tenant_id, requested_by, report_type, format, filters, row_count, status,
-              completed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'completed', now())",
+             (id, tenant_id, requested_by, report_type, format, table_code, filters, row_count,
+              status, completed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'completed', now())",
     )
     .bind(id)
     .bind(acteur.tenant_id())
     .bind(acteur.user_id())
-    .bind(contenu.code)
+    .bind(fichier.rapport)
     .bind(format.code())
-    .bind(&trace)
-    .bind(i32::try_from(lignes).unwrap_or(i32::MAX))
+    .bind(&commande.tableau)
+    .bind(commande.filtres.en_json())
+    .bind(i32::try_from(fichier.lignes).unwrap_or(i32::MAX))
     .execute(&mut *op)
     .await?;
-    op.auditer(
-        "report.exported",
-        "report",
-        Some(id),
-        None,
-        Some(&json!({
-            "report": contenu.code, "format": format.code(), "rows": lignes, "filters": trace,
-            "tables": tableaux.iter().map(|tableau| tableau.code).collect::<Vec<_>>(),
-        })),
-    )
-    .await?;
+    let trace = commande.trace(&fichier);
+    op.auditer("report.exported", "report", Some(id), None, Some(&trace))
+        .await?;
     op.valider().await?;
     Ok((
         [
             (header::CONTENT_TYPE, format.type_mime().to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{fichier}.{}\"", format.code()),
+                format!("attachment; filename=\"{}\"", fichier.nom),
             ),
             (header::CACHE_CONTROL, "no-store".to_string()),
         ],
-        octets,
+        fichier.octets,
     )
         .into_response())
-}
-
-/// « rapport-finances-par-classe-2026-2027 », sans accent ni espace.
-fn nom_de_fichier(rapport: &Rapport, tableau: Option<&Tableau>, contexte: &Contexte) -> String {
-    let brut = format!(
-        "rapport {} {} {}",
-        rapport.titre,
-        tableau
-            .map(|tableau| tableau.titre.as_str())
-            .unwrap_or_default(),
-        contexte.annee_nom
-    );
-    normaliser(&brut)
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|partie| !partie.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
-type LigneExport = (Uuid, String, String, Option<i32>, Value, DateTime<Utc>);
-
-/// `GET /reports/exports` : mes cinquante derniers exports.
-pub async fn historique(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "report.export").await?;
-    let exports: Vec<LigneExport> = sqlx::query_as(
-        "SELECT id, report_type, format, row_count, filters, requested_at FROM export_jobs
-         WHERE tenant_id = $1 AND requested_by = $2
-         ORDER BY requested_at DESC LIMIT 50",
-    )
-    .bind(acteur.tenant_id())
-    .bind(acteur.user_id())
-    .fetch_all(&mut *op)
-    .await?;
-    op.valider().await?;
-    let items: Vec<Value> = exports
-        .into_iter()
-        .map(|(id, rapport, format, lignes, filtres, date)| {
-            json!({
-                "id": id, "report": rapport, "format": format, "row_count": lignes,
-                "filters": filtres, "requested_at": date,
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "items": items })).into_response())
 }

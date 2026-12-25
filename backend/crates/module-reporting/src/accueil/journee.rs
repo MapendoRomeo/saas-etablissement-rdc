@@ -38,8 +38,7 @@ pub async fn lire(
              FROM teaching_assignments ta
              JOIN timetable_entries te ON te.tenant_id = ta.tenant_id
                   AND te.class_subject_id = ta.class_subject_id
-             JOIN timetables t ON t.tenant_id = te.tenant_id AND t.id = te.timetable_id
-                  AND t.status = 'published'
+             JOIN emplois_en_vigueur($1, $4) v ON v.timetable_id = te.timetable_id
              JOIN time_slots ts ON ts.tenant_id = te.tenant_id AND ts.id = te.time_slot_id
                   AND ts.day_of_week = extract(isodow FROM $4::date)::int
              WHERE ta.tenant_id = $1 AND ta.teacher_id = $2 AND ta.academic_year_id = $3

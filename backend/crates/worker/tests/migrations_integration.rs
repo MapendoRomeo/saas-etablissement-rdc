@@ -212,6 +212,7 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         ),
         ("iam_appareils_precedents", "iam_appareils_precedents(uuid)"),
         ("etablissements_actifs", "etablissements_actifs(text)"),
+        ("etablissements_tous", "etablissements_tous()"),
         (
             "iam_preparer_reinitialisation_mot_de_passe",
             "iam_preparer_reinitialisation_mot_de_passe(uuid, text, integer)",
@@ -219,6 +220,14 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         (
             "iam_consommer_reinitialisation_mot_de_passe",
             "iam_consommer_reinitialisation_mot_de_passe(text, text)",
+        ),
+        (
+            "iam_prouver_adresse_par_invitation",
+            "iam_prouver_adresse_par_invitation(text, text)",
+        ),
+        (
+            "iam_empreinte_mot_de_passe",
+            "iam_empreinte_mot_de_passe(uuid)",
         ),
         ("iam_etat_mfa_utilisateur", "iam_etat_mfa_utilisateur(uuid)"),
         (
@@ -478,7 +487,14 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
         );
     }
 
-    type RelationEtrangere = (String, String, String, Vec<String>, Vec<String>);
+    type RelationEtrangere = (
+        String,
+        String,
+        String,
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+    );
     let relations: Vec<RelationEtrangere> = sqlx::query_as(
         "SELECT con.conname::text,
                 ct.relname::text,
@@ -496,6 +512,15 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
                     JOIN pg_attribute a
                       ON a.attrelid = con.confrelid AND a.attnum = k.attnum
                     ORDER BY k.ord
+                ),
+                ARRAY(
+                    SELECT a.attname::text
+                    FROM unnest(con.conkey, con.confkey) AS k(enfant, parent)
+                    JOIN pg_attribute a
+                      ON a.attrelid = con.conrelid AND a.attnum = k.enfant
+                    JOIN pg_attribute p
+                      ON p.attrelid = con.confrelid AND p.attnum = k.parent
+                    WHERE p.attname NOT IN ('id', 'tenant_id') AND NOT a.attnotnull
                 )
          FROM pg_constraint con
          JOIN pg_class ct ON ct.oid = con.conrelid
@@ -509,7 +534,7 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
     .fetch_all(pool)
     .await?;
 
-    for (nom, enfant, parent, colonnes_enfant, colonnes_parent) in &relations {
+    for (nom, enfant, parent, colonnes_enfant, colonnes_parent, facultatives) in &relations {
         if TABLES_PLATEFORME.contains(&enfant.as_str())
             || TABLES_PLATEFORME.contains(&parent.as_str())
         {
@@ -530,12 +555,12 @@ async fn verifier_cles_intra_tenant(pool: &PgPool) -> anyhow::Result<()> {
             position_enfant.is_some() && position_enfant == position_parent,
             "la clé étrangère {nom} ({enfant} → {parent}) doit inclure tenant_id aligné sur la colonne tenant_id parente (enfant {colonnes_enfant:?}, parent {colonnes_parent:?})"
         );
-        let mut parent_trie = colonnes_parent.clone();
-        parent_trie.sort();
-        assert_eq!(
-            parent_trie,
-            ["id".to_string(), "tenant_id".to_string()],
-            "la clé étrangère {nom} ({enfant} → {parent}) doit référencer (tenant_id, id)"
+        // Une colonne de plus (l'année scolaire) resserre la clé, à condition
+        // d'être obligatoire : vide, elle désactiverait tout le contrôle.
+        assert!(
+            colonnes_parent.iter().any(|colonne| colonne == "id") && facultatives.is_empty(),
+            "la clé étrangère {nom} ({enfant} → {parent}) doit référencer (tenant_id, id), et ses \
+             autres colonnes être obligatoires (facultatives : {facultatives:?})"
         );
     }
 

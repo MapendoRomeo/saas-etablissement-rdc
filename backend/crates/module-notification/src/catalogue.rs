@@ -323,7 +323,7 @@ pub const TYPES: &[TypeNotification] = &[
         "documents",
         Personnel,
         "Export terminé",
-        "Un rapport demandé est prêt.",
+        "Un rapport demandé est prêt, ou n'a pas pu être préparé.",
     ),
     par_email(declarer(
         "subscription.changed",
@@ -483,8 +483,7 @@ mod tests {
                 })
             })
         };
-        // Déposé avec les exports en arrière-plan (US-17-04).
-        let prevus = [TYPE_ANNONCE, "report.ready"];
+        let prevus = [TYPE_ANNONCE];
         let muets: Vec<&str> = TYPES
             .iter()
             .map(|type_connu| type_connu.code)

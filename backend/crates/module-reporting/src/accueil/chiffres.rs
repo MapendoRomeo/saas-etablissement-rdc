@@ -60,6 +60,7 @@ pub struct Notes {
 pub struct LigneRecouvrement {
     pub devise: String,
     facture: i64,
+    avoir: i64,
     regle: i64,
     reste: i64,
     pub retard: i64,
@@ -318,8 +319,10 @@ impl Mesures {
                 json!({
                     "currency": ligne.devise,
                     "amount_minor": ligne.reste,
-                    "rate": pourcentage(ligne.regle, ligne.facture).map(pourcentage_transmis),
+                    "rate": pourcentage(ligne.regle, ligne.facture - ligne.avoir)
+                        .map(pourcentage_transmis),
                     "invoiced_minor": ligne.facture,
+                    "credited_minor": ligne.avoir,
                     "paid_minor": ligne.regle,
                     "overdue_minor": ligne.retard,
                 })
@@ -336,8 +339,8 @@ impl Mesures {
             } else {
                 "Aucun retard".to_string()
             }],
-            "definition": "Solde des factures émises de l'année, par devise de facture. Le taux \
-                           de recouvrement est la part déjà réglée.",
+            "definition": "Solde des factures émises de l'année, avoirs déduits, par devise de \
+                           facture. Le taux de recouvrement est la part déjà réglée.",
             "href": lien(contexte, "finance"),
         }))
     }
@@ -580,7 +583,7 @@ async fn appels(
                         FILTER (WHERE s.valide IS NOT TRUE))[1:3]
              FROM classes c
              LEFT JOIN timetables t ON t.tenant_id = c.tenant_id AND t.class_id = c.id
-                  AND t.status = 'published'
+                  AND t.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $5))
              LEFT JOIN (
                  SELECT class_id, bool_or(status IN ('submitted', 'locked')) AS valide
                  FROM attendance_sessions WHERE tenant_id = $1 AND session_date = $5
@@ -737,9 +740,10 @@ async fn recouvrement(
     contexte: &Contexte,
     portee: &Portee,
 ) -> Result<Recouvrement, ErreurApi> {
-    type Ligne = (Option<String>, i64, i64, i64, i64, i64, i64);
+    type Ligne = (Option<String>, i64, i64, i64, i64, i64, i64, i64);
     let lignes: Vec<Ligne> = sqlx::query_as(
         "SELECT i.currency, coalesce(sum(i.total_minor), 0)::bigint,
+                coalesce(sum(i.credited_minor), 0)::bigint,
                 coalesce(sum(i.paid_minor), 0)::bigint, coalesce(sum(i.balance_minor), 0)::bigint,
                 coalesce(sum(t.retard), 0)::bigint, count(*) FILTER (WHERE t.retard > 0),
                 count(DISTINCT i.student_id) FILTER (WHERE t.retard > 0)
@@ -767,12 +771,13 @@ async fn recouvrement(
         devises: Vec::new(),
         eleves_en_retard: 0,
     };
-    for (devise, facture, regle, reste, retard, factures_en_retard, eleves) in lignes {
+    for (devise, facture, avoir, regle, reste, retard, factures_en_retard, eleves) in lignes {
         match devise {
             None => resultat.eleves_en_retard = eleves,
             Some(devise) => resultat.devises.push(LigneRecouvrement {
                 devise,
                 facture,
+                avoir,
                 regle,
                 reste,
                 retard,
@@ -787,6 +792,7 @@ async fn recouvrement(
         resultat.devises.push(LigneRecouvrement {
             devise: contexte.devise_base.clone(),
             facture: 0,
+            avoir: 0,
             regle: 0,
             reste: 0,
             retard: 0,

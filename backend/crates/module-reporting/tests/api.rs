@@ -743,6 +743,65 @@ async fn deux_devises_ne_s_additionnent_jamais_sans_equivalent_fige() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn les_avoirs_se_lisent_a_part_et_le_reste_du_suit() {
+    let (banc, ecole) = banc().await;
+    argent(&banc, &ecole).await;
+    let comptable = banc.compte("COMPTABLE").await;
+    // Avoir de 10 USD sur la facture de 100 USD, dont 20 sont réglés.
+    sql(
+        &banc,
+        "INSERT INTO credit_notes (tenant_id, id, invoice_id, number, currency, amount_minor,
+                                   reason, issued_by)
+         SELECT tenant_id, gen_random_uuid(), id, 'AV-1', currency, 1000, 'Transport abandonné',
+                created_by
+           FROM invoices WHERE tenant_id = $1 AND currency = 'USD'",
+        &[],
+    )
+    .await;
+    sqlx::query(
+        "SELECT finance_recalculer_facture(tenant_id, id) FROM invoices
+          WHERE tenant_id = $1 AND currency = 'USD'",
+    )
+    .bind(banc.tenant)
+    .execute(&banc.admin)
+    .await
+    .expect("recalcul");
+
+    let rapport = lire(&banc, "finance", &comptable).await;
+    let usd = ligne(tableau(&rapport, "summary"), "currency", "USD");
+    assert_eq!(usd["invoiced"], montant(10_000, "USD"));
+    assert_eq!(usd["credited"], montant(1_000, "USD"));
+    assert_eq!(usd["balance"], montant(7_000, "USD"));
+    let classe = ligne(tableau(&rapport, "by_class"), "class", "1re Électronique A");
+    assert_eq!(classe["credited"], montant(1_000, "USD"));
+    assert_eq!(classe["paid"], montant(2_000, "USD"));
+    assert_eq!(classe["balance"], montant(7_000, "USD"));
+    // 30 USD couvrent la tranche échue de 50 ; le taux porte sur 90 USD dus.
+    assert_eq!(classe["overdue"], montant(2_000, "USD"));
+    assert_eq!(classe["rate"], "22.2222");
+
+    let accueil = lire(&banc, "dashboard", &comptable).await;
+    let reste = &chiffre(&accueil, "outstanding")["amounts"][0];
+    assert_eq!(
+        (
+            &reste["invoiced_minor"],
+            &reste["credited_minor"],
+            &reste["paid_minor"],
+            &reste["amount_minor"],
+            &reste["rate"],
+        ),
+        (
+            &json!(10_000),
+            &json!(1_000),
+            &json!(2_000),
+            &json!(7_000),
+            &json!("22.2222"),
+        )
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn les_filtres_financiers_reduisent_chaque_tableau() {
     let (banc, ecole) = banc().await;
     let argent = argent(&banc, &ecole).await;
@@ -1519,6 +1578,44 @@ async fn l_export_pdf_est_produit_et_audite_pour_chaque_rapport() {
         assert!(octets.starts_with(b"%PDF-"), "{rapport}");
         assert_eq!(banc.audits("report.exported").await, rang as i64 + 1);
     }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_rapport_imprime_porte_le_logo_de_l_ecole() {
+    let (banc, _) = banc().await;
+    let images = || async {
+        let (statut, _, octets) = banc
+            .appeler_brut(
+                "GET",
+                &format!("{BASE}/enrollments/export?format=pdf"),
+                Some(&banc.directeur),
+                None,
+                &[],
+            )
+            .await;
+        assert_eq!(statut, StatusCode::OK);
+        let motif = b"/Subtype /Image";
+        octets
+            .windows(motif.len())
+            .filter(|fenetre| fenetre == motif)
+            .count()
+    };
+    assert_eq!(images().await, 0);
+    sql(
+        &banc,
+        "WITH logo AS (
+             INSERT INTO school_images (id, tenant_id, kind, mime_type, content, sha256, width,
+                                        height, uploaded_by)
+             VALUES (gen_random_uuid(), $1, 'logo', 'image/png', decode('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==', 'base64'),
+                     '-', 40, 40, $2)
+             RETURNING id)
+         INSERT INTO schools (id, tenant_id, name, logo_image_id)
+         SELECT gen_random_uuid(), $1, 'Institut Lumière', id FROM logo",
+        &[banc.directeur.user_id],
+    )
+    .await;
+    assert_eq!(images().await, 1);
 }
 
 #[tokio::test]

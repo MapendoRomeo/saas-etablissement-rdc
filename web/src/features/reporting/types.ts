@@ -1,4 +1,4 @@
-/** Contrats de `GET /reports/dashboard` et `GET /reports/{rapport}`. */
+/** Contrats de `GET /reports/dashboard`, `/reports/{rapport}` et `/reports/exports`. */
 
 import type { Currency } from "@/lib/format";
 import type { StatutAnnee } from "@/lib/session/types";
@@ -196,4 +196,24 @@ export type Rapport = {
     runs?: Choix[];
   };
   export: { allowed: boolean; max_rows: { csv: number; pdf: number } };
+};
+
+export type FormatExport = "csv" | "pdf";
+
+export type ExportRapport = {
+  id: string;
+  report: CodeRapport;
+  /** Tableau demandé ; `null` pour le rapport entier. */
+  table: string | null;
+  format: FormatExport;
+  filters: Record<string, string>;
+  status: "queued" | "running" | "completed" | "failed" | "expired";
+  row_count: number | null;
+  size_bytes: number | null;
+  /** Raison d'un échec, en clair. */
+  error: string | null;
+  requested_at: string;
+  /** `null` pour un export remis aussitôt : rien n'est gardé. */
+  expires_at: string | null;
+  downloadable: boolean;
 };

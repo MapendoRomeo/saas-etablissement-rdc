@@ -107,6 +107,7 @@ pub async fn construire(
     contexte: &Contexte,
     filtres: &Filtres,
     listes: bool,
+    limite: i64,
 ) -> Result<Rapport, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let portee = Portee::eleves(&op.perimetre("enrollment.read").await?);
@@ -224,7 +225,7 @@ pub async fn construire(
     }
     let nominatif = op.peut("student.read");
     if listes && nominatif {
-        tableaux.push(liste_eleves(op, contexte, &portee).await?);
+        tableaux.push(liste_eleves(op, contexte, &portee, limite).await?);
     }
 
     Ok(Rapport {
@@ -273,6 +274,7 @@ async fn liste_eleves(
     op: &mut Operation<'_>,
     contexte: &Contexte,
     portee: &Portee,
+    limite: i64,
 ) -> Result<Tableau, ErreurApi> {
     // Un rôle peut donner les inscriptions sur toute l'école et les dossiers
     // d'élèves sur une partie seulement : la liste nominative suit les deux.
@@ -287,12 +289,13 @@ async fn liste_eleves(
          JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
          WHERE e.tenant_id = $1 AND e.academic_year_id = $2
            AND e.status IN ('active', 'completed') AND ($3 OR e.class_id = ANY($4))
-         ORDER BY c.display_name, p.search_name, s.id LIMIT 20001",
+         ORDER BY c.display_name, p.search_name, s.id LIMIT $5",
     )
     .bind(op.acteur.tenant_id())
     .bind(contexte.annee_id)
     .bind(portee.tout)
     .bind(&portee.classes)
+    .bind(limite)
     .fetch_all(&mut **op)
     .await?;
     let lignes = eleves

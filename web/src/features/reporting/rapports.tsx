@@ -6,13 +6,17 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Info } from "lucide-react";
-import { AlerteErreur } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { PastilleGlissante } from "@/components/patterns/pastille-glissante";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
-import { MenuExport } from "@/features/reporting/export-rapport";
+import {
+  FichiersPrepares,
+  MenuExport,
+  RefusExport,
+  type ExportRefuse,
+} from "@/features/reporting/export-rapport";
 import {
   FiltresRapport,
   clesDe,
@@ -21,7 +25,6 @@ import { ChiffresRapport } from "@/features/reporting/chiffres-rapport";
 import { Definitions } from "@/features/reporting/graphique-rapport";
 import { TableauRapport } from "@/features/reporting/tableau-rapport";
 import type { CodeRapport, Rapport } from "@/features/reporting/types";
-import type { EchecApi } from "@/lib/api/client";
 import { useLecture } from "@/lib/api/requetes";
 import { formatTime } from "@/lib/format";
 import { useAnnee, usePermissions } from "@/lib/session";
@@ -52,6 +55,9 @@ const RAPPORTS: readonly {
     permissions: ["payroll.read", "salary.read"],
   },
 ];
+
+const nomDe = (rapport: CodeRapport) =>
+  RAPPORTS.find(({ code }) => code === rapport)?.libelle ?? rapport;
 
 function useUrl() {
   const router = useRouter();
@@ -151,7 +157,7 @@ export function EcranRapports() {
   const { peut, peutTout } = usePermissions();
   const { annee, estCourante } = useAnnee();
   const { lire, modifier } = useUrl();
-  const [echec, setEchec] = React.useState<EchecApi | null>(null);
+  const [refus, setRefus] = React.useState<ExportRefuse | null>(null);
   const disponibles = peut("report.read")
     ? RAPPORTS.filter(({ permissions }) => peutTout(permissions))
     : [];
@@ -204,7 +210,7 @@ export function EcranRapports() {
             <MenuExport
               rapport={rapport}
               parametres={parametres}
-              surEchec={setEchec}
+              surRefus={setRefus}
             />
           ) : undefined
         }
@@ -219,20 +225,14 @@ export function EcranRapports() {
         options={rapport?.options}
         lire={lire}
         modifier={(changements) => {
-          setEchec(null);
+          setRefus(null);
           modifier(changements);
         }}
       />
-      {echec ? (
-        <AlerteErreur
-          titre={echec.message}
-          details={echec.details}
-          requestId={
-            // Une règle métier s'explique seule ; une panne se signale.
-            echec.statut >= 500 ? echec.requestId : undefined
-          }
-        />
+      {refus && refus.demande.report === courant ? (
+        <RefusExport refus={refus} surPrepare={() => setRefus(null)} />
       ) : null}
+      <FichiersPrepares nomDe={nomDe} />
       {lecture.error?.code === "NO_ACTIVE_YEAR" ? (
         <EmptyState
           title="Aucune année scolaire n'est active."

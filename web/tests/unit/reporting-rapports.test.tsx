@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,8 +8,17 @@ import {
 } from "@/features/reporting/affichage";
 import { lienSur } from "@/features/reporting/liens";
 import { EcranRapports } from "@/features/reporting/rapports";
-import type { Rapport, TableauDeRapport } from "@/features/reporting/types";
-import { rendreEcran, simulerApi } from "../aide/ecran";
+import type {
+  ExportRapport,
+  Rapport,
+  TableauDeRapport,
+} from "@/features/reporting/types";
+import {
+  rendreEcran,
+  simulerApi as simuler,
+  type ReponsesApi,
+} from "../aide/ecran";
+import { allerA } from "../aide/navigation";
 
 const DIRECTION = [
   "report.read",
@@ -125,6 +134,26 @@ const FINANCES: Rapport = {
   },
 };
 
+/** L'écran lit toujours les fichiers préparés ; aucun par défaut. */
+const simulerApi = (reponses: ReponsesApi) =>
+  simuler({ "GET /reports/exports": { corps: { items: [] } }, ...reponses });
+
+/** Journal des encaissements préparé, prêt à télécharger. */
+const FICHIER: ExportRapport = {
+  id: "x-1",
+  report: "finance",
+  table: "payments",
+  format: "csv",
+  filters: { year_id: "a-2026" },
+  status: "completed",
+  row_count: 45_000,
+  size_bytes: 3_355_443,
+  error: null,
+  requested_at: "2026-12-25T09:00:00Z",
+  expires_at: "2027-01-01T09:01:00Z",
+  downloadable: true,
+};
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -172,15 +201,17 @@ describe("rapports", () => {
       session: { permissions: DIRECTION },
     });
     await screen.findByRole("table", { name: "Recouvrement par classe" });
-    expect(appels.mock.calls[0]![0].recherche.get("class_id")).toBe("k-1");
+    const demandes = () =>
+      appels.mock.calls
+        .map(([appel]) => appel)
+        .filter(({ chemin }) => chemin === "/reports/finance");
+    expect(demandes()[0]!.recherche.get("class_id")).toBe("k-1");
 
     const du = screen.getByLabelText("Du");
     await user.type(du, "2026-10-01");
     await user.tab();
     await waitFor(() =>
-      expect(appels.mock.calls.at(-1)![0].recherche.get("from")).toBe(
-        "2026-10-01",
-      ),
+      expect(demandes().at(-1)!.recherche.get("from")).toBe("2026-10-01"),
     );
     expect(window.location.search).toContain("from=2026-10-01");
 
@@ -212,6 +243,7 @@ describe("rapports", () => {
     let refus = false;
     const appels = simulerApi({
       "GET /reports/finance": { corps: FINANCES },
+      "GET /reports/enrollments": { corps: EFFECTIFS },
       "GET /reports/finance/export": () =>
         refus
           ? {
@@ -245,7 +277,7 @@ describe("rapports", () => {
     });
     await user.click(await screen.findByRole("button", { name: "Exporter" }));
     expect(
-      screen.getByText(/Limites : 20\s000 lignes en CSV, 2\s000 en PDF/),
+      screen.getByText(/Au-delà de 20\s000 lignes en CSV ou de 2\s000 en PDF/),
     ).toBeInTheDocument();
     await user.click(
       screen.getByRole("menuitem", { name: "Journal des encaissements" }),
@@ -263,9 +295,286 @@ describe("rapports", () => {
     await user.click(
       screen.getByRole("menuitem", { name: "Rapport complet (PDF)" }),
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Cet export dépasse 20000 lignes.",
+    expect(
+      await screen.findByText("Cet export dépasse 20000 lignes."),
+    ).toBeInTheDocument();
+    // Un autre rapport n'a rien refusé : son bandeau préparerait le mauvais.
+    act(() => allerA("/rapports?rapport=enrollments"));
+    await screen.findByRole("table", { name: "Par classe" });
+    expect(screen.queryByText("Cet export dépasse 20000 lignes.")).toBeNull();
+  });
+
+  it("redemande le mot de passe avant de réunir autant de données", async () => {
+    const user = userEvent.setup();
+    let confirme = false;
+    const appels = simulerApi({
+      "GET /reports/finance": { corps: FINANCES },
+      "GET /reports/finance/export": {
+        statut: 422,
+        corps: { code: "EXPORT_TOO_LARGE", message: "Trop long.", details: [], request_id: "r" },
+      },
+      "GET /reports/exports": { corps: { items: [] } },
+      "POST /reports/finance/exports": () =>
+        confirme
+          ? { statut: 202, corps: { id: "x-1", status: "queued" } }
+          : {
+              statut: 401,
+              corps: { code: "STEP_UP_REQUIRED", message: "Confirmez.", details: [], request_id: "r" },
+            },
+      "POST /api/auth/step-up": () => {
+        confirme = true;
+        return { corps: { verified: true, expires_in: 300 } };
+      },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=finance",
+      session: { permissions: DIRECTION },
+    });
+    await user.click(await screen.findByRole("button", { name: "Exporter" }));
+    await user.click(screen.getByRole("menuitem", { name: "Journal des encaissements" }));
+    await user.click(await screen.findByRole("button", { name: "Préparer le fichier" }));
+    const identite = await screen.findByRole("dialog", { name: "Confirmer votre identité" });
+    expect(identite).toHaveTextContent("les données de nombreuses personnes");
+    await user.type(
+      within(identite).getByLabelText(/Mot de passe/),
+      "mot-de-passe-de-test{Enter}",
     );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Préparer le fichier" })).toBeNull(),
+    );
+    const envois = appels.mock.calls.filter(([a]) => a.chemin === "/reports/finance/exports");
+    expect(envois).toHaveLength(2);
+  });
+
+  it("prépare un export trop long, le suit sans recharger et le télécharge", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    let fichiers: ExportRapport[] = [];
+    const appels = simulerApi({
+      "GET /reports/finance": { corps: FINANCES },
+      "GET /reports/finance/export": {
+        statut: 422,
+        corps: {
+          code: "EXPORT_TOO_LARGE",
+          message: "Cet export dépasse 20 000 lignes.",
+          details: [],
+          request_id: "req_8",
+        },
+      },
+      "GET /reports/exports": () => ({ corps: { items: fichiers } }),
+      "POST /reports/finance/exports": () => {
+        fichiers = [
+          {
+            ...FICHIER,
+            status: "queued",
+            row_count: null,
+            size_bytes: null,
+            expires_at: null,
+            downloadable: false,
+          },
+        ];
+        return { statut: 202, corps: { id: "x-1", status: "queued" } };
+      },
+      "GET /reports/exports/x-1/download": {
+        corps: {
+          url: "https://stockage.test/tenants/t-1/exports/x-1.csv?X-Amz-Signature=s",
+          file_name: "rapport-finances.csv",
+          expires_at: "2026-12-25T09:10:00Z",
+        },
+      },
+    });
+    const adresses: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      function (this: HTMLAnchorElement) {
+        adresses.push(`${this.href} ${this.download}`);
+      },
+    );
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=finance&currency=CDF",
+      session: { permissions: DIRECTION },
+    });
+    await user.click(await screen.findByRole("button", { name: "Exporter" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: "Journal des encaissements" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Préparer le fichier" }),
+    );
+    expect(await screen.findByText("En préparation")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Préparer le fichier" }),
+    ).toBeNull();
+    const demande = appels.mock.calls
+      .map(([appel]) => appel)
+      .find(({ methode }) => methode === "POST")!;
+    expect(demande.corps).toEqual({
+      format: "csv",
+      table: "payments",
+      filters: { currency: "CDF" },
+    });
+    expect(demande.entetes.get("Idempotency-Key")).toBeTruthy();
+
+    fichiers = [FICHIER];
+    await vi.advanceTimersByTimeAsync(5_000);
+    const liste = await screen.findByRole("region", {
+      name: "Fichiers préparés",
+    });
+    expect(
+      await within(liste).findByText(
+        /CSV · 45\s000 lignes · 3,2\sMo · disponible jusqu'au 01\/01\/2027/,
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      within(liste).getByRole("button", {
+        name: "Télécharger Finances, Journal des encaissements",
+      }),
+    );
+    await waitFor(() =>
+      expect(adresses).toEqual([
+        "https://stockage.test/tenants/t-1/exports/x-1.csv?X-Amz-Signature=s rapport-finances.csv",
+      ]),
+    );
+    // Plus rien n'est attendu : la liste n'est plus relue.
+    const lectures = appels.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(appels.mock.calls).toHaveLength(lectures);
+    vi.useRealTimers();
+  });
+
+  it("explique un échec ou une expiration et permet de recommencer", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /reports/enrollments": { corps: EFFECTIFS },
+      "GET /reports/exports": {
+        corps: {
+          items: [
+            {
+              ...FICHIER,
+              id: "x-2",
+              status: "failed",
+              error: "Vos droits ont changé depuis la demande.",
+              expires_at: null,
+              downloadable: false,
+            },
+            { ...FICHIER, id: "x-3", status: "expired", downloadable: false },
+            // Remis aussitôt : rien à suivre.
+            { ...FICHIER, id: "x-4", expires_at: null, downloadable: false },
+          ],
+        },
+      },
+      "POST /reports/finance/exports": {
+        statut: 409,
+        corps: {
+          code: "TOO_MANY_EXPORTS",
+          message: "Vous avez déjà 3 fichiers en préparation.",
+          details: [],
+          request_id: "req_9",
+        },
+      },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports",
+      session: { permissions: DIRECTION },
+    });
+    const liste = await screen.findByRole("region", {
+      name: "Fichiers préparés",
+    });
+    expect(within(liste).getAllByRole("listitem")).toHaveLength(2);
+    expect(
+      within(liste).getByText("Échec. Vos droits ont changé depuis la demande."),
+    ).toBeInTheDocument();
+    expect(within(liste).getByText(/effacé le 01\/01\/2027/)).toBeInTheDocument();
+    await user.click(
+      within(liste).getAllByRole("button", { name: /^Recommencer/ })[0]!,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Vous avez déjà 3 fichiers en préparation.",
+    );
+    expect(appels.mock.calls.at(-1)![0].corps).toEqual({
+      format: "csv",
+      table: "payments",
+      filters: { year_id: "a-2026" },
+    });
+  });
+
+  it("propose de recommencer un fichier que l'API ne remet plus", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /reports/enrollments": { corps: EFFECTIFS },
+      "GET /reports/exports": { corps: { items: [FICHIER] } },
+      "GET /reports/exports/x-1/download": {
+        statut: 409,
+        corps: {
+          code: "EXPORT_RIGHTS_CHANGED",
+          message: "Vos droits ont changé. Préparez-le de nouveau.",
+          details: [],
+          request_id: "req_10",
+        },
+      },
+      "POST /reports/finance/exports": {
+        statut: 202,
+        corps: { id: "x-5", status: "queued" },
+      },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports",
+      session: { permissions: DIRECTION },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /^Télécharger Finances/ }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Vos droits ont changé. Préparez-le de nouveau.",
+    );
+    await user.click(
+      screen.getByRole("button", { name: /^Recommencer Finances/ }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(
+      appels.mock.calls.some(
+        ([{ methode, chemin }]) =>
+          methode === "POST" && chemin === "/reports/finance/exports",
+      ),
+    ).toBe(true);
+  });
+
+  it("garde visible tout fichier encore disponible", async () => {
+    const items = Array.from({ length: 7 }, (_, rang) => ({
+      ...FICHIER,
+      id: `x-${rang}`,
+      // Six échecs récents, puis un fichier prêt et plus ancien.
+      ...(rang < 6
+        ? { status: "failed" as const, expires_at: null, downloadable: false }
+        : {}),
+    }));
+    simulerApi({
+      "GET /reports/enrollments": { corps: EFFECTIFS },
+      "GET /reports/exports": { corps: { items } },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports",
+      session: { permissions: DIRECTION },
+    });
+    expect(
+      await screen.findByRole("button", { name: /^Télécharger Finances/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /^Recommencer/ }),
+    ).toHaveLength(5);
+  });
+
+  it("ne lit pas les fichiers préparés de qui ne peut pas exporter", async () => {
+    const appels = simulerApi({
+      "GET /reports/enrollments": { corps: EFFECTIFS },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports",
+      session: { permissions: DIRECTION.filter((p) => p !== "report.export") },
+    });
+    await screen.findByRole("table", { name: "Par classe" });
+    expect(
+      appels.mock.calls.some(([appel]) => appel.chemin === "/reports/exports"),
+    ).toBe(false);
   });
 
   it("distingue les lignes d'un même cycle de paie versé en deux devises", async () => {
