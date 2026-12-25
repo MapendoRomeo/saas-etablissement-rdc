@@ -324,9 +324,11 @@ function Matrice({
                 </th>
                 {complete ? (
                   <>
-                    <td className={cn(LIGNE, "px-3 text-right")}>
+                    <td className={cn(LIGNE, "px-3 text-right whitespace-nowrap")}>
                       {eleve.rank ?? (
-                        <span className="text-texte-3">Non classé</span>
+                        <span className="text-texte-3">
+                          {eleve.percentage === null ? "—" : "Non classé"}
+                        </span>
                       )}
                     </td>
                     <td

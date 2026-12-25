@@ -32,6 +32,7 @@ import {
 } from "@/lib/session/apparence";
 import { useSession } from "@/lib/session/session";
 import { nomAffiche } from "@/lib/session/types";
+import { formatBuildVersion } from "@/lib/version";
 
 /** « MUKENDI Jean » → « MJ » ; « jean@… » → « J ». */
 export function initiales(nom: string): string {
@@ -151,6 +152,9 @@ export function MenuCompte() {
           <LogOut aria-hidden="true" strokeWidth={1.75} />
           {enSortie ? "Déconnexion…" : "Se déconnecter"}
         </DropdownMenuItem>
+        <p className="px-3 pt-1.5 pb-1 text-caption text-texte-3">
+          {formatBuildVersion()}
+        </p>
       </DropdownMenuContent>
     </DropdownMenu>
   );

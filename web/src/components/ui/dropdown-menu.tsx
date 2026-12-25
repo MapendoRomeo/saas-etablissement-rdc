@@ -18,6 +18,7 @@ export function DropdownMenuContent({
   className,
   sideOffset = 6,
   collisionPadding = 8,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof MenuPrimitive.Content>) {
   return (
@@ -26,6 +27,14 @@ export function DropdownMenuContent({
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
+        onCloseAutoFocus={(evenement) => {
+          onCloseAutoFocus?.(evenement);
+          // L'action a ouvert un dialogue : lui reprendre le focus ferait
+          // signaler en erreur son premier champ, encore vide.
+          if (document.activeElement?.closest('[role="dialog"], [role="alertdialog"]')) {
+            evenement.preventDefault();
+          }
+        }}
         className={cn(
           "z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-56 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto rounded-lg bg-eleve p-1.5 text-texte-1 shadow-menu outline-none data-[state=closed]:animate-disparition data-[state=open]:animate-apparition",
           className,

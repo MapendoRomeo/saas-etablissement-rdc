@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { ArrowLeftRight, ChevronsUpDown } from "lucide-react";
 import {
   DropdownMenu,
@@ -11,6 +12,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import type { Ecole } from "@/features/tenant/types";
+import { urlApi } from "@/lib/api/client";
+import { useLecture } from "@/lib/api/requetes";
 import { naviguerVers } from "@/lib/navigation";
 import { useAnnee } from "@/lib/session/annee";
 import { useSession } from "@/lib/session/session";
@@ -22,6 +26,38 @@ const STATUTS: Record<StatutAnnee, string> = {
   closed: "Clôturée",
   archived: "Archivée",
 };
+
+/**
+ * Logo de l'école, s'il existe. Après le nom et masqué jusqu'à son arrivée : il
+ * ne déplace aucun texte. Décoratif, le nom est écrit à côté.
+ */
+function LogoEcole() {
+  // Sans appel : quand l'écran de l'identité a lu l'école, un logo remplacé ou
+  // retiré se voit aussitôt ici.
+  const { data: ecole } = useLecture<Ecole>("/school", { actif: false });
+  if (ecole && !ecole.logo) return null;
+  return <ImageLogo key={ecole?.logo?.id} version={ecole?.logo?.id} />;
+}
+
+function ImageLogo({ version }: { version?: string }) {
+  const [etat, setEtat] = React.useState<"attente" | "pret" | "absent">(
+    "attente",
+  );
+  if (etat === "absent") return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- lue avec la session
+    <img
+      src={urlApi("/school/images/logo", { v: version })}
+      alt=""
+      width={36}
+      height={36}
+      hidden={etat === "attente"}
+      onLoad={() => setEtat("pret")}
+      onError={() => setEtat("absent")}
+      className="size-9 shrink-0 rounded-sm bg-white object-contain"
+    />
+  );
+}
 
 /** Établissement et année de travail, toujours visibles en tête de barre. */
 export function SelecteurContexte() {
@@ -48,6 +84,7 @@ export function SelecteurContexte() {
               {libelleAnnee}
             </span>
           </span>
+          <LogoEcole />
           <ChevronsUpDown
             aria-hidden="true"
             className="size-4 shrink-0 text-texte-3"

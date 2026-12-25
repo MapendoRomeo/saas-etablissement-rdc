@@ -1,19 +1,25 @@
 "use client";
 
 /**
- * Barre d'outils (direction artistique § 5) : retour au parent et rappel du
- * titre, recherche, puis notifications et compte. Posée sur la couverture ; le
- * contenu défile dessous, dans sa feuille.
+ * Barre d'outils (direction artistique § 5) : fil d'Ariane et rappel du titre,
+ * recherche, puis notifications et compte. Posée sur la couverture ; le contenu
+ * défile dessous, dans sa feuille. Sous 1024 px, le fil se réduit au retour vers
+ * l'écran parent.
  */
 
 import * as React from "react";
 import Link from "next/link";
-import { ChevronLeft, Menu, PanelLeft } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { ChevronLeft, ChevronRight, Menu, PanelLeft } from "lucide-react";
 import { useEnteteCourant } from "@/components/shell/entete-contexte";
 import { MenuCompte } from "@/components/shell/menu-compte";
 import { RechercheGlobale } from "@/components/shell/recherche-globale";
 import { Cloche } from "@/features/notifications/cloche";
-import { estFamilleSeule, pageExiste } from "@/lib/navigation/plan";
+import {
+  estFamilleSeule,
+  pageExiste,
+  trouverPosition,
+} from "@/lib/navigation/plan";
 import { useSession } from "@/lib/session/session";
 import { cn } from "@/lib/utils";
 
@@ -34,6 +40,10 @@ export function BarreOutils({
   const session = useSession();
   const entete = useEnteteCourant();
   const rappel = entete && !entete.titreVisible ? entete.titre : null;
+  const parent = entete?.parent;
+  const nomSection = trouverPosition(usePathname())?.section?.libelle;
+  // Une section qui porte le nom de l'écran parent ne s'écrit qu'une fois.
+  const section = nomSection === parent?.libelle ? undefined : nomSection;
 
   return (
     <div
@@ -62,19 +72,37 @@ export function BarreOutils({
       </button>
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        {entete?.parent ? (
-          <Link
-            href={entete.parent.href}
-            className="inline-flex min-h-11 min-w-0 shrink-0 items-center gap-0.5 rounded-full pr-3 pl-1.5 text-small font-medium text-texte-1 transition-colors hover:bg-selection-nav/55 lg:min-h-9"
-          >
-            <ChevronLeft aria-hidden="true" className="size-4.5 shrink-0" />
-            <span
-              // Au téléphone, le titre rappelé passe avant le nom du parent.
-              className={cn("truncate", rappel && "max-md:sr-only")}
-            >
-              {entete.parent.libelle}
-            </span>
-          </Link>
+        {parent ? (
+          <nav aria-label="Fil d'Ariane" className="min-w-0 shrink-0">
+            <ol className="flex items-center text-small">
+              {section ? (
+                <li className="hidden items-center gap-0.5 pl-1.5 text-texte-2 lg:flex">
+                  {section}
+                  <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
+                </li>
+              ) : null}
+              <li>
+                <Link
+                  href={parent.href}
+                  className={cn(
+                    "inline-flex min-h-11 min-w-0 items-center gap-0.5 rounded-full pr-3 pl-1.5 font-medium text-texte-1 transition-colors hover:bg-selection-nav/55 lg:min-h-9",
+                    section && "lg:pl-2.5",
+                  )}
+                >
+                  <ChevronLeft
+                    aria-hidden="true"
+                    className={cn("size-4.5 shrink-0", section && "lg:hidden")}
+                  />
+                  <span
+                    // Au téléphone, le titre rappelé passe avant le nom du parent.
+                    className={cn("truncate", rappel && "max-md:sr-only")}
+                  >
+                    {parent.libelle}
+                  </span>
+                </Link>
+              </li>
+            </ol>
+          </nav>
         ) : null}
         {rappel ? (
           // Le `h1` de la page reste la référence des lecteurs d'écran.
@@ -90,7 +118,7 @@ export function BarreOutils({
         <span
           className={cn(
             "min-w-0 truncate text-small",
-            entete?.parent || rappel
+            parent || rappel
               ? "text-texte-2 max-md:hidden"
               : "font-semibold",
             barreVisible && "lg:hidden",
