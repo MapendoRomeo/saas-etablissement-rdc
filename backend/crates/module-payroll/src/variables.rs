@@ -164,7 +164,7 @@ pub async fn lister(
     let cycle: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, status FROM payroll_runs
          WHERE tenant_id = $1 AND period_start = $2 AND status <> 'cancelled'
-           AND corrects_run_id IS NULL",
+           AND corrects_run_id IS NULL AND reverses_run_id IS NULL",
     )
     .bind(acteur.tenant_id())
     .bind(mois)
@@ -502,9 +502,42 @@ pub(crate) async fn figer(op: &mut Operation<'_>, cycle: &Cycle) -> Result<(), E
     Ok(())
 }
 
-/// Un cycle annulé rend ses lignes au suivant, au prix du catalogue.
+/// Un cycle annulé rend ses lignes au suivant, au prix du catalogue. Une rubrique
+/// n'a qu'une ligne libre par mois : des heures saisies depuis le versement
+/// reçoivent celles qui reviennent.
 pub(crate) async fn liberer(op: &mut Operation<'_>, cycle: &Cycle) -> Result<(), ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
+    let jointes: Vec<Uuid> = sqlx::query_scalar(
+        "WITH rendue AS (
+             DELETE FROM payroll_variables r
+             USING payroll_variables l
+             WHERE r.tenant_id = $1 AND r.payroll_run_id = $2 AND r.month = $3
+               AND r.kind = 'quantity' AND l.tenant_id = r.tenant_id
+               AND l.employee_id = r.employee_id AND l.month = r.month
+               AND l.component_id = r.component_id AND l.payroll_run_id IS NULL
+             RETURNING l.id, r.quantity, r.reason)
+         UPDATE payroll_variables l
+         SET quantity = l.quantity + r.quantity, updated_at = now(), version = l.version + 1,
+             reason = nullif(left(concat_ws(' ; ', r.reason, l.reason), 300), '')
+         FROM rendue r WHERE l.tenant_id = $1 AND l.id = r.id
+         RETURNING l.id",
+    )
+    .bind(tenant_id)
+    .bind(cycle.id)
+    .bind(cycle.period_start)
+    .fetch_all(&mut **op)
+    .await?;
+    for id in jointes {
+        let trace = une(op, id).await?.trace();
+        op.auditer(
+            "payroll.variable_saved",
+            "payroll_variable",
+            Some(id),
+            None,
+            Some(&trace),
+        )
+        .await?;
+    }
     sqlx::query(
         "UPDATE payroll_variables
          SET payroll_run_id = NULL, unit_amount_minor = NULL, updated_at = now(),

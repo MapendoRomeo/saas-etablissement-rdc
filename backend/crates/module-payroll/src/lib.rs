@@ -8,6 +8,7 @@ use axum::Router;
 use axum::routing::{delete, get, post, put};
 use socle::AppState;
 
+mod annulation;
 mod avances;
 pub mod calcul;
 #[cfg(test)]
@@ -22,6 +23,7 @@ mod format;
 mod preparation;
 mod rubriques;
 mod variables;
+mod versements;
 
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {
@@ -61,6 +63,10 @@ pub fn routes() -> Router<AppState> {
             post(avances::annuler),
         )
         .route(
+            "/api/v1/payroll/advances/{id}/repay",
+            post(avances::rembourser),
+        )
+        .route(
             "/api/v1/payroll/variables",
             get(variables::lister).post(variables::creer),
         )
@@ -88,4 +94,12 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/payroll/me/payslips", get(fiches::miennes))
         .route("/api/v1/payroll/payslips/{id}", get(fiches::lire))
         .route("/api/v1/payroll/payslips/{id}/pdf", get(fiches::pdf))
+        .route(
+            "/api/v1/payroll/payslips/{id}/payment",
+            post(versements::verser),
+        )
+        .route(
+            "/api/v1/payroll/payslips/{id}/payment/fail",
+            post(versements::signaler_retour),
+        )
 }

@@ -751,7 +751,7 @@ async fn recouvrement(
          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
          LEFT JOIN (
              SELECT invoice_id, sum(amount_minor - paid_minor) AS retard
-             FROM invoice_installments
+             FROM echeances_en_vigueur
              WHERE tenant_id = $1 AND due_date < $5 AND paid_minor < amount_minor
              GROUP BY invoice_id
          ) t ON t.invoice_id = i.id AND i.status IN ('issued', 'partially_paid')

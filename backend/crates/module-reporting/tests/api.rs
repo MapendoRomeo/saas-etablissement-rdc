@@ -741,6 +741,50 @@ async fn deux_devises_ne_s_additionnent_jamais_sans_equivalent_fige() {
     );
 }
 
+/// US-13-06 : une famille à qui l'école a accordé des dates n'est plus en retard.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_accueil_et_le_rapport_suivent_l_echeancier_accorde_a_une_famille() {
+    let (banc, ecole) = banc().await;
+    argent(&banc, &ecole).await;
+    let comptable = banc.compte("COMPTABLE").await;
+    let accueil = lire(&banc, "dashboard", &comptable).await;
+    assert_eq!(
+        action(&accueil, "invoices_overdue").expect("retards")["count"],
+        2
+    );
+    // Les 80 USD qui restent, dont 30 étaient en retard, en deux dates à venir.
+    sql(
+        &banc,
+        "WITH accorde AS (
+             INSERT INTO payment_plans (tenant_id, id, invoice_id, amount_minor, credited_minor,
+                                        reason, granted_by)
+             SELECT tenant_id, gen_random_uuid(), id, balance_minor, credited_minor,
+                    'Perte d''emploi du père', created_by
+               FROM invoices WHERE tenant_id = $1 AND currency = 'USD' RETURNING id)
+         INSERT INTO payment_plan_installments (tenant_id, id, plan_id, sequence, due_date,
+                                                amount_minor, before_minor)
+         SELECT $1, gen_random_uuid(), accorde.id, v.rang, current_date + v.jours, v.montant, v.avant
+           FROM accorde, (VALUES (1, 20, 3001, 0), (2, 50, 4999, 3001))
+                AS v(rang, jours, montant, avant)",
+        &[],
+    )
+    .await;
+
+    let accueil = lire(&banc, "dashboard", &comptable).await;
+    let retard = action(&accueil, "invoices_overdue").expect("reste la facture en francs");
+    assert_eq!(retard["count"], 1);
+    assert_eq!(retard["detail"], "1 élève · 280\u{a0}000 CDF");
+    let rapport = lire(&banc, "finance", &comptable).await;
+    let classe = ligne(tableau(&rapport, "by_class"), "class", "1re Électronique A");
+    assert_eq!(classe["overdue"], montant(0, "USD"));
+    assert_eq!(
+        classe["balance"],
+        montant(8_000, "USD"),
+        "la dette ne change pas"
+    );
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn les_avoirs_se_lisent_a_part_et_le_reste_du_suit() {
@@ -1116,6 +1160,127 @@ async fn paie(banc: &Banc, ecole: &Ecole) -> Uuid {
     )
     .await;
     cycle
+}
+
+/// US-14-05 : un virement refusé sort des totaux et reste signalé à qui verse.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_salaire_reste_du_sort_du_total_verse_et_se_signale_a_l_accueil() {
+    let (banc, ecole) = banc().await;
+    let cycle = paie(&banc, &ecole).await;
+    let comptable = banc.compte("COMPTABLE").await;
+    let accueil = lire(&banc, "dashboard", &comptable).await;
+    assert!(action(&accueil, "payslips_to_pay").is_none());
+    sql(
+        &banc,
+        "WITH fiche AS (
+             INSERT INTO payslips (tenant_id, id, payroll_item_id, number, snapshot, checksum)
+             SELECT tenant_id, gen_random_uuid(), id, 'FDP-1', '{}', 'x'
+               FROM payroll_items WHERE tenant_id = $1 AND payroll_run_id = $2 RETURNING id),
+         mode AS (
+             INSERT INTO payment_methods (tenant_id, id, code, name, kind)
+             VALUES ($1, gen_random_uuid(), 'VIR', 'Virement', 'transfer') RETURNING id)
+         INSERT INTO payslip_payments (tenant_id, id, payslip_id, status, payment_method_id,
+                                       payment_method_name, reference, payment_date, recorded_by,
+                                       failure_reason, failed_by, failed_at)
+         SELECT $1, gen_random_uuid(), fiche.id, 'failed', mode.id, 'Virement', 'VIR-1',
+                current_date, $3, 'Compte clôturé', $3, now()
+           FROM fiche, mode",
+        &[cycle, banc.directeur.user_id],
+    )
+    .await;
+
+    let paies = lire(&banc, "payroll", &comptable).await;
+    let mois = ligne(tableau(&paies, "runs"), "run", "Octobre 2026");
+    assert_eq!(mois["status"], "Versement incomplet");
+    assert_eq!(
+        tableau(&paies, "runs")["totals"],
+        json!([]),
+        "rien n'est versé"
+    );
+    assert!(
+        paies["notices"].to_string().contains("restent à verser"),
+        "{paies}"
+    );
+    let accueil = lire(&banc, "dashboard", &comptable).await;
+    let rappel = action(&accueil, "payslips_to_pay").expect("salaire à verser");
+    assert_eq!(rappel["title"], "1 salaire à verser de nouveau");
+    assert_eq!(rappel["href"], "/personnel/paie?status=partially_paid");
+    // Qui a préparé ce cycle ne peut pas le verser : l'accueil ne le lui demande pas.
+    let accueil = lire(&banc, "dashboard", &banc.directeur).await;
+    assert!(action(&accueil, "payslips_to_pay").is_none());
+}
+
+/// US-14-07 : le cycle inverse compte, et un mois annulé vaut zéro.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_masse_salariale_d_un_mois_annule_vaut_zero() {
+    let (banc, ecole) = banc().await;
+    let cycle = paie(&banc, &ecole).await;
+    let inverse = Uuid::now_v7();
+    let approbateur = banc.compte_sans_role().await.user_id;
+    for requete in [
+        "INSERT INTO payroll_runs (tenant_id, id, period_label, period_start, period_end,
+                                   base_currency, status, created_by, reverses_run_id,
+                                   correction_reason, created_at)
+         SELECT tenant_id, $3, period_label || ', annulation', period_start, period_end,
+                base_currency, 'calculated', created_by, id, 'Primes erronées',
+                created_at + interval '1 minute'
+           FROM payroll_runs WHERE tenant_id = $1 AND id = $2 AND $4::uuid IS NOT NULL",
+        "INSERT INTO payroll_items (tenant_id, id, payroll_run_id, employee_id, contract_id,
+                                    currency, base_salary_minor, gross_minor, deductions_minor,
+                                    net_minor, base_net_minor)
+         SELECT tenant_id, gen_random_uuid(), $3, employee_id, contract_id, currency,
+                -base_salary_minor, -gross_minor, -deductions_minor, -net_minor, -base_net_minor
+           FROM payroll_items WHERE tenant_id = $1 AND payroll_run_id = $2
+            AND $4::uuid IS NOT NULL",
+    ] {
+        sql(&banc, requete, &[cycle, inverse, approbateur]).await;
+    }
+    let comptable = banc.compte("COMPTABLE").await;
+    let paies = lire(&banc, "payroll", &comptable).await;
+    assert_eq!(
+        tableau(&paies, "runs")["totals"][0]["values"]["net"],
+        montant(27_000, "USD"),
+        "une demande ne change rien"
+    );
+    for requete in [
+        "UPDATE payroll_runs SET status = 'applied', approved_by = $4, approved_at = now()
+          WHERE tenant_id = $1 AND id = $3 AND $2::uuid IS NOT NULL",
+        "UPDATE payroll_runs SET status = 'cancelled', cancel_reason = 'Primes erronées',
+                cancelled_by = $4, cancelled_at = now()
+          WHERE tenant_id = $1 AND id = $2 AND $3::uuid IS NOT NULL",
+    ] {
+        sql(&banc, requete, &[cycle, inverse, approbateur]).await;
+    }
+
+    let paies = lire(&banc, "payroll", &comptable).await;
+    let cycles = tableau(&paies, "runs");
+    let (origine, annulation) = (
+        ligne(cycles, "run", "Octobre 2026"),
+        ligne(cycles, "run", "Octobre 2026, annulation"),
+    );
+    assert_eq!(
+        (&origine["status"], &origine["net"]),
+        (&json!("Annulé"), &montant(27_000, "USD"))
+    );
+    assert_eq!(
+        (&annulation["status"], &annulation["net"]),
+        (&json!("Annulation"), &montant(-27_000, "USD"))
+    );
+    for colonne in ["gross", "net", "equivalent"] {
+        assert_eq!(
+            cycles["totals"][0]["values"][colonne],
+            montant(0, "USD"),
+            "{colonne}"
+        );
+    }
+    assert_eq!(
+        ligne(tableau(&paies, "by_function"), "function", "Enseignant")["net"],
+        montant(0, "USD")
+    );
+    let choix = paies["options"]["runs"].to_string();
+    assert!(choix.contains(&inverse.to_string()), "{choix}");
 }
 
 #[tokio::test]

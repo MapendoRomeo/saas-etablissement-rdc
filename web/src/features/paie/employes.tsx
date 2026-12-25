@@ -467,12 +467,14 @@ export function OngletEmployes() {
             cle: "components",
             titre: "Rubriques",
             alignement: "droite",
+            mobile: "precision",
             rendu: (e) => (e.contract ? e.components_count : null),
           },
           {
             cle: "advances",
             titre: "Avances dues",
             alignement: "droite",
+            mobile: "precision",
             rendu: (e) =>
               e.contract && e.advances_remaining_minor ? (
                 <MontantPaie

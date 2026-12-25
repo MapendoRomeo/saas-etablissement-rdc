@@ -344,7 +344,7 @@ async fn charger_variables(
 type LigneAvance = (Uuid, Uuid, String, String, Option<i64>, NaiveDate, i64);
 
 /// Avances approuvées accordées au plus tard à la fin de la période, moins ce
-/// que d'autres cycles approuvés mais non versés vont déjà retenir.
+/// que d'autres paies approuvées ou restées dues vont déjà retenir.
 async fn charger_avances(
     op: &mut Operation<'_>,
     employes: &[Uuid],
@@ -354,11 +354,9 @@ async fn charger_avances(
     let lignes: Vec<LigneAvance> = sqlx::query_as(
         "SELECT a.employee_id, a.id, a.reason, a.currency, a.installment_minor, a.request_date,
                 a.remaining_minor - coalesce((
-                    SELECT sum(d.amount_minor) FROM payroll_item_details d
-                    JOIN payroll_items i ON i.tenant_id = d.tenant_id AND i.id = d.payroll_item_id
-                    JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
-                    WHERE d.tenant_id = a.tenant_id AND d.advance_id = a.id
-                      AND r.status = 'approved' AND r.id <> $4), 0)::bigint
+                    SELECT sum(r.amount_minor) FROM employee_advance_reservations r
+                    WHERE r.tenant_id = a.tenant_id AND r.advance_id = a.id
+                      AND r.payroll_run_id <> $4), 0)::bigint
          FROM employee_advances a
          WHERE a.tenant_id = $1 AND a.employee_id = ANY($2) AND a.status = 'approved'
            AND a.remaining_minor > 0 AND a.request_date <= $3
@@ -421,6 +419,25 @@ async fn charger_reglements(
         .collect()
 }
 
+/// Employés dont le salaire de ce mois attend encore son versement. Un correctif
+/// compte ce salaire comme réglé : il en ferait à tort un trop-perçu.
+async fn charger_dus(
+    op: &mut Operation<'_>,
+    racine: Option<Uuid>,
+) -> Result<HashSet<Uuid>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let employes: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.employee_id FROM payslips_due p
+         JOIN payroll_runs r ON r.tenant_id = p.tenant_id AND r.id = p.payroll_run_id
+         WHERE p.tenant_id = $1 AND (r.id = $2 OR r.corrects_run_id = $2)",
+    )
+    .bind(tenant_id)
+    .bind(racine)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(employes.into_iter().collect())
+}
+
 struct TauxFige {
     id: Uuid,
     taux: Taux,
@@ -475,6 +492,7 @@ pub(crate) async fn preparer(
     let correctif = cycle.corrects_run_id.is_some();
     let dossiers = charger_dossiers(op, cycle).await?;
     let obligatoires = charger_obligatoires(op).await?;
+    let dus = charger_dus(op, cycle.corrects_run_id).await?;
 
     let mut constats = Vec::new();
     let mut bulletins = Vec::new();
@@ -487,6 +505,18 @@ pub(crate) async fn preparer(
             ),
             Ok(bulletin) => {
                 if correctif && !bulletin.a_regulariser() {
+                    continue;
+                }
+                if dus.contains(&dossier.id) {
+                    constats.push(constat(
+                        "PAYSLIP_UNPAID",
+                        "blocking",
+                        Some(dossier),
+                        "Le salaire de ce mois attend encore son versement. Versez d'abord cette \
+                         fiche puis recalculez, ou écartez cet employé avec un motif."
+                            .into(),
+                        Value::Null,
+                    ));
                     continue;
                 }
                 constats.extend(avertissements(dossier, &bulletin, &obligatoires));
@@ -872,6 +902,12 @@ pub async fn calculer_cycle(
         return Err(ErreurApi::conflit(
             "PAYROLL_RUN_STATUS",
             "Ce cycle n'est plus modifiable : il est approuvé, versé ou annulé.",
+        ));
+    }
+    if cycle.reverses_run_id.is_some() {
+        return Err(ErreurApi::conflit(
+            "PAYROLL_RUN_STATUS",
+            "Ce cycle annule une paie : ses montants sont ceux de l'original, en sens inverse.",
         ));
     }
     if saisie

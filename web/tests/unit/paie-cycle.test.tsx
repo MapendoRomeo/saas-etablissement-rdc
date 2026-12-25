@@ -8,8 +8,10 @@ import { EcranCycles, bornesDuMois, moisProposes } from "@/features/paie/cycles"
 import type {
   ActionCycle,
   Constat,
+  Avance,
   CycleDetail,
   LignePaie,
+  PageDeCycles,
 } from "@/features/paie/types";
 import { rendreEcran, simulerApi, type ReponsesApi } from "../aide/ecran";
 
@@ -59,7 +61,9 @@ function cycle(partiel: Partial<CycleDetail> = {}): CycleDetail {
     total_net_base_minor: 31_800,
     blocking_count: 0,
     warning_count: 0,
+    unpaid: [],
     corrects_run_id: null,
+    reverses_run_id: null,
     correction_reason: null,
     cancel_reason: null,
     approval_exception_reason: null,
@@ -85,7 +89,18 @@ function cycle(partiel: Partial<CycleDetail> = {}): CycleDetail {
     exclusions: [],
     corrections: [],
     payment: null,
-    actions: { calculate: NON, approve: NON, pay: NON, cancel: NON, correct: NON },
+    reversal: null,
+    reverses: null,
+    recovery: [],
+    actions: {
+      calculate: NON,
+      approve: NON,
+      pay: NON,
+      pay_payslip: NON,
+      fail_payslip: NON,
+      cancel: NON,
+      correct: NON,
+    },
     ...partiel,
   };
 }
@@ -115,8 +130,14 @@ const LIGNE: LignePaie = {
   payslip: null,
 };
 
-const page = (items: unknown[]) => ({
-  corps: { items, page: 1, page_size: 100, total: items.length },
+const page = (items: unknown[], restent: PageDeCycles["unpaid_runs"] = []) => ({
+  corps: {
+    items,
+    page: 1,
+    page_size: 100,
+    total: items.length,
+    unpaid_runs: restent,
+  },
 });
 
 function ouvrir(detail: CycleDetail, reponses: ReponsesApi = {}) {
@@ -586,5 +607,464 @@ describe("décisions", () => {
       const envoi = appels.mock.calls.find(([a]) => a.methode === "POST");
       expect(envoi?.[0].corps).toEqual({ reason: "Prime oubliée" });
     });
+  });
+});
+
+/** Kabila n'a pas reçu son virement. */
+const FICHE_DUE: LignePaie = {
+  ...LIGNE,
+  payslip: {
+    id: "f-1",
+    number: "FDP-2026-00001",
+    payment_status: "pending",
+    payments: [
+      {
+        id: "v-1",
+        status: "failed",
+        payment_date: "2026-12-28",
+        method: "Virement bancaire",
+        reference: "VIR-2026-0042",
+        document_id: null,
+        recorded_at: "2026-12-28T09:00:00Z",
+        failure_reason: "Compte clôturé",
+        failed_at: "2026-12-28T09:00:00Z",
+      },
+    ],
+  },
+};
+
+const MODES = {
+  "GET /finance/payment-methods": {
+    corps: { items: [{ id: "m-1", name: "Virement bancaire", active: true }] },
+  },
+};
+
+const incomplet = (partiel: Partial<CycleDetail> = {}) =>
+  cycle({
+    status: "partially_paid",
+    employee_count: 2,
+    unpaid: [{ currency: "USD", employee_count: 1, net_minor: 31_800 }],
+    paid_at: "2026-12-28T09:00:00Z",
+    actions: { ...cycle().actions, pay_payslip: OUI, fail_payslip: OUI },
+    ...partiel,
+  });
+
+describe("versement salarié par salarié", () => {
+  it("coche un virement refusé, en demande le motif et l'envoie avec le versement", async () => {
+    const user = userEvent.setup();
+    const appels = ouvrir(
+      cycle({ status: "approved", actions: { ...cycle().actions, pay: OUI } }),
+      { ...MODES, "POST /payroll/runs/c-1/pay": { corps: incomplet() } },
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Enregistrer le versement" }),
+    );
+    const feuille = await screen.findByRole("dialog");
+    await user.type(
+      await within(feuille).findByLabelText("Référence"),
+      "VIR-2026-0042",
+    );
+    await user.click(
+      within(feuille).getByRole("switch", {
+        name: "La banque a refusé des virements",
+      }),
+    );
+    await user.click(
+      await within(feuille).findByRole("checkbox", { name: "Kabila Aline" }),
+    );
+    const enregistrer = within(feuille).getByRole("button", {
+      name: "Enregistrer le versement",
+    });
+    await user.click(enregistrer);
+    expect(
+      await within(feuille).findByText("Indiquez ce que dit la banque."),
+    ).toBeInTheDocument();
+    await user.type(
+      within(feuille).getByLabelText("Motif du refus, Kabila Aline"),
+      "Compte clôturé",
+    );
+    await user.click(enregistrer);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    const envois = appels.mock.calls.filter(([a]) => a.methode === "POST");
+    expect(envois).toHaveLength(1);
+    expect(envois[0]![0].corps).toMatchObject({
+      reference: "VIR-2026-0042",
+      failures: [{ item_id: "l-1", reason: "Compte clôturé" }],
+    });
+  });
+
+  it("écrit sous l'employé le refus du serveur qui le vise", async () => {
+    const user = userEvent.setup();
+    ouvrir(
+      cycle({ status: "approved", actions: { ...cycle().actions, pay: OUI } }),
+      {
+        ...MODES,
+        // Montants masqués : l'écran ne sait pas que ce net est nul.
+        "GET /payroll/runs/c-1/items": page([
+          LIGNE,
+          { ...LIGNE, id: "l-2", employee: NGOY, net_minor: null },
+        ]),
+        "POST /payroll/runs/c-1/pay": refus(
+          "VALIDATION_ERROR",
+          "Certains champs sont invalides.",
+          422,
+          ["failures.0.item_id : Cette paie n'a rien à verser."],
+        ),
+      },
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Enregistrer le versement" }),
+    );
+    const feuille = await screen.findByRole("dialog");
+    await user.type(await within(feuille).findByLabelText("Référence"), "VIR-1");
+    await user.click(
+      within(feuille).getByRole("switch", {
+        name: "La banque a refusé des virements",
+      }),
+    );
+    const ngoy = await within(feuille).findByRole("checkbox", {
+      name: "Ngoy Henri",
+    });
+    await user.click(ngoy);
+    await user.type(
+      within(feuille).getByLabelText("Motif du refus, Ngoy Henri"),
+      "Compte clôturé",
+    );
+    await user.click(
+      within(feuille).getByRole("button", { name: "Enregistrer le versement" }),
+    );
+    await waitFor(() =>
+      expect(ngoy).toHaveAccessibleDescription(/Cette paie n'a rien à verser/),
+    );
+    expect(feuille).not.toHaveTextContent("failures");
+  });
+
+  it("montre ce qui reste dû, à qui et pourquoi, puis verse cette fiche", async () => {
+    const user = userEvent.setup();
+    const appels = ouvrir(incomplet(), {
+      ...MODES,
+      "GET /payroll/runs/c-1/items": page([FICHE_DUE]),
+      "POST /payroll/payslips/f-1/payment": {
+        statut: 201,
+        corps: { ...FICHE_DUE.payslip, payment_status: "paid" },
+      },
+    });
+    const restes = await screen.findByRole("region", {
+      name: "Salaires à verser de nouveau",
+    });
+    expect(
+      await within(restes).findByText(/VIR-2026-0042 non abouti.*Compte clôturé/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: "1 salaire versé sur 2" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Reste dû : 318,00 USD.")).toBeInTheDocument();
+    const demande = appels.mock.calls.find(
+      ([a]) => a.recherche.get("payment_status") === "pending",
+    );
+    expect(demande).toBeDefined();
+    await user.click(
+      within(restes).getByRole("button", {
+        name: "Verser le salaire de Kabila Aline",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog", {
+      name: "Verser le salaire de Kabila Aline",
+    });
+    await user.type(
+      await within(feuille).findByLabelText("Référence"),
+      "VIR-2026-0043",
+    );
+    await user.click(
+      within(feuille).getByRole("button", { name: "Verser ce salaire" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    const envoi = appels.mock.calls.find(([a]) => a.methode === "POST")![0];
+    expect(envoi.entetes.get("Idempotency-Key")).toBeTruthy();
+    expect(envoi.corps).toMatchObject({
+      payment_method_id: "m-1",
+      reference: "VIR-2026-0043",
+    });
+  });
+
+  it("explique pourquoi l'on ne peut pas verser une fiche restée due", async () => {
+    const raison = "Vous avez créé ce cycle : une autre personne doit le verser.";
+    ouvrir(
+      incomplet({
+        actions: {
+          ...cycle().actions,
+          pay_payslip: { visible: true, allowed: false, reason: raison },
+        },
+      }),
+      { "GET /payroll/runs/c-1/items": page([FICHE_DUE]) },
+    );
+    const bouton = await screen.findByRole("button", {
+      name: "Verser le salaire de Kabila Aline",
+    });
+    expect(bouton).toBeDisabled();
+    expect(bouton).toHaveAccessibleDescription(raison);
+  });
+
+  it("signale un virement revenu depuis le détail d'un employé", async () => {
+    const user = userEvent.setup();
+    const versee: LignePaie = {
+      ...FICHE_DUE,
+      payslip: {
+        ...FICHE_DUE.payslip!,
+        payment_status: "paid",
+        payments: [
+          {
+            ...FICHE_DUE.payslip!.payments[0]!,
+            status: "paid",
+            failure_reason: null,
+            failed_at: null,
+          },
+        ],
+      },
+    };
+    const appels = ouvrir(
+      cycle({
+        status: "paid",
+        actions: { ...cycle().actions, fail_payslip: OUI },
+      }),
+      {
+        "GET /payroll/runs/c-1/items": page([versee]),
+        "POST /payroll/payslips/f-1/payment/fail": { corps: FICHE_DUE.payslip },
+      },
+    );
+    const livre = await screen.findByRole("table", { name: /Paies en USD/ });
+    await user.click(within(livre).getByRole("button", { name: "Kabila Aline" }));
+    const detail = await screen.findByRole("dialog", { name: "Kabila Aline" });
+    expect(
+      within(detail).getByText(/Versé le 28\/12\/2026, Virement bancaire/),
+    ).toBeInTheDocument();
+    await user.click(
+      within(detail).getByRole("button", { name: "Signaler un virement revenu" }),
+    );
+    const dialogue = await screen.findByRole("dialog", {
+      name: "Signaler un virement revenu",
+    });
+    await user.type(
+      within(dialogue).getByLabelText("Ce que dit la banque"),
+      "Compte clôturé",
+    );
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Signaler le retour" }),
+    );
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.find(([a]) => a.methode === "POST")?.[0].corps,
+      ).toEqual({ reason: "Compte clôturé" }),
+    );
+  });
+
+  it("rappelle sur l'accueil de la paie les salaires restés dus", async () => {
+    simulerApi({
+      "GET /payroll/runs": page(
+        [incomplet()],
+        [{ id: "c-1", period_label: "Décembre 2026", employee_count: 2 }],
+      ),
+    });
+    rendreEcran(<EcranCycles />, {
+      url: "/personnel/paie",
+      session: { permissions: ["payroll.read"] },
+    });
+    const titre = await screen.findByText("2 salaires à verser de nouveau");
+    const alerte = titre.closest('[data-slot="alerte"]') as HTMLElement;
+    expect(
+      within(alerte).getByRole("link", { name: "Décembre 2026" }),
+    ).toHaveAttribute("href", "/personnel/paie/c-1");
+    expect(screen.getAllByText("Versement incomplet").length).toBeGreaterThan(0);
+  });
+});
+
+describe("cycle inverse", () => {
+  const demande = {
+    id: "c-9",
+    period_label: "Décembre 2026, annulation",
+    status: "calculated" as const,
+    reason: "Primes erronées",
+    created_by: { user_id: "u-9", label: "Grâce Kalala" },
+    created_at: "2026-12-29T08:00:00Z",
+  };
+  const inverse = (partiel: Partial<CycleDetail> = {}) =>
+    cycle({
+      period_label: "Décembre 2026, annulation",
+      reverses_run_id: "c-0",
+      correction_reason: "Primes erronées",
+      reverses: { ...demande, id: "c-0", period_label: "Décembre 2026", status: "paid" },
+      total_net_base_minor: -31_800,
+      totals: [{ ...cycle().totals[0]!, net_minor: -31_800, gross_minor: -44_000 }],
+      ...partiel,
+    });
+
+  it("demande l'annulation d'une paie versée et ouvre le cycle inverse", async () => {
+    const user = userEvent.setup();
+    const appels = ouvrir(
+      cycle({ status: "paid", actions: { ...cycle().actions, cancel: OUI } }),
+      { "POST /payroll/runs/c-1/cancel": { statut: 201, corps: inverse({ id: "c-9" }) } },
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Autres actions sur ce cycle" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Demander l'annulation…" }),
+    );
+    const dialogue = await screen.findByRole("dialog", {
+      name: "Demander l'annulation de cette paie",
+    });
+    expect(dialogue).toHaveTextContent("Rien ne change avant");
+    await user.type(within(dialogue).getByLabelText("Motif"), "Primes erronées");
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Demander l'annulation" }),
+    );
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.find(([a]) => a.methode === "POST")?.[0].corps,
+      ).toEqual({ reason: "Primes erronées", version: 4 }),
+    );
+  });
+
+  it("dit ce qu'il annule et ce que l'approbation fera récupérer", async () => {
+    ouvrir(
+      inverse({
+        recovery: [
+          {
+            currency: "USD",
+            employee_count: 2,
+            amount_minor: 95_000,
+            recovered_minor: 0,
+            repaid_minor: 0,
+            remaining_minor: 95_000,
+          },
+        ],
+        actions: { ...cycle().actions, approve: OUI },
+      }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Annule la paie de décembre 2026",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Voir la paie d'origine" }),
+    ).toHaveAttribute("href", "/personnel/paie/c-0");
+    expect(screen.getByText(/il faudra récupérer/)).toHaveTextContent(
+      "950,00 USD (2 employés)",
+    );
+    expect(screen.getAllByText("−318,00 USD").length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole("button", { name: "Approuver l'annulation" }),
+    ).toBeEnabled();
+  });
+
+  it("prévient sur la paie d'origine qu'une annulation attend une décision", async () => {
+    ouvrir(cycle({ status: "approved", reversal: demande }));
+    const titre = await screen.findByText("L'annulation de ce cycle est demandée");
+    const alerte = titre.closest('[data-slot="alerte"]') as HTMLElement;
+    expect(alerte).toHaveTextContent("Grâce Kalala : Primes erronées");
+    expect(
+      within(alerte).getByRole("link", { name: "Voir la demande" }),
+    ).toHaveAttribute("href", "/personnel/paie/c-9");
+  });
+
+  it("ne dit plus « à verser » d'une paie annulée", async () => {
+    ouvrir(
+      cycle({
+        status: "cancelled",
+        cancel_reason: "Primes erronées",
+        reversal: { ...demande, status: "applied" },
+      }),
+    );
+    const resume = await screen.findByRole("region", {
+      name: "Résumé du cycle",
+    });
+    expect(resume).not.toHaveTextContent("à verser");
+    expect(
+      within(resume).getByRole("heading", { name: "Net du cycle" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Voir l'annulation" }),
+    ).toHaveAttribute("href", "/personnel/paie/c-9");
+  });
+
+  it("montre le total à récupérer et note un remboursement avec sa référence", async () => {
+    const user = userEvent.setup();
+    const dette: Avance = {
+      id: "a-1",
+      employee: KABILA,
+      amount_minor: 35_000,
+      remaining_minor: 25_000,
+      reserved_minor: 0,
+      installment_minor: null,
+      currency: "USD",
+      request_date: "2026-12-29",
+      reason: "Paie annulée : décembre 2026",
+      status: "approved",
+      requested_by: demande.created_by,
+      approved_by: null,
+      approved_at: null,
+      cancel_reason: null,
+      origin_run_id: "c-1",
+      repayments: [
+        { amount_minor: 10_000, reference: "REC-1", repaid_on: "2026-12-30" },
+      ],
+      can_repay: true,
+      can_approve: false,
+      can_cancel: false,
+    };
+    const appels = ouvrir(
+      inverse({
+        status: "applied",
+        recovery: [
+          {
+            currency: "USD",
+            employee_count: 1,
+            amount_minor: 35_000,
+            recovered_minor: 10_000,
+            repaid_minor: 10_000,
+            remaining_minor: 25_000,
+          },
+        ],
+      }),
+      {
+        "GET /payroll/advances": page([dette]),
+        "POST /payroll/advances/a-1/repay": { statut: 201, corps: dette },
+      },
+    );
+    const section = await screen.findByRole("region", {
+      name: "Sommes à récupérer",
+    });
+    expect(
+      within(section).getByRole("img", {
+        name: /^100,00\sUSD récupérés sur 350,00\sUSD$/,
+      }),
+    ).toBeInTheDocument();
+    expect(await within(section).findByText(/référence REC-1/)).toBeInTheDocument();
+    await user.click(
+      within(section).getByRole("button", {
+        name: "Noter un remboursement de Kabila Aline",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog", {
+      name: "Remboursement de Kabila Aline",
+    });
+    await user.type(within(feuille).getByLabelText("Montant rendu"), "250");
+    await user.type(within(feuille).getByLabelText("Référence"), "REC-2");
+    await user.click(
+      within(feuille).getByRole("button", { name: "Noter le remboursement" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    const envoi = appels.mock.calls.find(([a]) => a.methode === "POST")![0];
+    expect(envoi.corps).toMatchObject({ amount_minor: 25_000, reference: "REC-2" });
+    expect(
+      appels.mock.calls.some(([a]) => a.recherche.get("origin_run_id") === "c-1"),
+    ).toBe(true);
   });
 });

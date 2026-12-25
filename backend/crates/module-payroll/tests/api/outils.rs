@@ -12,6 +12,8 @@ pub const RUBRIQUES: &str = "/api/v1/payroll/components";
 pub const AVANCES: &str = "/api/v1/payroll/advances";
 pub const MES_FICHES: &str = "/api/v1/payroll/me/payslips";
 pub const VARIABLES: &str = "/api/v1/payroll/variables";
+/// Ce que dit la banque ; l'employé ne doit jamais le lire.
+pub const MOTIF_BANCAIRE: &str = "Compte bancaire clôturé";
 
 pub struct Paie {
     pub banc: Banc,
@@ -30,7 +32,7 @@ pub struct Paie {
 
 impl Paie {
     pub async fn nouvelle() -> Self {
-        let banc = Banc::nouveau(module_payroll::routes()).await;
+        let banc = Banc::nouveau(module_payroll::routes().merge(module_document::routes())).await;
         let comptable = banc.compte("COMPTABLE").await;
         let directeur = banc.compte("DIRECTEUR").await;
         let payeuse = banc.compte("COMPTABLE").await;
@@ -365,6 +367,87 @@ impl Paie {
         let (statut, corps) = self.verser_par(cycle, &self.payeuse, &cle).await;
         assert_eq!(statut, StatusCode::OK, "{corps}");
         corps
+    }
+
+    /// Verse le cycle, sauf ces paies dont la banque refuse le virement.
+    pub async fn verser_sauf(&self, cycle: Uuid, refusees: &[Uuid]) -> Value {
+        let mut corps = self.versement(cycle).await;
+        corps["failures"] = refusees
+            .iter()
+            .map(|paie| json!({ "item_id": paie, "reason": MOTIF_BANCAIRE }))
+            .collect();
+        let cle = Uuid::now_v7().to_string();
+        let (statut, corps) = self.verser_avec(cycle, &self.payeuse, corps, &cle).await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps
+    }
+
+    /// `action` : « payment » verse la fiche, « payment/fail » signale un retour.
+    pub async fn sur_la_fiche(
+        &self,
+        fiche: Uuid,
+        action: &str,
+        compte: &Compte,
+        corps: Value,
+        cle: &str,
+    ) -> (StatusCode, Value) {
+        self.banc
+            .appeler_avec(
+                "POST",
+                &format!("/api/v1/payroll/payslips/{fiche}/{action}"),
+                compte,
+                Some(corps),
+                &[
+                    ("Idempotency-Key", cle),
+                    ("X-Step-Up-Token", &self.banc.confirmation(compte)),
+                ],
+            )
+            .await
+    }
+
+    pub async fn verser_fiche(&self, fiche: Uuid) -> Value {
+        let corps = json!({ "payment_method_id": self.mode, "reference": "VIR-2026-0043" });
+        let cle = Uuid::now_v7().to_string();
+        let (statut, corps) = self
+            .sur_la_fiche(fiche, "payment", &self.payeuse, corps, &cle)
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps
+    }
+
+    pub async fn signaler_retour(&self, fiche: Uuid) -> Value {
+        let cle = Uuid::now_v7().to_string();
+        let motif = json!({ "reason": MOTIF_BANCAIRE });
+        let (statut, corps) = self
+            .sur_la_fiche(fiche, "payment/fail", &self.payeuse, motif, &cle)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps
+    }
+
+    /// Fiches du cycle, dans l'ordre alphabétique des employés.
+    pub async fn fiches(&self, cycle: Uuid) -> Vec<Uuid> {
+        let lignes = self.lignes(cycle).await;
+        lignes
+            .iter()
+            .map(|ligne| uuid(&ligne["payslip"]["id"]))
+            .collect()
+    }
+
+    /// Annulation demandée par la comptable : rend le cycle inverse.
+    pub async fn demander_annulation(&self, cycle: Uuid) -> Uuid {
+        let chemin = format!("{CYCLES}/{cycle}/cancel");
+        let motif = json!({ "reason": "Primes du mois erronées" });
+        let (statut, corps) = self.poster(&chemin, &self.comptable, motif).await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        uuid(&corps["id"])
+    }
+
+    /// Demandée par la comptable, approuvée par la direction.
+    pub async fn annuler(&self, cycle: Uuid) -> Uuid {
+        let inverse = self.demander_annulation(cycle).await;
+        assert_eq!(self.approuver(inverse).await["status"], "applied");
+        inverse
     }
 
     /// Cycle créé, calculé, approuvé et versé.

@@ -8,7 +8,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
 import { ChampRechercheListe } from "@/components/patterns/liste";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
@@ -19,6 +19,7 @@ import {
 import { Initiales } from "@/components/patterns/initiales";
 import { SectionPage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import {
@@ -29,6 +30,7 @@ import {
   texteTaux,
 } from "@/features/paie/affichage";
 import { totauxOrdonnes } from "@/features/paie/resume-cycle";
+import { EtatDuVersement } from "@/features/paie/versement-fiche";
 import type {
   CycleDetail,
   LignePaie,
@@ -142,6 +144,15 @@ function Cellule({
   )[0];
 }
 
+/** Le salaire qui manque se voit dans la liste, pas seulement dans le détail. */
+function ResteDu({ ligne }: { ligne: LignePaie }) {
+  return ligne.payslip?.payment_status === "pending" ? (
+    <Statut ton="warning" icone={TriangleAlert}>
+      À verser de nouveau
+    </Statut>
+  ) : null;
+}
+
 const DEVISES: Record<Currency, string> = {
   USD: "En dollars américains",
   CDF: "En francs congolais",
@@ -239,6 +250,7 @@ function LivreDevise({
                         {ligne.employee.function_title ??
                           ligne.employee.employee_number}
                       </span>
+                      <ResteDu ligne={ligne} />
                     </span>
                   </span>
                 </th>
@@ -324,6 +336,7 @@ function LivreDevise({
                     devise={ligne.currency}
                   />
                 </span>
+                <ResteDu ligne={ligne} />
               </span>
               <span className="text-small font-semibold">
                 <MontantPaie valeur={ligne.net_minor} devise={ligne.currency} />
@@ -335,6 +348,24 @@ function LivreDevise({
             </button>
           </li>
         ))}
+        {/* Le pied du grand tableau : ces totaux ne se lisent nulle part ailleurs. */}
+        <li className="flex flex-col gap-1 rounded-lg bg-structure px-3 py-3 text-small">
+          <span className="font-semibold">Total général</span>
+          <dl className="flex flex-col gap-0.5">
+            {colonnes.map((colonne) => (
+              <div key={colonne.cle} className="flex justify-between gap-3">
+                <dt className="text-texte-2">{colonne.titre}</dt>
+                <dd className={cn("tabular", colonne.forte && "font-semibold")}>
+                  <Cellule
+                    colonne={colonne}
+                    valeur={colonne.total}
+                    devise={total.currency}
+                  />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </li>
       </ul>
     </div>
   );
@@ -447,7 +478,15 @@ export function TotauxPaie({
   ));
 }
 
-function DetailPaie({ ligne }: { ligne: LignePaie }) {
+function DetailPaie({
+  cycle,
+  ligne,
+  surFermeture,
+}: {
+  cycle: CycleDetail;
+  ligne: LignePaie;
+  surFermeture: () => void;
+}) {
   const { currency: devise } = ligne;
   const partiel =
     ligne.days_covered !== null &&
@@ -478,6 +517,11 @@ function DetailPaie({ ligne }: { ligne: LignePaie }) {
           </div>
         ) : null}
       </dl>
+      <EtatDuVersement
+        cycle={cycle}
+        ligne={ligne}
+        surFermeture={surFermeture}
+      />
       {ligne.payslip ? (
         <Button asChild variant="secondary" className="self-start">
           <Link href={`/personnel/paie/fiches/${ligne.payslip.id}`}>
@@ -596,7 +640,13 @@ export function LivreDePaie({ cycle }: { cycle: CycleDetail }) {
               : undefined
           }
         >
-          {ouverte ? <DetailPaie ligne={ouverte} /> : null}
+          {ouverte ? (
+            <DetailPaie
+              cycle={cycle}
+              ligne={ouverte}
+              surFermeture={() => setOuverte(null)}
+            />
+          ) : null}
         </SheetContent>
       </Sheet>
     </SectionPage>

@@ -541,7 +541,7 @@ export function OngletRubriques() {
                   cle: "contracts",
                   titre: "Contrats",
                   alignement: "droite",
-                  mobile: "valeur",
+                  mobile: "precision",
                   rendu: (r) => r.contract_count,
                 },
                 {

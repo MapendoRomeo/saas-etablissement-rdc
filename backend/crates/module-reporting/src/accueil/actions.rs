@@ -160,6 +160,7 @@ type Demandes = (
     Option<i64>,
     Option<i64>,
     Option<i64>,
+    Option<i64>,
 );
 
 async fn approbations(
@@ -198,6 +199,7 @@ async fn approbations(
         paies_a_verser,
         depenses_a_payer,
         remboursements_a_verser,
+        salaires_dus,
     ): Demandes = sqlx::query_as(
         "SELECT
                CASE WHEN $3 THEN (SELECT count(*) FROM payroll_runs r WHERE r.tenant_id = $1
@@ -232,7 +234,10 @@ async fn approbations(
                    SELECT 1 FROM payments p
                    JOIN enrollments e ON e.tenant_id = p.tenant_id AND e.student_id = p.student_id
                    WHERE p.tenant_id = r.tenant_id AND p.id = r.payment_id
-                     AND e.status = 'active' AND e.class_id = ANY($15)))) END",
+                     AND e.status = 'active' AND e.class_id = ANY($15)))) END,
+               CASE WHEN $4 THEN (SELECT count(*) FROM payslips_due p
+                 JOIN payroll_runs r ON r.tenant_id = p.tenant_id AND r.id = p.payroll_run_id
+                 WHERE p.tenant_id = $1 AND r.approved_by <> $2 AND r.created_by <> $2) END",
     )
     .bind(op.acteur.tenant_id())
     .bind(op.acteur.user_id())
@@ -251,7 +256,14 @@ async fn approbations(
     .bind(&portees.remboursements.classes)
     .fetch_one(&mut **op)
     .await?;
-    let demandes: [(&'static str, Option<i64>, &str, &str, &str); 10] = [
+    let demandes: [(&'static str, Option<i64>, &str, &str, &str); 11] = [
+        (
+            "payslips_to_pay",
+            salaires_dus,
+            "salaire à verser de nouveau",
+            "salaires à verser de nouveau",
+            "/personnel/paie?status=partially_paid",
+        ),
         (
             "payroll_to_approve",
             paies,

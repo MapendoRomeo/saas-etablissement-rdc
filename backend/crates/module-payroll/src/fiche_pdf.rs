@@ -1,5 +1,5 @@
-//! Mise en page de la fiche de paie, à partir du seul instantané : le même
-//! instantané redonne les mêmes octets.
+//! Mise en page de la fiche de paie, à partir de l'instantané et de l'état de son
+//! versement : les deux inchangés redonnent les mêmes octets.
 //!
 //! La fiche n'affirme aucune conformité légale (Q28) : elle dit d'où viennent
 //! les rubriques et si aucune retenue n'a été appliquée.
@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fiches::Reglement;
 use crate::format::{date_lisible, decimal_lisible, montant_lisible};
 
 #[derive(Deserialize)]
@@ -27,7 +28,6 @@ struct Fiche {
     lines: Vec<Ligne>,
     totals: Totaux,
     exchange_rate: Option<Taux>,
-    payment: Versement,
 }
 
 #[derive(Deserialize)]
@@ -98,13 +98,6 @@ struct Taux {
     effective_at: DateTime<Utc>,
 }
 
-#[derive(Deserialize)]
-struct Versement {
-    date: NaiveDate,
-    method: String,
-    reference: String,
-}
-
 impl Ligne {
     /// « Absences non payées, 2 jours », « Heures supplémentaires, 6 × 5,00 USD ».
     fn intitule(&self, devise: Devise) -> String {
@@ -135,6 +128,7 @@ impl Ligne {
 /// `None` si l'instantané n'a pas la forme attendue.
 pub(crate) fn composer(
     instantane: &Value,
+    reglement: &Reglement,
     empreinte: &str,
     emise_le: DateTime<Utc>,
     logo: Option<Image>,
@@ -155,9 +149,19 @@ pub(crate) fn composer(
     doc.rappel(&fiche.school.name, &reference);
 
     entete(&mut doc, &fiche, logo);
+    if let Some(date) = reglement.annulee_le {
+        doc.paragraphe(
+            &format!(
+                "FICHE ANNULÉE le {}. Cette paie ne compte plus.",
+                date_lisible(date)
+            ),
+            &Style::sous_titre(),
+        );
+        doc.espace(4.0);
+    }
     identite(&mut doc, &fiche);
     rubriques(&mut doc, &fiche, &montant);
-    net(&mut doc, &fiche, &montant);
+    net(&mut doc, &fiche, reglement, &montant);
     contributions(&mut doc, &fiche, &montant);
     mentions(&mut doc, &fiche);
     Some(doc.terminer())
@@ -299,7 +303,7 @@ fn rubriques(doc: &mut Document, fiche: &Fiche, montant: &impl Fn(i64) -> String
     doc.espace(5.0);
 }
 
-fn net(doc: &mut Document, fiche: &Fiche, montant: &impl Fn(i64) -> String) {
+fn net(doc: &mut Document, fiche: &Fiche, reglement: &Reglement, montant: &impl Fn(i64) -> String) {
     doc.reserver(24.0);
     let (x, y, largeur) = (doc.gauche(), doc.position(), doc.largeur());
     let hauteur = 13.0;
@@ -354,15 +358,16 @@ fn net(doc: &mut Document, fiche: &Fiche, montant: &impl Fn(i64) -> String) {
             &Style::corps().gras(),
         );
     }
-    doc.paragraphe(
-        &format!(
-            "Versé le {} par {}, référence {}.",
-            date_lisible(fiche.payment.date),
-            fiche.payment.method.to_lowercase(),
-            fiche.payment.reference
+    let versement = match (reglement.versee_le, &reglement.mode, &reglement.reference) {
+        (Some(date), Some(mode), Some(reference)) => format!(
+            "Versé le {} par {}, référence {reference}.",
+            date_lisible(date),
+            mode.to_lowercase(),
         ),
-        &Style::corps(),
-    );
+        _ if reglement.annulee_le.is_some() => "Jamais versé.".into(),
+        _ => "En attente de versement.".into(),
+    };
+    doc.paragraphe(&versement, &Style::corps());
     doc.espace(5.0);
 }
 

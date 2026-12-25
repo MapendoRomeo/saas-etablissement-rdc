@@ -17,6 +17,7 @@ import {
   dateOptionnelle,
   useFormulaire,
 } from "@/components/formulaire";
+import { Alerte } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { TableauListe, useListe } from "@/components/patterns/liste";
 import {
@@ -31,6 +32,7 @@ import {
   MontantPaie,
   STATUTS_CYCLE,
   StatutDuCycle,
+  salaires,
 } from "@/features/paie/affichage";
 import { ParcoursCycle } from "@/features/paie/parcours";
 import {
@@ -40,7 +42,12 @@ import {
   useVariables,
 } from "@/features/paie/reprise";
 import { MontantsCycle, libelleNet } from "@/features/paie/resume-cycle";
-import type { Cycle, CycleDetail, StatutCycle } from "@/features/paie/types";
+import type {
+  Cycle,
+  CycleDetail,
+  PageDeCycles,
+  StatutCycle,
+} from "@/features/paie/types";
 import { useEcriture } from "@/lib/api/requetes";
 import { aujourdhui, formatDate } from "@/lib/format";
 import { SiPermission } from "@/lib/session";
@@ -192,6 +199,33 @@ function DernierCycle({ cycle }: { cycle: Cycle }) {
   );
 }
 
+/** Visible tant qu'un salaire reste dû, quels que soient la page et le filtre. */
+function SalairesDus({ cycles }: { cycles: PageDeCycles["unpaid_runs"] }) {
+  if (cycles.length === 0) return null;
+  const nombre = cycles.reduce((n, c) => n + c.employee_count, 0);
+  return (
+    <Alerte
+      ton="attention"
+      titre={`${salaires(nombre)} à verser de nouveau`}
+    >
+      Un virement n&apos;a pas abouti :{" "}
+      {cycles.map(({ id, period_label, employee_count }, rang) => (
+        <React.Fragment key={id}>
+          {rang > 0 ? ", " : null}
+          <Link
+            href={`/personnel/paie/${id}`}
+            className="font-medium text-action underline"
+          >
+            {period_label}
+          </Link>{" "}
+          ({employee_count})
+        </React.Fragment>
+      ))}
+      .
+    </Alerte>
+  );
+}
+
 export function EcranCycles() {
   const [ouvert, setOuvert] = React.useState(false);
   const liste = useListe<Cycle>("/payroll/runs", { filtres: ["status"] });
@@ -206,8 +240,11 @@ export function EcranCycles() {
   const masques = liste.lecture.data?.items.some(
     (c) => !c.totals_visible && c.total_net_base_minor === null,
   );
+  const page = liste.lecture.data as PageDeCycles | undefined;
   const dernier =
-    liste.page === 1 && !liste.filtree ? liste.lecture.data?.items[0] : null;
+    liste.page === 1 && !liste.filtree
+      ? page?.items.find(({ reverses_run_id }) => !reverses_run_id)
+      : null;
   return (
     <CorpsPage>
       <EntetePage
@@ -222,6 +259,7 @@ export function EcranCycles() {
           </div>
         }
       />
+      <SalairesDus cycles={page?.unpaid_runs ?? []} />
       {dernier ? <DernierCycle cycle={dernier} /> : null}
       {masques ? <AvisMontantsMasques /> : null}
       <SectionPage titre={dernier ? "Tous les cycles" : undefined}>

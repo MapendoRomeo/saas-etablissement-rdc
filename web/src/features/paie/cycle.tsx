@@ -28,14 +28,17 @@ import {
   AvisMontantsMasques,
   STATUTS_CYCLE,
   StatutDuCycle,
+  titreDuCycle,
 } from "@/features/paie/affichage";
 import { SectionConstats } from "@/features/paie/constats";
 import { DialogueApprobation, FeuilleVersement } from "@/features/paie/decisions";
 import { DialogueMotif } from "@/features/cash/motif";
+import { SectionRecuperation } from "@/features/paie/recuperation";
 import { DialogueJours, RappelVariables } from "@/features/paie/reprise";
 import { ResumeCycle } from "@/features/paie/resume-cycle";
 import { LivreDePaie } from "@/features/paie/tableau-paie";
 import type { CycleDetail, EmployeRef, Exclusion } from "@/features/paie/types";
+import { SectionRestesDus } from "@/features/paie/versement-fiche";
 import { useEcriture, useLecture, type ErreurApi } from "@/lib/api/requetes";
 import { formatDate, formatDateHeure, formatDecimal } from "@/lib/format";
 
@@ -181,11 +184,26 @@ function FicheCycle({
           : "Paie calculée.",
       ),
   });
+  const inverse = cycle.reverses_run_id !== null;
+  // Approuvé ou versé, il s'annule par un cycle inverse qu'une autre personne
+  // approuve ; sinon, d'un geste.
+  const definitif = !["draft", "calculated"].includes(cycle.status);
   const annuler = useEcriture<string, CycleDetail>({
     chemin: `${chemin}/cancel`,
     corps: (reason) => ({ reason, version: cycle.version }),
     invalide: ["/payroll"],
-    succes: "Cycle annulé.",
+    apresSucces: (resultat) => {
+      toast.success(
+        inverse
+          ? "Demande retirée."
+          : definitif
+            ? "Annulation demandée. Elle attend l'accord d'une autre personne."
+            : "Cycle annulé.",
+      );
+      if (resultat.id !== cycle.id) {
+        router.push(`/personnel/paie/${resultat.id}`);
+      }
+    },
   });
   const corriger = useEcriture<string, CycleDetail>({
     chemin: `${chemin}/correct`,
@@ -219,7 +237,7 @@ function FicheCycle({
   const decision = actions.approve.visible
     ? {
         ...actions.approve,
-        libelle: "Approuver le cycle",
+        libelle: inverse ? "Approuver l'annulation" : "Approuver le cycle",
         type: "approbation" as const,
       }
     : actions.pay.visible
@@ -235,12 +253,13 @@ function FicheCycle({
   return (
     <CorpsPage>
       <EntetePage
-        titre={`Paie, ${cycle.period_label.toLowerCase()}`}
+        titre={titreDuCycle(cycle)}
         contexte={[
           <StatusBadge key="statut" tone={ton} icon={icone}>
             {libelle}
           </StatusBadge>,
           cycle.corrects_run_id ? "Cycle correctif" : null,
+          inverse ? "Cycle inverse" : null,
         ]}
         actions={
           // Sur un petit téléphone, les boutons passent à la ligne.
@@ -268,7 +287,11 @@ function FicheCycle({
                   surChoix: () => setOuverture({ type: "correction" }),
                 },
                 actions.cancel.visible && {
-                  libelle: "Annuler ce cycle…",
+                  libelle: inverse
+                    ? "Retirer la demande…"
+                    : definitif
+                      ? "Demander l'annulation…"
+                      : "Annuler ce cycle…",
                   icone: Ban,
                   destructive: true,
                   surChoix: () => setOuverture({ type: "annulation" }),
@@ -283,8 +306,58 @@ function FicheCycle({
         <EchecCalcul erreur={calculer.error} relire={relire} />
       ) : null}
       {cycle.status === "cancelled" ? (
-        <Alerte ton="attention" titre="Ce cycle est annulé">
+        <Alerte
+          ton="attention"
+          titre={inverse ? "Cette demande est retirée" : "Ce cycle est annulé"}
+          action={
+            cycle.reversal ? (
+              <Button asChild variant="secondary">
+                <Link href={`/personnel/paie/${cycle.reversal.id}`}>
+                  Voir l&apos;annulation
+                </Link>
+              </Button>
+            ) : undefined
+          }
+        >
           {cycle.cancel_reason}
+        </Alerte>
+      ) : cycle.reversal ? (
+        <Alerte
+          ton="attention"
+          titre="L'annulation de ce cycle est demandée"
+          action={
+            <Button asChild variant="secondary">
+              <Link href={`/personnel/paie/${cycle.reversal.id}`}>
+                Voir la demande
+              </Link>
+            </Button>
+          }
+        >
+          Par {cycle.reversal.created_by.label} : {cycle.reversal.reason}. Rien
+          n&apos;est versé ni corrigé avant la décision d&apos;une autre
+          personne.
+        </Alerte>
+      ) : null}
+      {cycle.reverses && cycle.status !== "cancelled" ? (
+        <Alerte
+          ton="info"
+          titre={
+            cycle.status === "applied"
+              ? "Cette paie est annulée"
+              : "Mêmes personnes, montants opposés"
+          }
+          action={
+            <Button asChild variant="secondary">
+              <Link href={`/personnel/paie/${cycle.reverses.id}`}>
+                Voir la paie d&apos;origine
+              </Link>
+            </Button>
+          }
+        >
+          Motif : {cycle.correction_reason}.{" "}
+          {cycle.status === "applied"
+            ? "Les deux cycles se compensent : ce mois est libre pour une nouvelle paie."
+            : "La paie d'origine reste valable tant que cette annulation n'est pas approuvée."}
         </Alerte>
       ) : null}
       {cycle.corrects_run_id ? (
@@ -311,7 +384,9 @@ function FicheCycle({
                 id: "obstacle-decision",
                 titre:
                   decision.type === "approbation"
-                    ? "Vous ne pouvez pas approuver ce cycle"
+                    ? inverse
+                      ? "Vous ne pouvez pas approuver cette annulation"
+                      : "Vous ne pouvez pas approuver ce cycle"
                     : "Vous ne pouvez pas verser ce cycle",
                 raison: decision.reason,
               }
@@ -321,6 +396,8 @@ function FicheCycle({
       {cycle.amounts_visible ? null : (
         <AvisMontantsMasques totaux={cycle.totals_visible} />
       )}
+      <SectionRestesDus cycle={cycle} />
+      <SectionRecuperation cycle={cycle} />
       {modifiable ? (
         <RappelVariables
           cycle={cycle}
@@ -405,12 +482,30 @@ function FicheCycle({
       <DialogueMotif
         ouvert={ouverture?.type === "annulation"}
         surFermeture={fermer}
-        titre="Annuler ce cycle"
-        description="Le cycle reste consultable avec votre motif. Le mois redevient libre pour un nouveau cycle."
+        titre={
+          inverse
+            ? "Retirer cette demande d'annulation"
+            : definitif
+              ? "Demander l'annulation de cette paie"
+              : "Annuler ce cycle"
+        }
+        description={
+          inverse
+            ? "La paie d'origine reste valable, comme si rien n'avait été demandé."
+            : definitif
+              ? "Un cycle inverse est préparé, aux montants opposés. Rien ne change avant qu'une autre personne l'approuve ; les salaires déjà versés seront alors à récupérer."
+              : "Le cycle reste consultable avec votre motif. Le mois redevient libre pour un nouveau cycle."
+        }
         aide={AIDE_MOTIF}
-        action="Annuler le cycle"
-        actionEnCours="Annulation…"
-        retour="Garder le cycle"
+        action={
+          inverse
+            ? "Retirer la demande"
+            : definitif
+              ? "Demander l'annulation"
+              : "Annuler le cycle"
+        }
+        actionEnCours="Enregistrement…"
+        retour={inverse ? "Garder la demande" : "Garder le cycle"}
         destructif
         surEnvoi={annuler.mutateAsync}
       />

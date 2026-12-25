@@ -262,6 +262,8 @@ describe("avances", () => {
     approved_at: null,
     cancel_reason: null,
     origin_run_id: null,
+    repayments: [],
+    can_repay: false,
     can_approve: true,
     can_cancel: true,
   };
@@ -298,6 +300,38 @@ describe("avances", () => {
   });
 });
 
+const FICHE: Fiche = {
+  id: "f-1",
+  number: "FDP-2026-00001",
+  own: true,
+  currency: "CDF",
+  base_currency: "USD",
+  run: { id: "c-1", period_label: "Décembre 2026" },
+  employee: EMPLOYE,
+  lines: [
+    {
+      kind: "base",
+      label: "Salaire de base",
+      percentage: null,
+      base_amount_minor: null,
+      amount_minor: 1_000_000,
+      note: null,
+    },
+  ],
+  totals: {
+    gross_minor: 1_000_000,
+    deductions_minor: 0,
+    advances_minor: 0,
+    already_settled_minor: 0,
+    overpaid_minor: 0,
+    net_minor: 1_000_000,
+    base_net_minor: 35_088,
+  },
+  payment_status: "paid",
+  payment: { date: "2026-12-28", method: "Virement", reference: "VIR-1" },
+  cancelled_on: null,
+};
+
 describe("fiches de paie", () => {
   it("liste les fiches de l'utilisateur", async () => {
     simulerApi({
@@ -311,7 +345,19 @@ describe("fiches de paie", () => {
               currency: "USD",
               gross_minor: 44_000,
               net_minor: 31_800,
+              payment_status: "paid",
               payment_date: "2026-12-28",
+              correction: false,
+            },
+            {
+              id: "f-2",
+              number: "FDP-2026-00002",
+              period_label: "Novembre 2026",
+              currency: "USD",
+              gross_minor: 44_000,
+              net_minor: 30_000,
+              payment_status: "pending",
+              payment_date: null,
               correction: false,
             },
           ],
@@ -324,38 +370,42 @@ describe("fiches de paie", () => {
       within(tableau).getByRole("link", { name: "Décembre 2026" }),
     ).toHaveAttribute("href", "/compte/fiches-de-paie/f-1");
     expect(within(tableau).getByText("318,00 USD")).toBeInTheDocument();
+    expect(
+      within(tableau).getByText("Versée le 28/12/2026"),
+    ).toBeInTheDocument();
+    expect(
+      within(tableau).getByText("En attente de versement"),
+    ).toBeInTheDocument();
+  });
+
+  it("marque une fiche annulée et la garde imprimable", async () => {
+    simulerApi({
+      "GET /payroll/payslips/f-3": {
+        corps: { ...FICHE, id: "f-3", payment_status: "cancelled", cancelled_on: "2026-12-30" },
+      },
+      "GET /payroll/payslips/f-3/pdf": () =>
+        new Response(new Blob(["%PDF-1.7"], { type: "application/pdf" }), {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        }),
+    });
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, {
+        createObjectURL: () => "blob:fiche",
+        revokeObjectURL: () => undefined,
+      }),
+    );
+    rendreEcran(<EcranFiche id="f-3" />, { url: "/compte/fiches-de-paie/f-3" });
+    expect(
+      await screen.findByText("Fiche annulée le 30/12/2026"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Imprimer" }),
+    ).toBeEnabled();
   });
 
   it("montre le résumé et le document à imprimer", async () => {
-    const fiche: Fiche = {
-      id: "f-1",
-      number: "FDP-2026-00001",
-      own: true,
-      currency: "CDF",
-      base_currency: "USD",
-      run: { id: "c-1", period_label: "Décembre 2026" },
-      employee: EMPLOYE,
-      lines: [
-        {
-          kind: "base",
-          label: "Salaire de base",
-          percentage: null,
-          base_amount_minor: null,
-          amount_minor: 1_000_000,
-          note: null,
-        },
-      ],
-      totals: {
-        gross_minor: 1_000_000,
-        deductions_minor: 0,
-        advances_minor: 0,
-        already_settled_minor: 0,
-        overpaid_minor: 0,
-        net_minor: 1_000_000,
-        base_net_minor: 35_088,
-      },
-      payment: { date: "2026-12-28", method: "Virement", reference: "VIR-1" },
-    };
     vi.stubGlobal(
       "URL",
       Object.assign(URL, {
@@ -364,7 +414,7 @@ describe("fiches de paie", () => {
       }),
     );
     simulerApi({
-      "GET /payroll/payslips/f-1": { corps: fiche },
+      "GET /payroll/payslips/f-1": { corps: FICHE },
       "GET /payroll/payslips/f-1/pdf": () =>
         new Response(new Blob(["%PDF-1.7"], { type: "application/pdf" }), {
           status: 200,

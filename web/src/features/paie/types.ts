@@ -1,5 +1,6 @@
 /** Formes JSON de la paie (contrats § 4.10). */
 
+import type { PageApi } from "@/lib/api/requetes";
 import type { Currency } from "@/lib/format";
 
 /** `null` : montant masqué, faute de la permission `salary.read`. */
@@ -18,8 +19,12 @@ export type StatutCycle =
   | "draft"
   | "calculated"
   | "approved"
+  /** Versé, sauf des fiches dont le virement n'a pas abouti. */
+  | "partially_paid"
   | "paid"
-  | "cancelled";
+  | "cancelled"
+  /** Cycle inverse approuvé : il a annulé l'original. */
+  | "applied";
 
 export type TotalDevise = {
   currency: Currency;
@@ -54,11 +59,16 @@ export type Cycle = {
   employee_count: number;
   excluded_count: number;
   totals: TotalDevise[];
+  /** Salaires restés dus après un virement refusé ou revenu. */
+  unpaid: { currency: Currency; employee_count: number; net_minor: Montant }[];
   total_gross_base_minor: Montant;
   total_net_base_minor: Montant;
   blocking_count: number;
   warning_count: number;
   corrects_run_id: string | null;
+  /** Cycle inverse : celui qu'il annule. */
+  reverses_run_id: string | null;
+  /** Motif du correctif, ou de l'annulation pour un cycle inverse. */
   correction_reason: string | null;
   cancel_reason: string | null;
   approval_exception_reason: string | null;
@@ -76,6 +86,32 @@ export type Cycle = {
   /** Masse salariale : aussi pour qui approuve le cycle. */
   totals_visible: boolean;
   version: number;
+};
+
+/** Cycles, et ceux où des salaires restent dus, quels que soient les filtres. */
+export type PageDeCycles = PageApi<Cycle> & {
+  unpaid_runs: { id: string; period_label: string; employee_count: number }[];
+};
+
+/** Cycle qui annule celui-ci, ou que celui-ci annule. */
+export type CyclePendant = {
+  id: string;
+  period_label: string;
+  status: StatutCycle;
+  reason: string | null;
+  created_by: Auteur;
+  created_at: string;
+};
+
+/** Ce que les salariés ont à rendre, et ce qui l'est déjà. */
+export type Recuperation = {
+  currency: Currency;
+  employee_count: number;
+  amount_minor: Montant;
+  /** Retenu sur des paies ou remboursé. */
+  recovered_minor: Montant;
+  repaid_minor: Montant;
+  remaining_minor: Montant;
 };
 
 export type Constat = {
@@ -138,8 +174,19 @@ export type CycleDetail = Cycle & {
     document_id: string | null;
     recorded_at: string;
   } | null;
+  /** L'annulation demandée ou approuvée de ce cycle. */
+  reversal: CyclePendant | null;
+  /** Pour un cycle inverse : la paie qu'il annule. */
+  reverses: CyclePendant | null;
+  recovery: Recuperation[];
   actions: Record<
-    "calculate" | "approve" | "pay" | "cancel" | "correct",
+    | "calculate"
+    | "approve"
+    | "pay"
+    | "pay_payslip"
+    | "fail_payslip"
+    | "cancel"
+    | "correct",
     ActionCycle
   >;
 };
@@ -154,6 +201,28 @@ export type LigneRubrique = {
   base_amount_minor: Montant;
   amount_minor: Montant;
   note: string | null;
+};
+
+export type EtatVersement = "paid" | "pending" | "cancelled";
+
+/** Tentative de versement d'une fiche, de la plus récente à la plus ancienne. */
+export type Tentative = {
+  id: string;
+  status: "paid" | "failed";
+  payment_date: string;
+  method: string;
+  reference: string;
+  document_id: string | null;
+  recorded_at: string;
+  failure_reason: string | null;
+  failed_at: string | null;
+};
+
+export type FicheDeLigne = {
+  id: string;
+  number: string;
+  payment_status: EtatVersement;
+  payments: Tentative[];
 };
 
 export type LignePaie = {
@@ -173,7 +242,7 @@ export type LignePaie = {
   net_minor: Montant;
   base_net_minor: Montant;
   lines: LigneRubrique[];
-  payslip: { id: string; number: string } | null;
+  payslip: FicheDeLigne | null;
 };
 
 export type NatureRubrique = "earning" | "deduction" | "employer_contribution";
@@ -273,6 +342,9 @@ export type Avance = {
   approved_at: string | null;
   cancel_reason: string | null;
   origin_run_id: string | null;
+  /** Rendu par l'employé lui-même, avec sa référence. */
+  repayments: { amount_minor: Montant; reference: string; repaid_on: string }[];
+  can_repay: boolean;
   can_approve: boolean;
   can_cancel: boolean;
 };
@@ -284,7 +356,9 @@ export type MaFiche = {
   currency: Currency;
   gross_minor: number;
   net_minor: number;
-  payment_date: string;
+  payment_status: EtatVersement;
+  /** Absente tant que le versement n'a pas abouti. */
+  payment_date: string | null;
   correction: boolean;
 };
 
@@ -306,5 +380,7 @@ export type Fiche = {
     net_minor: number;
     base_net_minor: number;
   };
-  payment: { date: string; method: string; reference: string };
+  payment_status: EtatVersement;
+  payment: { date: string; method: string; reference: string } | null;
+  cancelled_on: string | null;
 };

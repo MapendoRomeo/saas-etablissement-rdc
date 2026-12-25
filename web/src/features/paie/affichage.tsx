@@ -12,13 +12,22 @@ import {
   Landmark,
   Minus,
   Plus,
+  TriangleAlert,
+  Undo2,
   type LucideIcon,
 } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
 import { APLATS, type Aplat } from "@/components/patterns/aplats";
 import { Statut, type StatusTone } from "@/components/patterns/status-badge";
-import { formatDecimal, formatMontant, type Currency } from "@/lib/format";
+import {
+  formatDate,
+  formatDecimal,
+  formatMontant,
+  type Currency,
+} from "@/lib/format";
 import type {
+  CycleDetail,
+  EtatVersement,
   Montant,
   NatureLigne,
   NatureRubrique,
@@ -33,9 +42,39 @@ export const STATUTS_CYCLE: Record<StatutCycle, Presentation> = {
   draft: { libelle: "Brouillon", ton: "neutral", icone: FileClock },
   calculated: { libelle: "À approuver", ton: "warning", icone: Clock },
   approved: { libelle: "À verser", ton: "info", icone: Clock },
+  partially_paid: {
+    libelle: "Versement incomplet",
+    ton: "warning",
+    icone: TriangleAlert,
+  },
   paid: { libelle: "Versé", ton: "success", icone: CircleCheck },
   cancelled: { libelle: "Annulé", ton: "neutral", icone: Ban },
+  applied: { libelle: "Annulation approuvée", ton: "neutral", icone: Undo2 },
 };
+
+/** « Paie, décembre 2026 », ou « Annule la paie de décembre 2026 ». */
+export function titreDuCycle(
+  cycle: Pick<CycleDetail, "period_label" | "reverses">,
+): string {
+  return cycle.reverses
+    ? `Annule la paie de ${cycle.reverses.period_label.toLowerCase()}`
+    : `Paie, ${cycle.period_label.toLowerCase()}`;
+}
+
+/** Ce que lit la personne payée : jamais le motif de la banque. */
+export function texteVersement(
+  etat: EtatVersement,
+  date: string | null | undefined,
+): string {
+  if (etat === "cancelled") return "Annulée";
+  return etat === "paid" && date
+    ? `Versée le ${formatDate(date)}`
+    : "En attente de versement";
+}
+
+/** « 1 salaire », « 3 salaires ». */
+export const salaires = (nombre: number) =>
+  `${nombre} salaire${nombre > 1 ? "s" : ""}`;
 
 /** « Versé » est l'état attendu : il s'écrit sans couleur dans une liste. */
 export function StatutDuCycle({ statut }: { statut: StatutCycle }) {

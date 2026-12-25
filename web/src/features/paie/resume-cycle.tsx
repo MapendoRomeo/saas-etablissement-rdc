@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { APLATS } from "@/components/patterns/aplats";
+import { Avancement } from "@/components/patterns/avancement";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { texteMontant } from "@/features/paie/affichage";
 import { ParcoursCycle } from "@/features/paie/parcours";
@@ -24,10 +25,44 @@ const sansNet = ({ totals }: Pick<Cycle, "totals">) =>
  * Ce que dit le grand chiffre : le net, parti ou non, ou le nombre d'employés
  * quand le net est masqué.
  */
-export function libelleNet(cycle: Pick<Cycle, "status" | "totals">): string {
+export function libelleNet(
+  cycle: Pick<Cycle, "status" | "totals" | "reverses_run_id">,
+): string {
   const verse = cycle.status === "paid";
+  if (cycle.reverses_run_id) return "Net annulé";
+  // Versé en partie ou annulé : ce net n'est ni tout à verser, ni tout versé.
+  if (cycle.status === "partially_paid" || cycle.status === "cancelled") {
+    return sansNet(cycle) ? "Employés du cycle" : "Net du cycle";
+  }
   if (sansNet(cycle)) return verse ? "Employés payés" : "Employés à payer";
   return verse ? "Net versé" : "Net à verser";
+}
+
+/** Le versé est plein, ce qui reste dû est hachuré. */
+function RestesDus({ cycle }: { cycle: Cycle }) {
+  const restent = cycle.unpaid.reduce(
+    (nombre, { employee_count }) => nombre + employee_count,
+    0,
+  );
+  if (restent === 0) return null;
+  const sommes = cycle.unpaid
+    .filter(({ net_minor }) => net_minor !== null)
+    .map(({ net_minor, currency }) => texteMontant(net_minor, currency));
+  const verses = cycle.employee_count - restent;
+  const phrase = `${verses} salaire${verses > 1 ? "s" : ""} versé${verses > 1 ? "s" : ""} sur ${cycle.employee_count}`;
+  return (
+    <div className="flex flex-col gap-2 text-small">
+      <Avancement fait={verses} total={cycle.employee_count} libelle={phrase} />
+      <p>
+        {phrase}.{" "}
+        <strong className="font-semibold">
+          {sommes.length > 0
+            ? `Reste dû : ${sommes.join(" et ")}.`
+            : `${employes(restent)} à verser de nouveau.`}
+        </strong>
+      </p>
+    </div>
+  );
 }
 
 /** La devise de l'école d'abord, l'autre ensuite. */
@@ -43,6 +78,7 @@ export function totauxOrdonnes(
 
 /** « Brut 4 941,15 USD, retenues −120,00 USD » : comment on arrive au net. */
 function explication(total: TotalDevise): string {
+  // Un cycle inverse rend ses retenues : le signe suit le montant.
   const moins = (libelle: string, montant: number | null) =>
     montant ? `, ${libelle} ${texteMontant(-montant, total.currency)}` : "";
   return [
@@ -113,7 +149,10 @@ function Reperes({ cycle }: { cycle: Cycle }) {
       libelle: "Jours de travail",
       valeur: formatDecimal(cycle.working_days),
     },
-    { libelle: "Employés payés", valeur: cycle.employee_count },
+    {
+      libelle: cycle.reverses_run_id ? "Employés concernés" : "Employés payés",
+      valeur: cycle.employee_count,
+    },
     {
       libelle: "Écartés avec un motif",
       valeur: cycle.excluded_count > 0 ? cycle.excluded_count : "aucun",
@@ -148,7 +187,7 @@ export function ResumeCycle({
       aria-label="Résumé du cycle"
       className={cn(
         "flex flex-col gap-8 rounded-xl p-5 md:p-8",
-        APLATS[annule ? "brume" : "rose"],
+        APLATS[annule || cycle.reverses_run_id ? "brume" : "rose"],
       )}
     >
       <div className="flex flex-col gap-x-12 gap-y-6 xl:flex-row xl:items-start xl:justify-between">
@@ -158,6 +197,7 @@ export function ResumeCycle({
         </div>
         {cycle.status === "draft" ? null : <Reperes cycle={cycle} />}
       </div>
+      <RestesDus cycle={cycle} />
       {annule ? null : <ParcoursCycle cycle={cycle} />}
       {obstacle ? (
         <div

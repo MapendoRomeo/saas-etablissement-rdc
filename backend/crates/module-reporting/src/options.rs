@@ -77,10 +77,14 @@ pub async fn charger(
         TypeRapport::Paie => {
             options["runs"] = json!(choix(
                 sqlx::query_as(
-                    "SELECT id, period_label FROM payroll_runs
-                     WHERE tenant_id = $1 AND status IN ('calculated', 'approved', 'paid')
-                       AND period_end >= $2 AND period_start <= $3
-                     ORDER BY period_start DESC, created_at DESC",
+                    "SELECT r.id, r.period_label FROM payroll_runs r
+                     WHERE r.tenant_id = $1
+                       AND (r.status IN ('calculated', 'approved', 'paid', 'applied')
+                            OR EXISTS (SELECT 1 FROM payroll_runs x
+                                        WHERE x.tenant_id = r.tenant_id
+                                          AND x.reverses_run_id = r.id AND x.status = 'applied'))
+                       AND r.period_end >= $2 AND r.period_start <= $3
+                     ORDER BY r.period_start DESC, r.created_at DESC",
                 )
                 .bind(tenant_id)
                 .bind(contexte.annee_debut)

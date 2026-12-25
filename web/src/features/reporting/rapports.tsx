@@ -106,7 +106,7 @@ function ChoixRapport({
           className={cn(
             "relative inline-flex min-h-11 shrink-0 items-center rounded-full px-4 text-small font-semibold transition-colors duration-200 focus-visible:-outline-offset-3 md:min-h-9 pointer-coarse:min-h-11",
             code === courant
-              ? "text-sur-encre"
+              ? "text-sur-encre focus-visible:outline-sur-encre"
               : "text-texte-2 hover:text-texte-1",
           )}
         >

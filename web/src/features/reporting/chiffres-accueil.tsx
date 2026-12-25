@@ -45,7 +45,7 @@ export function GrandMontant({ amount_minor, currency }: Montant) {
   return (
     <span className={cn("whitespace-nowrap", tailleMontant(entier))}>
       {entier}
-      <span className="text-[0.5em] font-medium tracking-normal">
+      <span className="text-unite font-medium tracking-normal">
         {centimes ? `,${centimes}` : ""}
         {"\u00a0"}
         {unite}

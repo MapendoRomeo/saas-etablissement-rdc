@@ -5,6 +5,7 @@
  */
 
 import { Initiales } from "@/components/patterns/initiales";
+import { salaires } from "@/features/paie/affichage";
 import type { Cycle } from "@/features/paie/types";
 import { formatDate, formatDateHeure } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -21,6 +22,30 @@ export function jalonsDuCycle(cycle: Cycle): Jalon[] {
   const calcule = cycle.status !== "draft";
   const approuve = cycle.approved_at !== null;
   const verse = cycle.paid_at !== null;
+  const restent = cycle.unpaid.reduce(
+    (nombre, { employee_count }) => nombre + employee_count,
+    0,
+  );
+  if (cycle.reverses_run_id) {
+    return [
+      {
+        cle: "demande",
+        libelle: "Annulation demandée",
+        fait: true,
+        auteur: cycle.created_by.label,
+        precision: formatDateHeure(cycle.created_at),
+      },
+      {
+        cle: "approuve",
+        libelle: approuve ? "Annulation approuvée" : "À approuver",
+        fait: approuve,
+        auteur: cycle.approved_by?.label,
+        precision: cycle.approved_at
+          ? formatDateHeure(cycle.approved_at)
+          : "par une autre personne",
+      },
+    ];
+  }
   return [
     {
       cle: "prepare",
@@ -49,14 +74,18 @@ export function jalonsDuCycle(cycle: Cycle): Jalon[] {
     },
     {
       cle: "verse",
-      libelle: verse ? "Versé" : "À verser",
-      fait: verse,
-      auteur: cycle.paid_by?.label,
-      precision: cycle.paid_at
-        ? formatDateHeure(cycle.paid_at)
-        : cycle.payment_date
-          ? `prévu le ${formatDate(cycle.payment_date)}`
-          : "par une troisième personne",
+      libelle:
+        restent > 0 ? "Versement incomplet" : verse ? "Versé" : "À verser",
+      fait: verse && restent === 0,
+      auteur: restent > 0 ? undefined : cycle.paid_by?.label,
+      precision:
+        restent > 0
+          ? `${salaires(restent)} à verser de nouveau`
+          : cycle.paid_at
+            ? formatDateHeure(cycle.paid_at)
+            : cycle.payment_date
+              ? `prévu le ${formatDate(cycle.payment_date)}`
+              : "par une troisième personne",
     },
   ];
 }
@@ -79,6 +108,7 @@ export function ParcoursCycle({
         className={cn(
           "grid gap-1.5",
           resume ? "grid-cols-4" : "gap-y-4 md:grid-cols-4",
+          !resume && jalons.length === 2 && "md:grid-cols-2",
         )}
       >
         {jalons.map(({ cle, libelle, fait, auteur, precision }, rang) => {

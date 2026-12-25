@@ -3,7 +3,7 @@
 /** Avances sur salaire : demande, accord d'une autre personne, annulation. */
 
 import * as React from "react";
-import { Ban, CircleCheck, Clock, Plus } from "lucide-react";
+import { Ban, CircleCheck, Clock, HandCoins, Plus } from "lucide-react";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -30,6 +30,7 @@ import {
   texteMontant,
 } from "@/features/paie/affichage";
 import { DialogueMotif } from "@/features/cash/motif";
+import { FeuilleRemboursement } from "@/features/paie/recuperation";
 import type { Avance, EmployePaye, StatutAvance } from "@/features/paie/types";
 import { useEcriture } from "@/lib/api/requetes";
 import {
@@ -160,6 +161,7 @@ export function OngletAvances() {
   const [saisie, setSaisie] = React.useState(false);
   const [aApprouver, setAApprouver] = React.useState<Avance | null>(null);
   const [aAnnuler, setAAnnuler] = React.useState<Avance | null>(null);
+  const [aRembourser, setARembourser] = React.useState<Avance | null>(null);
   const approuver = useEcriture<Avance, Avance>({
     chemin: ({ id }) => `/payroll/advances/${id}/approve`,
     corps: () => ({}),
@@ -218,6 +220,7 @@ export function OngletAvances() {
             cle: "request_date",
             titre: "Accordée le",
             secondaire: true,
+            mobile: "precision",
             rendu: (a) => formatDate(a.request_date),
           },
           {
@@ -253,6 +256,11 @@ export function OngletAvances() {
                 icone: CircleCheck,
                 surChoix: () => setAApprouver(avance),
               },
+              avance.can_repay && {
+                libelle: "Noter un remboursement…",
+                icone: HandCoins,
+                surChoix: () => setARembourser(avance),
+              },
               avance.can_cancel && {
                 libelle: "Annuler…",
                 icone: Ban,
@@ -275,6 +283,10 @@ export function OngletAvances() {
           <FormulaireAvance surFermeture={() => setSaisie(false)} />
         </SheetContent>
       </Sheet>
+      <FeuilleRemboursement
+        avance={aRembourser}
+        surFermeture={() => setARembourser(null)}
+      />
       <ConfirmDialog
         open={aApprouver !== null}
         onOpenChange={(ouvert) => {

@@ -12,9 +12,10 @@ import {
   EntetePage,
   SectionPage,
 } from "@/components/patterns/page";
+import { Alerte } from "@/components/patterns/alerte";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Tableau } from "@/components/patterns/tableau";
-import { MontantPaie } from "@/features/paie/affichage";
+import { MontantPaie, texteVersement } from "@/features/paie/affichage";
 import { DetailRubriques, TotauxPaie } from "@/features/paie/tableau-paie";
 import type { Fiche, MaFiche } from "@/features/paie/types";
 import { useLecture } from "@/lib/api/requetes";
@@ -56,11 +57,22 @@ export function EcranFiche({
         }
         contexte={[
           fiche.number,
-          `versée le ${formatDate(fiche.payment.date)}`,
-          fiche.payment.method,
-          `référence ${fiche.payment.reference}`,
+          texteVersement(fiche.payment_status, fiche.payment?.date),
+          fiche.payment?.method,
+          fiche.payment ? `référence ${fiche.payment.reference}` : null,
         ]}
       />
+      {fiche.cancelled_on ? (
+        <Alerte
+          ton="attention"
+          titre={`Fiche annulée le ${formatDate(fiche.cancelled_on)}`}
+        >
+          Cette paie ne compte plus.
+          {fiche.payment
+            ? " La somme déjà versée est retenue sur les paies suivantes."
+            : null}
+        </Alerte>
+      ) : null}
       <div className="grid gap-8 xl:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-6">
           {/* Le net d'abord : c'est ce que l'on vient lire. */}
@@ -137,7 +149,7 @@ export function EcranMesFiches() {
         vide={
           <EmptyState
             title="Vous n'avez pas encore de fiche de paie."
-            description="Une fiche apparaît ici dès que l'école a versé votre salaire."
+            description="Une fiche apparaît ici quand l'école verse la paie du mois."
           />
         }
       >
@@ -156,12 +168,12 @@ export function EcranMesFiches() {
               { cle: "number", titre: "Numéro", rendu: (f) => f.number },
               {
                 cle: "payment_date",
-                titre: "Versée le",
-                rendu: (f) => formatDate(f.payment_date),
+                titre: "Versement",
+                rendu: (f) => texteVersement(f.payment_status, f.payment_date),
               },
               {
                 cle: "net",
-                titre: "Net payé",
+                titre: "Net",
                 alignement: "droite",
                 mobile: "valeur",
                 rendu: (f) => (

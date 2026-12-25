@@ -1,6 +1,9 @@
 //! Fiches de paie (US-14-06) : émises au versement, numérotées, figées dans un
 //! instantané dont l'empreinte est revérifiée à chaque consultation.
 //!
+//! Le versement et l'annulation n'y figurent pas : ils arrivent après, et se
+//! lisent à côté sans jamais toucher à ce qui est figé.
+//!
 //! Un employé lit ses propres fiches sans permission ; celles des autres
 //! exigent `payroll.read` et `salary.read`. Hors de ces cas : `404`.
 
@@ -21,13 +24,6 @@ use uuid::Uuid;
 use crate::commun::{Auteurs, Etablissement, Identifiant, taux_json};
 use crate::cycles::{Cycle, lire_cycle};
 use crate::fiche_pdf;
-
-/// Versement repris sur les fiches.
-pub(crate) struct Reglement {
-    pub date: NaiveDate,
-    pub mode: String,
-    pub reference: String,
-}
 
 #[derive(sqlx::FromRow)]
 struct LigneAFiger {
@@ -62,7 +58,6 @@ pub(crate) async fn emettre(
     op: &mut Operation<'_>,
     cycle: Uuid,
     ecole: &Etablissement,
-    reglement: &Reglement,
 ) -> Result<usize, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let cycle = lire_cycle(op, cycle).await?;
@@ -100,7 +95,7 @@ pub(crate) async fn emettre(
             .bind(i32::try_from(lignes.len()).unwrap_or(i32::MAX))
             .fetch_all(&mut **op)
             .await?;
-    let commun = contexte_commun(op, &cycle, ecole, reglement).await?;
+    let commun = contexte_commun(op, &cycle, ecole).await?;
     let fiches: Vec<Value> = lignes
         .iter()
         .zip(&numeros)
@@ -138,13 +133,12 @@ type Ecole = (
     Option<Uuid>,
 );
 
-/// Partie identique de toutes les fiches du cycle : école, période, taux,
-/// approbation et versement.
+/// Partie identique de toutes les fiches du cycle : école, période, taux et
+/// approbation.
 async fn contexte_commun(
     op: &mut Operation<'_>,
     cycle: &Cycle,
     ecole: &Etablissement,
-    reglement: &Reglement,
 ) -> Result<Map<String, Value>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let identite: Option<Ecole> = sqlx::query_as(
@@ -173,7 +167,8 @@ async fn contexte_commun(
     .await?;
     let auteurs = Auteurs::lire(op, [cycle.approved_by]).await?;
     let mut commun = Map::new();
-    commun.insert("format".into(), json!("FDP-1"));
+    // FDP-1 figeait aussi le versement ; il se lit désormais dans son état réel.
+    commun.insert("format".into(), json!("FDP-2"));
     commun.insert(
         "school".into(),
         json!({
@@ -201,12 +196,6 @@ async fn contexte_commun(
                 "from_currency": de, "to_currency": vers, "rate": taux_json(Some(valeur)),
                 "effective_at": effet,
             })
-        }),
-    );
-    commun.insert(
-        "payment".into(),
-        json!({
-            "date": reglement.date, "method": reglement.mode, "reference": reglement.reference,
         }),
     );
     Ok(commun)
@@ -300,6 +289,44 @@ struct Fiche {
     empreinte: String,
     emise_le: DateTime<Utc>,
     personnelle: bool,
+    reglement: Reglement,
+}
+
+/// Ce que devient la fiche après son émission.
+#[derive(sqlx::FromRow)]
+pub(crate) struct Reglement {
+    /// `paid`, `pending` ou `cancelled`.
+    statut: String,
+    pub versee_le: Option<NaiveDate>,
+    pub mode: Option<String>,
+    pub reference: Option<String>,
+    pub annulee_le: Option<NaiveDate>,
+}
+
+impl Reglement {
+    /// Un virement refusé ne laisse voir que l'attente : son motif, bancaire,
+    /// reste à ceux qui versent la paie.
+    async fn lire(op: &mut Operation<'_>, fiche: Uuid) -> Result<Self, ErreurApi> {
+        let tenant_id = op.acteur.tenant_id();
+        Ok(sqlx::query_as(concat!(
+            "SELECT ",
+            crate::etat_de_fiche!(),
+            " AS statut, v.payment_date AS versee_le, v.payment_method_name AS mode, v.reference,
+                    CASE WHEN r.status = 'cancelled' THEN
+                        (r.cancelled_at AT TIME ZONE (SELECT timezone FROM tenant_courant()))::date
+                    END AS annulee_le
+             FROM payslips f
+             JOIN payroll_items i ON i.tenant_id = f.tenant_id AND i.id = f.payroll_item_id
+             JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
+             LEFT JOIN payslip_payments v ON v.tenant_id = f.tenant_id AND v.payslip_id = f.id
+                  AND v.status = 'paid'
+             WHERE f.tenant_id = $1 AND f.id = $2"
+        ))
+        .bind(tenant_id)
+        .bind(fiche)
+        .fetch_one(&mut **op)
+        .await?)
+    }
 }
 
 async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
@@ -336,6 +363,7 @@ async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
         empreinte: checksum,
         emise_le,
         personnelle,
+        reglement: Reglement::lire(op, id).await?,
     })
 }
 
@@ -390,6 +418,12 @@ pub async fn lire(
     corps["checksum"] = json!(fiche.empreinte);
     corps["generated_at"] = json!(fiche.emise_le);
     corps["own"] = json!(fiche.personnelle);
+    let reglement = fiche.reglement;
+    corps["payment_status"] = json!(reglement.statut);
+    corps["payment"] = json!(reglement.versee_le.map(|date| json!({
+        "date": date, "method": reglement.mode, "reference": reglement.reference,
+    })));
+    corps["cancelled_on"] = json!(reglement.annulee_le);
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(corps)).into_response())
 }
 
@@ -401,8 +435,14 @@ pub async fn pdf(
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let fiche = charger(&mut op, id).await?;
     let logo = logo(&mut op, &fiche).await?;
-    let octets = fiche_pdf::composer(&fiche.instantane, &fiche.empreinte, fiche.emise_le, logo)
-        .ok_or_else(|| ErreurApi::interne(&"fiche de paie illisible"))?;
+    let octets = fiche_pdf::composer(
+        &fiche.instantane,
+        &fiche.reglement,
+        &fiche.empreinte,
+        fiche.emise_le,
+        logo,
+    )
+    .ok_or_else(|| ErreurApi::interne(&"fiche de paie illisible"))?;
     auditer_acces(&mut op, &fiche, "pdf").await?;
     op.valider().await?;
     let numero = fiche.instantane["number"].as_str().unwrap_or("fiche");
@@ -430,7 +470,8 @@ struct MaFiche {
     currency: String,
     gross_minor: i64,
     net_minor: i64,
-    payment_date: NaiveDate,
+    payment_status: String,
+    payment_date: Option<NaiveDate>,
     correction: bool,
     generated_at: DateTime<Utc>,
 }
@@ -439,19 +480,21 @@ struct MaFiche {
 /// permission particulière.
 pub async fn miennes(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
-    let fiches: Vec<MaFiche> = sqlx::query_as(
+    let fiches: Vec<MaFiche> = sqlx::query_as(concat!(
         "SELECT f.id, f.number, r.period_label, r.period_start, r.period_end, i.currency,
-                i.gross_minor, i.net_minor, v.payment_date,
-                r.corrects_run_id IS NOT NULL AS correction, f.generated_at
+                i.gross_minor, i.net_minor, v.payment_date, ",
+        crate::etat_de_fiche!(),
+        " AS payment_status, r.corrects_run_id IS NOT NULL AS correction, f.generated_at
          FROM persons p
          JOIN employees e ON e.tenant_id = p.tenant_id AND e.person_id = p.id
          JOIN payroll_items i ON i.tenant_id = e.tenant_id AND i.employee_id = e.id
          JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
          JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
-         JOIN payroll_payments v ON v.tenant_id = r.tenant_id AND v.payroll_run_id = r.id
+         LEFT JOIN payslip_payments v ON v.tenant_id = f.tenant_id AND v.payslip_id = f.id
+              AND v.status = 'paid'
          WHERE p.tenant_id = $1 AND p.user_id = $2
-         ORDER BY r.period_start DESC, f.generated_at DESC",
-    )
+         ORDER BY r.period_start DESC, f.generated_at DESC"
+    ))
     .bind(acteur.tenant_id())
     .bind(acteur.user_id())
     .fetch_all(&mut *op)
@@ -469,6 +512,7 @@ pub async fn miennes(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
                 "currency": f.currency,
                 "gross_minor": f.gross_minor,
                 "net_minor": f.net_minor,
+                "payment_status": f.payment_status,
                 "payment_date": f.payment_date,
                 "correction": f.correction,
                 "generated_at": f.generated_at,

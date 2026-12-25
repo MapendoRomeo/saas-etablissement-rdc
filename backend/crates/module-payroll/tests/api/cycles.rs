@@ -627,7 +627,7 @@ async fn une_avance_modifiee_apres_l_approbation_arrete_tout_le_versement() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
-async fn un_cycle_approuve_est_immuable_et_s_annule_seulement_par_l_approbateur() {
+async fn un_cycle_approuve_est_immuable_meme_en_base() {
     let paie = Paie::nouvelle().await;
     paie.salarie("Kabila", 40_000).await;
     let cycle = paie.cycle().await;
@@ -657,23 +657,12 @@ async fn un_cycle_approuve_est_immuable_et_s_annule_seulement_par_l_approbateur(
             "accepté : {sql}"
         );
     }
-
-    let chemin = format!("{CYCLES}/{cycle}/cancel");
-    let motif = json!({ "reason": "Prime oubliée" });
-    let (statut, _) = paie.poster(&chemin, &paie.comptable, motif.clone()).await;
-    assert_eq!(statut, StatusCode::FORBIDDEN);
-    let (statut, corps) = paie.poster(&chemin, &paie.directeur, motif.clone()).await;
-    assert_eq!(
-        (statut, &corps["status"]),
-        (StatusCode::OK, &json!("cancelled"))
-    );
-
-    let verse = paie.cycle_verse().await;
-    let (statut, corps) = paie
-        .poster(&format!("{CYCLES}/{verse}/cancel"), &paie.directeur, motif)
-        .await;
-    assert_eq!(
-        (statut, &corps["code"]),
-        (StatusCode::CONFLICT, &json!("PAYROLL_ALREADY_PAID"))
-    );
+    // Ni annulé d'un geste : seul un cycle inverse approuvé le peut.
+    let direct = sqlx::query(
+        "UPDATE payroll_runs SET status = 'cancelled', cancel_reason = 'x' WHERE id = $1",
+    )
+    .bind(cycle)
+    .execute(&paie.banc.admin)
+    .await;
+    assert!(direct.is_err_and(|err| err.to_string().contains("immuable")));
 }

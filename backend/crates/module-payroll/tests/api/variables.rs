@@ -294,14 +294,9 @@ async fn une_ligne_reprise_par_une_paie_approuvee_est_figee_et_un_cycle_annule_l
         );
     }
 
-    let (statut, corps) = paie
-        .poster(
-            &format!("{CYCLES}/{cycle}/cancel"),
-            &paie.directeur,
-            json!({ "reason": "Heures à revoir" }),
-        )
-        .await;
-    assert_eq!(statut, StatusCode::OK, "{corps}");
+    let inverse = paie.demander_annulation(cycle).await;
+    assert_eq!(du_mois(&paie).await[0]["locked"], true, "pas à la demande");
+    paie.approuver(inverse).await;
     let libre = du_mois(&paie).await.remove(0);
     assert_eq!(libre["locked"], false);
     let (statut, corps) = modifier(&paie, &libre, "8").await;
@@ -524,6 +519,49 @@ async fn un_correctif_reprend_les_oublis_sans_appliquer_un_nouveau_prix_aux_heur
         ["EMPTY_RUN"],
         "ses heures sont déjà payées : elles n'attendent rien de ce correctif"
     );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn annuler_une_paie_versee_joint_ses_heures_a_celles_saisies_depuis() {
+    let paie = Paie::nouvelle().await;
+    let (employe, _) = paie.salarie("Kabila", 40_000).await;
+    let rubrique = heures(&paie).await;
+    let saisie = |quantite: i64, motif: &str| {
+        json!({
+            "employee_id": employe, "kind": "quantity", "component_id": rubrique,
+            "quantity": quantite, "reason": motif,
+        })
+    };
+    paie.saisir(saisie(6, "Surveillance des examens")).await;
+    let cycle = paie.cycle_verse().await;
+    // Oubliées, elles attendaient un correctif ; l'école préfère tout refaire.
+    paie.saisir(saisie(2, "Réunion des parents")).await;
+    paie.annuler(cycle).await;
+
+    let lignes = du_mois(&paie).await;
+    assert_eq!(lignes.len(), 1, "une ligne libre par rubrique : {lignes:?}");
+    assert_eq!(
+        (
+            &lignes[0]["quantity"],
+            &lignes[0]["reason"],
+            &lignes[0]["locked"]
+        ),
+        (
+            &json!("8"),
+            &json!("Surveillance des examens ; Réunion des parents"),
+            &json!(false)
+        )
+    );
+    assert_eq!(
+        paie.banc.audits("payroll.variable_saved").await,
+        3,
+        "la nouvelle quantité est tracée"
+    );
+    let nouveau = paie.cycle().await;
+    paie.calculer(nouveau).await;
+    // 400,00 et 8 × 5,00.
+    assert_eq!(paie.lignes(nouveau).await[0]["gross_minor"], 44_000);
 }
 
 #[tokio::test]

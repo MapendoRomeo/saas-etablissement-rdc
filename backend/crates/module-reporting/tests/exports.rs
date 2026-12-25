@@ -772,6 +772,28 @@ async fn un_fichier_echu_est_efface_et_sa_trace_reste() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn des_demandes_simultanees_respectent_le_nombre_de_fichiers_en_preparation() {
+    let atelier = Atelier::nouveau().await;
+    let directeur = &atelier.banc.directeur;
+    let demander = async |cle: &'static str| {
+        atelier
+            .demander_avec(directeur, "enrollments", liste_des_eleves(), cle)
+            .await
+            .0
+    };
+    let (a, b, c, d) = tokio::join!(
+        demander("cle-export-1001"),
+        demander("cle-export-1002"),
+        demander("cle-export-1003"),
+        demander("cle-export-1004"),
+    );
+    let mut statuts = [a, b, c, d].map(|statut| statut.as_u16());
+    statuts.sort_unstable();
+    assert_eq!(statuts, [202, 202, 202, 409]);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_demande_repetee_n_ouvre_qu_un_travail_et_leur_nombre_est_borne() {
     let atelier = Atelier::nouveau().await;
     let directeur = &atelier.banc.directeur;

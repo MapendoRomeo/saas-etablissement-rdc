@@ -1,13 +1,15 @@
-//! Approbation et versement d'un cycle (US-14-04, US-14-05).
+//! Approbation et versement d'un cycle (US-14-04, US-14-05). Une fiche se verse
+//! ou échoue ensuite à part : voir `versements.rs`.
 //!
 //! Le créateur, l'approbateur et le payeur sont trois personnes distinctes
 //! (architecture § 11.4) : refus lisible ici, contrainte en base ensuite.
+
+use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socle::mfa::exiger_confirmation;
@@ -15,12 +17,14 @@ use socle::notifier::Notification;
 use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
+use crate::annulation;
 use crate::commun::{Controle, Etablissement, Identifiant, regle_champ, separation};
 use crate::cycles::{Cycle, representer, verrouiller};
 use crate::fiches;
 use crate::format::libelle_mois;
 use crate::preparation::preparer;
 use crate::variables;
+use crate::versements::{self, Echec, Paiement};
 
 #[derive(Debug, Deserialize)]
 pub struct Approbation {
@@ -43,10 +47,8 @@ pub async fn approuver(
     if cycle.status != "calculated" {
         return Err(statut_inattendu(&cycle, "approuver"));
     }
-    if cycle.created_by == acteur.user_id() {
-        return Err(separation(
-            "Vous avez créé ce cycle : une autre personne doit l'approuver.",
-        ));
+    if let Some(raison) = cycle.obstacle_a_l_approbation(acteur.user_id()) {
+        return Err(separation(raison));
     }
     exiger_confirmation(&op, &etat, &entetes)?;
     if cycle.version != saisie.version {
@@ -60,6 +62,12 @@ pub async fn approuver(
         .avec_donnees(json!({ "blocking_count": cycle.anomalies() })));
     }
     let derogation = controler_beneficiaire(&mut op, id, saisie.exception_reason).await?;
+    if let Some(origine) = cycle.reverses_run_id {
+        annulation::appliquer(&mut op, &cycle, origine, derogation).await?;
+        let corps = representer(&mut op, id).await?;
+        op.valider().await?;
+        return Ok(Json(corps).into_response());
+    }
     // Ce qui est approuvé doit être ce que donneraient les données d'aujourd'hui.
     variables::verrouiller_prix(&mut op, &cycle).await?;
     let calcul = preparer(&mut op, &cycle, true).await?;
@@ -175,31 +183,37 @@ fn statut_inattendu(cycle: &Cycle, action: &str) -> ErreurApi {
         "draft" => format!("Calculez d'abord ce cycle : il n'y a rien à {action}."),
         "calculated" => "Ce cycle n'est pas encore approuvé.".into(),
         "approved" => "Ce cycle est déjà approuvé.".into(),
-        "paid" => {
+        "paid" => return ErreurApi::conflit("PAYROLL_ALREADY_PAID", DEJA_VERSE),
+        "partially_paid" => {
             return ErreurApi::conflit(
                 "PAYROLL_ALREADY_PAID",
-                "Ce cycle est déjà versé. Aucun second versement n'a été enregistré.",
+                "Ce cycle est déjà versé, sauf quelques fiches : versez-les une par une.",
             );
         }
+        "applied" => "Cette annulation est déjà approuvée : il n'y a rien à verser.".into(),
         _ => "Ce cycle est annulé.".into(),
     };
     ErreurApi::conflit("PAYROLL_RUN_STATUS", message)
 }
 
+const DEJA_VERSE: &str = "Ce cycle est déjà versé. Aucun second versement n'a été enregistré.";
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Versement {
     version: i64,
-    payment_method_id: Uuid,
-    reference: String,
-    payment_date: Option<NaiveDate>,
-    document_id: Option<Uuid>,
+    #[serde(flatten)]
+    paiement: Paiement,
+    /// Virements refusés : ces fiches restent dues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failures: Vec<Echec>,
 }
 
 const PORTEE: &str = "payroll.pay";
 
 /// `POST /payroll/runs/{id}/pay` : un seul versement par cycle, rejouable avec
 /// la même clé. Avances, fiches, trop-perçus et statut changent ensemble ou
-/// pas du tout.
+/// pas du tout. Une paie dont le virement est refusé reste due, avances
+/// comprises.
 pub async fn verser(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -217,24 +231,22 @@ pub async fn verser(
     if cycle.status != "approved" {
         return Err(statut_inattendu(&cycle, "verser"));
     }
-    if cycle.approved_by == Some(acteur.user_id()) {
-        return Err(separation(
-            "Vous avez approuvé ce cycle : une autre personne doit le verser.",
-        ));
-    }
-    if cycle.created_by == acteur.user_id() {
-        return Err(separation(
-            "Vous avez créé ce cycle : une autre personne doit le verser.",
-        ));
-    }
+    versements::exiger_payeur(&mut op, &cycle).await?;
     if cycle.version != saisie.version {
         return Err(ErreurApi::version_perimee());
     }
-    let ecole = Etablissement::lire(&mut op).await?;
-    let date = saisie.payment_date.unwrap_or(ecole.jour);
-    let (mode, reference) = controler_versement(&mut op, &cycle, &saisie, date, ecole.jour).await?;
+    let reglement = versements::controler(&mut op, &cycle, &saisie.paiement).await?;
+    let paies = lire_paies(&mut op, id).await?;
+    let nets: HashMap<Uuid, i64> = paies.iter().map(|p| (p.id, p.net_minor)).collect();
+    let echecs = versements::controler_echecs(&saisie.failures, &nets)?;
+    let versees: Vec<&Paie> = paies
+        .iter()
+        .filter(|paie| !echecs.contains_key(&paie.id))
+        .collect();
+    let total: i64 = versees.iter().map(|paie| paie.base_net_minor).sum();
+    let versees: Vec<Uuid> = versees.iter().map(|paie| paie.id).collect();
 
-    imputer_avances(&mut op, id).await?;
+    versements::imputer_avances(&mut op, &versees).await?;
     creer_trop_percus(&mut op, &cycle).await?;
     sqlx::query(
         "INSERT INTO payroll_payments
@@ -245,12 +257,12 @@ pub async fn verser(
     .bind(Uuid::now_v7())
     .bind(acteur.tenant_id())
     .bind(id)
-    .bind(saisie.payment_method_id)
-    .bind(&reference)
-    .bind(cycle.total_net_base_minor)
+    .bind(reglement.mode)
+    .bind(&reglement.reference)
+    .bind(total)
     .bind(acteur.user_id())
-    .bind(date)
-    .bind(saisie.document_id)
+    .bind(reglement.date)
+    .bind(reglement.piece)
     .execute(&mut *op)
     .await
     .map_err(|err| {
@@ -259,7 +271,7 @@ pub async fn verser(
             &[(
                 "payroll_payments_run_unique",
                 "PAYROLL_ALREADY_PAID",
-                "Ce cycle est déjà versé. Aucun second versement n'a été enregistré.",
+                DEJA_VERSE,
             )],
         )
     })?;
@@ -273,133 +285,75 @@ pub async fn verser(
     .bind(acteur.user_id())
     .execute(&mut *op)
     .await?;
-    let fiches = fiches::emettre(
-        &mut op,
-        id,
-        &ecole,
-        &fiches::Reglement {
-            date,
-            mode,
-            reference: reference.clone(),
-        },
-    )
-    .await?;
+    let ecole = Etablissement::lire(&mut op).await?;
+    let fiches = fiches::emettre(&mut op, id, &ecole).await?;
+    let paies: Vec<Uuid> = paies.iter().map(|paie| paie.id).collect();
+    versements::inscrire(&mut op, &paies, &reglement, &echecs).await?;
     op.auditer(
         "payroll.run_paid",
         "payroll_run",
         Some(id),
         Some(&json!({ "status": "approved" })),
         Some(&json!({
-            "status": "paid",
-            "payment_date": date,
-            "payment_method_id": saisie.payment_method_id,
-            "reference": reference,
-            "document_id": saisie.document_id,
+            "status": if echecs.is_empty() { "paid" } else { "partially_paid" },
+            "payment_date": reglement.date,
+            "payment_method_id": reglement.mode,
+            "reference": reglement.reference,
+            "document_id": reglement.piece,
             "payslip_count": fiches,
+            "failed_count": echecs.len(),
         })),
     )
     .await?;
+    auditer_echecs(&mut op, &cycle, &echecs).await?;
     prevenir_salaries(&mut op, &cycle).await?;
+    if !echecs.is_empty() {
+        versements::alerter(&mut op, &cycle, echecs.len()).await?;
+    }
     let corps = representer(&mut op, id).await?;
     let reponse = op.memoriser(PORTEE, &cle, StatusCode::OK, corps).await?;
     op.valider().await?;
     Ok(reponse)
 }
 
-async fn controler_versement(
-    op: &mut Operation<'_>,
-    cycle: &Cycle,
-    saisie: &Versement,
-    date: NaiveDate,
-    aujourd_hui: NaiveDate,
-) -> Result<(String, String), ErreurApi> {
-    let tenant_id = op.acteur.tenant_id();
-    let mut controle = Controle::default();
-    let reference = controle.texte(
-        "reference",
-        &saisie.reference,
-        (2, 100),
-        "Indiquez la référence du versement (ordre de virement, bordereau, pièce de caisse).",
-    );
-    if date > aujourd_hui {
-        controle.refuser(
-            "payment_date",
-            "La date de versement ne peut pas être dans le futur.",
-        );
-    } else if date < cycle.period_start {
-        controle.refuser(
-            "payment_date",
-            "Le versement ne peut pas précéder la période payée.",
-        );
-    }
-    let mode: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM payment_methods WHERE tenant_id = $1 AND id = $2 AND active",
-    )
-    .bind(tenant_id)
-    .bind(saisie.payment_method_id)
-    .fetch_optional(&mut **op)
-    .await?;
-    if mode.is_none() {
-        controle.refuser("payment_method_id", "Choisissez un mode de paiement actif.");
-    }
-    if let Some(piece) = saisie.document_id
-        && !module_document::acces::est_lisible(op, piece).await?
-    {
-        controle.refuser("document_id", "Cette pièce justificative est introuvable.");
-    }
-    controle.conclure()?;
-    Ok((mode.unwrap_or_default(), reference))
+#[derive(sqlx::FromRow)]
+struct Paie {
+    id: Uuid,
+    net_minor: i64,
+    base_net_minor: i64,
 }
 
-/// Les avances ne diminuent qu'ici. Si une avance ne couvre plus la retenue
-/// prévue, le versement entier est refusé.
-async fn imputer_avances(op: &mut Operation<'_>, cycle: Uuid) -> Result<(), ErreurApi> {
+async fn lire_paies(op: &mut Operation<'_>, cycle: Uuid) -> Result<Vec<Paie>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    let retenues: Vec<(Uuid, i64)> = sqlx::query_as(
-        "SELECT d.advance_id, sum(d.amount_minor)::bigint
-         FROM payroll_item_details d
-         JOIN payroll_items i ON i.tenant_id = d.tenant_id AND i.id = d.payroll_item_id
-         WHERE i.tenant_id = $1 AND i.payroll_run_id = $2 AND d.advance_id IS NOT NULL
-         GROUP BY d.advance_id ORDER BY d.advance_id",
+    Ok(sqlx::query_as(
+        "SELECT id, net_minor, base_net_minor FROM payroll_items
+         WHERE tenant_id = $1 AND payroll_run_id = $2 ORDER BY id",
     )
     .bind(tenant_id)
     .bind(cycle)
     .fetch_all(&mut **op)
-    .await?;
-    if retenues.is_empty() {
-        return Ok(());
-    }
-    let (avances, montants): (Vec<Uuid>, Vec<i64>) = retenues.into_iter().unzip();
-    // Verrou dans un ordre fixe : deux versements ne s'attendent pas l'un l'autre.
-    sqlx::query(
-        "SELECT 1 FROM employee_advances WHERE tenant_id = $1 AND id = ANY($2)
-         ORDER BY id FOR UPDATE",
+    .await?)
+}
+
+async fn auditer_echecs(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+    echecs: &HashMap<Uuid, String>,
+) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let paies: Vec<Uuid> = echecs.keys().copied().collect();
+    let fiches: Vec<(Uuid, Uuid, String, Uuid)> = sqlx::query_as(
+        "SELECT i.id, f.id, f.number, i.employee_id
+         FROM payroll_items i
+         JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
+         WHERE i.tenant_id = $1 AND i.id = ANY($2) ORDER BY f.number",
     )
     .bind(tenant_id)
-    .bind(&avances)
-    .execute(&mut **op)
+    .bind(&paies)
+    .fetch_all(&mut **op)
     .await?;
-    let imputees = sqlx::query(
-        "UPDATE employee_advances a
-         SET remaining_minor = a.remaining_minor - x.montant,
-             status = CASE WHEN a.remaining_minor = x.montant THEN 'repaid' ELSE a.status END,
-             updated_at = now()
-         FROM unnest($2::uuid[], $3::bigint[]) AS x(id, montant)
-         WHERE a.tenant_id = $1 AND a.id = x.id AND a.status = 'approved'
-           AND a.remaining_minor >= x.montant",
-    )
-    .bind(tenant_id)
-    .bind(&avances)
-    .bind(&montants)
-    .execute(&mut **op)
-    .await?
-    .rows_affected();
-    if usize::try_from(imputees).ok() != Some(avances.len()) {
-        return Err(ErreurApi::conflit(
-            "PAYROLL_ADVANCE_CHANGED",
-            "Une avance retenue par ce cycle a changé depuis l'approbation. Annulez le cycle avec \
-             un motif, puis recalculez-en un nouveau.",
-        ));
+    for (paie, fiche, numero, employe) in fiches {
+        versements::auditer_echec(op, cycle, (fiche, &numero, employe), &echecs[&paie]).await?;
     }
     Ok(())
 }

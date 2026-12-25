@@ -1,22 +1,27 @@
 //! Avances sur salaire : demande, accord d'une autre personne, annulation.
-//! Le reste dû ne diminue qu'au versement d'un cycle (voir `decision.rs`).
+//! Le reste dû ne diminue qu'au versement d'une fiche (voir `versements.rs`), ou
+//! quand l'employé rend l'argent lui-même.
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use chrono::{DateTime, NaiveDate, Utc};
 use kernel::texte::{nom_affiche, normaliser};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use socle::mfa::exiger_confirmation;
 use socle::notifier::Notification;
-use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
+use socle::{
+    Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Pagination, Resultat, page,
+};
 use uuid::Uuid;
 
 use crate::commun::{
     Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, exiger_partout, introuvable,
     ouvrir_avec_une, regle_champ, separation,
 };
+use crate::cycles::masquer;
 
 #[derive(sqlx::FromRow)]
 struct Avance {
@@ -39,14 +44,20 @@ struct Avance {
     approved_at: Option<DateTime<Utc>>,
     cancel_reason: Option<String>,
     origin_run_id: Option<Uuid>,
-    /// Montant retenu par un cycle approuvé mais pas encore versé.
+    /// Montant retenu par une paie approuvée ou restée due.
     reserved_minor: i64,
+    /// Rendu par l'employé lui-même : `[{amount_minor, reference, repaid_on}]`
+    repayments: Value,
     total: i64,
 }
 
 impl Avance {
     fn json(&self, montants: Montants, auteurs: &Auteurs, op: &Operation<'_>) -> Value {
         let moi = op.acteur.user_id();
+        let mut remboursements = self.repayments.clone();
+        if !montants.visibles {
+            masquer(&mut remboursements);
+        }
         json!({
             "id": self.id,
             "employee": {
@@ -68,12 +79,20 @@ impl Avance {
             "approved_at": self.approved_at,
             "cancel_reason": self.cancel_reason,
             "origin_run_id": self.origin_run_id,
+            "repayments": remboursements,
+            "can_repay": op.peut("payroll.pay") && self.status == "approved"
+                && self.remboursable() > 0 && self.employee_user_id != Some(moi),
             "can_approve": op.peut("payroll.approve") && self.status == "requested"
                 && self.requested_by != moi && self.employee_user_id != Some(moi),
             "can_cancel": self.annulable()
                 && (op.peut("payroll.approve")
                     || (self.status == "requested" && op.peut("salary.manage"))),
         })
+    }
+
+    /// Ce qu'aucune paie en attente ne va déjà retenir.
+    fn remboursable(&self) -> i64 {
+        self.remaining_minor - self.reserved_minor
     }
 
     fn annulable(&self) -> bool {
@@ -90,6 +109,8 @@ pub struct Recherche {
     q: Option<String>,
     status: Option<String>,
     employee_id: Option<Uuid>,
+    /// Cycle qui a constaté la dette : correctif ou cycle inverse.
+    origin_run_id: Option<Uuid>,
 }
 
 async fn charger(
@@ -109,13 +130,15 @@ async fn charger(
                 p.last_name, p.middle_name, p.first_name, a.amount_minor, a.remaining_minor,
                 a.installment_minor, a.currency, a.request_date, a.reason, a.status,
                 a.requested_by, a.approved_by, a.approved_at, a.cancel_reason, a.origin_run_id,
-                coalesce((SELECT sum(d.amount_minor) FROM payroll_item_details d
-                            JOIN payroll_items i
-                              ON i.tenant_id = d.tenant_id AND i.id = d.payroll_item_id
-                            JOIN payroll_runs r
-                              ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
-                           WHERE d.tenant_id = a.tenant_id AND d.advance_id = a.id
-                             AND r.status = 'approved'), 0)::bigint AS reserved_minor,
+                coalesce((SELECT sum(r.amount_minor) FROM employee_advance_reservations r
+                           WHERE r.tenant_id = a.tenant_id AND r.advance_id = a.id), 0)::bigint
+                    AS reserved_minor,
+                coalesce((SELECT jsonb_agg(jsonb_build_object('amount_minor', q.amount_minor,
+                                     'reference', q.reference, 'repaid_on', q.repaid_on)
+                                     ORDER BY q.repaid_on, q.recorded_at)
+                            FROM employee_advance_repayments q
+                           WHERE q.tenant_id = a.tenant_id AND q.advance_id = a.id),
+                         '[]'::jsonb) AS repayments,
                 count(*) OVER () AS total
          FROM employee_advances a
          JOIN employees e ON e.tenant_id = a.tenant_id AND e.id = a.employee_id
@@ -125,6 +148,7 @@ async fn charger(
                 OR strpos(lower(e.employee_number), $3) > 0)
            AND ($4::text IS NULL OR a.status = $4)
            AND ($5::uuid IS NULL OR a.employee_id = $5)
+           AND ($8::uuid IS NULL OR a.origin_run_id = $8)
          ORDER BY (a.status = 'requested') DESC, a.request_date DESC, a.id DESC
          LIMIT $6 OFFSET $7",
     )
@@ -140,6 +164,7 @@ async fn charger(
     .bind(filtres.employee_id)
     .bind(limite)
     .bind(decalage)
+    .bind(filtres.origin_run_id)
     .fetch_all(&mut **op)
     .await?)
 }
@@ -404,6 +429,117 @@ pub async fn annuler(
     let corps = representer(&mut op, &[avance]).await?.pop();
     op.valider().await?;
     Ok(Json(corps).into_response())
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Remboursement {
+    amount_minor: i64,
+    reference: String,
+    repaid_on: Option<NaiveDate>,
+}
+
+const PORTEE: &str = "payroll.advance_repayment";
+
+/// `POST /payroll/advances/{id}/repay` : l'employé a rendu l'argent, en caisse ou
+/// par virement. Ce qui reste continue d'être retenu sur ses paies.
+pub async fn rembourser(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    cle: CleIdempotence,
+    entetes: HeaderMap,
+    Corps(saisie): Corps<Remboursement>,
+) -> Resultat {
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.pay").await?;
+    exiger_confirmation(&op, &etat, &entetes)?;
+    if let Some(reponse) = op.reprendre(PORTEE, &cle, &(id, &saisie)).await? {
+        return Ok(reponse);
+    }
+    verrouiller(&mut op, id).await?;
+    let avance = une(&mut op, id).await?;
+    if avance.employee_user_id == Some(acteur.user_id()) {
+        return Err(separation(
+            "Vous ne pouvez pas noter le remboursement de votre propre avance.",
+        ));
+    }
+    if avance.status != "approved" {
+        return Err(ErreurApi::conflit(
+            "ADVANCE_NOT_DUE",
+            "Rien n'est à rendre sur cette avance.",
+        ));
+    }
+    let jour = Etablissement::lire(&mut op).await?.jour;
+    let date = saisie.repaid_on.unwrap_or(jour);
+    let mut controle = Controle::default();
+    controle.montant("amount_minor", saisie.amount_minor, 1);
+    let reference = controle.texte(
+        "reference",
+        &saisie.reference,
+        (2, 100),
+        "Indiquez la référence du remboursement (reçu de caisse, virement).",
+    );
+    if date > jour {
+        controle.refuser("repaid_on", "La date ne peut pas être dans le futur.");
+    } else if date < avance.request_date {
+        controle.refuser("repaid_on", "Cette date précède la somme à rendre.");
+    }
+    controle.conclure()?;
+    if saisie.amount_minor > avance.remboursable() {
+        let montants = Montants::de(&mut op).await?;
+        return Err(regle_champ(
+            "ADVANCE_REPAYMENT_TOO_HIGH",
+            "amount_minor",
+            "Ce montant dépasse ce qui reste à rendre, hors retenue déjà prévue par une paie.",
+        )
+        .avec_donnees(json!({
+            "repayable_minor": montants.json(avance.remboursable()), "currency": avance.currency,
+        })));
+    }
+    sqlx::query(
+        "INSERT INTO employee_advance_repayments
+             (id, tenant_id, advance_id, amount_minor, reference, repaid_on, recorded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(saisie.amount_minor)
+    .bind(&reference)
+    .bind(date)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await?;
+    sqlx::query(
+        "UPDATE employee_advances
+         SET remaining_minor = remaining_minor - $3, updated_at = now(),
+             status = CASE WHEN remaining_minor = $3 THEN 'repaid' ELSE status END
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(saisie.amount_minor)
+    .execute(&mut *op)
+    .await?;
+    let apres = une(&mut op, id).await?;
+    op.auditer(
+        "payroll.advance_repaid",
+        "employee_advance",
+        Some(id),
+        Some(&json!({ "status": avance.status })),
+        Some(&json!({
+            "status": apres.status,
+            "employee_id": avance.employee_id,
+            "reference": reference,
+            "repaid_on": date,
+        })),
+    )
+    .await?;
+    let corps = representer(&mut op, &[apres]).await?.pop();
+    let reponse = op
+        .memoriser(PORTEE, &cle, StatusCode::CREATED, json!(corps))
+        .await?;
+    op.valider().await?;
+    Ok(reponse)
 }
 
 async fn verrouiller(op: &mut Operation<'_>, id: Uuid) -> Result<(), ErreurApi> {

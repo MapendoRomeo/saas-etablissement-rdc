@@ -272,6 +272,31 @@ async fn un_autre_etablissement_ne_voit_et_ne_touche_rien() {
         .verser_avec(cycle, &etranger, versement, &Uuid::now_v7().to_string())
         .await;
     assert_eq!(statut, StatusCode::NOT_FOUND);
+    for (chemin, corps) in [
+        (
+            format!("/api/v1/payroll/payslips/{fiche}/payment"),
+            json!({ "payment_method_id": paie.mode, "reference": "VIR-9" }),
+        ),
+        (
+            format!("/api/v1/payroll/payslips/{fiche}/payment/fail"),
+            json!({ "reason": "Compte clôturé" }),
+        ),
+        (
+            format!("{AVANCES}/{avance}/repay"),
+            json!({ "amount_minor": 100, "reference": "REC-9" }),
+        ),
+    ] {
+        let cle = Uuid::now_v7().to_string();
+        let entetes = [
+            ("Idempotency-Key", cle.as_str()),
+            ("X-Step-Up-Token", &paie.banc.confirmation(&etranger)),
+        ];
+        let (statut, reponse) = paie
+            .banc
+            .appeler_avec("POST", &chemin, &etranger, Some(corps), &entetes)
+            .await;
+        assert_eq!(statut, StatusCode::NOT_FOUND, "{chemin} : {reponse}");
+    }
     let (statut, corps) = paie
         .poster(
             AVANCES,
@@ -400,19 +425,75 @@ async fn diriger_une_classe_ne_permet_pas_d_annuler_une_paie_approuvee() {
     .execute(&paie.banc.admin)
     .await
     .expect("portée");
-    for chemin in [
-        format!("{CYCLES}/{cycle}/cancel"),
-        format!("{AVANCES}/{avance}/cancel"),
-    ] {
-        let (statut, corps) = paie
-            .poster(
-                &chemin,
-                &paie.comptable,
-                json!({ "reason": "Je reviens sur l'approbation" }),
-            )
-            .await;
-        assert_eq!(statut, StatusCode::FORBIDDEN, "{chemin} : {corps}");
-    }
+    let (statut, corps) = paie
+        .poster(
+            &format!("{AVANCES}/{avance}/cancel"),
+            &paie.comptable,
+            json!({ "reason": "Je reviens sur l'approbation" }),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::FORBIDDEN, "{corps}");
+    // Elle peut demander l'annulation de la paie, pas l'approuver.
+    let inverse = paie.demander_annulation(cycle).await;
+    let (statut, corps) = paie.approuver_par(inverse, &paie.comptable).await;
+    assert_eq!(statut, StatusCode::FORBIDDEN, "{corps}");
+    let corps = paie.voir(&format!("{CYCLES}/{cycle}")).await;
+    assert_eq!(corps["status"], "approved");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn verser_sans_voir_les_salaires_ne_les_revele_pas_par_une_dette() {
+    let paie = Paie::nouvelle().await;
+    paie.salarie("Kabila", 40_000).await;
+    let inverse = paie.annuler(paie.cycle_verse().await).await;
+    let dettes = paie
+        .voir(&format!("{AVANCES}?origin_run_id={inverse}"))
+        .await;
+    let dette = uuid(&dettes["items"][0]["id"]);
+    // Rôle propre à l'école : il verse, sans la permission `salary.read`.
+    let payeur = paie.banc.compte_sans_role().await;
+    sqlx::query(
+        "WITH r AS (
+             INSERT INTO custom_roles
+                 (id, tenant_id, code, name, description, created_by, updated_by)
+             VALUES (gen_random_uuid(), $1, 'PAYEUR', 'Payeur', 'Rôle de test', $2, $2)
+             RETURNING id, tenant_id),
+         p AS (
+             INSERT INTO custom_role_permissions (id, tenant_id, role_id, permission_code)
+             SELECT gen_random_uuid(), tenant_id, id, x.code
+             FROM r, unnest(ARRAY['payroll.read', 'payroll.pay']) AS x(code))
+         INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, custom_role_id, assigned_by)
+         SELECT gen_random_uuid(), tenant_id, $3, 'custom', id, $2 FROM r",
+    )
+    .bind(paie.banc.tenant)
+    .bind(paie.banc.directeur.user_id)
+    .bind(payeur.membership_id)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("rôle de l'école");
+    let (statut, corps) = paie
+        .banc
+        .appeler_avec(
+            "POST",
+            &format!("{AVANCES}/{dette}/repay"),
+            &payeur,
+            Some(json!({ "amount_minor": 40_001, "reference": "REC-9" })),
+            &[
+                ("Idempotency-Key", &Uuid::now_v7().to_string()),
+                ("X-Step-Up-Token", &paie.banc.confirmation(&payeur)),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (statut, &corps["code"]),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &json!("ADVANCE_REPAYMENT_TOO_HIGH")
+        )
+    );
+    assert_eq!(montants_visibles(&corps), Vec::<String>::new(), "{corps}");
 }
 
 async fn choisir_mot_de_passe(paie: &Paie, compte: &Compte, mot_de_passe: &str) {

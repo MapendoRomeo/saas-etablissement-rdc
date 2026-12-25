@@ -102,6 +102,11 @@ pub async fn demander(
     if let Some(reponse) = op.reprendre(PORTEE, &cle, &requete).await? {
         return Ok(reponse);
     }
+    // Des demandes simultanées se suivent : chacune compte celles d'avant.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("exports/{}", acteur.user_id()))
+        .execute(&mut *op)
+        .await?;
     let en_attente: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM export_jobs
          WHERE tenant_id = $1 AND requested_by = $2 AND status IN ('queued', 'running')",

@@ -3,21 +3,20 @@
 /** Approbation et versement d'un cycle (UX-HR-06, US-14-04, US-14-05). */
 
 import * as React from "react";
+import { useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   ActionsFormulaire,
-  ChampChoix,
-  ChampDate,
+  ChampCase,
+  ChampInterrupteur,
   ChampTexte,
   ChampZoneTexte,
   Formulaire,
-  choixRequis,
-  dateRequise,
-  texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { ChampRechercheListe } from "@/components/patterns/liste";
 import {
   Dialog,
   DialogContent,
@@ -28,9 +27,20 @@ import {
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import { texteMontant } from "@/features/paie/affichage";
-import type { CycleDetail } from "@/features/paie/types";
-import { ErreurApi, useEcriture, useLecture } from "@/lib/api/requetes";
-import { aujourdhui } from "@/lib/format";
+import {
+  AvecModesDePaiement,
+  ChampsPaiement,
+  reglesPaiement,
+  valeursPaiement,
+  type ModePaiement,
+} from "@/features/paie/paiement";
+import type { CycleDetail, LignePaie } from "@/features/paie/types";
+import {
+  ErreurApi,
+  useEcriture,
+  useLecture,
+  type PageApi,
+} from "@/lib/api/requetes";
 
 /** Ce qui va être décidé : période, effectif et montant par devise. */
 function Recapitulatif({ cycle }: { cycle: CycleDetail }) {
@@ -41,7 +51,9 @@ function Recapitulatif({ cycle }: { cycle: CycleDetail }) {
         <dd>{cycle.period_label}</dd>
       </div>
       <div className="flex justify-between gap-4">
-        <dt className="text-texte-2">Employés payés</dt>
+        <dt className="text-texte-2">
+          {cycle.reverses_run_id ? "Employés concernés" : "Employés payés"}
+        </dt>
         <dd className="tabular">{cycle.employee_count}</dd>
       </div>
       {cycle.totals_visible ? (
@@ -77,6 +89,7 @@ function FormulaireApprobation({
   cycle: CycleDetail;
   surFermeture: () => void;
 }) {
+  const inverse = cycle.reverses_run_id !== null;
   // L'exception n'est demandée que si l'API la réclame (BR-PAY-05).
   const [exception, setException] = React.useState(false);
   const formulaire = useFormulaire({
@@ -89,8 +102,8 @@ function FormulaireApprobation({
       version: cycle.version,
       exception_reason: motif || null,
     }),
-    invalide: ["/payroll/runs"],
-    succes: "Cycle approuvé.",
+    invalide: ["/payroll"],
+    succes: inverse ? "Annulation approuvée." : "Cycle approuvé.",
   });
   const { executer, dialogue } = useConfirmationIdentite(
     "paie.approuver",
@@ -139,7 +152,7 @@ function FormulaireApprobation({
           />
         ) : null}
         <ActionsFormulaire
-          libelle="Approuver le cycle"
+          libelle={inverse ? "Approuver l'annulation" : "Approuver le cycle"}
           libelleEnCours="Approbation…"
           surAnnulation={surFermeture}
         />
@@ -167,10 +180,15 @@ export function DialogueApprobation({
     >
       <DialogContent size="md">
         <DialogHeader>
-          <DialogTitle>Approuver le cycle de paie</DialogTitle>
+          <DialogTitle>
+            {cycle.reverses
+              ? "Approuver l'annulation de cette paie"
+              : "Approuver le cycle de paie"}
+          </DialogTitle>
           <DialogDescription>
-            Une fois approuvé, le cycle ne se modifie plus. Une autre personne
-            enregistrera le versement.
+            {cycle.reverses
+              ? "La paie d'origine est annulée aussitôt, définitivement. Ses avances redeviennent dues, et ce qui a déjà été versé est à récupérer."
+              : "Une fois approuvé, le cycle ne se modifie plus. Une autre personne enregistrera le versement."}
           </DialogDescription>
         </DialogHeader>
         <FormulaireApprobation cycle={cycle} surFermeture={surFermeture} />
@@ -179,13 +197,80 @@ export function DialogueApprobation({
   );
 }
 
-type ModePaiement = { id: string; name: string; active: boolean };
+const schemaVersement = z
+  .object({
+    ...reglesPaiement,
+    avec_refus: z.boolean(),
+    refus: z.record(
+      z.string(),
+      z.object({ coche: z.boolean().optional(), motif: z.string().optional() }),
+    ),
+  })
+  .superRefine(({ avec_refus, refus }, contexte) => {
+    if (!avec_refus) return;
+    for (const [id, { coche, motif }] of Object.entries(refus)) {
+      if (coche && (motif ?? "").trim().length < 3) {
+        contexte.addIssue({
+          code: "custom",
+          path: ["refus", id, "motif"],
+          message: "Indiquez ce que dit la banque.",
+        });
+      }
+    }
+  });
 
-const schemaVersement = z.object({
-  payment_method_id: choixRequis("Choisissez le mode de paiement."),
-  payment_date: dateRequise("Indiquez la date du versement."),
-  reference: texteRequis("Indiquez la référence du versement.", 100),
-});
+/** Employés dont la banque a refusé le virement : leur salaire reste dû. */
+function VirementsRefuses({ cycle }: { cycle: CycleDetail }) {
+  const [recherche, setRecherche] = React.useState("");
+  const refus = (useWatch({ name: "refus" }) ?? {}) as Record<
+    string,
+    { coche?: boolean }
+  >;
+  const lecture = useLecture<PageApi<LignePaie>>(
+    `/payroll/runs/${cycle.id}/items`,
+    { parametres: { q: recherche, page_size: 100 }, garderPrecedent: true },
+  );
+  return (
+    <fieldset className="flex flex-col gap-3">
+      <legend className="sr-only">Virements refusés</legend>
+      {cycle.employee_count > 10 ? (
+        <ChampRechercheListe
+          valeur={recherche}
+          surChangement={setRecherche}
+          invite="Rechercher un employé"
+        />
+      ) : null}
+      <EtatLecture
+        lecture={lecture}
+        titreErreur="Les employés de ce cycle n'ont pas pu être chargés."
+      >
+        {({ items }) => (
+          <ul className="flex max-h-96 flex-col gap-3 overflow-y-auto">
+            {items
+              // Un net nul ne donne lieu à aucun virement.
+              .filter(({ net_minor }) => net_minor !== 0)
+              .map(({ id, employee }) => (
+                <li key={id} className="flex flex-col gap-2">
+                  <ChampCase
+                    nom={`refus.${id}.coche`}
+                    libelle={employee.display_name}
+                  />
+                  {refus[id]?.coche ? (
+                    <ChampTexte
+                      nom={`refus.${id}.motif`}
+                      libelle={`Motif du refus, ${employee.display_name}`}
+                      maxLength={300}
+                      className="pl-8"
+                    />
+                  ) : null}
+                </li>
+              ))}
+          </ul>
+        )}
+      </EtatLecture>
+    </fieldset>
+  );
+}
 
 function FormulaireVersement({
   cycle,
@@ -198,15 +283,19 @@ function FormulaireVersement({
 }) {
   const formulaire = useFormulaire({
     schema: schemaVersement,
-    valeurs: {
-      payment_method_id: modes.length === 1 ? modes[0]!.id : "",
-      payment_date: aujourdhui(),
-      reference: "",
-    },
+    valeurs: { ...valeursPaiement(modes), avec_refus: false, refus: {} },
   });
   const verser = useEcriture<z.output<typeof schemaVersement>, CycleDetail>({
     chemin: `/payroll/runs/${cycle.id}/pay`,
-    corps: (valeurs) => ({ ...valeurs, version: cycle.version }),
+    corps: ({ avec_refus, refus, ...paiement }) => ({
+      ...paiement,
+      version: cycle.version,
+      failures: avec_refus
+        ? Object.entries(refus)
+            .filter(([, { coche }]) => coche)
+            .map(([item_id, { motif = "" }]) => ({ item_id, reason: motif }))
+        : [],
+    }),
     idempotente: true,
     invalide: ["/payroll"],
     succes: "Versement enregistré. Les fiches de paie sont disponibles.",
@@ -215,35 +304,38 @@ function FormulaireVersement({
     "paie.verser",
     "Le versement d'une paie demande de confirmer votre identité.",
   );
+  const { avec_refus: avecRefus, refus = {} } = formulaire.watch();
+  // Le serveur nomme un refus par son rang dans l'envoi, l'écran par l'employé.
+  const correspondances = Object.fromEntries(
+    Object.keys(refus)
+      .filter((id) => refus[id]?.coche)
+      .flatMap((id, rang) => [
+        [`failures.${rang}.item_id`, `refus.${id}.coche`],
+        [`failures.${rang}.reason`, `refus.${id}.motif`],
+      ]),
+  );
   return (
     <>
       <Formulaire
         formulaire={formulaire}
+        correspondances={correspondances}
         surEnvoi={async (valeurs) => {
           await executer(() => verser.mutateAsync(valeurs));
           surFermeture();
         }}
       >
         <Recapitulatif cycle={cycle} />
-        <ChampChoix
-          nom="payment_method_id"
-          libelle="Mode de paiement"
-          options={modes.map(({ id, name }) => ({ valeur: id, libelle: name }))}
+        <ChampsPaiement modes={modes} />
+        <ChampInterrupteur
+          nom="avec_refus"
+          libelle="La banque a refusé des virements"
+          aide="Ces salaires restent dus ; les autres sont versés."
         />
-        <ChampDate
-          nom="payment_date"
-          libelle="Date du versement"
-          max={aujourdhui()}
-        />
-        <ChampTexte
-          nom="reference"
-          libelle="Référence"
-          aide="Ordre de virement, bordereau ou pièce de caisse."
-          maxLength={100}
-        />
+        {avecRefus ? <VirementsRefuses cycle={cycle} /> : null}
         <p className="text-small text-texte-2">
-          Un cycle ne se verse qu&apos;une fois. Les avances sont imputées et
-          les fiches de paie numérotées à ce moment.
+          Un cycle ne se verse qu&apos;une fois. Les fiches de paie sont
+          numérotées et les avances imputées à ce moment ; celles d&apos;un
+          salaire refusé, à son versement.
         </p>
         <ActionsFormulaire
           libelle="Enregistrer le versement"
@@ -264,9 +356,6 @@ export function FeuilleVersement({
   ouverte: boolean;
   surFermeture: () => void;
 }) {
-  const modes = useLecture<{ items: ModePaiement[] }>(
-    ouverte ? "/finance/payment-methods" : null,
-  );
   return (
     <Sheet
       open={ouverte}
@@ -275,25 +364,15 @@ export function FeuilleVersement({
       }}
     >
       <SheetContent titre="Enregistrer le versement des salaires">
-        <EtatLecture
-          lecture={modes}
-          titreErreur="Les modes de paiement n'ont pas pu être chargés."
-          estVide={({ items }) => items.every(({ active }) => !active)}
-          vide={
-            <Alerte ton="attention" titre="Aucun mode de paiement actif">
-              Ajoutez-en un dans la configuration des finances, puis revenez
-              enregistrer ce versement.
-            </Alerte>
-          }
-        >
-          {({ items }) => (
+        <AvecModesDePaiement actif={ouverte}>
+          {(modes) => (
             <FormulaireVersement
               cycle={cycle}
-              modes={items.filter(({ active }) => active)}
+              modes={modes}
               surFermeture={surFermeture}
             />
           )}
-        </EtatLecture>
+        </AvecModesDePaiement>
       </SheetContent>
     </Sheet>
   );
