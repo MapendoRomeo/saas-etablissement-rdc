@@ -4,8 +4,8 @@
 #
 #   bash scripts/db/base-demo.sh <connexion> <base> <écoles> <exécutables> <mot de passe>
 #
-#   connexion      PostgreSQL sans nom de base, rôle qui crée des bases et passe
-#                  outre la RLS (postgres://saas:…@localhost:5433)
+#   connexion      PostgreSQL sans nom de base, rôle qui crée des bases et peut
+#                  changer le mot de passe d'app_rw (postgres://saas:…@localhost:5433)
 #   base           recréée à chaque appel ; son nom commence par « charge » ou « r_ »
 #   exécutables    dossier de migrate et seed-demo
 #   mot de passe   fichier où l'écrire, commun à tous les comptes

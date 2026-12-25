@@ -19,10 +19,7 @@ async fn main() -> anyhow::Result<()> {
             "connexion PostgreSQL impossible — vérifier DATABASE_URL et `docker compose up -d`",
         )?;
 
-    sqlx::migrate!("../../migrations")
-        .run(&pool)
-        .await
-        .context("échec de l'application des migrations")?;
+    worker::migrations::appliquer(&pool).await?;
 
     println!("Migrations appliquées (base à jour).");
     Ok(())

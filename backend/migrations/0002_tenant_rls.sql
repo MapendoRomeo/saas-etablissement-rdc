@@ -22,8 +22,20 @@ BEGIN
 END
 $$;
 
--- Réaffirme les attributs minimaux si le rôle préexiste (ex. init Docker local).
-ALTER ROLE app_rw NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+-- Réaffirme les attributs minimaux si le rôle préexiste avec trop de droits.
+-- Seul un superutilisateur peut toucher à NOSUPERUSER, même pour ne rien changer :
+-- sans la condition, cette ligne échouait avec le compte maître d'Amazon RDS.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_roles
+         WHERE rolname = 'app_rw'
+           AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
+    ) THEN
+        ALTER ROLE app_rw NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+    END IF;
+END
+$$;
 
 GRANT USAGE ON SCHEMA public TO app_rw;
 

@@ -32,9 +32,12 @@ SELECT 'index|' || tablename || '|' || indexdef FROM pg_indexes WHERE schemaname
 SELECT 'declencheur|' || tgrelid::regclass || '|' || tgname || '|' || tgenabled::text || '|' || pg_get_triggerdef(oid)
   FROM pg_trigger WHERE NOT tgisinternal;
 
-SELECT 'politique|' || tablename || '|' || policyname || '|' || permissive || '|' || roles::text || '|' || cmd
-       || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')
-  FROM pg_policies WHERE schemaname = 'public';
+-- Le propriétaire est nommé par son rôle : il change d'un serveur à l'autre.
+SELECT 'politique|' || p.tablename || '|' || p.policyname || '|' || p.permissive || '|'
+       || CASE WHEN p.roles = ARRAY[t.tableowner] THEN 'le propriétaire' ELSE p.roles::text END
+       || '|' || p.cmd || '|' || coalesce(p.qual, '') || '|' || coalesce(p.with_check, '')
+  FROM pg_policies p JOIN pg_tables t USING (schemaname, tablename)
+ WHERE p.schemaname = 'public';
 
 SELECT 'fonction|' || oid::regprocedure || '|' || md5(pg_get_functiondef(oid))
   FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prokind IN ('f', 'p');

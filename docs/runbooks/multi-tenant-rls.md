@@ -70,9 +70,9 @@
 | `DATABASE_URL` | Propriétaire des tables (migrations) | `migrate`, `seed-demo`, sauvegardes/restauration | Local `.env`, secret AWS Secrets Manager (worker/migration), CI |
 | `APP_DATABASE_URL` | `app_rw` (moindre privilège) | `api`, `worker` (runtime) | Local `.env`, secret AWS Secrets Manager (api + worker) |
 
-- La migration `0002_tenant_rls.sql` crée `app_rw` si absent et **réaffirme**
-  `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION` à chaque
-  application. Elle n'écrit **aucun mot de passe**.
+- La migration `0002_tenant_rls.sql` crée `app_rw` si absent, et lui rend
+  `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION` s'il a trop de
+  droits. Elle n'écrit **aucun mot de passe**.
 - Privilèges accordés à `app_rw` : `USAGE` sur le schéma `public`,
   `SELECT/INSERT/UPDATE/DELETE` sur `tenant_memberships`, `SELECT/INSERT/UPDATE/DELETE`
   sur `tenant_invitations` (migration 0004), `SELECT/INSERT` **seulement** sur
@@ -122,20 +122,26 @@ Le mot de passe ne transite jamais par une migration ni par le dépôt.
   (via `psql` interactif ou `\password app_rw`), redémarrer les services.
   Ne jamais coller le mot de passe dans un fichier suivi ou un journal.
 
-### 2.2 Rôle propriétaire des fonctions `SECURITY DEFINER`
+### 2.2 Le propriétaire des tables voit toutes les écoles
 
-Les fonctions `iam_*` des migrations 0004 à 0006 s'exécutent avec les
-privilèges de leur **propriétaire** (le rôle qui a appliqué les migrations,
-`DATABASE_URL`) et lisent notamment `tenant_memberships` (RLS activée **et
-forcée**) pour `iam_appartenances_utilisateur`. Avec `FORCE ROW LEVEL
-SECURITY`, même le propriétaire de la table est soumis à la politique RLS
-sauf s'il est superutilisateur ou dispose de `BYPASSRLS`. En CI et en local le
-rôle `saas` est superutilisateur, ce qui masque ce prérequis. **En staging et
-en production, le rôle de migration doit être superutilisateur ou porter
-`BYPASSRLS`** (ou les fonctions doivent être la propriété d'un rôle qui
-l'est) ; à vérifier au provisioning RDS avant d'appliquer les migrations, sans
-quoi `iam_appartenances_utilisateur` renverrait zéro ligne. Le rôle runtime
-`app_rw` reste, lui, `NOBYPASSRLS` (garde au démarrage inchangée).
+`FORCE ROW LEVEL SECURITY` soumet aussi le propriétaire des tables à l'isolation. Or il
+en a besoin : il ajoute les clés étrangères, il sauvegarde, et les fonctions `SECURITY
+DEFINER` prennent ses droits (`iam_appartenances_utilisateur` cherche les écoles d'un
+compte avant qu'une seule soit choisie). Un superutilisateur y échappe ; le compte maître
+d'Amazon RDS n'en est pas un et ne peut pas le devenir.
+
+La migration `0031` le dit donc en toutes lettres : chaque table a une politique
+`proprietaire`, `USING (true)`, qui ne vise que le compte propriétaire de cette table.
+`isoler_table` la pose pour toute nouvelle table. `app_rw` n'est pas propriétaire, et
+`verify_application_role` refuse au démarrage de l'API tout compte qui crée des rôles ou
+des bases, donc celui-là.
+
+Deux conséquences pour les sauvegardes logiques :
+
+- `pg_dump` se lance avec `--enable-row-security`, sinon il refuse. Une table sans cette
+  politique fait échouer la sauvegarde ; elle ne donne jamais une copie partielle.
+- La politique nomme un compte. Une restauration sous un autre compte la refait :
+  `restore-postgres.sh` appelle `ouvrir_au_proprietaire` sur chaque table.
 
 ## 3. Wrapper `TenantDb` (`backend/crates/tenant-db`)
 
@@ -225,11 +231,12 @@ CREATE POLICY tenant_isolation ON tenant_memberships
 **Règle pour toute nouvelle table métier** (modules des sprints suivants) :
 
 1. colonne `tenant_id uuid NOT NULL` ;
-2. `ALTER TABLE <table> ENABLE ROW LEVEL SECURITY;` et
-   `ALTER TABLE <table> FORCE ROW LEVEL SECURITY;` ;
-3. politique `tenant_isolation` avec `USING` **et** `WITH CHECK` sur
-   `current_setting('app.tenant_id')::uuid` (sans `missing_ok`) ;
-4. `GRANT` explicite des seules opérations nécessaires à `app_rw` ;
+2. `SELECT isoler_table('<table>');` active et force la RLS, crée les politiques
+   `tenant_isolation` (`USING` **et** `WITH CHECK` sur
+   `current_setting('app.tenant_id')::uuid`, sans `missing_ok`) et `proprietaire` ;
+3. la même fonction accorde lecture et écriture à `app_rw` ; avec `true` en second
+   argument, lecture et ajout seulement ;
+4. `REVOKE` des opérations que l'application ne fait jamais ;
 5. si la table est réellement une table de plateforme, l'ajouter explicitement
    à l'allowlist `TABLES_PLATEFORME` du test de couverture avec justification
    (et aucun `GRANT` à `app_rw` sans chemin applicatif dédié) ;

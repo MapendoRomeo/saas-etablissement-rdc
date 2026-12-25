@@ -11,9 +11,12 @@
 //! Le test est ignoré par défaut sans `--include-ignored` afin que
 //! `cargo test --workspace` reste utilisable sans base démarrée.
 
+use std::str::FromStr;
+
 use anyhow::Context;
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool};
+use uuid::Uuid;
 
 /// Tables sans `tenant_id` isolé par RLS : le rôle applicatif n'y a aucun
 /// privilège direct, il passe par des fonctions qui revérifient les droits.
@@ -36,6 +39,7 @@ const TABLES_PLATEFORME: &[&str] = &[
     "saas_roles",
     "saas_role_permissions",
     "outbox_events",
+    "worker_heartbeat",
     "saas_modules",
     "saas_plans",
     "saas_plan_modules",
@@ -62,13 +66,10 @@ async fn les_migrations_creent_le_socle_et_sont_idempotentes() -> anyhow::Result
         .await
         .context("connexion PostgreSQL impossible pour le test d'intégration")?;
 
-    let migrator = sqlx::migrate!("../../migrations");
-    migrator
-        .run(&pool)
+    worker::migrations::appliquer(&pool)
         .await
         .context("première application des migrations")?;
-    migrator
-        .run(&pool)
+    worker::migrations::appliquer(&pool)
         .await
         .context("seconde application des migrations (idempotence)")?;
 
@@ -213,6 +214,9 @@ async fn verifier_fonctions_iam(pool: &PgPool) -> anyhow::Result<()> {
         ("iam_appareils_precedents", "iam_appareils_precedents(uuid)"),
         ("etablissements_actifs", "etablissements_actifs(text)"),
         ("etablissements_tous", "etablissements_tous()"),
+        ("outbox_mesurer", "outbox_mesurer()"),
+        ("worker_battre", "worker_battre()"),
+        ("worker_dernier_battement", "worker_dernier_battement()"),
         (
             "iam_preparer_reinitialisation_mot_de_passe",
             "iam_preparer_reinitialisation_mot_de_passe(uuid, text, integer)",
@@ -629,10 +633,28 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
         assert!(rls_active, "RLS non activée sur la table métier {table}");
         assert!(rls_forcee, "RLS non forcée sur la table métier {table}");
 
+        // Le propriétaire des tables (migrations, sauvegardes, fonctions SECURITY
+        // DEFINER) lit toutes les écoles, et lui seul (migration 0031).
+        let ouverte_au_seul_proprietaire: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_policy p
+                 JOIN pg_class c ON c.oid = p.polrelid
+                 WHERE c.oid = to_regclass('public.' || quote_ident($1))
+                   AND p.polname = 'proprietaire'
+                   AND p.polroles = ARRAY[c.relowner])",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await?;
+        assert!(
+            ouverte_au_seul_proprietaire,
+            "la table métier {table} doit passer par isoler_table (politique proprietaire)"
+        );
+
         let politiques: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT policyname, qual, with_check
              FROM pg_policies
-             WHERE schemaname = 'public' AND tablename = $1",
+             WHERE schemaname = 'public' AND tablename = $1 AND policyname <> 'proprietaire'",
         )
         .bind(table)
         .fetch_all(pool)
@@ -686,4 +708,187 @@ async fn verifier_couverture_rls(pool: &PgPool) -> anyhow::Result<()> {
     );
 
     Ok(())
+}
+
+/// Supprime la base et le compte d'essai, même après un échec.
+struct ComptePareilARds {
+    admin: PgPool,
+    base: String,
+    compte: String,
+}
+
+impl ComptePareilARds {
+    /// Le compte maître d'Amazon RDS crée des bases et des rôles, mais n'est ni
+    /// SUPERUSER ni BYPASSRLS et ne peut pas le devenir.
+    async fn creer(admin: &PgPool, url: &str) -> anyhow::Result<(Self, PgConnectOptions)> {
+        let suffixe = Uuid::new_v4().simple().to_string();
+        let (base, compte) = (format!("rds_{suffixe}"), format!("maitre_{suffixe}"));
+        let secret = Uuid::new_v4().simple().to_string();
+        for ordre in [
+            format!("CREATE ROLE {compte} LOGIN PASSWORD '{secret}' CREATEDB CREATEROLE"),
+            format!("CREATE DATABASE {base}"),
+            format!("ALTER DATABASE {base} OWNER TO {compte}"),
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(ordre)).execute(admin).await?;
+        }
+        let options = PgConnectOptions::from_str(url)?
+            .database(&base)
+            .username(&compte)
+            .password(&secret);
+        let essai = Self {
+            admin: admin.clone(),
+            base,
+            compte,
+        };
+        Ok((essai, options))
+    }
+
+    async fn supprimer(self) -> anyhow::Result<()> {
+        for ordre in [
+            format!("DROP DATABASE {} WITH (FORCE)", self.base),
+            format!("DROP ROLE {}", self.compte),
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(ordre))
+                .execute(&self.admin)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// En CI et sur les postes, le propriétaire des tables est superutilisateur et
+/// échappe à la RLS. Chez Amazon il y est soumis : migrations, connexion d'un
+/// utilisateur et isolation sont rejouées avec un compte de mêmes droits.
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_proprietaire_sans_privilege_migre_connecte_et_isole() -> anyhow::Result<()> {
+    let url = std::env::var("DATABASE_URL").context("DATABASE_URL doit être défini")?;
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await?;
+    // app_rw est commun à toutes les bases du serveur : il doit exister avant.
+    worker::migrations::appliquer(&admin).await?;
+
+    let (essai, options) = ComptePareilARds::creer(&admin, &url).await?;
+    let resultat = eprouver_le_proprietaire(options, &url, &essai.base).await;
+    essai.supprimer().await?;
+    resultat
+}
+
+async fn eprouver_le_proprietaire(
+    options: PgConnectOptions,
+    url: &str,
+    base: &str,
+) -> anyhow::Result<()> {
+    let proprietaire = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    worker::migrations::appliquer(&proprietaire)
+        .await
+        .context("migrations avec un propriétaire sans privilège")?;
+
+    let (ecole_a, ecole_b, personne) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, status) VALUES ($1, $2, 'x', 'active')",
+    )
+    .bind(personne)
+    .bind(format!("{}@essai.cd", personne.simple()))
+    .execute(&proprietaire)
+    .await?;
+    for ecole in [ecole_a, ecole_b] {
+        sqlx::query(
+            "INSERT INTO tenants (id, code, name, status) VALUES ($1, $2, 'Essai', 'active')",
+        )
+        .bind(ecole)
+        .bind(format!("e{}", &ecole.simple().to_string()[..12]))
+        .execute(&proprietaire)
+        .await?;
+        sqlx::query(
+            "INSERT INTO tenant_memberships (id, tenant_id, user_id, status)
+             VALUES (gen_random_uuid(), $1, $2, 'active')",
+        )
+        .bind(ecole)
+        .bind(personne)
+        .execute(&proprietaire)
+        .await?;
+    }
+
+    // Une connexion de l'application, sans son mot de passe.
+    let application = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(PgConnectOptions::from_str(url)?.database(base))
+        .await?;
+    sqlx::query("SET SESSION AUTHORIZATION app_rw")
+        .execute(&application)
+        .await?;
+    let ecoles: i64 = sqlx::query_scalar("SELECT count(*) FROM iam_appartenances_utilisateur($1)")
+        .bind(personne)
+        .fetch_one(&application)
+        .await
+        .context("connexion d'un utilisateur")?;
+    assert_eq!(ecoles, 2, "la connexion propose les deux écoles");
+
+    let compter = "SELECT count(*) FROM tenant_memberships";
+    let sans_contexte = sqlx::query_scalar::<_, i64>(compter)
+        .fetch_one(&application)
+        .await;
+    assert!(sans_contexte.is_err(), "app_rw ne lit rien sans contexte");
+    let mut tx = application.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(ecole_a.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let visibles: i64 = sqlx::query_scalar(compter).fetch_one(&mut *tx).await?;
+    assert_eq!(visibles, 1, "app_rw ne voit que l'école de son contexte");
+    let ailleurs = sqlx::query("UPDATE tenant_memberships SET tenant_id = $1")
+        .bind(ecole_b)
+        .execute(&mut *tx)
+        .await;
+    assert!(ailleurs.is_err(), "app_rw n'écrit pas chez une autre école");
+    drop(tx);
+    Ok(())
+}
+
+/// La migration 2 a été rééditée : une base d'avant continue sans rien rejouer, et
+/// toute autre différence reste refusée.
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn une_base_d_avant_la_reedition_reste_reconnue() -> anyhow::Result<()> {
+    let url = std::env::var("DATABASE_URL").context("DATABASE_URL doit être défini")?;
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await?;
+    let base = format!("reedition_{}", Uuid::new_v4().simple());
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {base}")))
+        .execute(&admin)
+        .await?;
+    let resultat = async {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(PgConnectOptions::from_str(&url)?.database(&base))
+            .await?;
+        worker::migrations::appliquer(&pool).await?;
+        let empreinte = "UPDATE _sqlx_migrations SET checksum = decode($1, 'hex') WHERE version = 2";
+        sqlx::query(empreinte)
+            .bind("3969ffdd5c247267b8d83d9fa4ce4db4aaa2fd1970e8b536464bfe865ac61b2e98c9750ddba7350e99b667dff54ea7a9")
+            .execute(&pool)
+            .await?;
+        worker::migrations::appliquer(&pool)
+            .await
+            .context("la première version de la migration 2 doit être reconnue")?;
+        sqlx::query(empreinte).bind("00ff").execute(&pool).await?;
+        assert!(
+            worker::migrations::appliquer(&pool).await.is_err(),
+            "une migration modifiée autrement doit être refusée"
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE {base} WITH (FORCE)")))
+        .execute(&admin)
+        .await?;
+    resultat
 }

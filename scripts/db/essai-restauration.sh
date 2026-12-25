@@ -3,12 +3,16 @@
 # remplies, sauvegarde chiffrée, restauration dans une base neuve, puis preuve que
 # rien ne manque et qu'une école ne voit toujours pas l'autre.
 #
+# Tout se fait avec des comptes de mêmes droits que le compte maître d'Amazon RDS,
+# ni superutilisateur ni BYPASSRLS, et un autre compte restaure que celui qui a
+# sauvegardé : c'est ce qui arrive quand on repart d'un serveur neuf.
+#
 #   cargo build -p worker && bash scripts/db/essai-restauration.sh
 #
 # psql, pg_dump, pg_restore et openssl dans le PATH, à la version du serveur.
 # Variables, toutes facultatives :
-#   RESTAURATION_ADMIN_URL   connexion sans nom de base, rôle qui crée des bases et
-#                            passe outre la RLS (défaut : docker-compose.yml)
+#   RESTAURATION_ADMIN_URL   connexion sans nom de base d'un superutilisateur, qui
+#                            crée les deux comptes (défaut : docker-compose.yml)
 #   RESTAURATION_BASE        préfixe « r_… » des deux bases jetables (défaut : r_essai)
 #   RESTAURATION_ECOLES      écoles remplies, deux au moins (défaut : 2)
 #   RESTAURATION_BIN         dossier de migrate et seed-demo (défaut : target/debug)
@@ -24,9 +28,12 @@ bin="${RESTAURATION_BIN:-$racine/backend/target/debug}"
 case "$prefixe" in r_*) ;; *) echo "RESTAURATION_BASE doit commencer par « r_ »." >&2; exit 2 ;; esac
 [ "$ecoles" -ge 2 ] || { echo "Deux écoles au moins : l'essai compare ce que chacune voit." >&2; exit 2; }
 
-origine="$admin/${prefixe}_origine"
-cible="$admin/${prefixe}_cible"
-app="postgres://app_rw:app_rw_dev_password@${admin##*@}/${prefixe}_cible"
+serveur="${admin##*@}"
+secret="$(openssl rand -hex 16)"
+maitre="postgres://${prefixe}_maitre:$secret@$serveur"
+origine="$maitre/${prefixe}_origine"
+cible="postgres://${prefixe}_repreneur:$secret@$serveur/${prefixe}_cible"
+app="postgres://app_rw:app_rw_dev_password@$serveur/${prefixe}_cible"
 migrate="$bin/migrate"; [ -f "$migrate.exe" ] && migrate="$migrate.exe"
 
 travail="$(mktemp -d)"
@@ -34,11 +41,14 @@ sql() { psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 echouer() { echo "ÉCHEC : $*" >&2; exit 1; }
 nettoyer() {
   local code=$?
-  for base in origine cible; do
-    sql "$admin/postgres" -c "DROP DATABASE IF EXISTS ${prefixe}_$base WITH (FORCE)" 2>/dev/null || true
-  done
+  effacer 2>/dev/null || true
   rm -rf "$travail"
   exit "$code"
+}
+effacer() {
+  sql "$admin/postgres" -c "DROP DATABASE IF EXISTS ${prefixe}_origine WITH (FORCE)" \
+    -c "DROP DATABASE IF EXISTS ${prefixe}_cible WITH (FORCE)" \
+    -c "DROP ROLE IF EXISTS ${prefixe}_maitre, ${prefixe}_repreneur"
 }
 trap nettoyer EXIT
 export PGOPTIONS='-c client_min_messages=warning'
@@ -53,9 +63,18 @@ secondes() { printf '%d,%01d s' $(($1 / 1000)) $(($1 % 1000 / 100)); }
 inventorier() { sql "$1" -f "$racine/scripts/db/inventaire-base.sql" | tr -d '\r' | LC_ALL=C sort > "$2"; }
 compter() { grep -c "^$1|" "$travail/origine.txt"; }
 
+effacer
+sql "$admin/postgres" -f "$racine/scripts/db/init-app-role.sql"
+# Comme sur RDS, qui a créé app_rw peut en changer le mot de passe.
+for compte in maitre repreneur; do
+  sql "$admin/postgres" \
+    -c "CREATE ROLE ${prefixe}_$compte LOGIN PASSWORD '$secret' CREATEDB CREATEROLE" \
+    -c "GRANT app_rw TO ${prefixe}_$compte WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"
+done
+
 echo "Base d'origine : toutes les migrations et $ecoles écoles…"
-bash "$racine/scripts/db/base-demo.sh" "$admin" "${prefixe}_origine" "$ecoles" "$bin" "$travail/mot-de-passe"
-inventorier "$origine" "$travail/origine.txt"
+bash "$racine/scripts/db/base-demo.sh" "$maitre" "${prefixe}_origine" "$ecoles" "$bin" "$travail/mot-de-passe"
+inventorier "$admin/${prefixe}_origine" "$travail/origine.txt"
 
 echo "Sauvegarde chiffrée…"
 export BACKUP_ENCRYPTION_KEY="${BACKUP_ENCRYPTION_KEY:-$(openssl rand -hex 32)}"
@@ -67,8 +86,7 @@ mesurer sauvegarder; duree_sauvegarde=$duree
 archive="$travail/postgres-essai.dump.enc"
 if pg_restore --list "$archive" > /dev/null 2>&1; then echouer "la sauvegarde se lit sans la clé."; fi
 
-sql "$admin/postgres" -c "DROP DATABASE IF EXISTS ${prefixe}_cible WITH (FORCE)" \
-  -c "CREATE DATABASE ${prefixe}_cible"
+sql "${cible%/*}/postgres" -c "CREATE DATABASE ${prefixe}_cible"
 restaurer() { DATABASE_URL="$cible" bash "$racine/scripts/backup/restore-postgres.sh" "$1" > "$travail/restauration.log" 2>&1; }
 
 cp "$archive" "$travail/alteree.dump.enc"
@@ -81,7 +99,7 @@ mesurer restaurer "$archive" || { cat "$travail/restauration.log" >&2; echouer "
 duree_restauration=$duree
 # Un déploiement commence par les migrations : sur la base restaurée, il n'en reste aucune.
 DATABASE_URL="$cible" "$migrate" > /dev/null || echouer "les migrations ne reconnaissent pas la base restaurée."
-inventorier "$cible" "$travail/cible.txt"
+inventorier "$admin/${prefixe}_cible" "$travail/cible.txt"
 diff "$travail/origine.txt" "$travail/cible.txt" > "$travail/ecart.txt" \
   || { head -n 20 "$travail/ecart.txt" >&2; echouer "la base restaurée diffère de l'origine."; }
 
@@ -146,6 +164,7 @@ tee -a "${RESTAURATION_RESULTAT:-/dev/null}" <<MD
 
 | Contrôle | Résultat |
 |---|---|
+| Comptes | propriétaire et repreneur sans superutilisateur ni BYPASSRLS, comme sur Amazon RDS |
 | Base d'origine | $ecoles écoles, $(compter table) tables, $lignes lignes, $(sql -At "$origine" -c 'SELECT count(*) FROM _sqlx_migrations' | tr -d '\r') migrations |
 | Sauvegarde chiffrée | $(secondes "$duree_sauvegarde"), $((taille / 1024)) Kio ; illisible sans la clé, refusée si altérée |
 | **Restauration** | **$(secondes "$duree_restauration")** |
