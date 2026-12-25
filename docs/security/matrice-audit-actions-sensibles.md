@@ -111,6 +111,8 @@ valeurs JSON sont masquées avant insertion.
 | `iam.role_scope_updated` | `custom_role` | `{ scopes }` / `{ scopes }` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `les_modifications_de_portee_sont_auditees_et_contraintes_en_base` |
 | `iam.role_activated` | `custom_role` | `{ active }` / `{ active }` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `la_modification_et_les_basculements_sont_audites` |
 | `iam.role_deactivated` | `custom_role` | `{ active }` / `{ active }` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `la_modification_et_les_basculements_sont_audites` |
+| `iam.platform_access_granted` | `user` | `null` / `null` (rôles dans `metadata`, sans acteur : donné par l'exploitation avec `compte-plateforme`) | `backend/crates/worker/tests/compte_plateforme.rs` — `le_premier_compte_de_la_plateforme_se_cree_sans_mot_de_passe` |
+| `iam.platform_access_revoked` | `user` | `null` / `null` (rôles dans `metadata`) | `backend/crates/worker/tests/compte_plateforme.rs` — `le_premier_compte_de_la_plateforme_se_cree_sans_mot_de_passe` |
 
 ### 2.4 `suppression_archivage` — Suppression et archivage
 
@@ -139,7 +141,7 @@ valeurs JSON sont masquées avant insertion.
 
 ## 3. Synthèse de couverture
 
-- 36 actions d'audit répertoriées dans `ACTIONS_AUDIT`
+- 38 actions d'audit répertoriées dans `ACTIONS_AUDIT`
   (`backend/crates/socle/src/audit_matrice.rs`), toutes instrumentées et
   couvertes par un test de la matrice.
 - 6 catégories instrumentées en V0 : `authentification`, `invitations`,
@@ -309,6 +311,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-finance` | `invoice.voided` | Facture annulée |
 | `module-finance` | `credit_note.issued` | Avoir émis |
 | `module-finance` | `credit_note.downloaded` | Avoir téléchargé |
+| `module-finance` | `payment_plan.granted` | Échéancier accordé |
+| `module-finance` | `payment_plan.removed` | Échéancier retiré |
 | `module-finance` | `invoice.downloaded` | Facture téléchargée |
 | `module-cash` | `payment_method.saved` | Mode de paiement enregistré |
 | `module-cash` | `cash_register.saved` | Caisse enregistrée |
@@ -335,6 +339,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-payroll` | `payroll.advance_requested` | Avance demandée |
 | `module-payroll` | `payroll.advance_approved` | Avance approuvée |
 | `module-payroll` | `payroll.advance_cancelled` | Avance annulée |
+| `module-payroll` | `payroll.advance_repaid` | Avance remboursée |
 | `module-payroll` | `payroll.variable_saved` | Absence ou heures enregistrées |
 | `module-payroll` | `payroll.variable_deleted` | Absence ou heures retirées |
 | `module-payroll` | `payroll.run_created` | Cycle de paie créé |
@@ -342,6 +347,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-payroll` | `payroll.run_approved` | Paie approuvée |
 | `module-payroll` | `payroll.run_paid` | Paie versée |
 | `module-payroll` | `payroll.run_cancelled` | Cycle de paie annulé |
+| `module-payroll` | `payroll.payslip_paid` | Salaire versé |
+| `module-payroll` | `payroll.payslip_payment_failed` | Virement de salaire non abouti |
 | `module-payroll` | `payslip.downloaded` | Fiche de paie téléchargée |
 | `module-document` | `document.upload_requested` | Téléversement demandé |
 | `module-document` | `document.uploaded` | Document reçu |
@@ -350,6 +357,8 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-document` | `document.deleted` | Document supprimé |
 | `module-notification` | `notification.sent` | Annonce envoyée |
 | `module-notification` | `notification.preferences_updated` | Préférences de notification modifiées |
+| `module-notification` | `notification.device_registered` | Téléphone inscrit aux notifications |
+| `module-notification` | `notification.device_removed` | Téléphone retiré des notifications |
 | `module-reporting` | `report.exported` | Rapport exporté |
 | `module-reporting` | `report.export_requested` | Export demandé |
 | `module-reporting` | `report.export_downloaded` | Export téléchargé |

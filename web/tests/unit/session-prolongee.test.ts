@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as auditGET } from "@/app/api/audit/route";
+import { GET as mfaGET } from "@/app/api/auth/mfa/route";
 import { GET as sessionsGET } from "@/app/api/auth/sessions/route";
+import { POST as confirmationPOST } from "@/app/api/auth/step-up/route";
 import { GET as rolesGET } from "@/app/api/roles/route";
 import { GET as utilisateursGET } from "@/app/api/users/route";
 
@@ -12,9 +14,20 @@ import { GET as utilisateursGET } from "@/app/api/users/route";
  */
 
 const RELAIS = [
-  ["utilisateurs", utilisateursGET, "/api/users", { users: [], invitations: [] }],
+  [
+    "utilisateurs",
+    utilisateursGET,
+    "/api/users",
+    { items: [], page: 1, page_size: 20, total: 0 },
+  ],
   ["rôles", rolesGET, "/api/roles", { roles: [] }],
   ["sessions", sessionsGET, "/api/auth/sessions", { sessions: [] }],
+  [
+    "second facteur",
+    mfaGET,
+    "/api/auth/mfa",
+    { mfa_enabled: true, mfa_required: true, recovery_codes_remaining: 9 },
+  ],
   [
     "audit",
     auditGET,
@@ -41,7 +54,11 @@ const JETONS = {
 
 let appels: string[];
 
-function installerApi(donnees: unknown, rafraichissement = () => json(JETONS)) {
+function installerApi(
+  donnees: unknown,
+  rafraichissement = () => json(JETONS),
+  statut = 200,
+) {
   appels = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const chemin = new URL(url).pathname;
@@ -50,7 +67,7 @@ function installerApi(donnees: unknown, rafraichissement = () => json(JETONS)) {
       return rafraichissement();
     }
     appels.push(new Headers(init.headers).get("Authorization") ?? "anonyme");
-    return json(donnees);
+    return json(donnees, statut);
   });
 }
 
@@ -101,4 +118,21 @@ describe.each(RELAIS)("relais %s", (_nom, relais, chemin, donnees) => {
     expect(appels).toEqual(["Bearer a-1"]);
     expect(reponse.headers.getSetCookie()).toEqual([]);
   });
+});
+
+it("garde la session prolongée quand le mot de passe de confirmation est refusé", async () => {
+  installerApi({ code: "STEP_UP_FAILED" }, undefined, 401);
+  const reponse = await confirmationPOST(
+    new Request("http://localhost:3000/api/auth/step-up", {
+      method: "POST",
+      headers: { cookie: "saas_refresh=r-confirmation" },
+      body: JSON.stringify({ password: "faux" }),
+    }),
+  );
+  expect(reponse.status).toBe(401);
+  expect((await reponse.json()).code).toBe("STEP_UP_FAILED");
+  expect(appels).toEqual(["prolongation", "Bearer acces-neuf"]);
+  const cookies = reponse.headers.getSetCookie();
+  expect(cookies[0]).toContain("saas_access=acces-neuf");
+  expect(cookies[1]).toContain("saas_refresh=rafraichissement-neuf");
 });

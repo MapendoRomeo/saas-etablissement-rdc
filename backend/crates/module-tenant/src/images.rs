@@ -90,7 +90,7 @@ impl Fichier {
         match edition::Image::lire(&octets) {
             Ok(_) => {
                 let octets = if type_mime == "image/jpeg" {
-                    sans_metadonnees(&octets)
+                    sans_metadonnees(&octets).ok_or(ILLISIBLE)?
                 } else {
                     octets
                 };
@@ -158,25 +158,13 @@ fn entete(octets: &[u8]) -> Option<(&'static str, u32, u32)> {
 /// Retire d'un JPEG le lieu, l'appareil et la vignette de la prise de vue. Un
 /// document l'incorpore tel quel : une signature photographiée à la maison
 /// donnerait cette adresse à chaque famille.
-fn sans_metadonnees(octets: &[u8]) -> Vec<u8> {
-    let mut garde = octets[..2].to_vec();
-    let mut position = 2;
-    while let Some(&[0xFF, marque, haut, bas]) = octets.get(position..position + 4) {
-        let taille = usize::from(u16::from_be_bytes([haut, bas]));
-        let fin = match marque {
-            // Les pixels commencent : tout le reste est l'image.
-            0xDA => break,
-            0xFF => position + 1,
-            _ => (position + 2 + taille.max(2)).min(octets.len()),
-        };
+fn sans_metadonnees(octets: &[u8]) -> Option<Vec<u8>> {
+    kernel::jpeg::reecrire(octets, |marque, segment, garde| {
         // Exif et XMP, légende Photoshop, commentaire.
-        if !matches!(marque, 0xE1 | 0xED | 0xFE | 0xFF) {
-            garde.extend_from_slice(&octets[position..fin]);
+        if !matches!(marque, 0xE1 | 0xED | 0xFE) {
+            garde.extend_from_slice(segment);
         }
-        position = fin;
-    }
-    garde.extend_from_slice(&octets[position..]);
-    garde
+    })
 }
 
 /// Image en place, telle qu'elle est écrite dans l'audit : jamais ses octets.
@@ -453,6 +441,8 @@ mod tests {
     fn le_lieu_de_la_prise_de_vue_ne_part_pas_avec_l_image() {
         let mut photo = jpeg(64, 64, 3);
         photo.splice(2..2, *b"\xFF\xE1\x00\x0BExif\0GPS!");
+        // Une seconde photo collée derrière, avec le sien : elle part aussi.
+        photo.extend(photo.clone());
         let fichier = Fichier::lire(&STANDARD.encode(&photo)).expect("JPEG");
         assert_eq!(fichier.octets, jpeg(64, 64, 3));
     }

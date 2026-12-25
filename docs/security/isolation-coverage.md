@@ -158,7 +158,10 @@ Les tables de plateforme `login_throttles` (migration 0005),
 `saas_role_permissions` (migration 0012) n'ont aucun privilège
 direct pour
 `app_rw` (comme `users`/`tenants`) et n'entrent donc pas dans
-`MODULES_EXPOSES`. Le provisionnement d'un tenant (US-05-01, migration 0018)
+`MODULES_EXPOSES`. Il en va de même de la file `outbox_events` (migration 0020) et
+de `worker_heartbeat` (migration 0058) : pour `/metrics`, l'API n'en lit que des
+totaux, toutes écoles réunies, sans école ni contenu, par `outbox_mesurer()` et
+`worker_dernier_battement()`. Le provisionnement d'un tenant (US-05-01, migration 0018)
 passe par `iam_creer_tenant_plateforme`, qui re-vérifie
 `saas.tenant.approve` et écrit `tenants` dans la même transaction que
 l'invitation initiale ; aucune donnée métier d'un autre établissement n'est
@@ -413,6 +416,7 @@ clés étrangères composites. Deux niveaux de preuve :
 | `finance.invoice_installments` | `invoice_installments` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
 | `cash.payment_methods` | `payment_methods` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
 | `cash.cash_registers` | `cash_registers` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
+| `cash.cash_register_cashiers` | `cash_register_cashiers` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
 | `cash.cash_sessions` | `cash_sessions` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
 | `cash.payments` | `payments` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
 | `cash.payment_allocations` | `payment_allocations` | `isolation_modules_tests.rs`, `module-cash/tests/api.rs` |
@@ -436,9 +440,15 @@ clés étrangères composites. Deux niveaux de preuve :
 | `finance.invoice_line_discounts` | `invoice_line_discounts` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
 | `finance.credit_notes` | `credit_notes` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
 | `finance.fee_versions` | `fee_versions` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
+| `finance.payment_plans` | `payment_plans` | `isolation_modules_tests.rs`, `module-finance/tests/api/echeanciers.rs` |
+| `finance.payment_plan_installments` | `payment_plan_installments` | `isolation_modules_tests.rs`, `module-finance/tests/api/echeanciers.rs` |
 | `tenant.school_images` | `school_images` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
+| `payroll.payslip_payments` | `payslip_payments` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.employee_advance_repayments` | `employee_advance_repayments` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `payroll.payroll_variables` | `payroll_variables` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `payroll.payroll_run_exclusions` | `payroll_run_exclusions` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `notification.announcements` | `announcements` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `notification.notification_deliveries` | `notification_deliveries` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
+| `notification.device_tokens` | `device_tokens` | `isolation_modules_tests.rs`, `module-notification/tests/api/appareils.rs` |
+| `notification.push_deliveries` | `push_deliveries` | `isolation_modules_tests.rs`, `module-notification/tests/api/telephones.rs` |
 | `notification.deadline_notices` | `deadline_notices` | `isolation_modules_tests.rs`, `socle/src/notifier_tests.rs` |

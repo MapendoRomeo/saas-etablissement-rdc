@@ -196,6 +196,39 @@ async fn un_enseignant_est_limite_a_ses_classes_et_au_niveau_equipe() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn un_document_de_l_ecole_se_depose_et_se_supprime_avec_un_role_d_ecole_entiere() {
+    let atelier = Atelier::nouveau(Some(Clamd::Normal)).await;
+    let banc = &atelier.banc;
+    let ecole = banc.ecole().await;
+    let de_l_ecole = || saisie("school", None, "regulation");
+    let reglement = atelier
+        .deposer_et_analyser(&banc.directeur, de_l_ecole())
+        .await;
+    let supprimer = format!("{CHEMIN}/{reglement}");
+    // Tous le lisent ; un rôle limité à des classes ne le change pour personne.
+    let limite = banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
+    for compte in [&ecole.enseignant, &limite] {
+        let (statut, corps) = atelier.demander(compte, de_l_ecole()).await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{corps}");
+        let (statut, document) = atelier.lire(compte, reglement).await;
+        assert_eq!(
+            (statut, &document["can_delete"]),
+            (StatusCode::OK, &json!(false))
+        );
+        let (statut, _) = banc.appeler("DELETE", &supprimer, compte, None).await;
+        assert_eq!(statut, StatusCode::FORBIDDEN);
+    }
+    let direction = banc.compte("DIRECTEUR").await;
+    let (statut, corps) = atelier.demander(&direction, de_l_ecole()).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let (_, document) = atelier.lire(&direction, reglement).await;
+    assert_eq!(document["can_delete"], true);
+    let (statut, _) = banc.appeler("DELETE", &supprimer, &direction, None).await;
+    assert_eq!(statut, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn les_pieces_du_personnel_et_des_finances_suivent_leur_domaine() {
     let atelier = Atelier::nouveau(Some(Clamd::Normal)).await;
     let banc = &atelier.banc;

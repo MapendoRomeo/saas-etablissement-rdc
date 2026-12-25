@@ -9,6 +9,9 @@
 //!   de ses enfants, ou de lui-même, marqués `family`. Les pièces d'un paiement
 //!   ou d'une remise lui restent fermées, même s'il voit le paiement.
 //!
+//! Un document de l'établissement (`school`) vaut pour toutes les classes : un rôle
+//! limité à certaines le lit, sans en déposer ni en supprimer.
+//!
 //! Les droits d'équipe ne viennent que des rôles d'équipe : le `student.read`
 //! d'un rôle PARENT n'ouvre rien d'autre que ses enfants. Et chaque permission ne
 //! vaut que pour les classes du rôle qui l'accorde : diriger une classe n'ouvre
@@ -25,9 +28,11 @@ pub const SUPPRESSION: &str = "document.delete";
 
 const ROLES_FAMILLE: [&str; 2] = ["PARENT", "ELEVE"];
 
-/// Permissions lues par [`condition_acces`].
-const EMPLOYEES: [&str; 18] = [
+/// Permissions lues par [`condition_acces`] et [`Droits::vaut_partout`].
+const EMPLOYEES: [&str; 20] = [
     LECTURE,
+    DEPOT,
+    SUPPRESSION,
     "student.read",
     "student.update",
     "student.medical.read",
@@ -122,6 +127,13 @@ impl Droits {
 
     pub fn detient(&self, permission: &str) -> bool {
         self.permissions.iter().any(|code| code == permission)
+    }
+
+    /// Permission tenue d'un rôle d'équipe qui vaut pour tout l'établissement.
+    pub fn vaut_partout(&self, permission: &str) -> bool {
+        self.permissions
+            .iter()
+            .any(|code| code.strip_suffix(":*") == Some(permission))
     }
 
     /// Rôle d'équipe donnant accès aux documents.

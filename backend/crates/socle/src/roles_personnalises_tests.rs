@@ -239,10 +239,8 @@ async fn preparer_tenant_et_session(
         crate::session::creer_session(state, user, tenant.as_uuid(), membership, None, None)
             .await
             .map_err(|err| match err {
-                crate::session::ErreurSession::NonAutorise => {
-                    anyhow::anyhow!("création de session refusée")
-                }
                 crate::session::ErreurSession::Interne(message) => anyhow::anyhow!(message),
+                _ => anyhow::anyhow!("création de session refusée"),
             })?;
     Ok((tenant, user, email, jetons.access_token))
 }
@@ -1012,6 +1010,32 @@ async fn un_role_utilise_peut_etre_desactive_mais_pas_supprime_sans_controle() -
         .clone();
     assert_eq!(roles[0]["used"], true);
     assert_eq!(roles[0]["used_count"], 1);
+
+    // Donné directement à un membre, sans invitation, il compte aussi.
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, custom_role_id, assigned_by)
+         SELECT gen_random_uuid(), tenant_id, id, 'custom', $1, user_id
+           FROM tenant_memberships WHERE tenant_id = $2 AND user_id = $3",
+    )
+    .bind(Uuid::parse_str(&role_id)?)
+    .bind(tenant.as_uuid())
+    .bind(user)
+    .execute(&admin)
+    .await?;
+    let (_, corps) = envoyer(
+        &app,
+        "GET",
+        &format!("{CHEMIN_ROLES_PERSONNALISES}/{role_id}"),
+        Some(&jeton),
+        None,
+    )
+    .await;
+    assert_eq!(corps.expect("rôle")["role"]["used_count"], 2);
+    sqlx::query("DELETE FROM membership_role_assignments WHERE custom_role_id = $1")
+        .bind(Uuid::parse_str(&role_id)?)
+        .execute(&admin)
+        .await?;
 
     // Désactivation autorisée même utilisé.
     let (status, corps) = envoyer(

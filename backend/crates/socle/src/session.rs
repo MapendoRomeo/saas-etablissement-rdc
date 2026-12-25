@@ -10,6 +10,7 @@
 //! * `POST /api/v1/auth/switch-tenant` : un utilisateur authentifié bascule
 //!   vers un autre établissement autorisé ; l'ancienne session est révoquée,
 //!   une nouvelle session et de nouveaux jetons sont émis pour le tenant cible.
+//!   Si un second facteur est imposé et pas encore actif, il faut se reconnecter.
 //! * `POST /api/v1/auth/refresh` : fait tourner le jeton de rafraîchissement
 //!   (l'ancien est consommé et ne peut plus servir) et émet un nouvel accès
 //!   court ; la réutilisation d'un ancien jeton révoque toute la famille
@@ -49,6 +50,7 @@ use iam::{
 };
 use kernel::TenantId;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::alertes_compte::signaler_appareil;
@@ -57,6 +59,7 @@ use crate::auth::{
     filtrer_appartenances_actives, mot_de_passe_inchange,
 };
 use crate::iam::{erreur_interne, reponse_erreur, texte_obligatoire};
+use crate::mfa::charger_etat_mfa;
 use crate::observability::RequestContext;
 use crate::state::AppState;
 
@@ -134,6 +137,12 @@ pub enum ErreurSession {
     Interne(String),
 }
 
+impl From<sqlx::Error> for ErreurSession {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Interne(err.to_string())
+    }
+}
+
 /// Heure courante en secondes Unix.
 pub fn maintenant_unix() -> i64 {
     SystemTime::now()
@@ -183,6 +192,70 @@ pub async fn creer_session(
     adresse_ip: Option<&str>,
     agent: Option<&str>,
 ) -> Result<JetonsSession, ErreurSession> {
+    let mut conn = state.pool().acquire().await?;
+    inserer_session(
+        state,
+        &mut conn,
+        user_id,
+        tenant_id,
+        membership_id,
+        adresse_ip,
+        agent,
+    )
+    .await
+}
+
+/// Comme [`creer_session`], au bout d'une connexion par mot de passe : `empreinte`
+/// est celle du mot de passe donné. Le compte reste verrouillé de la relecture du
+/// mot de passe à la création de la session. Un changement simultané passe donc
+/// avant, et aucune session ne s'ouvre (`None`), ou après, et il la ferme avec les
+/// autres.
+pub async fn ouvrir_session(
+    state: &AppState,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+    empreinte: &str,
+    adresse_ip: Option<&str>,
+    agent: Option<&str>,
+) -> Result<Option<JetonsSession>, ErreurSession> {
+    let mut tx = state.pool().begin().await?;
+    // Noter la connexion est la seule écriture du compte ouverte à l'application
+    // qui le verrouille sans rien changer d'autre.
+    sqlx::query("SELECT iam_marquer_connexion_utilisateur($1)")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let actuelle: Option<String> = sqlx::query_scalar("SELECT iam_empreinte_mot_de_passe($1)")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if actuelle.as_deref() != Some(empreinte) {
+        return Ok(None);
+    }
+    let jetons = inserer_session(
+        state,
+        &mut tx,
+        user_id,
+        tenant_id,
+        membership_id,
+        adresse_ip,
+        agent,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(jetons))
+}
+
+async fn inserer_session(
+    state: &AppState,
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+    adresse_ip: Option<&str>,
+    agent: Option<&str>,
+) -> Result<JetonsSession, ErreurSession> {
     let (refresh_token, refresh_hash) = generate_refresh_token();
     let session_id = Uuid::now_v7();
     let duree_rafraichissement = state.auth.refresh_ttl_seconds;
@@ -195,9 +268,8 @@ pub async fn creer_session(
         .bind(duree_rafraichissement as i32)
         .bind(adresse_ip)
         .bind(agent)
-        .fetch_one(state.pool())
-        .await
-        .map_err(|err| ErreurSession::Interne(err.to_string()))?;
+        .fetch_one(conn)
+        .await?;
     if !cree {
         return Err(ErreurSession::NonAutorise);
     }
@@ -447,17 +519,19 @@ pub async fn selectionner_etablissement(
         return reponse_tenant_non_autorise(&context);
     };
 
-    let jetons = match creer_session(
+    let jetons = match ouvrir_session(
         &state,
         sub,
         tenant_id,
         membership_id,
+        &empreinte,
         adresse_ip.as_deref(),
         agent.as_deref(),
     )
     .await
     {
-        Ok(jetons) => jetons,
+        Ok(Some(jetons)) => jetons,
+        Ok(None) => return reponse_ticket_invalide(&context),
         Err(ErreurSession::NonAutorise) => {
             tracing::warn!(
                 request_id = %context.request_id,
@@ -603,6 +677,14 @@ pub async fn basculer_etablissement(
         }
         return reponse_tenant_non_autorise(&context);
     };
+
+    // Une bascule ouvre une session neuve de trente jours, comme une connexion :
+    // elle ne dispense pas du second facteur imposé. Se reconnecter l'active.
+    match charger_etat_mfa(&state, &context, session.user_id).await {
+        Ok(Some(etat)) if etat.mfa_active || !etat.mfa_requis => {}
+        Ok(_) => return reponse_session_invalide(&context),
+        Err(reponse) => return reponse,
+    }
 
     // Révocation de l'ancienne session avant création de la nouvelle : en cas
     // d'échec ultérieur, l'utilisateur se reconnecte (aucune session

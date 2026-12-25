@@ -153,56 +153,18 @@ fn pdf_complet(contenu: &[u8]) -> bool {
     contenu.starts_with(b"%PDF-") && fin.windows(5).any(|fenetre| fenetre == b"%%EOF")
 }
 
+/// APP0 (JFIF), APP2 (profil de couleur) et APP14 (Adobe) servent au rendu ; les
+/// autres segments applicatifs et les commentaires portent EXIF, XMP, IPTC.
 fn nettoyer_jpeg(contenu: &[u8]) -> Option<Vec<u8>> {
-    if !contenu.starts_with(&[0xFF, 0xD8]) {
-        return None;
-    }
-    let mut sortie = Vec::with_capacity(contenu.len());
-    sortie.extend_from_slice(&[0xFF, 0xD8]);
-    let mut position = 2;
-    loop {
-        if *contenu.get(position)? != 0xFF {
-            return None;
-        }
-        // Octets de bourrage admis avant un marqueur.
-        while *contenu.get(position + 1)? == 0xFF {
-            position += 1;
-        }
-        let marqueur = contenu[position + 1];
-        if marqueur == 0xD9 {
-            // Fin sans données d'image.
-            return None;
-        }
-        let taille = usize::from(u16::from_be_bytes([
-            *contenu.get(position + 2)?,
-            *contenu.get(position + 3)?,
-        ]));
-        let segment = contenu.get(position..position + 2 + taille)?;
-        if taille < 2 {
-            return None;
-        }
-        match marqueur {
-            // Début du flux compressé : recopié jusqu'à la marque de fin. Ce
-            // qui la suit (autre fichier accolé) est abandonné.
-            0xDA => {
-                let reste = &contenu[position..];
-                let fin = reste.windows(2).rposition(|paire| paire == [0xFF, 0xD9])?;
-                sortie.extend_from_slice(&reste[..fin + 2]);
-                return Some(sortie);
+    kernel::jpeg::reecrire(contenu, |marque, segment, sortie| match marque {
+        0xE1 => {
+            if let Some(orientation) = orientation_exif(&segment[4..]) {
+                sortie.extend_from_slice(&exif_minimal(orientation));
             }
-            // APP0 (JFIF), APP2 (profil de couleur) et APP14 (Adobe) servent
-            // au rendu ; les autres segments applicatifs et les commentaires
-            // portent EXIF, XMP, IPTC.
-            0xE1 => {
-                if let Some(orientation) = orientation_exif(&segment[4..]) {
-                    sortie.extend_from_slice(&exif_minimal(orientation));
-                }
-            }
-            0xE3..=0xED | 0xEF | 0xFE => {}
-            _ => sortie.extend_from_slice(segment),
         }
-        position += 2 + taille;
-    }
+        0xE3..=0xED | 0xEF | 0xFE => {}
+        _ => sortie.extend_from_slice(segment),
+    })
 }
 
 /// Valeur (2 à 8) de l'orientation, si l'image doit être tournée à l'affichage.
@@ -352,6 +314,13 @@ mod tests {
         image.extend_from_slice(&[1, 2, 3, 0xFF, 0x00, 4, 0xFF, 0xD9]);
         image.extend_from_slice(b"PK\x03\x04fichier accole");
         image
+    }
+
+    #[test]
+    fn une_seconde_photo_collee_derriere_ne_garde_pas_sa_position() {
+        let seule = nettoyer(TypeFichier::Jpeg, &jpeg_avec_metadonnees());
+        let deux = [jpeg_avec_metadonnees(), jpeg_avec_metadonnees()].concat();
+        assert_eq!(nettoyer(TypeFichier::Jpeg, &deux), seule);
     }
 
     #[test]

@@ -11,8 +11,9 @@
 //! - `POST /api/v1/auth/reset-password` : consomme le jeton de façon atomique,
 //!   applique la politique de mot de passe (Argon2id), révoque toutes les
 //!   sessions actives du compte (raison « password_reset », toutes
-//!   appartenances) et audite `iam.password_reset_completed` ainsi que
-//!   `iam.session_revoked` dans les établissements concernés.
+//!   appartenances), lève l'attente due aux essais manqués et audite
+//!   `iam.password_reset_completed` ainsi que `iam.session_revoked` dans les
+//!   établissements concernés.
 //!
 //! Aucune écriture dans une transaction ouverte côté API : l'émission et la
 //! consommation sont portées par les fonctions `SECURITY DEFINER` des migrations
@@ -25,7 +26,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use iam::{
     PASSWORD_RESET_EXPIRATION_MINUTES, generate_password_reset_token, hash_password, hash_token,
-    normalize_email, validate_password,
+    login_throttle_key, normalize_email, validate_password,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -308,6 +309,15 @@ pub async fn reinitialiser(
                 Some(Err(err)) => return erreur_interne(&context, &err),
                 None => Vec::new(),
             };
+            // Qui a oublié son mot de passe vient de l'essayer trop de fois : sans
+            // cela, le nouveau serait refusé jusqu'à cinq minutes.
+            if let Err(err) = sqlx::query("SELECT iam_reinitialiser_throttle_connexion($1)")
+                .bind(login_throttle_key(&email))
+                .execute(state.pool())
+                .await
+            {
+                return erreur_interne(&context, &err);
+            }
             let memberships = match charger_appartenances(&state, user_id).await {
                 Ok(memberships) => memberships,
                 Err(err) => return erreur_interne(&context, &err),

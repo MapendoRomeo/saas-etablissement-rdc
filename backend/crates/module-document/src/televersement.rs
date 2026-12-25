@@ -168,6 +168,14 @@ async fn verifier_entite(
     droits: &Droits,
     demande: &Demande,
 ) -> Result<(), ErreurApi> {
+    if demande.owner_type == "school" && !droits.vaut_partout(DEPOT) {
+        return Err(ErreurApi::nouvelle(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Votre rôle est limité à certaines classes : il ne permet pas de déposer un document \
+             pour toute l'école.",
+        ));
+    }
     let tenant_id = op.acteur.tenant_id();
     let existe: bool = sqlx::query_scalar(
         "SELECT CASE $2
@@ -255,6 +263,11 @@ pub async fn demander(
         .stockage
         .as_ref()
         .ok_or_else(|| stockage_indisponible(SANS_STOCKAGE))?;
+    // Des demandes simultanées se suivent : chacune compte celles d'avant.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("documents/depots/{}", acteur.user_id()))
+        .execute(&mut *op)
+        .await?;
     let ouverts: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM documents
           WHERE tenant_id = $1 AND uploaded_by = $2 AND status = 'pending'

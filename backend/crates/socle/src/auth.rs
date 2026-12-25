@@ -30,14 +30,16 @@ use iam::{
 };
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
+use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
 use crate::alertes_compte::signaler_appareil;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
+use crate::mail::DELAI_REPONSE;
 use crate::mfa::charger_etat_mfa;
 use crate::observability::RequestContext;
 use crate::session::{
-    ErreurSession, agent_depuis_entetes, creer_session, maintenant_unix, payload_session_ouverte,
+    ErreurSession, agent_depuis_entetes, maintenant_unix, ouvrir_session, payload_session_ouverte,
 };
 use crate::state::AppState;
 
@@ -295,11 +297,28 @@ async fn refuser_connexion(
 
 /// `POST /api/v1/auth/login` — connecte un utilisateur par e-mail et mot de
 /// passe et renvoie ses appartenances actives dans des établissements actifs.
+///
+/// Un refus attend le même délai que l'adresse ait un compte ou non : celui d'un
+/// compte s'inscrit au journal de chaque école, et ce temps se mesurerait.
 pub async fn connecter(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
     Json(payload): Json<Value>,
+) -> Response {
+    let debut = Instant::now();
+    let reponse = tenter_connexion(state, context, headers, payload).await;
+    if reponse.status() != StatusCode::OK {
+        sleep_until(debut + DELAI_REPONSE).await;
+    }
+    reponse
+}
+
+async fn tenter_connexion(
+    state: AppState,
+    context: RequestContext,
+    headers: HeaderMap,
+    payload: Value,
 ) -> Response {
     let mut details = Vec::new();
     let email = match texte_obligatoire(&payload, "email") {
@@ -708,17 +727,27 @@ pub async fn finaliser_connexion(
     let (adresse_ip, agent) = (context.ip.clone(), agent_depuis_entetes(headers));
     let appartenance = actives[0].clone();
     let (membership_id, tenant_id, _, _) = &appartenance;
-    let jetons = match creer_session(
+    let jetons = match ouvrir_session(
         state,
         user_id,
         *tenant_id,
         *membership_id,
+        empreinte,
         adresse_ip.as_deref(),
         agent.as_deref(),
     )
     .await
     {
-        Ok(jetons) => jetons,
+        Ok(Some(jetons)) => jetons,
+        Ok(None) => {
+            return Err(reponse_erreur(
+                context,
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+                MESSAGE_IDENTIFIANTS_INVALIDE,
+                vec![],
+            ));
+        }
         Err(ErreurSession::NonAutorise) => {
             return Err(reponse_erreur(
                 context,

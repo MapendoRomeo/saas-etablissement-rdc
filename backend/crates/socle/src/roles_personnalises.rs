@@ -265,14 +265,10 @@ async fn charger_role(
     .fetch_all(&mut *conn)
     .await?;
     let scopes = charger_portees(&mut *conn, role_id).await?;
-    let used_count: i64 = sqlx::query_scalar(
-        "SELECT count(*)
-         FROM tenant_invitations
-         WHERE role_code = $1 AND status IN ('pending', 'accepted')",
-    )
-    .bind(&code)
-    .fetch_one(&mut *conn)
-    .await?;
+    let used_count = compter_utilisations(conn, Some(role_id))
+        .await?
+        .remove(&role_id)
+        .unwrap_or(0);
     Ok(Some(RolePersonnalise {
         id,
         code,
@@ -285,6 +281,27 @@ async fn charger_role(
         created_at,
         updated_at,
     }))
+}
+
+/// Utilisations de chaque rôle personnalisé : les membres qui le portent, invités ou
+/// non, et les invitations en attente qui le donneront.
+async fn compter_utilisations(
+    conn: &mut PgConnection,
+    role_id: Option<Uuid>,
+) -> Result<HashMap<Uuid, i64>, sqlx::Error> {
+    let lignes: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT r.id,
+                (SELECT count(*) FROM membership_role_assignments a
+                  WHERE a.custom_role_id = r.id)
+              + (SELECT count(*) FROM tenant_invitations i
+                  WHERE i.role_code = r.code AND i.status = 'pending' AND i.expires_at > now())
+           FROM custom_roles r
+          WHERE $1::uuid IS NULL OR r.id = $1",
+    )
+    .bind(role_id)
+    .fetch_all(conn)
+    .await?;
+    Ok(lignes.into_iter().collect())
 }
 
 /// Charge tous les rôles personnalisés du tenant courant (triés par code).
@@ -312,14 +329,7 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     )
     .fetch_all(&mut *conn)
     .await?;
-    let utilisations: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT role_code, count(*)
-         FROM tenant_invitations
-         WHERE status IN ('pending', 'accepted')
-         GROUP BY role_code",
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    let utilisations = compter_utilisations(conn, None).await?;
 
     let mut par_role: HashMap<Uuid, Vec<String>> = HashMap::new();
     for (role_id, permission_code) in permissions {
@@ -338,15 +348,13 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     for portees_role in portees_par_role.values_mut() {
         portees_role.sort();
     }
-    let utilisations: HashMap<String, i64> = utilisations.into_iter().collect();
-
     Ok(lignes
         .into_iter()
         .map(
             |(id, code, name, description, active, created_at, updated_at)| {
                 let permissions = par_role.remove(&id).unwrap_or_default();
                 let scopes = portees_par_role.remove(&id).unwrap_or_default();
-                let used_count = utilisations.get(&code).copied().unwrap_or(0);
+                let used_count = utilisations.get(&id).copied().unwrap_or(0);
                 RolePersonnalise {
                     id,
                     code,
@@ -1742,16 +1750,8 @@ pub async fn supprimer_role_personnalise(
         }
     };
 
-    let used_count: i64 = match sqlx::query_scalar(
-        "SELECT count(*)
-         FROM tenant_invitations
-         WHERE role_code = $1 AND status IN ('pending', 'accepted')",
-    )
-    .bind(&code)
-    .fetch_one(&mut *tx)
-    .await
-    {
-        Ok(nombre) => nombre,
+    let used_count = match compter_utilisations(&mut tx, Some(role_id)).await {
+        Ok(mut utilisations) => utilisations.remove(&role_id).unwrap_or(0),
         Err(err) => {
             let _ = tx.rollback().await;
             return erreur_interne(&context, &err);

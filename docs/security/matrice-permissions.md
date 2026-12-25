@@ -29,6 +29,8 @@ pour les routes. Le modèle des droits est décrit dans [roles-permissions.md](r
 | Rôle | Manque | Effet | À décider |
 |---|---|---|---|
 | Directeur | `salary.read` | Il approuve la paie (`payroll.approve`) en voyant sa masse salariale par devise, brute et nette (décision 17), mais pas le salaire de chacun (`sans_salary_read_aucun_montant_n_est_rendu`, `module-payroll/tests/api/droits.rs`) : il ne peut pas repérer une erreur sur une personne. | Lui donner `salary.read`, si l'école l'accepte |
+| Surveillant | `attendance.justify` | Il fait l'appel mais ne traite pas les justificatifs : seuls le directeur, le directeur des disciplines ou un rôle propre à l'école le peuvent. Le PRD (§ 9.2) lui donne « Présences, incidents ». | Lui donner ce droit, dans ses classes |
+| Parent | déposer un justificatif | Le PRD (FR-ATT-005) prévoit une pièce et un statut, sans dire qui dépose. Aujourd'hui, l'école saisit le justificatif que la famille lui remet ; la famille le voit ensuite accepté ou refusé. | Ouvrir le dépôt aux familles |
 | Directeur | `expense.manage`, `payment.refund`, `fee.manage`, `payroll.pay` | Voir « École sans promoteur au quotidien » | Une permission d'accord distincte, donnée au directeur |
 
 **École sans promoteur au quotidien.** Le premier compte d'une école reçoit toujours le rôle
@@ -53,6 +55,7 @@ couvre toutes les étapes d'une dépense, d'un remboursement ou d'une remise.
 | Opération | Prépare | Approuve | Paie | Ce qui l'impose | Exigence |
 |---|---|---|---|---|---|
 | Paie | `payroll.create` | `payroll.approve` | `payroll.pay` | Trois personnes différentes ; approuver sa propre paie demande un motif, inscrit au journal. `approuver_sa_propre_paie_demande_une_exception_motivee` (`module-payroll/tests/api/cycles.rs`) | PRD BR-PAY-05, § 9.3 |
+| Annulation d'une paie approuvée | `payroll.create` ou `payroll.approve` | `payroll.approve` | sans objet | Un cycle inverse, demandé par l'un et approuvé par un autre (décision 37) | PRD BR-PAY-05 |
 | Avance sur salaire | `salary.manage` | `payroll.approve` | retenue sur la paie | Pas le demandeur, jamais la sienne. `nul_n_approuve_sa_propre_avance` (`module-payroll/tests/api/rubriques.rs`) | PRD BR-PAY-05 |
 | Remboursement | `payment.refund` | `payment.refund` | `payment.refund` | Une autre personne approuve ; **la même peut ensuite verser**. `un_remboursement_se_demande_s_approuve_par_un_autre_puis_se_verse` (`module-cash/tests/api/remboursements.rs`) | PRD FR-FIN-009 |
 | Dépense | `expense.manage` | `expense.manage` | `expense.manage` | Une autre personne approuve ; **la même peut ensuite payer** (`exiger_autre_personne`, `module-cash/src/depenses.rs`) | PRD FR-FIN-015 : « selon les permissions » |
@@ -102,11 +105,13 @@ Le calcul est dans `socle/src/perimetre.rs`, permission par permission ; ses pre
 | `auth/login`, `auth/select-tenant`, `auth/mfa/verify`, `auth/refresh` | Mot de passe, ticket de cinq minutes, code à usage unique ou jeton de rafraîchissement ; essais ralentis par compte |
 | `auth/request-password-reset`, `auth/reset-password`, `auth/verify-email`, `auth/resend-verification`, `invitations/accept` | Jeton haché en base, à usage unique et limité dans le temps ; même réponse, que le compte existe ou non |
 | `auth/logout` | Le jeton présenté est la preuve ; ne fait que fermer |
+| `downloads/{token}` | Lien signé de cinq minutes vers un seul PDF. À l'ouverture, la session qui l'a demandé, l'abonnement, le droit et le périmètre sont revérifiés (`un_lien_deja_emis_suit_le_droit_du_moment`, `api/tests/liens_signes.rs`) |
 | `/health/*`, `/version`, `/metrics` | Aucune donnée personnelle. `/metrics` doit rester inaccessible depuis Internet : c'est une règle du réseau, pas du code |
 
 **Session seule.** `auth/session`, `auth/sessions*`, `auth/mfa*`, `auth/step-up`, `auth/switch-tenant` :
 chacun n'agit que sur son propre compte, et l'établissement choisi est revérifié
-(`plusieurs_appartenances_exigent_le_choix_puis_reverifient_l_autorisation`).
+(`plusieurs_appartenances_exigent_le_choix_puis_reverifient_l_autorisation`). `POST downloads` ne
+rend qu'un lien : le droit se vérifie à son ouverture.
 
 **Tout membre de l'école.** Le droit dépend de la donnée, pas du rôle.
 
@@ -126,7 +131,7 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 
 <!-- GENERE : debut (scripts/securite/matrice-permissions.mjs) -->
 
-106 permissions (91 d'établissement, 15 de plateforme), 12 rôles d'établissement, 2 rôles de plateforme, 392 routes.
+106 permissions (91 d'établissement, 15 de plateforme), 12 rôles d'établissement, 2 rôles de plateforme, 404 routes.
 
 ### Rôles système
 
@@ -454,6 +459,9 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 | POST `/api/v1/auth/step-up` | session |  |  |
 | POST `/api/v1/auth/switch-tenant` | session |  |  |
 | POST `/api/v1/auth/verify-email` | aucune session |  |  |
+| POST `/api/v1/downloads` | session |  |  |
+| GET `/api/v1/downloads/{token}` | aucune session |  |  |
+| GET `/api/v1/invitations` | `user.read` | partout | PRO DIR PRE |
 | POST `/api/v1/invitations` | `user.create` | confirmation | PRO DIR |
 | POST `/api/v1/invitations/accept` | aucune session |  |  |
 | GET `/api/v1/me` | membre actif |  | tout membre |
@@ -574,6 +582,8 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 | GET `/api/v1/finance/invoices/{id}` | `invoice.read` | périmètre | PRO DIR COM PAR |
 | POST `/api/v1/finance/invoices/{id}/credit-notes` | `invoice.void` | périmètre, confirmation | PRO COM |
 | POST `/api/v1/finance/invoices/{id}/issue` | `invoice.update` | périmètre | PRO COM |
+| DELETE `/api/v1/finance/invoices/{id}/payment-plan` | `fee.manage` | périmètre | PRO COM |
+| POST `/api/v1/finance/invoices/{id}/payment-plan` | `fee.manage` | périmètre | PRO COM |
 | GET `/api/v1/finance/invoices/{id}/pdf` | `invoice.read` | périmètre | PRO DIR COM PAR |
 | POST `/api/v1/finance/invoices/{id}/rebill` | `invoice.create` | périmètre | PRO COM |
 | POST `/api/v1/finance/invoices/{id}/void` | `invoice.void` | périmètre, confirmation | PRO COM |
@@ -587,6 +597,7 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 | GET `/api/v1/finance/cash-registers` | `payment.create` ou `expense.read` ou `fee.manage` |  | PRO DIR COM |
 | POST `/api/v1/finance/cash-registers` | `fee.manage` | partout | PRO COM |
 | PUT `/api/v1/finance/cash-registers/{id}` | `fee.manage` | partout | PRO COM |
+| GET `/api/v1/finance/cash-registers/cashiers` | `fee.manage` | partout | PRO COM |
 | GET `/api/v1/finance/cash-sessions` | `payment.create` ou `expense.read` ou `fee.manage` |  | PRO DIR COM |
 | GET `/api/v1/finance/cash-sessions/{id}` | `payment.create` ou `expense.read` ou `fee.manage` |  | PRO DIR COM |
 | POST `/api/v1/finance/cash-sessions/{id}/close` | `payment.create` |  | PRO COM |
@@ -628,12 +639,15 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 | Route | Exigé | Contrôles | Rôles système admis |
 |---|:--|:--|:--|
 | GET `/api/v1/notifications` | membre actif |  | tout membre |
+| GET `/api/v1/notifications/{id}` | membre actif |  | tout membre |
 | POST `/api/v1/notifications/{id}/read` | membre actif |  | tout membre |
 | GET `/api/v1/notifications/announcements` | `notification.send` | périmètre | PRO DIR PRE DD |
 | POST `/api/v1/notifications/announcements` | `notification.send` | périmètre | PRO DIR PRE DD |
 | POST `/api/v1/notifications/announcements/preview` | `notification.send` | périmètre | PRO DIR PRE DD |
 | GET `/api/v1/notifications/announcements/targets` | `notification.send` | périmètre | PRO DIR PRE DD |
 | GET `/api/v1/notifications/count` | membre actif |  | tout membre |
+| POST `/api/v1/notifications/devices` | membre actif |  | tout membre |
+| DELETE `/api/v1/notifications/devices/{id}` | membre actif |  | tout membre |
 | GET `/api/v1/notifications/preferences` | membre actif |  | tout membre |
 | PUT `/api/v1/notifications/preferences` | membre actif |  | tout membre |
 | POST `/api/v1/notifications/read-all` | membre actif |  | tout membre |
@@ -646,6 +660,7 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 | POST `/api/v1/payroll/advances` | `salary.manage` | partout | PRO COM |
 | POST `/api/v1/payroll/advances/{id}/approve` | `payroll.approve` | partout | PRO DIR |
 | POST `/api/v1/payroll/advances/{id}/cancel` | `salary.manage` ou `payroll.approve` | périmètre | PRO DIR COM |
+| POST `/api/v1/payroll/advances/{id}/repay` | `payroll.pay` | partout, confirmation | PRO COM |
 | GET `/api/v1/payroll/components` | `payroll.read` | partout | PRO DIR COM |
 | POST `/api/v1/payroll/components` | `salary.manage` | partout | PRO COM |
 | PUT `/api/v1/payroll/components/{id}` | `salary.manage` ; selon le cas `salary.read` | partout, périmètre | PRO COM |
@@ -657,6 +672,8 @@ chacun n'agit que sur son propre compte, et l'établissement choisi est revérif
 | GET `/api/v1/payroll/employees` | `payroll.read` | partout | PRO DIR COM |
 | GET `/api/v1/payroll/me/payslips` | membre actif |  | tout membre |
 | GET `/api/v1/payroll/payslips/{id}` | membre actif | périmètre | tout membre |
+| POST `/api/v1/payroll/payslips/{id}/payment` | `payroll.pay` | partout, confirmation | PRO COM |
+| POST `/api/v1/payroll/payslips/{id}/payment/fail` | `payroll.pay` | partout, périmètre, confirmation | PRO COM |
 | GET `/api/v1/payroll/payslips/{id}/pdf` | membre actif | périmètre | tout membre |
 | GET `/api/v1/payroll/runs` | `payroll.read` | partout | PRO DIR COM |
 | POST `/api/v1/payroll/runs` | `payroll.create` | partout | PRO COM |

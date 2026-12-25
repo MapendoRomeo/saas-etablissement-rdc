@@ -24,7 +24,7 @@ import {
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { appelApi } from "@/lib/api/client";
 import { ErreurApi, useInvalider, useLecture } from "@/lib/api/requetes";
-import { usePermissions } from "@/lib/session";
+import { usePermissions, useSession } from "@/lib/session";
 import {
   LIBELLES_ENTITES,
   type DepotOuvert,
@@ -169,6 +169,8 @@ function FormulaireDepot({
   surFin: () => void;
 }) {
   const { peut } = usePermissions();
+  // Un rôle limité à des classes ne dépose pas pour toute l'école.
+  const limite = useSession().limited_permissions?.includes("document.upload");
   const invalider = useInvalider();
   const [envoi, setEnvoi] = React.useState<number | null>(null);
   const controleur = React.useRef<AbortController | null>(null);
@@ -245,8 +247,8 @@ function FormulaireDepot({
           <ChampChoix
             nom="owner_type"
             libelle="Rattacher à"
-            options={ENTITES_CHOIX.filter(
-              ({ permission }) => permission === null || peut(permission),
+            options={ENTITES_CHOIX.filter(({ permission }) =>
+              permission === null ? !limite : peut(permission),
             ).map(({ type: valeur }) => ({
               valeur,
               libelle: LIBELLES_ENTITES[valeur],

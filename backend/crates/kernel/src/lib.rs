@@ -5,6 +5,7 @@
 
 pub mod argent;
 pub mod ids;
+pub mod jpeg;
 pub mod texte;
 
 pub use argent::{Devise, Taux};

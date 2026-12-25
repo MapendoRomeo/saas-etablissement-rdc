@@ -1151,3 +1151,136 @@ fn le_banc_d_essai_reste_une_dependance_de_test() {
     let espace = std::fs::read_to_string(crates.join("../Cargo.toml")).expect("espace de travail");
     assert!(!espace.contains("banc-essai"));
 }
+
+/// Invite cette adresse dans l'école du banc et rend le jeton de l'invitation.
+async fn inviter(banc: &crate::banc::Banc, email: &str, role: &str) -> String {
+    let confirmee = banc.confirmation(&banc.directeur);
+    let (statut, corps) = banc
+        .appeler_avec(
+            "POST",
+            CHEMIN_INVITATIONS,
+            &banc.directeur,
+            Some(json!({ "email": email, "role_code": role })),
+            &[("X-Step-Up-Token", confirmee.as_str())],
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    corps["invitation_token"]
+        .as_str()
+        .expect("jeton")
+        .to_string()
+}
+
+async fn accepter(banc: &crate::banc::Banc, jeton: &str) -> (StatusCode, Value) {
+    let saisie = json!({ "token": jeton, "password": "Fleuve-Congo-2026-retour" });
+    let requete = requete_json(CHEMIN_ACTIVATION, &[], saisie);
+    lire_json(banc.app.clone().oneshot(requete).await.expect("réponse")).await
+}
+
+async fn retirer(banc: &crate::banc::Banc, compte: &crate::banc::Compte, geste: &str) {
+    let chemin = format!("/api/v1/users/{}/{geste}", compte.user_id);
+    let (statut, corps) = banc.appeler("POST", &chemin, &banc.directeur, None).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+/// `(statut, propriétaire, rôles)` de ce membre.
+async fn acces(
+    banc: &crate::banc::Banc,
+    compte: &crate::banc::Compte,
+) -> (String, bool, Vec<String>) {
+    sqlx::query_as(
+        "SELECT m.status, m.is_owner,
+                ARRAY(SELECT a.role_code FROM membership_role_assignments a
+                      WHERE a.membership_id = m.id ORDER BY a.role_code)
+         FROM tenant_memberships m WHERE m.id = $1",
+    )
+    .bind(compte.membership_id)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("appartenance")
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_invitation_anterieure_au_retrait_de_l_acces_ne_le_rend_pas() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    for geste in ["deactivate", "archive"] {
+        let compte = banc.compte("ENSEIGNANT").await;
+        let gardee = inviter(&banc, &compte.email, "ENSEIGNANT").await;
+        retirer(&banc, &compte, geste).await;
+        let retire = acces(&banc, &compte).await;
+
+        let (statut, corps) = accepter(&banc, &gardee).await;
+        assert_eq!(statut, StatusCode::NOT_FOUND, "{geste} : {corps}");
+        assert_eq!(corps["code"], "INVITATION_INVALID");
+        assert_eq!(acces(&banc, &compte).await, retire, "{geste}");
+
+        // L'école qui change d'avis invite de nouveau.
+        let nouvelle = inviter(&banc, &compte.email, "ENSEIGNANT").await;
+        let (statut, corps) = accepter(&banc, &nouvelle).await;
+        assert_eq!(statut, StatusCode::OK, "{geste} : {corps}");
+        assert_eq!(corps["role_assigned"], true);
+        let attendu = ("active".to_string(), false, vec!["ENSEIGNANT".to_string()]);
+        assert_eq!(acces(&banc, &compte).await, attendu, "{geste}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_ancien_membre_revient_avec_le_seul_role_annonce_par_l_invitation() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let ancien = banc.compte("DIRECTEUR").await;
+    sqlx::query("UPDATE tenant_memberships SET is_owner = true WHERE id = $1")
+        .bind(ancien.membership_id)
+        .execute(&banc.admin)
+        .await
+        .expect("second propriétaire");
+    retirer(&banc, &ancien, "archive").await;
+
+    let jeton = inviter(&banc, &ancien.email, "PARENT").await;
+    let (statut, corps) = accepter(&banc, &jeton).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    let attendu = ("active".to_string(), false, vec!["PARENT".to_string()]);
+    assert_eq!(acces(&banc, &ancien).await, attendu);
+    let retires: Value = sqlx::query_scalar(
+        "SELECT metadata->'roles_removed' FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.invitation_accepted'",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("trace");
+    assert_eq!(retires, json!(["DIRECTEUR"]));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn deux_ecoles_qui_accueillent_la_meme_personne_au_meme_instant_partagent_son_compte() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let email = format!("deux-ecoles-{}@example.rdc", Uuid::now_v7().simple());
+    let jeton = inviter(&banc, &email, "PARENT").await;
+
+    // L'autre école crée le compte et n'a pas encore validé sa transaction.
+    let mut autre = banc.admin.begin().await.expect("transaction");
+    let user_id = Uuid::now_v7();
+    sqlx::query("SELECT iam_creer_utilisateur($1, $2, $3)")
+        .bind(user_id)
+        .bind(&email)
+        .bind(hash_password("Fleuve-Congo-2026-autre").expect("hachage"))
+        .execute(&mut *autre)
+        .await
+        .expect("compte");
+    let app = banc.app.clone();
+    let saisie = json!({ "token": jeton, "password": "Fleuve-Congo-2026-retour" });
+    let acceptation = tokio::spawn(async move {
+        let requete = requete_json(CHEMIN_ACTIVATION, &[], saisie);
+        lire_json(app.oneshot(requete).await.expect("réponse")).await
+    });
+    crate::test_support::attendre_un_verrou(&banc.admin, "iam_creer_utilisateur").await;
+    autre.commit().await.expect("validation");
+
+    let (statut, corps) = acceptation.await.expect("acceptation");
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["account_created"], false);
+    assert_eq!(corps["user_id"], json!(user_id));
+}

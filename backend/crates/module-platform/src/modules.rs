@@ -39,19 +39,36 @@ const DOMAINES: &[(&str, &str)] = &[
     ("reports", "reporting"),
 ];
 
+/// Rapport → module dont il montre les données : il faut alors les deux.
+const RAPPORTS: &[(&str, &str)] = &[
+    ("attendance", "attendance"),
+    ("results", "assessment"),
+    ("finance", "finance"),
+    ("payroll", "payroll"),
+];
+
 /// L'accueil de chacun, y compris sans le module « Rapports ».
 const ACCUEIL: &str = "/api/v1/reports/dashboard";
 
-/// Module facultatif servant ce chemin, s'il y en a un.
-fn module_du_chemin(chemin: &str) -> Option<&'static str> {
-    if chemin == ACCUEIL {
-        return None;
+/// Modules facultatifs dont ce chemin sert les données ; aucun pour le socle.
+fn modules_du_chemin(chemin: &str) -> Vec<&'static str> {
+    let Some(suite) = chemin
+        .strip_prefix("/api/v1/")
+        .filter(|_| chemin != ACCUEIL)
+    else {
+        return Vec::new();
+    };
+    let mut parties = suite.split('/');
+    let mut chercher = |table: &[(&str, &'static str)]| {
+        let partie = parties.next()?;
+        let (_, module) = table.iter().find(|(nom, _)| *nom == partie)?;
+        Some(*module)
+    };
+    let mut modules: Vec<_> = chercher(DOMAINES).into_iter().collect();
+    if modules == ["reporting"] {
+        modules.extend(chercher(RAPPORTS));
     }
-    let domaine = chemin.strip_prefix("/api/v1/")?.split('/').next()?;
-    DOMAINES
-        .iter()
-        .find(|(prefixe, _)| *prefixe == domaine)
-        .map(|(_, module)| *module)
+    modules
 }
 
 pub fn controler(anomalies: &mut Anomalies, modules: &[String]) {
@@ -74,17 +91,19 @@ pub async fn exiger_module_souscrit(
     requete: Request,
     suite: Next,
 ) -> Response {
-    let Some(module) = module_du_chemin(requete.uri().path()) else {
+    let modules = modules_du_chemin(requete.uri().path());
+    if modules.is_empty() {
         return suite.run(requete).await;
-    };
+    }
     let Some(etablissement) = etablissement_du_jeton(&etat, requete.headers()) else {
         return suite.run(requete).await;
     };
-    let ouvert: Result<bool, sqlx::Error> = sqlx::query_scalar("SELECT saas_module_ouvert($1, $2)")
-        .bind(etablissement)
-        .bind(module)
-        .fetch_one(etat.pool())
-        .await;
+    let ouvert: Result<bool, sqlx::Error> =
+        sqlx::query_scalar("SELECT bool_and(saas_module_ouvert($1, m)) FROM unnest($2::text[]) m")
+            .bind(etablissement)
+            .bind(modules)
+            .fetch_one(etat.pool())
+            .await;
     match ouvert {
         Ok(true) => suite.run(requete).await,
         Ok(false) => ErreurApi::nouvelle(
@@ -103,22 +122,45 @@ mod tests {
 
     #[test]
     fn chaque_domaine_facultatif_designe_un_module_connu() {
-        for (_, module) in DOMAINES {
+        for (_, module) in DOMAINES.iter().chain(RAPPORTS) {
             assert!(CODES.contains(module), "module inconnu : {module}");
         }
     }
 
     #[test]
     fn seuls_les_domaines_facultatifs_sont_filtres() {
-        assert_eq!(module_du_chemin("/api/v1/payroll/runs"), Some("payroll"));
-        assert_eq!(module_du_chemin("/api/v1/report-cards"), Some("assessment"));
-        assert_eq!(module_du_chemin("/api/v1/students"), None);
-        assert_eq!(
-            module_du_chemin("/api/v1/reports/finance"),
-            Some("reporting")
-        );
-        assert_eq!(module_du_chemin("/api/v1/reports/dashboard"), None);
-        assert_eq!(module_du_chemin("/api/v1/subscriptions/current"), None);
-        assert_eq!(module_du_chemin("/health/live"), None);
+        let attendus: &[(&str, &[&str])] = &[
+            ("/api/v1/payroll/runs", &["payroll"]),
+            ("/api/v1/report-cards", &["assessment"]),
+            ("/api/v1/students", &[]),
+            ("/api/v1/reports/enrollments", &["reporting"]),
+            ("/api/v1/reports/exports", &["reporting"]),
+            ("/api/v1/reports/dashboard", &[]),
+            ("/api/v1/subscriptions/current", &[]),
+            ("/health/live", &[]),
+        ];
+        for (chemin, modules) in attendus {
+            assert_eq!(modules_du_chemin(chemin), *modules, "{chemin}");
+        }
+    }
+
+    /// Avoir les rapports n'ouvre pas les données d'un module non souscrit, ni à
+    /// l'écran, ni en fichier.
+    #[test]
+    fn un_rapport_demande_aussi_le_module_qu_il_montre() {
+        for (suite, module) in [
+            ("finance", "finance"),
+            ("payroll/export", "payroll"),
+            ("payroll/exports", "payroll"),
+            ("results", "assessment"),
+            ("attendance", "attendance"),
+        ] {
+            let chemin = format!("/api/v1/reports/{suite}");
+            assert_eq!(
+                modules_du_chemin(&chemin),
+                ["reporting", module],
+                "{chemin}"
+            );
+        }
     }
 }

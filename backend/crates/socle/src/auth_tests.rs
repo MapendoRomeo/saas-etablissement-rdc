@@ -693,3 +693,36 @@ async fn connexion_limite_les_tentatives_avec_un_delai_progressif() -> anyhow::R
 
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_refus_de_connexion_ne_se_distingue_pas_par_sa_duree() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let connue = banc.compte("ENSEIGNANT").await.email;
+    let inconnue = format!("jamais-inscrit-{}@example.rdc", Uuid::now_v7().simple());
+    // Verrou posé d'avance : sans vérification du mot de passe, seul le journal
+    // d'un compte existant pourrait faire la différence.
+    let mut reponses = Vec::new();
+    for email in [&connue, &inconnue] {
+        sqlx::query(
+            "INSERT INTO login_throttles (key_hash, failed_attempts, locked_until)
+             VALUES ($1, 9, now() + interval '80 seconds')",
+        )
+        .bind(login_throttle_key(email))
+        .execute(&banc.admin)
+        .await
+        .expect("verrou");
+        let debut = std::time::Instant::now();
+        let requete = requete_json(
+            CHEMIN_CONNEXION,
+            json!({ "email": email, "password": "MotDePasseFaux2026" }),
+        );
+        let (statut, corps) =
+            lire_json(banc.app.clone().oneshot(requete).await.expect("réponse")).await;
+        let duree = debut.elapsed();
+        assert!(duree >= crate::mail::DELAI_REPONSE, "{email} : {duree:?}");
+        reponses.push((statut, corps["code"].clone(), corps["message"].clone()));
+    }
+    assert_eq!(reponses[0].0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reponses[0], reponses[1]);
+}

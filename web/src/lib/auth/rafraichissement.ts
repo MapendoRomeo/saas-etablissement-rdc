@@ -232,11 +232,20 @@ export function reponseEchecRafraichissement(
     : reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
 }
 
+/** `true` si la réponse pose ou purge déjà les cookies de la session. */
+function decideDeLaSession(reponse: Response): boolean {
+  return reponse.headers
+    .getSetCookie()
+    .some((cookie) => cookie.startsWith(`${COOKIE_ACCES}=`));
+}
+
 /**
  * Exécute un appel d'API avec le jeton d'accès de la session. Le cookie d'accès
  * disparaît au bout de quinze minutes : s'il manque, la session est prolongée
  * et les nouveaux cookies accompagnent toute réponse, échec compris, sinon le
- * navigateur représenterait un jeton déjà consommé.
+ * navigateur représenterait un jeton déjà consommé. Un `401` ne dit pas toujours
+ * que la session est finie (identité à confirmer, mot de passe refusé) : seule
+ * une réponse qui purge les cookies, ou en pose d'autres, garde la main.
  */
 export async function avecSession(
   request: Request,
@@ -257,8 +266,7 @@ export async function avecSession(
     );
   }
   const reponse = await action(prolongation.jetons.access_token);
-  // Refusé malgré un accès neuf : la réponse purge déjà les cookies.
-  if (reponse.status !== 401) {
+  if (!decideDeLaSession(reponse)) {
     for (const cookie of cookiesSession(prolongation.jetons)) {
       reponse.headers.append("Set-Cookie", cookie);
     }

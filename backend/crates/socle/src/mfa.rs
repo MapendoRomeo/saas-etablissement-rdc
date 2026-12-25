@@ -29,6 +29,9 @@
 //! SHA-256 dérivée de l'identifiant utilisateur, sans PII) et audités dans
 //! chaque établissement actif (`iam.mfa_failed`, `iam.step_up_failed`).
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -228,6 +231,29 @@ async fn reinitialiser_throttle(
         .await
         .map_err(|err| erreur_interne(context, &err))?;
     Ok(())
+}
+
+/// Comptes dont un second facteur est en cours de vérification.
+static VERIFICATIONS: Mutex<BTreeSet<Uuid>> = Mutex::new(BTreeSet::new());
+
+fn verifications() -> MutexGuard<'static, BTreeSet<Uuid>> {
+    VERIFICATIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Une vérification à la fois par compte : envoyés ensemble, des codes seraient
+/// sinon tous jugés avant que le premier échec ne compte.
+struct Verification(Uuid);
+
+impl Verification {
+    fn commencer(user_id: Uuid) -> Option<Self> {
+        verifications().insert(user_id).then(|| Self(user_id))
+    }
+}
+
+impl Drop for Verification {
+    fn drop(&mut self) {
+        verifications().remove(&self.0);
+    }
 }
 
 /// Audite un échec MFA dans chaque établissement actif de l'utilisateur.
@@ -772,6 +798,9 @@ pub async fn verifier_mfa(
         Err(_) => return reponse_ticket_mfa_invalide(&context),
     };
     let user_id = claims.sub;
+    let Some(_verification) = Verification::commencer(user_id) else {
+        return reponse_trop_de_tentatives(&context, 1);
+    };
     let ticket_hash = hash_token(&ticket);
     let defi_valide: bool = match sqlx::query_scalar("SELECT iam_defi_mfa_valide($1, $2)")
         .bind(&ticket_hash)

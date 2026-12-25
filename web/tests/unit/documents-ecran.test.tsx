@@ -339,6 +339,29 @@ describe("documents liés et dépôt", () => {
     ).toBe(false);
   });
 
+  it("ne propose un document de l'école qu'à un rôle d'école entière", async () => {
+    const user = userEvent.setup();
+    simulerApi({ ...SETTINGS, "GET /documents": page([]) });
+    const rattachements = async (limited_permissions: string[]) => {
+      const { unmount } = rendreEcran(<EcranDocuments />, {
+        url: "/documents",
+        session: { ...EQUIPE, limited_permissions },
+      });
+      await user.click(
+        await screen.findByRole("button", { name: "Ajouter un document" }),
+      );
+      await user.click(
+        await screen.findByRole("combobox", { name: "Rattacher à" }),
+      );
+      const choix = await screen.findAllByRole("option");
+      const libelles = choix.map((option) => option.textContent);
+      unmount();
+      return libelles;
+    };
+    expect(await rattachements([])).toEqual(["Établissement", "Élève"]);
+    expect(await rattachements(EQUIPE.permissions)).toEqual(["Élève"]);
+  });
+
   it("refuse un format non admis sans rien envoyer", async () => {
     const user = userEvent.setup({ applyAccept: false });
     const appels = simulerApi({ ...SETTINGS, "GET /documents": page([]) });

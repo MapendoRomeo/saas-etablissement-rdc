@@ -13,6 +13,7 @@
 //! l'envoi échoue. Les erreurs ne reprennent que le code de réponse, car le
 //! texte d'un serveur cite souvent l'adresse du destinataire.
 
+use std::error::Error as _;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -238,8 +239,18 @@ fn decrire(erreur: &lettre::transport::smtp::Error) -> ErreurEnvoi {
     };
     ErreurEnvoi {
         motif,
-        definitif: erreur.is_permanent(),
+        definitif: adresse_refusee(erreur),
     }
+}
+
+/// Le serveur refuse-t-il cette adresse, ou tous nos envois ? Un mot de passe expiré
+/// (535) ou un expéditeur non autorisé (550 5.7.1) bloque chaque message : ils se
+/// reprennent une fois le réglage corrigé, et la file en erreur déclenche l'alerte.
+fn adresse_refusee(erreur: &lettre::transport::smtp::Error) -> bool {
+    let non_autorise = erreur
+        .source()
+        .is_some_and(|reponse| reponse.to_string().contains("5.7."));
+    matches!(erreur.status().map(u16::from), Some(550 | 551 | 553 | 556)) && !non_autorise
 }
 
 impl TransportEmail for TransportSmtp {

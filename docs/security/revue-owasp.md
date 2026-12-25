@@ -25,15 +25,28 @@ chercher le nom de la fonction.
 | Élevée | On n'accorde, ne modifie et ne retire que ce qu'un même rôle nous donne, dans la portée de ce rôle | `la_portee_d_un_role_reste_la_sienne_quand_un_second_role_s_y_ajoute`, `un_enseignant_qui_gere_des_comptes_n_accorde_les_notes_qu_a_un_enseignant`, `retirer_un_role_demande_de_pouvoir_l_accorder` (`socle/src/attributions_roles_tests.rs`), `un_role_existant_ne_change_que_par_qui_pourrait_l_accorder` (`socle/src/roles_personnalises_tests.rs`) |
 | Élevée | Une invitation ne part que par e-mail. L'accepter prouve l'adresse : à la première preuve, le compte repart sur le mot de passe que choisit son titulaire | `a_la_premiere_preuve_de_l_adresse_le_compte_repart_sur_le_choix_du_titulaire`, `un_compte_verifie_garde_son_mot_de_passe_son_second_facteur_et_ses_sessions` (`socle/src/iam_tests.rs`) |
 | Élevée (disponibilité) | L'adresse du visiteur est celle qu'atteste le dernier mandataire de confiance ; avec une session, on compte la personne et son école, jamais l'adresse | `l_adresse_retenue_est_ecrite_par_le_dernier_mandataire_de_confiance`, `avec_une_session_on_compte_par_personne_et_jamais_par_adresse`, `des_echecs_simultanes_suivent_la_meme_limite` (`socle/src/garde_fous_tests.rs`) |
+| Élevée | Le choix d'une école ouvre la session du compte qui vient de se connecter, même si une autre session est restée ouverte dans le navigateur | « ouvre l'école au compte qui vient de se connecter, même si une autre session est restée ouverte » (`web/tests/unit/selection-proxy.test.ts`) |
+| Élevée | Une invitation antérieure au retrait d'un accès ne le rend pas ; il en faut une nouvelle | `une_invitation_anterieure_au_retrait_de_l_acces_ne_le_rend_pas` (`socle/src/iam_tests.rs`) |
+| Élevée | Un ancien membre revient avec le seul rôle que l'invitation annonce : ni ses anciens rôles, ni la propriété de l'école | `un_ancien_membre_revient_avec_le_seul_role_annonce_par_l_invitation` (`socle/src/iam_tests.rs`) |
 | Moyenne | La réponse à une demande de réinitialisation ne dépend ni du compte ni de la messagerie ; des demandes rapprochées n'envoient qu'un message | `la_reponse_ne_depend_ni_du_compte_ni_de_la_messagerie`, `des_demandes_rapprochees_n_envoient_qu_un_message_et_gardent_le_premier_lien` (`socle/src/password_reset_tests.rs`) |
 | Moyenne | Chaque étape d'une connexion ne vaut que pour le mot de passe qui l'a ouverte | `l_activation_a_la_connexion_ne_vaut_que_pour_le_mot_de_passe_qui_l_a_ouverte`, `le_choix_d_ecole_ne_vaut_que_pour_le_mot_de_passe_qui_l_a_ouvert`, `le_second_facteur_ne_se_presente_que_pour_le_mot_de_passe_qui_l_a_demande` (`socle/src/password_reset_tests.rs`) |
 | Moyenne | Le second facteur est obligatoire pour le comptable et le promoteur, comme pour le propriétaire et la plateforme (FR-AUTH-006) | `un_comptable_active_son_second_facteur_a_sa_prochaine_connexion` (`socle/src/mfa_tests.rs`) |
 | Moyenne | Donner, modifier ou réactiver un rôle sensible, ouvrir l'école au support ou préparer un gros export demande de confirmer son identité | `donner_un_role_sensible_demande_de_confirmer_son_identite`, `inviter_avec_un_role_sensible_demande_de_confirmer_son_identite`, `modifier_ou_reactiver_un_role_sensible_demande_de_confirmer_son_identite`, `ouvrir_l_ecole_au_support_demande_de_confirmer_son_identite`, `un_gros_export_demande_de_confirmer_son_identite` |
+| Moyenne | Une connexion commencée avant un changement de mot de passe n'ouvre aucune session après lui | `une_connexion_en_cours_ne_survit_pas_a_un_changement_de_mot_de_passe` (`socle/src/password_reset_tests.rs`) |
+| Moyenne | Passer d'une école à l'autre ouvre une session neuve : le second facteur imposé doit être actif | `une_bascule_ne_dispense_pas_du_second_facteur_impose` (`socle/src/auth_session_tests.rs`) |
+| Moyenne | Un seul second facteur est vérifié à la fois par compte : des codes envoyés ensemble suivent la même limite | `des_codes_envoyes_ensemble_suivent_la_limite_du_compte` (`socle/src/password_reset_tests.rs`) |
+| Moyenne | Se déconnecter ferme la session côté serveur, même quand son accès de quinze minutes a expiré | « ferme aussi la session côté serveur quand son accès a expiré » (`web/tests/unit/selection-proxy.test.ts`) |
+| Moyenne | Un document de l'école ne se dépose et ne se supprime qu'avec un rôle d'école entière | `un_document_de_l_ecole_se_depose_et_se_supprime_avec_un_role_d_ecole_entiere` (`module-document/tests/api/acces.rs`) |
 | Faible | Un réglage qui vaut pour toute l'école demande un rôle qui vaut pour toute l'école | `la_notation_commune_se_regle_avec_un_role_d_ecole_entiere`, `le_modele_de_l_ecole_se_regle_avec_un_role_d_ecole_entiere`, `les_niveaux_de_l_ecole_se_reglent_avec_un_role_d_ecole_entiere`, `une_categorie_d_eleves_se_cree_avec_un_role_d_ecole_entiere` |
 | Faible | Rattacher un tuteur existant suit le périmètre de celui qui rattache | `un_role_limite_ne_rattache_que_les_tuteurs_de_ses_classes` (`module-people/tests/api/tuteurs.rs`) |
 | Faible | Une pièce citée est lisible par celui qui la cite | `une_depense_ne_cite_qu_une_piece_lisible_par_son_auteur`, `un_justificatif_ne_cite_qu_une_piece_lisible_par_son_auteur` |
 | Faible | La synchronisation n'annonce une suppression qu'aux appareils du cours | `une_suppression_ne_parvient_qu_aux_appareils_du_cours` (`module-sync/tests/api.rs`) |
 | Faible | Une photo déposée comme logo ou signature est enregistrée sans son lieu de prise de vue | `le_lieu_de_la_prise_de_vue_ne_part_pas_avec_l_image` (`module-tenant/src/images.rs`) |
+| Faible | Un refus de connexion prend le même temps, que l'adresse ait un compte ou non | `un_refus_de_connexion_ne_se_distingue_pas_par_sa_duree` (`socle/src/auth_tests.rs`) |
+| Faible (disponibilité) | Un nouveau mot de passe sert aussitôt, malgré les essais manqués | `un_nouveau_mot_de_passe_sert_aussitot_malgre_les_essais_manques` (`socle/src/password_reset_tests.rs`) |
+| Faible (disponibilité) | Deux écoles qui accueillent la même personne au même instant partagent son compte | `deux_ecoles_qui_accueillent_la_meme_personne_au_meme_instant_partagent_son_compte` (`socle/src/iam_tests.rs`) |
+| Faible | Émettre une facture et lire ses paiements suivent chacun la portée du rôle qui les permet | `emettre_et_lire_un_paiement_suivent_la_portee_de_leur_propre_role` (`module-finance/tests/api.rs`) |
+| Faible | Le nombre d'exports en préparation et d'envois de documents en cours est tenu aussi quand les demandes arrivent ensemble | `des_demandes_simultanees_respectent_le_nombre_de_fichiers_en_preparation` (`module-reporting/tests/exports.rs`), `des_depots_simultanes_respectent_le_nombre_d_envois_en_cours` (`module-document/tests/api/depot.rs`) |
 
 ## Top 10 (2021)
 
@@ -123,11 +136,11 @@ configuration de production n'a pu être relue.
 
 **Protège** : `cargo audit`, `npm audit` (niveau élevé) et Trivy sur les trois images bloquent
 l'intégration continue ; Dependabot suit Rust, npm, Gradle, Docker et les actions GitHub ; versions
-figées par les fichiers de verrouillage.
+figées par les fichiers de verrouillage. Les actions GitHub sont épinglées par empreinte, que Dependabot
+tient à jour.
 
 **Reste ouvert** : les dépendances Android ne passent par aucun audit de vulnérabilités, seulement par
-les mises à jour de Dependabot. L'application iPhone n'a aucune dépendance. Les actions GitHub sont
-épinglées par étiquette, pas par empreinte.
+les mises à jour de Dependabot. L'application iPhone n'a aucune dépendance.
 
 ### A07. Identification et authentification
 
@@ -162,7 +175,8 @@ l'historique par Gitleaks.
 déclarée est refusée à l'écriture ; mots de passe, jetons, adresses et téléphones masqués
 (`socle/src/journal_audit.rs:139`, `les_logs_json_excluent_secrets_et_pii`).
 
-**Reste ouvert** : aucune alerte n'est branchée (US-25-05).
+**Reste ouvert** : dix-neuf règles d'alerte sont écrites et testées, aucune n'est branchée faute
+d'environnement (US-25-05).
 
 ### A10. Falsification de requête côté serveur (SSRF)
 

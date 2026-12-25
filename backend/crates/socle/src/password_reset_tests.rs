@@ -35,7 +35,7 @@ use crate::banc::{Banc, Compte};
 use crate::mail::{ErreurTransportEmail, MessageEmail, TransportCapture, TransportEmail};
 use crate::metrics::Metrics;
 use crate::state::{AppState, ReadinessConfig};
-use crate::test_support::attendre;
+use crate::test_support::{attendre, attendre_un_verrou};
 
 const CHEMIN_DEMANDE: &str = "/api/v1/auth/request-password-reset";
 const CHEMIN_REINITIALISATION: &str = "/api/v1/auth/reset-password";
@@ -894,4 +894,125 @@ async fn un_ticket_de_connexion_ne_survit_pas_a_la_premiere_preuve_de_l_adresse(
         preparer(&banc, &ancien).await,
         "MFA_ENROLLMENT_TICKET_INVALID",
     );
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn une_connexion_en_cours_ne_survit_pas_a_un_changement_de_mot_de_passe() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let seule = banc.compte("ENSEIGNANT").await;
+    let double = banc.compte("ENSEIGNANT").await;
+    let (autre, _) = banc.autre_etablissement().await;
+    creer_appartenance(&banc.admin, TenantId::from_uuid(autre), double.user_id)
+        .await
+        .expect("seconde école");
+    for compte in [&seule, &double] {
+        poser_mot_de_passe(&banc, compte, PREMIER).await;
+    }
+    let entree = entrer(&banc, &double, PREMIER).await;
+
+    for (compte, chemin, corps, code) in [
+        (
+            &seule,
+            "/api/v1/auth/login",
+            json!({ "email": seule.email, "password": PREMIER }),
+            "INVALID_CREDENTIALS",
+        ),
+        (
+            &double,
+            "/api/v1/auth/select-tenant",
+            json!({ "selection_ticket": entree["selection_ticket"], "tenant_id": autre }),
+            "SELECTION_TICKET_INVALID",
+        ),
+    ] {
+        let deja = banc.emails.messages().len();
+        demander(&banc.app, &compte.email).await;
+        let recus = banc.emails.attendre(deja + 1).await;
+        let jeton = extraire_jeton(&recus[deja].corps_texte);
+        // Le changement est écrit, pas encore validé : l'ancien mot de passe se
+        // lit toujours, et les sessions à fermer sont déjà choisies.
+        let mut changement = banc.admin.begin().await.expect("transaction");
+        sqlx::query("SELECT iam_consommer_reinitialisation_mot_de_passe($1, $2)")
+            .bind(hash_token(&jeton))
+            .bind(hash_password(SECOND).expect("hachage Argon2id"))
+            .execute(&mut *changement)
+            .await
+            .expect("changement");
+        let (app, requete) = (banc.app.clone(), requete_json(chemin, corps));
+        let connexion =
+            tokio::spawn(
+                async move { lire_json(app.oneshot(requete).await.expect("réponse")).await },
+            );
+        attendre_un_verrou(&banc.admin, "iam_marquer_connexion_utilisateur").await;
+        changement.commit().await.expect("validation");
+
+        refuse(connexion.await.expect("connexion"), code);
+        let ouvertes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sessions WHERE user_id = $1 AND status = 'active'",
+        )
+        .bind(compte.user_id)
+        .fetch_one(&banc.admin)
+        .await
+        .expect("sessions");
+        assert_eq!(ouvertes, 0, "{chemin}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn un_nouveau_mot_de_passe_sert_aussitot_malgre_les_essais_manques() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    sqlx::query(
+        "INSERT INTO login_throttles (key_hash, failed_attempts, locked_until)
+         VALUES ($1, 9, now() + interval '80 seconds')",
+    )
+    .bind(iam::login_throttle_key(&compte.email))
+    .execute(&banc.admin)
+    .await
+    .expect("essais manqués");
+    changer_par_le_lien(&banc, &compte, SECOND).await;
+    let entree = entrer(&banc, &compte, SECOND).await;
+    assert_eq!(entree["selection_required"], false);
+}
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn des_codes_envoyes_ensemble_suivent_la_limite_du_compte() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("COMPTABLE").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+    let ticket = entrer(&banc, &compte, PREMIER).await["mfa_enrollment_ticket"].clone();
+    let (_, prepare) = preparer(&banc, &ticket).await;
+    let (statut, active) = activer(&banc, &ticket, &prepare).await;
+    assert_eq!(statut, StatusCode::OK, "{active}");
+    let ticket = entrer(&banc, &compte, PREMIER).await["mfa_ticket"].clone();
+
+    let essais: Vec<_> = (0..12)
+        .map(|rang| {
+            let corps = json!({ "mfa_ticket": ticket, "recovery_code": format!("AAAAA-AAA{rang:02}")
+                .replace('0', "A")
+                .replace('1', "B") });
+            let requete = requete_json("/api/v1/auth/mfa/verify", corps);
+            let app = banc.app.clone();
+            tokio::spawn(async move { app.oneshot(requete).await.expect("réponse").status() })
+        })
+        .collect();
+    for essai in essais {
+        let statut = essai.await.expect("essai");
+        assert!(
+            [StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS].contains(&statut),
+            "{statut}"
+        );
+    }
+    let juges: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.mfa_failed'
+           AND metadata->>'reason' = 'invalid_code'",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("codes jugés");
+    assert!((1..=5).contains(&juges), "codes jugés : {juges}");
 }

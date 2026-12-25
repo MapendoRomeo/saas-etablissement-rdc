@@ -23,7 +23,8 @@
 //!   utilisateur) si le rôle est encore résolvable et applicable. Un
 //!   utilisateur global peut cumuler plusieurs appartenances (un tenant
 //!   différent par appartenance) ; deux appartenances actives identiques sont
-//!   refusées (`409`).
+//!   refusées (`409`). Un membre désactivé ou archivé revient avec ce seul rôle,
+//!   et jamais par une invitation antérieure au retrait de son accès.
 //!
 //! Toutes les écritures métier passent par `TenantDb` (RLS, US-04-01) ; les
 //! tables de plateforme `users` et `tenants` ne sont atteintes que par les
@@ -685,8 +686,8 @@ pub async fn accepter_invitation(
             .bind(tenant.as_uuid())
             .fetch_one(&mut *tx)
             .await;
-    match etat_tenant {
-        Ok(Some(etat)) if etat == "active" || etat == "configuration" => {}
+    let etablissement_ouvert = match etat_tenant {
+        Ok(Some(etat)) if etat == "active" || etat == "configuration" => etat == "active",
         Ok(_) => {
             let _ = tx.rollback().await;
             return reponse_erreur(
@@ -701,7 +702,7 @@ pub async fn accepter_invitation(
             let _ = tx.rollback().await;
             return erreur_interne(&context, &err);
         }
-    }
+    };
 
     // Compte global : création (nouvel e-mail), activation (statut `invited`)
     // ou réutilisation d'un compte actif existant — un utilisateur global peut
@@ -744,6 +745,10 @@ pub async fn accepter_invitation(
         }
         Ok(None) => {
             let nouvel_id = Uuid::now_v7();
+            if let Err(err) = sqlx::query("SAVEPOINT compte").execute(&mut *tx).await {
+                let _ = tx.rollback().await;
+                return erreur_interne(&context, &err);
+            }
             let creation = sqlx::query("SELECT iam_creer_utilisateur($1, $2, $3)")
                 .bind(nouvel_id)
                 .bind(&email)
@@ -754,7 +759,15 @@ pub async fn accepter_invitation(
                 Ok(_) => (nouvel_id, true),
                 Err(err) if est_violation_unique(&err) => {
                     // Course entre deux invitations du même e-mail : le compte
-                    // vient d'être créé par l'autre transaction.
+                    // vient d'être créé par l'autre transaction. Sans ce retour,
+                    // la base refuserait toute autre requête de celle-ci.
+                    let retour = sqlx::query("ROLLBACK TO SAVEPOINT compte")
+                        .execute(&mut *tx)
+                        .await;
+                    if let Err(err) = retour {
+                        let _ = tx.rollback().await;
+                        return erreur_interne(&context, &err);
+                    }
                     let relu: Result<Option<(Uuid, String)>, sqlx::Error> =
                         sqlx::query_as("SELECT user_id, statut FROM iam_trouver_utilisateur($1)")
                             .bind(&email)
@@ -805,13 +818,22 @@ pub async fn accepter_invitation(
 
     // Appartenance : un utilisateur ne peut pas avoir deux appartenances
     // actives identiques (contrainte unique (tenant_id, user_id) + contrôle).
-    let appartenance: Result<Option<(Uuid, String)>, sqlx::Error> =
-        sqlx::query_as("SELECT id, status FROM tenant_memberships WHERE user_id = $1 FOR UPDATE")
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await;
+    let appartenance: Result<Option<(Uuid, String, bool)>, sqlx::Error> = sqlx::query_as(
+        "SELECT m.id, m.status,
+                m.updated_at > (SELECT i.created_at FROM tenant_invitations i
+                                WHERE i.tenant_id = m.tenant_id AND i.id = $3)
+         FROM tenant_memberships m
+         WHERE m.tenant_id = $1 AND m.user_id = $2
+         FOR UPDATE",
+    )
+    .bind(tenant.as_uuid())
+    .bind(user_id)
+    .bind(invitation_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let mut roles_retires: Vec<String> = Vec::new();
     let membership_id = match appartenance {
-        Ok(Some((_, statut_))) if statut_ == "active" => {
+        Ok(Some((_, statut_, _))) if statut_ == "active" => {
             let _ = tx.rollback().await;
             return reponse_erreur(
                 &context,
@@ -821,11 +843,41 @@ pub async fn accepter_invitation(
                 vec![],
             );
         }
-        Ok(Some((id, _))) => {
+        // L'accès a été retiré après cette invitation : la garder de côté ne
+        // permet pas de se le rendre. Il en faut une nouvelle.
+        Ok(Some((_, _, true))) => {
+            let _ = tx.rollback().await;
+            return reponse_erreur(
+                &context,
+                StatusCode::NOT_FOUND,
+                "INVITATION_INVALID",
+                MESSAGE_INVITATION_INVALIDE,
+                vec![],
+            );
+        }
+        Ok(Some((id, _, _))) => {
+            // L'accès rendu est celui que l'invitation annonce : ses droits ont
+            // été contrôlés, pas ceux que la personne avait avant son départ.
+            let retrait: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+                "DELETE FROM membership_role_assignments
+                 WHERE tenant_id = $1 AND membership_id = $2
+                 RETURNING coalesce(role_code, custom_role_id::text)",
+            )
+            .bind(tenant.as_uuid())
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await;
+            roles_retires = match retrait {
+                Ok(roles) => roles,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return erreur_interne(&context, &err);
+                }
+            };
             let maj: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
                 "UPDATE tenant_memberships
                  SET status = 'active',
-                     is_owner = is_owner OR $2,
+                     is_owner = $2,
                      joined_at = COALESCE(joined_at, now()),
                      updated_at = now(),
                      version = version + 1
@@ -876,8 +928,7 @@ pub async fn accepter_invitation(
     // n'en porte pas. Si le rôle n'est plus résolvable ou applicable à
     // l'acceptation (rôle personnalisé supprimé ou désactivé, secondaire
     // désactivé), l'activation reste valide et aucune attribution n'est
-    // créée ; une attribution déjà présente (réactivation d'une appartenance)
-    // n'est pas dupliquée.
+    // créée.
     let role = match resoudre_role_par_code(&mut tx, &role_code).await {
         Ok(role) => role,
         Err(err) => {
@@ -921,9 +972,6 @@ pub async fn accepter_invitation(
             .await;
             match insertion {
                 Ok(_) => role_assignment_id = Some(assignment_id),
-                Err(err) if est_violation_unique(&err) => {
-                    // Le rôle est déjà attribué au membre : rien à faire.
-                }
                 Err(err) => {
                     let _ = tx.rollback().await;
                     return erreur_interne(&context, &err);
@@ -957,6 +1005,7 @@ pub async fn accepter_invitation(
         "mfa_removed": second_facteur_retire,
         "role_assigned": role_assignment_id.is_some(),
         "role_assignment_id": role_assignment_id,
+        "roles_removed": roles_retires,
         "is_initial_admin": administrateur_initial,
     });
     let avant_invitation = json!({ "status": "pending" });
@@ -1026,6 +1075,9 @@ pub async fn accepter_invitation(
             "account_created": account_created,
             // Faux : le compte existait déjà et garde son mot de passe.
             "password_set": premiere_preuve,
+            // Faux : la plateforme n'a pas encore ouvert l'établissement, et la
+            // connexion y serait refusée.
+            "tenant_active": etablissement_ouvert,
         })),
     )
         .into_response()

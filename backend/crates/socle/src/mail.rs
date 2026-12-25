@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 
-/// Délai de réponse à une demande de message : le même que l'adresse ait un
-/// compte ou non.
+/// Délai de réponse à une demande de message ou à une connexion refusée : le même
+/// que l'adresse ait un compte ou non.
 pub const DELAI_REPONSE: Duration = Duration::from_millis(400);
 
 /// Envois simultanés ; au-delà, une demande est refusée plutôt que gardée en

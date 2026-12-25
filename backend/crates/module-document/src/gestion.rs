@@ -181,6 +181,8 @@ pub struct Capacites {
     pub equipe: bool,
     pub deposer: bool,
     pub supprimer: bool,
+    /// Supprimer aussi ce qui vaut pour toutes les classes.
+    pub supprimer_partout: bool,
 }
 
 impl Capacites {
@@ -190,12 +192,18 @@ impl Capacites {
             equipe: droits.equipe(),
             deposer: op.peut(DEPOT),
             supprimer: op.peut(SUPPRESSION),
+            supprimer_partout: droits.vaut_partout(SUPPRESSION),
         }
     }
 
     /// L'auteur d'un dépôt peut le retirer tant que personne n'a pu le lire.
     fn peut_supprimer(&self, document: &Document) -> bool {
-        self.supprimer
+        let permise = if document.owner_type == "school" {
+            self.supprimer_partout
+        } else {
+            self.supprimer
+        };
+        permise
             || (self.deposer
                 && document.uploaded_by == self.acteur
                 && document.status != "available")
@@ -499,6 +507,8 @@ pub async fn supprimer(
              OR EXISTS (SELECT 1 FROM contracts WHERE tenant_id = $1 AND signed_document_id = $2)
              OR EXISTS (SELECT 1 FROM expenses WHERE tenant_id = $1 AND document_id = $2)
              OR EXISTS (SELECT 1 FROM payroll_payments
+                         WHERE tenant_id = $1 AND document_id = $2)
+             OR EXISTS (SELECT 1 FROM payslip_payments
                          WHERE tenant_id = $1 AND document_id = $2)
              OR EXISTS (SELECT 1 FROM absence_justifications
                          WHERE tenant_id = $1 AND document_id = $2)",

@@ -14,6 +14,8 @@ use uuid::Uuid;
 enum Comportement {
     Accepte,
     RefuseDestinataire,
+    RefuseIdentifiants,
+    RefuseExpediteur,
     Sature,
     Muet,
 }
@@ -57,12 +59,18 @@ fn servir(mut flux: TcpStream, comportement: Comportement, journal: &Mutex<Vec<S
         ligne.clear();
         let suite = match commande.split([' ', ':']).next().unwrap_or_default() {
             "EHLO" | "HELO" => repondre("250-faux.local\r\n250-8BITMIME\r\n250 AUTH PLAIN"),
+            "AUTH" if comportement == Comportement::RefuseIdentifiants => {
+                repondre("535 5.7.8 mot de passe expire")
+            }
             "AUTH" => {
                 journal.lock().expect("verrou").push(commande);
                 repondre("235 2.7.0 accepte")
             }
             "RCPT" if comportement == Comportement::RefuseDestinataire => {
                 repondre("550 5.1.1 <inconnu@example.rdc> boite inexistante")
+            }
+            "RCPT" if comportement == Comportement::RefuseExpediteur => {
+                repondre("550 5.7.1 envoi non autorise")
             }
             "RCPT" if comportement == Comportement::Sature => repondre("451 4.3.0 plus tard"),
             "DATA" => {
@@ -164,6 +172,28 @@ fn un_refus_du_serveur_est_definitif_et_ne_cite_pas_l_adresse() {
         .expedier(&message(), None)
         .expect_err("saturation");
     assert!(!erreur.definitif, "une saturation se reprend");
+}
+
+#[test]
+fn un_reglage_a_corriger_ne_fait_perdre_aucun_message() {
+    let identifiants = [("SMTP_USERNAME", "ecole"), ("SMTP_PASSWORD", "expire")];
+    for (comportement, motif) in [
+        (
+            Comportement::RefuseIdentifiants,
+            "refus du serveur SMTP (code 535)",
+        ),
+        (
+            Comportement::RefuseExpediteur,
+            "refus du serveur SMTP (code 550)",
+        ),
+    ] {
+        let serveur = FauxSmtp::demarrer(comportement);
+        let transport =
+            TransportSmtp::nouveau(&configuration(serveur.port, &identifiants)).expect("transport");
+        let erreur = transport.expedier(&message(), None).expect_err("refus");
+        assert_eq!(erreur.motif, motif);
+        assert!(!erreur.definitif, "{motif} touche tous les messages");
+    }
 }
 
 #[test]

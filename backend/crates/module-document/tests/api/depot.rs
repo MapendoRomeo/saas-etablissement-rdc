@@ -151,6 +151,36 @@ async fn une_url_de_lecture_ne_permet_pas_d_ecrire() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn des_depots_simultanes_respectent_le_nombre_d_envois_en_cours() {
+    let atelier = Atelier::nouveau(None).await;
+    let banc = &atelier.banc;
+    // Vingt-neuf envois en cours : il en reste un.
+    sqlx::query(
+        "INSERT INTO documents
+             (id, tenant_id, owner_type, category, title, original_filename, mime_type, size_bytes,
+              storage_path, uploaded_by, search_text)
+         SELECT gen_random_uuid(), $1, 'school', 'other', 'Envoi', 'envoi.pdf', 'application/pdf',
+                10, 'depot/' || n, $2, 'envoi' FROM generate_series(1, 29) n",
+    )
+    .bind(banc.tenant)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("envois en cours");
+    let demander = async || {
+        atelier
+            .demander(&banc.directeur, saisie("school", None, "regulation"))
+            .await
+            .0
+    };
+    let (a, b, c) = tokio::join!(demander(), demander(), demander());
+    let mut statuts = [a, b, c].map(|statut| statut.as_u16());
+    statuts.sort_unstable();
+    assert_eq!(statuts, [201, 409, 409]);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn les_saisies_invalides_sont_refusees_avec_leur_champ() {
     let atelier = Atelier::nouveau(Some(Clamd::Normal)).await;
     let banc = &atelier.banc;

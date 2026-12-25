@@ -980,3 +980,52 @@ async fn bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenant
 
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requiert PostgreSQL (DATABASE_URL) — exécuté en CI ou avec --include-ignored"]
+async fn une_bascule_ne_dispense_pas_du_second_facteur_impose() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    let (autre, _) = banc.autre_etablissement().await;
+    let appartenance = creer_appartenance(&banc.admin, TenantId::from_uuid(autre), compte.user_id)
+        .await
+        .expect("seconde école");
+    sqlx::query(
+        "INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, role_code, assigned_by)
+         VALUES ($1, $2, $3, 'system', 'COMPTABLE', $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(autre)
+    .bind(appartenance)
+    .bind(compte.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("comptable de la seconde école");
+
+    let cible = json!({ "tenant_id": autre });
+    let (statut, corps) = banc
+        .appeler("POST", CHEMIN_BASCULE, &compte, Some(cible.clone()))
+        .await;
+    assert_eq!(statut, StatusCode::UNAUTHORIZED, "{corps}");
+    assert_eq!(corps["code"], "SESSION_INVALID");
+    // La session ouverte dans la première école n'est pas coupée.
+    let (statut, _) = banc.appeler("GET", "/api/v1/me", &compte, None).await;
+    assert_eq!(statut, StatusCode::OK);
+
+    for sql in [
+        "INSERT INTO mfa_credentials (user_id, secret_encrypted, enabled_at)
+         VALUES ($1, repeat('a', 64), now())",
+        "UPDATE users SET mfa_enabled = true WHERE id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(compte.user_id)
+            .execute(&banc.admin)
+            .await
+            .expect("second facteur");
+    }
+    let (statut, corps) = banc
+        .appeler("POST", CHEMIN_BASCULE, &compte, Some(cible))
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+}

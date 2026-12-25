@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { POST as selectionPOST } from "@/app/api/auth/select-tenant/route";
 import { GET as sessionGET } from "@/app/api/auth/session/route";
 import { POST as logoutPOST } from "@/app/api/auth/logout/route";
+import { reinitialiserRafraichissements } from "@/lib/auth/rafraichissement";
 
 /**
  * Relais BFF de sélection / bascule d'établissement, de session courante et
  * de déconnexion (US-02-04, UX-AUTH-02) : décision select vs switch selon le
- * cookie de session, jeton `Bearer` transmis uniquement côté serveur, cookies
+ * ticket de sélection, jeton `Bearer` transmis uniquement côté serveur, cookies
  * `HttpOnly` de session et de purge, erreurs génériques sans fuite.
  */
 
@@ -64,7 +65,25 @@ function corpsSessionOuverte(tenant: typeof ALPHA, memberships: typeof ALPHA[]) 
   });
 }
 
+/** Réponse de l'API à une prolongation : l'accès du navigateur a expiré. */
+const PROLONGATION = JSON.stringify({
+  access_token: "acces-prolonge",
+  refresh_token: "rafraichissement-prolonge",
+  expires_in: 900,
+  refresh_expires_in: 2592000,
+});
+
+function appelsApi(fetchMock: ReturnType<typeof vi.fn>): [string, string?][] {
+  return (fetchMock.mock.calls as [string, RequestInit][]).map(
+    ([url, init]) => [
+      url.replace("http://backend.test/api/v1/auth/", ""),
+      (init.headers as Record<string, string>).Authorization,
+    ],
+  );
+}
+
 afterEach(() => {
+  reinitialiserRafraichissements();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -139,10 +158,7 @@ describe("BFF — sélection / bascule d'établissement", () => {
     const reponse = await selectionPOST(
       requete(ROUTE, {
         method: "POST",
-        corps: JSON.stringify({
-          tenant_id: "t-2",
-          selection_ticket: "ticket-ignore-en-bascule",
-        }),
+        corps: JSON.stringify({ tenant_id: "t-2" }),
         cookie: "autre=1; saas_access=jeton-acces-cookie; theme=clair",
       }),
     );
@@ -159,6 +175,64 @@ describe("BFF — sélection / bascule d'établissement", () => {
     const entetes = init.headers as Record<string, string>;
     expect(entetes.Authorization).toBe("Bearer jeton-acces-cookie");
     expect(JSON.parse(String(init.body))).toEqual({ tenant_id: "t-2" });
+  });
+
+  it("ouvre l'école au compte qui vient de se connecter, même si une autre session est restée ouverte", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        reponseApi(200, corpsSessionOuverte(BETA, [ALPHA, BETA])),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await selectionPOST(
+      requete(ROUTE, {
+        method: "POST",
+        corps: JSON.stringify({
+          tenant_id: "t-2",
+          selection_ticket: "ticket-selection-test",
+        }),
+        cookie: "saas_access=acces-d-un-collegue; saas_refresh=autre-session",
+      }),
+    );
+
+    expect(reponse.status).toBe(200);
+    expect(appelsApi(fetchMock)).toEqual([["select-tenant", undefined]]);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      selection_ticket: "ticket-selection-test",
+      tenant_id: "t-2",
+    });
+  });
+
+  it("prolonge la session avant une bascule quand son accès a expiré, et garde les cookies de la nouvelle école", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reponseApi(200, PROLONGATION))
+      .mockResolvedValueOnce(
+        reponseApi(200, corpsSessionOuverte(BETA, [ALPHA, BETA])),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await selectionPOST(
+      requete(ROUTE, {
+        method: "POST",
+        corps: JSON.stringify({ tenant_id: "t-2" }),
+        cookie: "saas_refresh=r-bascule",
+      }),
+    );
+
+    expect(reponse.status).toBe(200);
+    expect(appelsApi(fetchMock)).toEqual([
+      ["refresh", undefined],
+      ["switch-tenant", "Bearer acces-prolonge"],
+    ]);
+    const cookies = reponse.headers.getSetCookie();
+    expect(cookies).toHaveLength(2);
+    expect(cookies[0]).toContain("saas_access=jeton-acces-nouveau");
+    expect(cookies[1]).toContain("saas_refresh=jeton-rafraichissement-nouveau");
   });
 
   it("refuse sans cookie ni ticket sans appeler l'API", async () => {
@@ -381,6 +455,28 @@ describe("BFF — déconnexion", () => {
     expect(init.method).toBe("POST");
     const entetes = init.headers as Record<string, string>;
     expect(entetes.Authorization).toBe("Bearer jeton-acces-cookie");
+  });
+
+  it("ferme aussi la session côté serveur quand son accès a expiré", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reponseApi(200, PROLONGATION))
+      .mockResolvedValueOnce(reponseApi(204, ""));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await logoutPOST(
+      requete(ROUTE, { method: "POST", cookie: "saas_refresh=r-sortie" }),
+    );
+
+    expect(reponse.status).toBe(200);
+    expect(appelsApi(fetchMock)).toEqual([
+      ["refresh", undefined],
+      ["logout", "Bearer acces-prolonge"],
+    ]);
+    const cookies = reponse.headers.getSetCookie();
+    expect(cookies).toHaveLength(3);
+    for (const cookie of cookies) expect(cookie).toContain("Max-Age=0");
   });
 
   it("purge les cookies même sans cookie envoyé ou quand l'API est injoignable", async () => {
