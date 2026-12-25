@@ -454,46 +454,61 @@ impl Cours {
     }
 }
 
-/// Requête des cours planifiés, complétée par un filtre littéral. `$1` est
-/// l'établissement ; `pr.id` l'enseignant : celui de l'affectation active pour
-/// un brouillon, celui enregistré à la publication sinon.
+/// Requête des cours planifiés, complétée par un filtre littéral sur `t`
+/// (emploi du temps), `e` (séance), `s` (créneau), `a` (affectation active) et
+/// `pe` (période). `$1` est l'établissement. L'enseignant est celui de
+/// l'affectation active pour un brouillon, celui enregistré à la publication
+/// sinon.
+///
+/// Les séances se choisissent d'abord, les noms s'y joignent ensuite : PostgreSQL
+/// estime une école d'après la moyenne de toutes, et comparait sinon chaque
+/// enseignant à chaque séance d'une grande école.
 macro_rules! requete_cours {
     ($filtre:literal) => {
         concat!(
-            "SELECT e.id, e.timetable_id, t.status AS timetable_status, t.academic_year_id,
-                    t.academic_period_id AS period_id, pe.name AS period_name, t.class_id, c.display_name AS class_name, y.education_level_id,
-                    e.class_subject_id, cs.active AS course_active,
+            "WITH cours AS MATERIALIZED (
+                 SELECT e.id, e.tenant_id, e.timetable_id, e.class_subject_id, e.room_id,
+                        t.status, t.academic_year_id, t.academic_period_id, t.class_id,
+                        pe.name AS period_name, a.teacher_id AS assigned_id,
+                        CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
+                             ELSE e.teacher_id END AS teacher_id,
+                        s.id AS slot_id, s.label, s.active AS slot_active, s.day_of_week,
+                        s.start_time, s.end_time
+                 FROM timetables t
+                 JOIN timetable_entries e ON e.tenant_id = t.tenant_id AND e.timetable_id = t.id
+                 JOIN time_slots s ON s.tenant_id = e.tenant_id AND s.id = e.time_slot_id
+                 LEFT JOIN teaching_assignments a
+                   ON a.tenant_id = e.tenant_id AND a.class_subject_id = e.class_subject_id
+                  AND a.status = 'active'
+                 LEFT JOIN academic_periods pe
+                   ON pe.tenant_id = t.tenant_id AND pe.id = t.academic_period_id
+                 WHERE t.tenant_id = $1 AND ",
+            $filtre,
+            ")
+             SELECT co.id, co.timetable_id, co.status AS timetable_status, co.academic_year_id,
+                    co.academic_period_id AS period_id, co.period_name, co.class_id,
+                    c.display_name AS class_name, y.education_level_id,
+                    co.class_subject_id, cs.active AS course_active,
                     m.id AS subject_id, m.name AS subject_name,
                     pr.id AS teacher_id, p.last_name, p.middle_name, p.first_name,
-                    (a.id IS NOT NULL AND pa.status = 'active') AS assigned,
-                    coalesce(a.teacher_id = pr.id, false) AS teacher_current,
-                    e.room_id, r.name AS room_name, r.active AS room_active,
-                    s.id AS slot_id, s.label AS slot_label, s.active AS slot_active,
-                    s.day_of_week, s.start_time, s.end_time
-             FROM timetables t
-             JOIN timetable_entries e ON e.tenant_id = t.tenant_id AND e.timetable_id = t.id
-             JOIN time_slots s ON s.tenant_id = e.tenant_id AND s.id = e.time_slot_id
-             JOIN classes c ON c.tenant_id = t.tenant_id AND c.id = t.class_id
+                    coalesce(pa.status = 'active', false) AS assigned,
+                    coalesce(co.assigned_id = pr.id, false) AS teacher_current,
+                    co.room_id, r.name AS room_name, r.active AS room_active,
+                    co.slot_id, co.label AS slot_label, co.slot_active,
+                    co.day_of_week, co.start_time, co.end_time
+             FROM cours co
+             JOIN classes c ON c.tenant_id = co.tenant_id AND c.id = co.class_id
              JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
              JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
-             JOIN class_subjects cs ON cs.tenant_id = e.tenant_id AND cs.id = e.class_subject_id
+             JOIN class_subjects cs ON cs.tenant_id = co.tenant_id AND cs.id = co.class_subject_id
              JOIN subject_offerings o
                ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
              JOIN subjects m ON m.tenant_id = o.tenant_id AND m.id = o.subject_id
-             LEFT JOIN teaching_assignments a
-               ON a.tenant_id = e.tenant_id AND a.class_subject_id = e.class_subject_id
-              AND a.status = 'active'
-             LEFT JOIN teachers pa ON pa.tenant_id = a.tenant_id AND pa.id = a.teacher_id
-             JOIN teachers pr ON pr.tenant_id = e.tenant_id AND pr.id =
-                  CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
-                       ELSE e.teacher_id END
+             LEFT JOIN teachers pa ON pa.tenant_id = co.tenant_id AND pa.id = co.assigned_id
+             JOIN teachers pr ON pr.tenant_id = co.tenant_id AND pr.id = co.teacher_id
              JOIN persons p ON p.tenant_id = pr.tenant_id AND p.id = pr.person_id
-             LEFT JOIN rooms r ON r.tenant_id = e.tenant_id AND r.id = e.room_id
-             LEFT JOIN academic_periods pe
-               ON pe.tenant_id = t.tenant_id AND pe.id = t.academic_period_id
-             WHERE t.tenant_id = $1 AND ",
-            $filtre,
-            " ORDER BY s.day_of_week, s.start_time, c.display_name"
+             LEFT JOIN rooms r ON r.tenant_id = co.tenant_id AND r.id = co.room_id
+             ORDER BY co.day_of_week, co.start_time, c.display_name"
         )
     };
 }

@@ -364,7 +364,8 @@ pub async fn du_brouillon(
     let salles: BTreeSet<Uuid> = brouillon.iter().filter_map(|c| c.room_id).collect();
     let autres: Vec<Cours> = sqlx::query_as(requete_cours!(
         "t.academic_year_id = $2 AND t.class_id <> $3 AND t.status IN ('published', 'draft')
-         AND (pr.id = ANY($4) OR e.room_id = ANY($5))"
+         AND (CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
+                   ELSE e.teacher_id END = ANY($4) OR e.room_id = ANY($5))"
     ))
     .bind(tenant_id)
     .bind(premier.academic_year_id)
