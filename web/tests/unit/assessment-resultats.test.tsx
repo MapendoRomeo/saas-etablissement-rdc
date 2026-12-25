@@ -5,12 +5,18 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EcranResultats } from "@/features/assessment/resultats";
 import { rendreEcran, simulerApi } from "../aide/ecran";
+import { allerA } from "../aide/navigation";
 import { COURS, DETAIL_COURS, RESULTATS } from "./assessment-jeu";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  allerA("/");
+});
 
 const base = {
-  "GET /assessment/courses": { corps: { items: [COURS] } },
+  "GET /assessment/courses": {
+    corps: { items: [COURS], page: 1, page_size: 100, total: 1 },
+  },
   "GET /assessment/courses/co-1": { corps: DETAIL_COURS },
 };
 const direction = { permissions: ["grade.read", "grade.update"] };
@@ -66,6 +72,56 @@ describe("résultats de classe", () => {
     expect(feuille).toHaveTextContent("place 2 sur 2");
     expect(feuille).toHaveTextContent("1 note manquante");
     expect(feuille).toHaveTextContent("Sans résultat");
+  });
+
+  it("propose toutes les classes, lues dans leur propre liste", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      ...base,
+      "GET /academics/classes": {
+        corps: {
+          items: Array.from({ length: 101 }, (_, rang) => ({
+            id: `cl-${rang + 1}`,
+            display_name: `Classe ${rang + 1}`,
+          })),
+        },
+      },
+      "GET /assessment/results": { corps: RESULTATS },
+    });
+    rendreEcran(<EcranResultats />, {
+      url: "/enseignement/resultats",
+      session: { permissions: [...direction.permissions, "academic.class.read"] },
+    });
+    await user.click(await screen.findByRole("combobox", { name: "Classe" }));
+    await user.click(await screen.findByRole("option", { name: "Classe 101" }));
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.some(
+          ([a]) =>
+            a.chemin === "/assessment/results" &&
+            a.recherche.get("class_id") === "cl-101",
+        ),
+      ).toBe(true),
+    );
+    // Un seul cours suffit alors : il donne les périodes de l'année.
+    const cours = appels.mock.calls.filter(
+      ([a]) => a.chemin === "/assessment/courses",
+    );
+    expect(cours.map(([a]) => a.recherche.get("page_size"))).toEqual(["1"]);
+  });
+
+  it("dit quand les cours suivis ne donnent pas toutes les classes", async () => {
+    simulerApi({
+      ...base,
+      "GET /assessment/courses": {
+        corps: { items: [COURS], page: 1, page_size: 100, total: 130 },
+      },
+      "GET /assessment/results": { corps: RESULTATS },
+    });
+    rendreEcran(<EcranResultats />, { session: direction });
+    expect(
+      await screen.findByText(/premiers cours sur 130\. Pour les voir toutes/),
+    ).toBeInTheDocument();
   });
 
   it("propose le calcul quand les résultats sont périmés", async () => {

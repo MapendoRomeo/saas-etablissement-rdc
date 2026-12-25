@@ -33,6 +33,7 @@ use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use iam::DroitsActeur;
+use kernel::texte::normaliser;
 use kernel::{TenantId, UserId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -571,9 +572,33 @@ const fn taille_par_defaut() -> i64 {
     25
 }
 
+/// Éléments d'une page, au plus (US-25-01).
+const TAILLE_MAX: i64 = 100;
+
+/// Pagination des listes qui ont d'abord rendu tout : sans `page_size`, elles
+/// rendent cent éléments et non vingt-cinq, car des téléphones déjà installés
+/// les lisent sans rien demander.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct PaginationLarge {
+    #[serde(default = "premiere_page")]
+    page: i64,
+    #[serde(default = "taille_maximale")]
+    page_size: i64,
+}
+
+const fn taille_maximale() -> i64 {
+    TAILLE_MAX
+}
+
+impl From<PaginationLarge> for Pagination {
+    fn from(PaginationLarge { page, page_size }: PaginationLarge) -> Self {
+        Self { page, page_size }
+    }
+}
+
 impl Pagination {
     pub fn limite(&self) -> i64 {
-        self.page_size.clamp(1, 100)
+        self.page_size.clamp(1, TAILLE_MAX)
     }
 
     pub fn decalage(&self) -> i64 {
@@ -591,8 +616,39 @@ pub fn page<T: Serialize>(items: Vec<T>, total: i64, pagination: &Pagination) ->
     })
 }
 
+/// Mots d'une recherche, sans casse ni accents, pour [`contient_les_mots!`].
+/// Vide : pas de filtre.
+pub fn mots_recherche(saisie: Option<&str>) -> Vec<String> {
+    normaliser(saisie.unwrap_or_default())
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Condition SQL : le texte contient chaque mot du paramètre `text[]`, dans
+/// n'importe quel ordre, sans casse ni accents. Elle lit chaque ligne : pour une
+/// liste d'une école ou de la plateforme, pas pour une table qui grossit.
+/// Les capitales accentuées sont nommées : `lower` les laisse telles quelles
+/// dans une base de locale `C`.
+#[macro_export]
+macro_rules! contient_les_mots {
+    ($texte:literal, $mots:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM unnest(",
+            $mots,
+            "::text[]) mot WHERE strpos(replace(replace(translate(lower(",
+            $texte,
+            "), 'ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝŸŒÆàáâãäåçèéêëìíîïñòóôõöùúûüýÿ',
+                 'aaaaaaceeeeiiiinooooouuuuyyœæaaaaaaceeeeiiiinooooouuuuyy'),
+                 'œ', 'oe'), 'æ', 'ae'), mot) = 0)"
+        )
+    };
+}
+
 #[cfg(test)]
 mod tests {
+    use axum::extract::Query;
+
     use super::*;
 
     #[test]
@@ -607,6 +663,30 @@ mod tests {
             page_size: 0,
         };
         assert_eq!((nulle.limite(), nulle.decalage()), (1, 0));
+    }
+
+    #[test]
+    fn une_liste_autrefois_complete_rend_cent_elements_sans_page_size() {
+        let lire = |requete: &str| {
+            let uri = format!("/liste?{requete}").parse().expect("adresse");
+            let Query(large) = Query::<PaginationLarge>::try_from_uri(&uri).expect("lecture");
+            let pagination = Pagination::from(large);
+            (pagination.limite(), pagination.decalage())
+        };
+        assert_eq!(lire(""), (100, 0));
+        assert_eq!(lire("page=2"), (100, 100));
+        assert_eq!(lire("page=3&page_size=20"), (20, 40));
+        assert_eq!(lire("page_size=1000"), (100, 0));
+    }
+
+    #[test]
+    fn une_recherche_se_decoupe_en_mots_sans_accents() {
+        assert_eq!(
+            mots_recherche(Some("  Élodie  N'Goma ")),
+            ["elodie", "n", "goma"]
+        );
+        assert!(mots_recherche(Some(" - ")).is_empty());
+        assert!(mots_recherche(None).is_empty());
     }
 
     #[tokio::test]

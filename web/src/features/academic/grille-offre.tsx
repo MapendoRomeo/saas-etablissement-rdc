@@ -160,6 +160,10 @@ export function GrilleOffre({
                     {erreurs.join(" ")}
                   </span>
                 ) : null}
+                {/* Au téléphone, l'état n'a pas de colonne : il suit le nom. */}
+                <span className="block text-caption text-texte-2 md:hidden">
+                  {ligne.etat}
+                </span>
               </th>
               {COLONNES.map(({ cle, annonce }) => {
                 const invite =

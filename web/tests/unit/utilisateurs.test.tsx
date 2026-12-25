@@ -6,12 +6,13 @@ import { FicheUtilisateur } from "@/features/utilisateurs/fiche-utilisateur";
 import { FormulaireInvitation } from "@/features/utilisateurs/formulaire-invitation";
 import { ListeUtilisateurs } from "@/features/utilisateurs/liste-utilisateurs";
 import { formatDate, formatTime } from "@/lib/format";
-import { rendreEcran } from "../aide/ecran";
+import { rendreEcran, simulerApi, type AppelRecu } from "../aide/ecran";
 
 /**
  * Écrans du cycle de vie des utilisateurs (US-03-05, US-03-06, FR-IAM-001,
  * FR-IAM-003, FR-IAM-007, FR-IAM-009, FR-IAM-011, FR-IAM-013, FR-IAM-015,
- * UX-IAM-01/02/03/06) : liste filtrable avec invitations en attente,
+ * UX-IAM-01/02/03/06) : liste cherchée, filtrée et paginée par le serveur
+ * (US-25-01) avec invitations en attente,
  * formulaire d'invitation (validation, rôles système et personnalisés, succès
  * avec ou sans e-mail, jeton jamais affiché), fiche utilisateur (onglets,
  * rôles attribués chargés à la demande, attribution d'un rôle système ou
@@ -277,12 +278,37 @@ afterEach(() => {
 /* Liste des utilisateurs (UX-IAM-01)                                         */
 /* -------------------------------------------------------------------------- */
 
-const rendreListe = (permissions = ["user.read", "user.create"]) =>
-  rendreEcran(<ListeUtilisateurs />, { session: { permissions } });
+const rendreListe = (
+  permissions = ["user.read", "user.create"],
+  url = "/administration/utilisateurs",
+) => rendreEcran(<ListeUtilisateurs />, { url, session: { permissions } });
+
+const page = (items: unknown[], total = items.length) => ({
+  corps: { items, page: 1, page_size: 25, total },
+});
+
+/** Une page telle que la découpe le serveur, d'après la requête reçue. */
+function decouper(elements: readonly unknown[], { recherche }: AppelRecu) {
+  const numero = Number(recherche.get("page") ?? 1);
+  const taille = Math.min(100, Number(recherche.get("page_size") ?? 100));
+  return page(
+    elements.slice((numero - 1) * taille, numero * taille),
+    elements.length,
+  );
+}
+
+const CENT_UN_MEMBRES = Array.from({ length: 101 }, (_, rang) => ({
+  ...MEMBRE,
+  id: `0195f000-0000-7000-8000-000000001${String(rang).padStart(3, "0")}`,
+  email: `membre${rang + 1}@example.rdc`,
+}));
 
 describe("ListeUtilisateurs", () => {
   it("ne propose d'inviter qu'à qui peut le faire", async () => {
-    installerFetch(reponse(200, { users: [OWNER], invitations: [] }));
+    simulerApi({
+      "GET /api/users": page([OWNER]),
+      "GET /api/invitations": page([]),
+    });
     rendreListe(["user.read"]);
     expect((await screen.findAllByText(OWNER.email)).length).toBeGreaterThan(0);
     expect(
@@ -291,22 +317,28 @@ describe("ListeUtilisateurs", () => {
   });
 
   it("affiche membres, statuts et invitations en attente, puis navigue", async () => {
-    const fetchMock = installerFetch(
-      reponse(200, {
-        users: [OWNER, MEMBRE],
-        invitations: [{ ...INVITATION, token: "jeton-qui-ne-doit-pas-etre-affiche" }],
-      }),
-    );
+    simulerApi({
+      "GET /api/users": page([
+        OWNER,
+        { ...MEMBRE, display_name: "Mukendi Jean" },
+      ]),
+      "GET /api/invitations": page([
+        { ...INVITATION, token: "jeton-qui-ne-doit-pas-etre-affiche" },
+      ]),
+    });
     const user = userEvent.setup({ delay: null });
     rendreListe();
 
     expect(
       (await screen.findAllByText(OWNER.email)).length,
     ).toBeGreaterThan(0);
+    // Le nom de la personne rattachée d'abord, son adresse ensuite.
+    expect(screen.getAllByText("Mukendi Jean").length).toBeGreaterThan(0);
     expect(screen.getAllByText(MEMBRE.email).length).toBeGreaterThan(0);
+    expect(screen.getByText("2 membres")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "2 membres dans l'établissement. Ouvrez la fiche d'un membre pour lui attribuer ou retirer un rôle dans une portée donnée, avec effet immédiat.",
+        "Ouvrez la fiche d'un membre pour lui attribuer ou retirer un rôle dans une portée donnée, avec effet immédiat.",
       ),
     ).toBeInTheDocument();
 
@@ -318,14 +350,11 @@ describe("ListeUtilisateurs", () => {
 
     // Invitations en attente, sans jeton affiché.
     expect(
-      screen.getByRole("heading", { name: "Invitations en attente (1)" }),
+      await screen.findByRole("heading", { name: "Invitations en attente (1)" }),
     ).toBeInTheDocument();
     expect(screen.getAllByText(INVITATION.email).length).toBeGreaterThan(0);
     expect(screen.getAllByText("ENSEIGNANT").length).toBeGreaterThan(0);
     expect(screen.queryByText(/jeton-qui-ne-doit-pas/)).not.toBeInTheDocument();
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/users");
 
     await user.click(
       screen.getByRole("button", { name: "Inviter un utilisateur" }),
@@ -345,62 +374,106 @@ describe("ListeUtilisateurs", () => {
     }
   });
 
-  it("filtre les membres par statut et affiche l'état vide des invitations", async () => {
-    installerFetch(reponse(200, { users: [OWNER, MEMBRE], invitations: [] }));
+  it("atteint le cent unième membre et la cent unième invitation page par page", async () => {
+    simulerApi({
+      "GET /api/users": (appel) => decouper(CENT_UN_MEMBRES, appel),
+      "GET /api/invitations": (appel) =>
+        decouper(
+          CENT_UN_MEMBRES.map(({ id, email }) => ({
+            ...INVITATION,
+            id,
+            email: `invite-${email}`,
+          })),
+          appel,
+        ),
+    });
     const user = userEvent.setup({ delay: null });
     rendreListe();
 
+    expect(await screen.findByText("101 membres")).toBeInTheDocument();
+    const pagesMembres = screen.getByRole("navigation", { name: "Pagination" });
+    expect(pagesMembres).toHaveTextContent("Page 1 sur 5");
+    expect(screen.queryByText("membre101@example.rdc")).not.toBeInTheDocument();
+    for (let suivante = 2; suivante <= 5; suivante += 1) {
+      await user.click(
+        within(pagesMembres).getByRole("button", { name: "Suivant" }),
+      );
+      await waitFor(() =>
+        expect(pagesMembres).toHaveTextContent(`Page ${suivante} sur 5`),
+      );
+    }
     expect(
-      (await screen.findAllByText(OWNER.email)).length,
+      (await screen.findAllByText("membre101@example.rdc")).length,
     ).toBeGreaterThan(0);
+
     expect(
-      screen.getByText("Aucune invitation en attente"),
+      screen.getByRole("heading", { name: "Invitations en attente (101)" }),
     ).toBeInTheDocument();
+    const pagesInvitations = screen.getByRole("navigation", {
+      name: "Pagination des invitations",
+    });
+    for (let suivante = 2; suivante <= 6; suivante += 1) {
+      await user.click(
+        within(pagesInvitations).getByRole("button", { name: "Suivant" }),
+      );
+      await waitFor(() =>
+        expect(pagesInvitations).toHaveTextContent(`Page ${suivante} sur 6`),
+      );
+    }
+    expect(
+      await screen.findByText("invite-membre101@example.rdc"),
+    ).toBeInTheDocument();
+  });
+
+  it("cherche, filtre et trie sur le serveur, pas dans la page affichée", async () => {
+    const appels = simulerApi({
+      "GET /api/users": ({ recherche }) =>
+        page(recherche.get("status") === "suspended" ? [MEMBRE] : [OWNER, MEMBRE]),
+      "GET /api/invitations": page([]),
+    });
+    const user = userEvent.setup({ delay: null });
+    rendreListe();
+    const derniere = () =>
+      appels.mock.calls
+        .map(([appel]) => appel)
+        .filter(({ chemin }) => chemin === "/api/users")
+        .at(-1)!.recherche;
+
+    const tableau = await screen.findByRole("table", {
+      name: "Utilisateurs de l'établissement",
+    });
+    expect(
+      await screen.findByText("Aucune invitation en attente"),
+    ).toBeInTheDocument();
+    for (const [titre, tri] of [
+      ["Utilisateur", "email"],
+      ["Utilisateur", "-email"],
+      ["Dernière connexion", "last_login_at"],
+    ] as const) {
+      await user.click(within(tableau).getByRole("button", { name: titre }));
+      await waitFor(() => expect(derniere().get("sort")).toBe(tri));
+    }
 
     await user.click(
       screen.getByRole("combobox", { name: "Filtrer par statut" }),
     );
     await user.click(await screen.findByRole("option", { name: "Désactivé" }));
-
     await waitFor(() => {
       expect(screen.queryAllByText(OWNER.email)).toHaveLength(0);
     });
     expect(screen.getAllByText(MEMBRE.email).length).toBeGreaterThan(0);
-  });
+    expect(derniere().get("status")).toBe("suspended");
 
-  it("trie les membres par colonne ; qui ne s'est jamais connecté reste en fin", async () => {
-    installerFetch(reponse(200, { users: [OWNER, MEMBRE], invitations: [] }));
-    const user = userEvent.setup({ delay: null });
-    rendreListe();
-    const tableau = await screen.findByRole("table", {
-      name: "Utilisateurs de l'établissement",
-    });
-    const ordre = () =>
-      within(tableau)
-        .getAllByRole("link")
-        .map((lien) => lien.getAttribute("href")?.split("/").at(-1));
-    expect(ordre()).toEqual([OWNER_ID, USER_ID]);
-
-    const parNom = within(tableau).getByRole("button", { name: "Utilisateur" });
-    await user.click(parNom);
-    expect(ordre()).toEqual([USER_ID, OWNER_ID]);
-    expect(
-      within(tableau).getByRole("columnheader", { name: "Utilisateur" }),
-    ).toHaveAttribute("aria-sort", "ascending");
-    await user.click(parNom);
-    expect(ordre()).toEqual([OWNER_ID, USER_ID]);
-
-    const parConnexion = within(tableau).getByRole("button", {
-      name: "Dernière connexion",
-    });
-    await user.click(parConnexion);
-    expect(ordre()).toEqual([USER_ID, OWNER_ID]);
-    await user.click(parConnexion);
-    expect(ordre()).toEqual([USER_ID, OWNER_ID]);
+    await user.type(
+      screen.getByRole("searchbox", { name: "Rechercher par nom ou e-mail…" }),
+      "mukendi",
+    );
+    await waitFor(() => expect(derniere().get("q")).toBe("mukendi"));
+    expect(derniere().get("page")).toBe("1");
   });
 
   it("ramène à la connexion quand la session n'est plus valide", async () => {
-    installerFetch(erreurApi(401, "SESSION_INVALID"));
+    installerFetchRoutes(() => erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup({ delay: null });
     rendreListe();
 
@@ -414,7 +487,7 @@ describe("ListeUtilisateurs", () => {
   });
 
   it("explique un refus de permission et propose de réessayer après une panne", async () => {
-    installerFetch(erreurApi(403, "FORBIDDEN"));
+    installerFetchRoutes(() => erreurApi(403, "FORBIDDEN"));
     const premier = rendreListe();
 
     expect(await screen.findByText("Accès non autorisé")).toBeInTheDocument();
@@ -425,19 +498,23 @@ describe("ListeUtilisateurs", () => {
     ).toBeInTheDocument();
     premier.unmount();
 
-    const fetchMock = installerFetch(
-      erreurApi(503, "SERVICE_UNAVAILABLE", "req_users_1"),
-      reponse(200, { users: [OWNER], invitations: [] }),
-    );
+    let enPanne = true;
+    simulerApi({
+      "GET /api/users": () =>
+        enPanne
+          ? erreurApi(503, "SERVICE_UNAVAILABLE", "req_users_1")
+          : page([OWNER]),
+      "GET /api/invitations": page([]),
+    });
     const user = userEvent.setup({ delay: null });
     rendreListe();
 
     expect(await screen.findByText("req_users_1")).toBeInTheDocument();
+    enPanne = false;
     await user.click(screen.getByRole("button", { name: "Réessayer" }));
     expect(
       (await screen.findAllByText(OWNER.email)).length,
     ).toBeGreaterThan(0);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

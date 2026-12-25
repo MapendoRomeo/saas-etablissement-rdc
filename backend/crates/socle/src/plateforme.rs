@@ -6,7 +6,8 @@
 //!   un domaine unique, puis émet l'invitation expirante de l'administrateur
 //!   initial (`role_code = PROMOTEUR`, marqueur `is_initial_admin`).
 //! - `GET /api/v1/platform/tenants` : liste les établissements de la
-//!   plateforme (`saas.tenant.read`).
+//!   plateforme (`saas.tenant.read`), page par page, avec recherche par nom,
+//!   code ou domaine.
 //! - `POST /api/v1/platform/tenants/{tenant_id}/activate|suspend|reactivate|archive` :
 //!   transitions de cycle de vie motivées (`reason`, 5 à 500 caractères)
 //!   vérifiées en base (`saas.tenant.approve`, `saas.tenant.suspend`,
@@ -39,7 +40,7 @@
 //! erreur d'audit…), aucun tenant partiel n'est visible.
 
 use axum::Json;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
@@ -47,14 +48,19 @@ use iam::{
     generate_invitation_token, normalize_email,
 };
 use kernel::{TenantId, UserId};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::contient_les_mots;
 use crate::iam::{
     construire_message_invitation, erreur_interne, est_violation_unique, masquer_email,
     reponse_erreur, texte_obligatoire,
 };
 use crate::observability::RequestContext;
+use crate::requete::{
+    Acteur, ErreurApi, Pagination, PaginationLarge, Resultat, mots_recherche, page,
+};
 use crate::session::valider_bearer;
 use crate::state::AppState;
 
@@ -704,48 +710,88 @@ async fn exiger_permission_globale(
     }
 }
 
-/// `GET /api/v1/platform/tenants` — liste les établissements de la plateforme
-/// (`saas.tenant.read`).
-pub async fn lister_tenants(
-    State(state): State<AppState>,
-    Extension(context): Extension<RequestContext>,
-    headers: HeaderMap,
-) -> Response {
-    let session = match valider_bearer(&state, &context, &headers).await {
-        Ok(session) => session,
-        Err(reponse) => return reponse,
+/// États d'un établissement acceptés par `?status=`.
+const STATUTS_TENANT: [&str; 6] = [
+    "configuration",
+    "pending",
+    "active",
+    "past_due",
+    "suspended",
+    "archived",
+];
+
+/// Filtres de `GET /platform/tenants`.
+#[derive(Debug, Deserialize)]
+pub struct FiltresTenants {
+    /// Mots du nom, du code ou du domaine.
+    q: Option<String>,
+    status: Option<String>,
+}
+
+macro_rules! tenants_filtres {
+    () => {
+        concat!(
+            " FROM iam_lister_tenants_plateforme($1) t
+              WHERE ($2::text IS NULL OR t.status = $2) AND ",
+            contient_les_mots!(
+                "t.name || ' ' || t.code || ' ' || coalesce(t.domain, '')",
+                "$3"
+            )
+        )
     };
-    let acteur = session.user_id;
-    if let Err(reponse) = exiger_permission_globale(
-        &state,
-        &context,
-        acteur,
+}
+
+/// `GET /api/v1/platform/tenants` — établissements de la plateforme, le plus
+/// récent d'abord (`saas.tenant.read`).
+pub async fn lister_tenants(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Query(filtres): Query<FiltresTenants>,
+    Query(pagination): Query<PaginationLarge>,
+) -> Resultat {
+    exiger_permission_globale(
+        &etat,
+        &acteur.contexte,
+        acteur.user_id(),
         PERMISSION_PLATEFORME_LIRE_TENANTS,
         MESSAGE_PERMISSION_REFUSEE_CYCLE_VIE,
     )
-    .await
+    .await?;
+    let statut = filtres.status.filter(|statut| !statut.is_empty());
+    if statut
+        .as_deref()
+        .is_some_and(|statut| !STATUTS_TENANT.contains(&statut))
     {
-        return reponse;
+        return Err(ErreurApi::validation(vec![
+            "status : statut inconnu.".into(),
+        ]));
     }
-
-    let lignes: Result<Vec<LigneTenant>, sqlx::Error> = sqlx::query_as(
-        "SELECT tenant_id, code, name, status, establishment_type, country, domain,
-                activated_at, suspended_at, archived_at, created_at, updated_at
-         FROM iam_lister_tenants_plateforme($1)",
-    )
-    .bind(acteur)
-    .fetch_all(state.pool())
-    .await;
-    match lignes {
-        Ok(lignes) => {
-            let tenants: Vec<Value> = lignes
-                .into_iter()
-                .map(|ligne| EtablissementPlateforme::depuis_ligne(ligne).en_json())
-                .collect();
-            (StatusCode::OK, Json(json!({ "tenants": tenants }))).into_response()
-        }
-        Err(err) => erreur_interne(&context, &err),
-    }
+    let mots = mots_recherche(filtres.q.as_deref());
+    let pagination = Pagination::from(pagination);
+    let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", tenants_filtres!()))
+        .bind(acteur.user_id())
+        .bind(&statut)
+        .bind(&mots)
+        .fetch_one(etat.pool())
+        .await?;
+    let lignes: Vec<LigneTenant> = sqlx::query_as(concat!(
+        "SELECT t.tenant_id, t.code, t.name, t.status, t.establishment_type, t.country, t.domain,
+                t.activated_at, t.suspended_at, t.archived_at, t.created_at, t.updated_at",
+        tenants_filtres!(),
+        " ORDER BY t.created_at DESC, t.tenant_id LIMIT $4 OFFSET $5"
+    ))
+    .bind(acteur.user_id())
+    .bind(&statut)
+    .bind(&mots)
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
+    .fetch_all(etat.pool())
+    .await?;
+    let tenants = lignes
+        .into_iter()
+        .map(|ligne| EtablissementPlateforme::depuis_ligne(ligne).en_json())
+        .collect();
+    Ok(Json(page(tenants, total, &pagination)).into_response())
 }
 
 /// `POST /api/v1/platform/tenants/{tenant_id}/activate`.
@@ -858,6 +904,22 @@ async fn transitionner_tenant(
             vec![],
         );
     };
+    // Une session de plateforme passe elle-même par un établissement : le fermer
+    // couperait l'accès de l'acteur, et peut-être celui de toute la plateforme.
+    if tenant_id == session.tenant_id
+        && matches!(
+            transition,
+            TransitionTenant::Suspendre | TransitionTenant::Archiver
+        )
+    {
+        return reponse_erreur(
+            context,
+            StatusCode::CONFLICT,
+            "OWN_TENANT",
+            "Votre session passe par cet établissement : vous ne pouvez pas le fermer.",
+            vec![],
+        );
+    }
 
     let mut details = Vec::new();
     let motif = match payload.get("reason").and_then(Value::as_str) {

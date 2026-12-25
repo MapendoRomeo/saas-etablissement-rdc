@@ -14,23 +14,13 @@ async fn souscrire_ouvre_la_periode_et_emet_la_premiere_facture() {
     let client = p.client().await;
     let offre = p.offre(json!({})).await;
 
-    let (_, avant) = p
-        .banc
-        .appeler(
-            "GET",
-            "/api/v1/platform/subscriptions/unsubscribed",
-            &p.admin,
-            None,
-        )
-        .await;
-    let sans = |corps: &serde_json::Value| {
-        corps["items"]
-            .as_array()
-            .expect("établissements")
-            .iter()
-            .any(|item| item["id"] == json!(client.id))
-    };
-    assert!(sans(&avant));
+    // Le code d'un établissement du banc porte son identifiant.
+    let sans_abonnement = format!(
+        "/api/v1/platform/subscriptions/unsubscribed?q={}",
+        client.id.simple()
+    );
+    let avant = p.banc.parcourir(&sans_abonnement, &p.admin, 1).await;
+    assert_eq!(avant[0]["id"], json!(client.id));
 
     let abonnement = p.abonner(&client, &offre, false).await;
     let jour = aujourdhui();
@@ -56,16 +46,7 @@ async fn souscrire_ouvre_la_periode_et_emet_la_premiere_facture() {
     assert_eq!(facture["overdue"], false);
     assert_eq!(facture["due_date"], json!(jour + Days::new(10)));
 
-    let (_, apres) = p
-        .banc
-        .appeler(
-            "GET",
-            "/api/v1/platform/subscriptions/unsubscribed",
-            &p.admin,
-            None,
-        )
-        .await;
-    assert!(!sans(&apres));
+    p.banc.parcourir(&sans_abonnement, &p.admin, 0).await;
 
     // Le journal est celui de l'établissement abonné, pas celui de la plateforme.
     assert_eq!(p.audits(&client, "subscription.created").await, 1);
@@ -698,4 +679,29 @@ async fn une_echeance_ne_coupe_pas_l_etablissement_des_administrateurs() {
     assert_eq!(lu["status"], "expired");
     assert_eq!(lu["events"][0]["details"]["tenant_suspended"], false);
     assert_eq!(lu["tenant"]["status"], "active");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_etablissements_sans_abonnement_se_lisent_page_par_page() {
+    let p = Plateforme::nouvelle().await;
+    // Le même nom pour tous : l'identifiant seul les départage. Un mot propre au
+    // test les sépare des établissements créés par les autres.
+    let mot = p.banc.tenant.simple().to_string();
+    sqlx::query(
+        "INSERT INTO tenants (id, code, name, status)
+         SELECT gen_random_uuid(), 'no' || n || 'z-' || $1, 'Lycée des Sœurs', 'active'
+           FROM generate_series(1, 101) n",
+    )
+    .bind(&mot)
+    .execute(&p.banc.admin)
+    .await
+    .expect("établissements");
+    let chemin = format!("/api/v1/platform/subscriptions/unsubscribed?q=z-{mot}");
+    p.banc.parcourir(&chemin, &p.admin, 101).await;
+    let trouves = p
+        .banc
+        .parcourir(&format!("{chemin}%20SOEURS%20no9z"), &p.admin, 1)
+        .await;
+    assert_eq!(trouves[0]["code"], json!(format!("no9z-{mot}")));
 }

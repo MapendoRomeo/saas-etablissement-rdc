@@ -19,7 +19,7 @@ import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { ChampRechercheListe } from "@/components/patterns/liste";
 import { Onglets } from "@/components/patterns/onglets";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
-import { Tableau } from "@/components/patterns/tableau";
+import { SOUS_LE_NOM, Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { ActionsSerie } from "@/features/academic/actions-serie";
@@ -215,6 +215,7 @@ function ListeMatieres({
             ) : (
               <Tableau
                 legende="Matières de l'établissement"
+                className={SOUS_LE_NOM}
                 lignes={matieres}
                 cle={(matiere) => matiere.id}
                 colonnes={[
@@ -241,7 +242,7 @@ function ListeMatieres({
                     cle: "code",
                     titre: "Code",
                     rendu: (matiere) => (
-                      <span className="font-mono text-caption max-md:pl-12">
+                      <span className="font-mono text-caption">
                         {matiere.code}
                       </span>
                     ),
@@ -260,11 +261,9 @@ function ListeMatieres({
                     alignement: "droite",
                     mobile: "masquee",
                     rendu: (matiere) =>
-                      matiere.weekly_hours ? (
-                        `${formatDecimal(matiere.weekly_hours)} h`
-                      ) : (
-                        <span className="text-texte-3">—</span>
-                      ),
+                      matiere.weekly_hours
+                        ? `${formatDecimal(matiere.weekly_hours)} h`
+                        : "—",
                   },
                   {
                     cle: "offering_count",

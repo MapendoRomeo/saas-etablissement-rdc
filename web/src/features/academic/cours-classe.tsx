@@ -26,7 +26,11 @@ import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { SectionPage } from "@/components/patterns/page";
-import { Tableau, type Colonne } from "@/components/patterns/tableau";
+import {
+  SOUS_LE_NOM,
+  Tableau,
+  type Colonne,
+} from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { NomMatiere } from "@/features/academic/couleurs";
@@ -221,17 +225,14 @@ function colonnes(avecRetires: boolean): readonly Colonne<Cours>[] {
     {
       cle: "teacher",
       titre: "Enseignant",
-      rendu: (c) => (
-        <span className="max-md:pl-12">
-          {avecRetires && !c.active ? (
-            <span className="text-texte-3">Retiré de la classe</span>
-          ) : (
-            (c.teacher?.display_name ?? (
-              <span className="font-medium text-alerte">À affecter</span>
-            ))
-          )}
-        </span>
-      ),
+      rendu: (c) =>
+        avecRetires && !c.active ? (
+          <span className="text-texte-3">Retiré de la classe</span>
+        ) : (
+          (c.teacher?.display_name ?? (
+            <span className="font-medium text-alerte">À affecter</span>
+          ))
+        ),
     },
     {
       cle: "weekly_hours",
@@ -239,17 +240,13 @@ function colonnes(avecRetires: boolean): readonly Colonne<Cours>[] {
       alignement: "droite",
       mobile: "masquee",
       rendu: (c) =>
-        c.weekly_hours ? (
-          `${formatDecimal(c.weekly_hours)} h`
-        ) : (
-          <span className="text-texte-3">—</span>
-        ),
+        c.weekly_hours ? `${formatDecimal(c.weekly_hours)} h` : "—",
     },
     {
       cle: "coefficient",
       titre: "Coefficient",
       alignement: "droite",
-      mobile: "valeur",
+      mobile: "precision",
       rendu: (c) => (
         <span
           title={
@@ -424,6 +421,7 @@ export function CoursClasse({
           ) : (
             <Tableau
               legende={`Cours de ${classe.display_name}`}
+              className={SOUS_LE_NOM}
               colonnes={colonnes(retires)}
               lignes={affiches}
               cle={(cours) => cours.id}

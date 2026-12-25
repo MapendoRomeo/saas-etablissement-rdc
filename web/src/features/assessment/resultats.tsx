@@ -32,6 +32,7 @@ import { PastilleMatiere, encreMatiere } from "@/features/assessment/matiere";
 import { compter, pourcentage } from "@/features/assessment/outils";
 import type {
   CelluleResultat,
+  ClasseRef,
   Cours,
   CoursResultats,
   EleveResultats,
@@ -40,7 +41,7 @@ import type {
 } from "@/features/assessment/types";
 // Mêmes arrondis que le bulletin : une note ne change pas d'un écran à l'autre.
 import { court, uneDecimale } from "@/features/reportcard/format";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
+import { useEcriture, useLecture, type PageApi } from "@/lib/api/requetes";
 import { formatDateHeure, formatDecimal } from "@/lib/format";
 import { remplacerParametres } from "@/lib/navigation/url";
 import { useAnnee, usePermissions } from "@/lib/session";
@@ -548,6 +549,7 @@ function StatistiquesCours({ cours }: { cours: CoursResultats[] }) {
             cle: "reussites",
             titre: "Au-dessus du seuil",
             alignement: "droite",
+            mobile: "precision",
             rendu: (c) =>
               c.stats && c.stats.passed !== null ? (
                 <span className="flex items-center justify-end gap-3">
@@ -662,22 +664,30 @@ export function EcranResultats() {
   const { annee, lectureSeule } = useAnnee();
   const { peut } = usePermissions();
   const recherche = useSearchParams();
-  const cours = useLecture<Liste<Cours>>(annee ? "/assessment/courses" : null, {
-    parametres: { year_id: annee?.id },
-  });
-  const classes = [
-    ...new Map(
-      (cours.data?.items ?? []).map((c) => [c.class.id, c.class.display_name]),
-    ),
-  ];
-  const premier = cours.data?.items[0]?.class_subject_id;
+  const voitClasses = peut("academic.class.read");
+  const parametres = { year_id: annee?.id };
+  const toutes = useLecture<Liste<ClasseRef>>(
+    annee && voitClasses ? "/academics/classes" : null,
+    { parametres },
+  );
+  // Sans droit sur les classes, les cours suivis disent lesquelles proposer.
+  const cours = useLecture<PageApi<Cours>>(
+    annee ? "/assessment/courses" : null,
+    { parametres: { ...parametres, page_size: voitClasses ? 1 : 100 } },
+  );
+  const suivis = cours.data?.items ?? [];
+  const classes = voitClasses
+    ? (toutes.data?.items ?? [])
+    : [...new Map(suivis.map((c) => [c.class.id, c.class])).values()];
+  const coupee = !voitClasses && (cours.data?.total ?? 0) > suivis.length;
+  const premier = suivis[0]?.class_subject_id;
   // Les périodes de l'année choisie, y compris passée, viennent d'un cours.
   const detail = useLecture<{ periods: Periode[] }>(
     premier ? `/assessment/courses/${premier}` : null,
   );
   const periodes = detail.data?.periods ?? [];
   // Un paramètre vide dans l'adresse vaut un paramètre absent.
-  const classe = recherche.get("class_id") || classes[0]?.[0] || "";
+  const classe = recherche.get("class_id") || classes[0]?.id || "";
   const periode =
     recherche.get("period_id") || periodeInitiale(periodes);
 
@@ -707,6 +717,12 @@ export function EcranResultats() {
     resultats.period.status !== "locked";
   // Action pleine seulement quand un calcul est attendu.
   const aCalculer = resultats?.stale || resultats?.computed_at === null;
+  const aucuneClasse = (
+    <EmptyState
+      title="Aucune classe à afficher."
+      description="Les résultats apparaissent pour les classes où vous enseignez ou que vous dirigez."
+    />
+  );
 
   return (
     <CorpsPage>
@@ -741,7 +757,10 @@ export function EcranResultats() {
           <Choix
             libelle="Classe"
             valeur={classe}
-            options={classes.map(([valeur, libelle]) => ({ valeur, libelle }))}
+            options={classes.map((c) => ({
+              valeur: c.id,
+              libelle: c.display_name,
+            }))}
             surChangement={(valeur) => choisir("class_id", valeur)}
           />
           <Choix
@@ -753,6 +772,13 @@ export function EcranResultats() {
             }))}
             surChangement={(valeur) => choisir("period_id", valeur)}
           />
+          {coupee ? (
+            <p className="text-small text-texte-2">
+              Classes de vos {suivis.length} premiers cours sur{" "}
+              {cours.data?.total}. Pour les voir toutes, demandez l&apos;accès
+              aux classes.
+            </p>
+          ) : null}
         </div>
       ) : null}
       {calculer.error ? (
@@ -766,20 +792,24 @@ export function EcranResultats() {
         lecture={cours}
         titreErreur="Les classes n'ont pas pu être chargées."
         estVide={({ items }) => items.length === 0}
-        vide={
-          <EmptyState
-            title="Aucune classe à afficher."
-            description="Les résultats apparaissent pour les classes où vous enseignez ou que vous dirigez."
-          />
-        }
+        vide={aucuneClasse}
       >
         {() => (
-          <EtatLecture
-            lecture={lecture}
-            titreErreur="Les résultats n'ont pas pu être chargés."
-            chargement={<SkeletonTable rows={10} columns={8} />}
+          <EtatLecture<unknown>
+            lecture={voitClasses ? toutes : cours}
+            titreErreur="Les classes n'ont pas pu être chargées."
+            estVide={() => classes.length === 0}
+            vide={aucuneClasse}
           >
-            {(donnees) => <Contenu resultats={donnees} />}
+            {() => (
+              <EtatLecture
+                lecture={lecture}
+                titreErreur="Les résultats n'ont pas pu être chargés."
+                chargement={<SkeletonTable rows={10} columns={8} />}
+              >
+                {(donnees) => <Contenu resultats={donnees} />}
+              </EtatLecture>
+            )}
           </EtatLecture>
         )}
       </EtatLecture>

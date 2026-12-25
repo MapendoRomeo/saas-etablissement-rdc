@@ -504,12 +504,14 @@ export function EcranBaremes({
                   cle: "seuil",
                   titre: "Seuil",
                   alignement: "droite",
+                  mobile: "precision",
                   rendu: (b) => `${formatDecimal(b.pass_threshold)} %`,
                 },
                 {
                   cle: "absence",
                   titre: "Absence",
                   secondaire: true,
+                  mobile: "precision",
                   rendu: (b) =>
                     b.absence_rule === "zero" ? "Compte zéro" : "Ne compte pas",
                 },

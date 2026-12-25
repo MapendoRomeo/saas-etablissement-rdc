@@ -27,7 +27,10 @@ import {
   reponseJson,
   reponseSessionInvalideAvecPurge,
 } from "@/lib/auth/bff-session";
-import { traiterErreurAmont } from "@/lib/auth/bff-utilisateurs";
+import {
+  traiterErreurAmont,
+  traiterReponsePage,
+} from "@/lib/auth/bff-utilisateurs";
 
 export const MESSAGE_PROVISIONNEMENT_INDISPONIBLE =
   "Le provisionnement des établissements est momentanément indisponible.";
@@ -419,35 +422,17 @@ export function extraireSaisieTransition(
   return { corps: { reason: motif } };
 }
 
-/** Traite `GET /api/v1/platform/tenants` : liste assainie des établissements. */
+/** Traite `GET /api/v1/platform/tenants` : une page d'établissements assainis. */
 export function traiterReponseListeTenants(
   texteApi: string,
   statusApi: number,
 ): Response {
-  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
-  if (statusApi !== 200) {
-    return traiterErreurAmont(
-      texteApi,
-      statusApi,
-      MESSAGE_CYCLE_VIE_INDISPONIBLE,
-    );
-  }
-  let corps: unknown;
-  try {
-    corps = JSON.parse(texteApi);
-  } catch {
-    return reponseIndisponible();
-  }
-  if (!estObjetJson(corps) || !Array.isArray(corps.tenants)) {
-    return reponseIndisponible();
-  }
-  const tenants: EtablissementPlateformeBff[] = [];
-  for (const element of corps.tenants) {
-    const tenant = assainirEtablissementPlateforme(element);
-    if (!tenant) return reponseIndisponible();
-    tenants.push(tenant);
-  }
-  return reponseJson(200, { tenants });
+  return traiterReponsePage(
+    texteApi,
+    statusApi,
+    assainirEtablissementPlateforme,
+    MESSAGE_CYCLE_VIE_INDISPONIBLE,
+  );
 }
 
 /**

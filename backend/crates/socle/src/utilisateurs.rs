@@ -4,8 +4,10 @@
 //! Endpoints, tous en session authentifiée valide (`valider_bearer`) et
 //! soumis à une permission du catalogue (US-03-01/03-04) :
 //! - `GET /api/v1/users` (`user.read`) : membres de l'établissement courant
-//!   avec leur statut, dernière connexion et indicateur propriétaire, plus les
-//!   invitations en attente ;
+//!   avec leur statut, dernière connexion et indicateur propriétaire, page par
+//!   page, avec recherche par nom ou adresse ;
+//! - `GET /api/v1/invitations` (`user.read`) : invitations en attente, page
+//!   par page ;
 //! - `GET /api/v1/users/{user_id}` (`user.read`) : fiche d'un membre ;
 //! - `POST /api/v1/users/{user_id}/deactivate` (`user.disable`) : désactive
 //!   l'appartenance (`suspended`) et révoque immédiatement toutes ses sessions
@@ -41,18 +43,23 @@
 //! n'est jamais proposée (conservation de l'historique et de l'audit).
 
 use axum::Json;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::libelle_appareil;
 use kernel::{TenantId, UserId};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::attributions_roles::charger_droits_acteur;
+use crate::contient_les_mots;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur};
 use crate::observability::RequestContext;
+use crate::requete::{
+    Acteur, ErreurApi, Pagination, PaginationLarge, Resultat, mots_recherche, page,
+};
 use crate::session::{ContexteSession, valider_bearer};
 use crate::state::AppState;
 
@@ -72,9 +79,10 @@ const MESSAGE_UTILISATEUR_INTROUVABLE: &str =
 const MESSAGE_DERNIER_ADMIN: &str =
     "Impossible de retirer l'accès au dernier administrateur actif de l'établissement.";
 
-/// Ligne renvoyée par `iam_lister_membres_tenant` / `iam_lire_membre` :
-/// `(membership_id, user_id, email, statut, est_proprietaire,
-///   derniere_connexion_le, rejoint_le, invite_par, cree_le, mis_a_jour_le)`.
+/// Ligne renvoyée par `iam_lister_membres_tenant` / `iam_lire_membre`, suivie du
+/// nom de la personne rattachée au compte : `(membership_id, user_id, email,
+/// statut, est_proprietaire, derniere_connexion_le, rejoint_le, invite_par,
+/// cree_le, mis_a_jour_le, nom)`.
 type LigneMembre = (
     Uuid,
     Uuid,
@@ -86,15 +94,21 @@ type LigneMembre = (
     Option<Uuid>,
     String,
     String,
+    Option<String>,
 );
+
+/// Colonnes de [`LigneMembre`], pour une source `m` jointe à `persons p`.
+macro_rules! colonnes_membre {
+    () => {
+        "SELECT m.membership_id, m.user_id, m.email, m.statut, m.est_proprietaire,
+                m.derniere_connexion_le, m.rejoint_le, m.invite_par, m.cree_le, m.mis_a_jour_le,
+                nullif(concat_ws(' ', p.last_name, nullif(p.middle_name, ''), p.first_name), '')"
+    };
+}
 
 /// Ligne renvoyée par `iam_lister_sessions_membre` :
 /// `(session_id, creee_le, derniere_activite_le, expire_le, adresse_ip, agent)`.
 type LigneSessionMembre = (Uuid, String, String, String, Option<String>, Option<String>);
-
-/// Ligne d'invitation en attente :
-/// `(id, email, role_code, expires_at, created_at)`.
-type LigneInvitationEnAttente = (Uuid, String, String, String, String);
 
 /// Membre d'un établissement (appartenance + compte global).
 struct Membre {
@@ -108,6 +122,7 @@ struct Membre {
     invite_par: Option<Uuid>,
     cree_le: String,
     mis_a_jour_le: String,
+    nom: Option<String>,
 }
 
 impl Membre {
@@ -123,6 +138,7 @@ impl Membre {
             invite_par,
             cree_le,
             mis_a_jour_le,
+            nom,
         ): LigneMembre,
     ) -> Self {
         Self {
@@ -136,6 +152,7 @@ impl Membre {
             invite_par,
             cree_le,
             mis_a_jour_le,
+            nom,
         }
     }
 
@@ -144,6 +161,7 @@ impl Membre {
             "id": self.user_id,
             "membership_id": self.membership_id,
             "email": self.email,
+            "display_name": self.nom,
             "status": statut_api(&self.statut),
             "is_owner": self.est_proprietaire,
             "last_login_at": self.derniere_connexion_le,
@@ -317,11 +335,11 @@ async fn lire_membre(
     tenant_id: Uuid,
     user_id: Uuid,
 ) -> Result<Option<Membre>, sqlx::Error> {
-    let ligne: Option<LigneMembre> = sqlx::query_as(
-        "SELECT membership_id, user_id, email, statut, est_proprietaire,
-                derniere_connexion_le, rejoint_le, invite_par, cree_le, mis_a_jour_le
-         FROM iam_lire_membre($1, $2)",
-    )
+    let ligne: Option<LigneMembre> = sqlx::query_as(concat!(
+        colonnes_membre!(),
+        " FROM iam_lire_membre($1, $2) m
+          LEFT JOIN persons p ON p.tenant_id = $1 AND p.user_id = m.user_id"
+    ))
     .bind(tenant_id)
     .bind(user_id)
     .fetch_optional(&mut *conn)
@@ -329,105 +347,142 @@ async fn lire_membre(
     Ok(ligne.map(Membre::depuis_ligne))
 }
 
-/// `GET /api/v1/users` — membres et invitations en attente de
-/// l'établissement courant (`user.read`).
-pub async fn lister_utilisateurs(
-    State(state): State<AppState>,
-    Extension(context): Extension<RequestContext>,
-    headers: HeaderMap,
-) -> Response {
-    let session = match valider_bearer(&state, &context, &headers).await {
-        Ok(session) => session,
-        Err(reponse) => return reponse,
-    };
+/// Filtres et tri de `GET /users`.
+#[derive(Debug, Deserialize)]
+pub struct FiltresUtilisateurs {
+    /// Mots du nom de la personne ou de son adresse.
+    q: Option<String>,
+    status: Option<String>,
+    role: Option<String>,
+    sort: Option<String>,
+}
 
-    let mut tx = match state
-        .tenant_db
-        .begin(
-            TenantId::from_uuid(session.tenant_id),
-            Some(UserId::from_uuid(session.user_id)),
+macro_rules! membres_filtres {
+    () => {
+        concat!(
+            " FROM iam_lister_membres_tenant($1) m
+              LEFT JOIN persons p ON p.tenant_id = $1 AND p.user_id = m.user_id
+              WHERE ($2::text IS NULL OR m.statut = $2)
+                AND ($3::boolean IS NULL OR m.est_proprietaire = $3)
+                AND ",
+            contient_les_mots!("m.email || ' ' || coalesce(p.search_name, '')", "$4")
         )
-        .await
-    {
-        Ok(tx) => tx,
-        Err(err) => return erreur_interne(&context, &err),
     };
+}
 
-    match acteur_detient_partout(&mut tx, &session, PERMISSION_USER_READ).await {
-        Ok(true) => {}
-        Ok(false) => {
-            let _ = tx.rollback().await;
-            return reponse_permission_refusee(&context);
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    }
-
-    let lignes: Vec<LigneMembre> = match sqlx::query_as(
-        "SELECT membership_id, user_id, email, statut, est_proprietaire,
-                derniere_connexion_le, rejoint_le, invite_par, cree_le, mis_a_jour_le
-         FROM iam_lister_membres_tenant($1)",
-    )
-    .bind(session.tenant_id)
-    .fetch_all(&mut *tx)
-    .await
-    {
-        Ok(lignes) => lignes,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
+/// `GET /api/v1/users` — membres de l'établissement courant (`user.read`).
+pub async fn lister_utilisateurs(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Query(filtres): Query<FiltresUtilisateurs>,
+    Query(pagination): Query<PaginationLarge>,
+) -> Resultat {
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, PERMISSION_USER_READ)
+        .await?;
+    let statut = match filtres.status.as_deref() {
+        None | Some("") => None,
+        Some("archived") => Some("revoked"),
+        Some(statut @ ("invited" | "active" | "suspended")) => Some(statut),
+        Some(_) => {
+            return Err(ErreurApi::validation(vec![
+                "status : statut inconnu.".into(),
+            ]));
         }
     };
-
-    let invitations: Vec<LigneInvitationEnAttente> = match sqlx::query_as(
-        "SELECT id, email, role_code,
-                to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
-         FROM tenant_invitations
-         WHERE status = 'pending' AND expires_at > now()
-         ORDER BY created_at DESC, id",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    {
-        Ok(lignes) => lignes,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
+    let proprietaire = match filtres.role.as_deref() {
+        None | Some("") => None,
+        Some("owner") => Some(true),
+        Some("member") => Some(false),
+        Some(_) => return Err(ErreurApi::validation(vec!["role : rôle inconnu.".into()])),
     };
-
-    if let Err(err) = tx.commit().await {
-        return erreur_interne(&context, &err);
-    }
-
-    let utilisateurs: Vec<Value> = lignes
+    let mots = mots_recherche(filtres.q.as_deref());
+    let pagination = Pagination::from(pagination);
+    let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", membres_filtres!()))
+        .bind(acteur.tenant_id())
+        .bind(statut)
+        .bind(proprietaire)
+        .bind(&mots)
+        .fetch_one(&mut *op)
+        .await?;
+    // Sans tri demandé : du premier arrivé au dernier.
+    let lignes: Vec<LigneMembre> = sqlx::query_as(concat!(
+        colonnes_membre!(),
+        membres_filtres!(),
+        " ORDER BY
+              CASE $5 WHEN 'email' THEN m.email WHEN 'status' THEN m.statut
+                      WHEN 'last_login_at' THEN m.derniere_connexion_le END ASC NULLS LAST,
+              CASE $5 WHEN '-email' THEN m.email WHEN '-status' THEN m.statut
+                      WHEN '-last_login_at' THEN m.derniere_connexion_le END DESC NULLS LAST,
+              m.cree_le, m.membership_id
+          LIMIT $6 OFFSET $7"
+    ))
+    .bind(acteur.tenant_id())
+    .bind(statut)
+    .bind(proprietaire)
+    .bind(&mots)
+    .bind(filtres.sort.unwrap_or_default())
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
+    .fetch_all(&mut *op)
+    .await?;
+    op.valider().await?;
+    let membres = lignes
         .into_iter()
         .map(|ligne| Membre::depuis_ligne(ligne).en_json())
         .collect();
-    let invitations: Vec<Value> = invitations
-        .into_iter()
-        .map(|(id, email, role_code, expires_at, created_at)| {
-            json!({
-                "id": id,
-                "email": email,
-                "role_code": role_code,
-                "expires_at": expires_at,
-                "created_at": created_at,
-            })
-        })
-        .collect();
+    Ok(Json(page(membres, total, &pagination)).into_response())
+}
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "users": utilisateurs,
-            "invitations": invitations,
-        })),
-    )
-        .into_response()
+/// Recherche de `GET /invitations`.
+#[derive(Debug, Deserialize)]
+pub struct FiltresInvitations {
+    q: Option<String>,
+}
+
+macro_rules! invitations_en_attente {
+    () => {
+        concat!(
+            " FROM tenant_invitations i
+              WHERE i.tenant_id = $1 AND i.status = 'pending' AND i.expires_at > now() AND ",
+            contient_les_mots!("i.email", "$2")
+        )
+    };
+}
+
+/// `GET /api/v1/invitations` — invitations en attente de l'établissement
+/// courant, la plus récente d'abord, sans jeton (`user.read`).
+pub async fn lister_invitations(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Query(filtres): Query<FiltresInvitations>,
+    Query(pagination): Query<PaginationLarge>,
+) -> Resultat {
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, PERMISSION_USER_READ)
+        .await?;
+    let mots = mots_recherche(filtres.q.as_deref());
+    let pagination = Pagination::from(pagination);
+    let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", invitations_en_attente!()))
+        .bind(acteur.tenant_id())
+        .bind(&mots)
+        .fetch_one(&mut *op)
+        .await?;
+    let invitations: Vec<Value> = sqlx::query_scalar(concat!(
+        "SELECT jsonb_build_object('id', i.id, 'email', i.email, 'role_code', i.role_code,
+                'expires_at', to_char(i.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                'created_at', to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))",
+        invitations_en_attente!(),
+        " ORDER BY i.created_at DESC, i.id LIMIT $3 OFFSET $4"
+    ))
+    .bind(acteur.tenant_id())
+    .bind(&mots)
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
+    .fetch_all(&mut *op)
+    .await?;
+    op.valider().await?;
+    Ok(Json(page(invitations, total, &pagination)).into_response())
 }
 
 /// `GET /api/v1/users/{user_id}` — fiche d'un membre (`user.read`).

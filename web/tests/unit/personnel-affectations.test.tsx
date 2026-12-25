@@ -235,4 +235,45 @@ describe("affectations par classe", () => {
       screen.queryByRole("combobox", { name: /Titulaire/ }),
     ).not.toBeInTheDocument();
   });
+
+  it("ouvre tout l'historique d'une classe, page après page", async () => {
+    const user = userEvent.setup();
+    const lignes = Array.from({ length: 51 }, (_, rang) => ({
+      id: `h-${rang}`,
+      class: { id: "cl-a", display_name: "1re Électronique A" },
+      teacher: { id: `t-${rang}`, display_name: `Enseignant ${rang + 1}` },
+      start_date: "2026-09-07",
+      end_date: "2026-09-08",
+      status: "replaced",
+    }));
+    ouvrir({
+      "GET /staff/assignments/homeroom": ({ recherche }) => {
+        const debut = (Number(recherche.get("page")) - 1) * 50;
+        return {
+          corps: {
+            items: lignes.slice(debut, debut + 50),
+            page: Number(recherche.get("page")),
+            page_size: 50,
+            total: lignes.length,
+          },
+        };
+      },
+      "GET /staff/assignments/courses": enPage([]),
+    });
+    await user.click(await screen.findByRole("button", { name: "Historique" }));
+    const feuille = await screen.findByRole("dialog", {
+      name: "Historique des affectations",
+    });
+    expect(
+      await within(feuille).findByText("Aucun cours n'a encore été confié."),
+    ).toBeInTheDocument();
+    const pages = await within(feuille).findByRole("navigation", {
+      name: "Pagination : titulaires",
+    });
+    expect(within(feuille).queryByText("Enseignant 51")).toBeNull();
+    await user.click(within(pages).getByRole("button", { name: "Suivant" }));
+    expect(
+      await within(feuille).findByText("Enseignant 51"),
+    ).toBeInTheDocument();
+  });
 });

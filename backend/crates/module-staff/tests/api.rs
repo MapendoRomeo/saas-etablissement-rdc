@@ -8,6 +8,8 @@ mod avis;
 mod contrats;
 #[path = "api/employes.rs"]
 mod employes;
+#[path = "api/listes.rs"]
+mod listes;
 #[path = "api/outils.rs"]
 mod outils;
 #[path = "api/statuts.rs"]

@@ -16,7 +16,10 @@ use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Perimetre, Resultat};
+use socle::{
+    Acteur, AppState, Corps, ErreurApi, Operation, Pagination, PaginationLarge, Perimetre,
+    Resultat, page,
+};
 use uuid::Uuid;
 
 use crate::annees::{self, Annee, Visee};
@@ -250,7 +253,8 @@ impl LigneAffectation {
 }
 
 // Paramètres communs aux deux listes : $1 établissement, $2 affectation,
-// $3 année, $4 classe, $5 enseignant, $6 cours, $7 statut (nul : tous).
+// $3 année, $4 classe, $5 enseignant, $6 cours, $7 statut (nul : tous), $8 et
+// $9 classes visibles.
 macro_rules! filtre_affectations {
     () => {
         " WHERE a.tenant_id = $1
@@ -258,42 +262,76 @@ macro_rules! filtre_affectations {
             AND ($3::uuid IS NULL OR a.academic_year_id = $3)
             AND ($4::uuid IS NULL OR c.id = $4)
             AND ($5::uuid IS NULL OR a.teacher_id = $5)
-            AND ($7::text IS NULL OR a.status = $7)"
+            AND ($7::text IS NULL OR a.status = $7)
+            AND ($8::boolean OR c.id = ANY($9::uuid[]))"
     };
 }
 
-const TITULARIATS: &str = concat!(
-    "SELECT a.id, c.id AS class_id, c.display_name AS class_name,
-            NULL::uuid AS class_subject_id, NULL::uuid AS subject_id, NULL::text AS subject_name,
-            NULL::numeric AS weekly_hours, a.teacher_id,
-            p.id AS person_id, p.last_name, p.middle_name, p.first_name,
-            a.start_date, a.end_date, a.status, a.created_by
-     FROM homeroom_assignments a
-     JOIN classes c ON c.tenant_id = a.tenant_id AND c.id = a.class_id
-     JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
-     JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id",
-    filtre_affectations!(),
-    " AND $6::uuid IS NULL
-      ORDER BY c.display_name, a.start_date DESC, a.created_at DESC"
-);
+macro_rules! titulariats {
+    () => {
+        concat!(
+            "SELECT a.id, c.id AS class_id, c.display_name AS class_name,
+                    NULL::uuid AS class_subject_id, NULL::uuid AS subject_id,
+                    NULL::text AS subject_name, NULL::numeric AS weekly_hours, a.teacher_id,
+                    p.id AS person_id, p.last_name, p.middle_name, p.first_name,
+                    a.start_date, a.end_date, a.status, a.created_by
+             FROM homeroom_assignments a
+             JOIN classes c ON c.tenant_id = a.tenant_id AND c.id = a.class_id
+             JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
+             JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id",
+            filtre_affectations!(),
+            " AND $6::uuid IS NULL"
+        )
+    };
+}
 
-const COURS: &str = concat!(
-    "SELECT a.id, c.id AS class_id, c.display_name AS class_name,
-            k.id AS class_subject_id, s.id AS subject_id, s.name AS subject_name,
-            coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours) AS weekly_hours,
-            a.teacher_id, p.id AS person_id, p.last_name, p.middle_name, p.first_name,
-            a.start_date, a.end_date, a.status, a.created_by
-     FROM teaching_assignments a
-     JOIN class_subjects k ON k.tenant_id = a.tenant_id AND k.id = a.class_subject_id
-     JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
-     JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
-     JOIN classes c ON c.tenant_id = k.tenant_id AND c.id = k.class_id
-     JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
-     JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id",
-    filtre_affectations!(),
-    " AND ($6::uuid IS NULL OR k.id = $6)
-      ORDER BY c.display_name, s.name, a.start_date DESC, a.created_at DESC"
-);
+macro_rules! cours {
+    () => {
+        concat!(
+            "SELECT a.id, c.id AS class_id, c.display_name AS class_name,
+                    k.id AS class_subject_id, s.id AS subject_id, s.name AS subject_name,
+                    coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours)
+                        AS weekly_hours,
+                    a.teacher_id, p.id AS person_id, p.last_name, p.middle_name, p.first_name,
+                    a.start_date, a.end_date, a.status, a.created_by
+             FROM teaching_assignments a
+             JOIN class_subjects k ON k.tenant_id = a.tenant_id AND k.id = a.class_subject_id
+             JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
+             JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
+             JOIN classes c ON c.tenant_id = k.tenant_id AND c.id = k.class_id
+             JOIN teachers t ON t.tenant_id = a.tenant_id AND t.id = a.teacher_id
+             JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id",
+            filtre_affectations!(),
+            " AND ($6::uuid IS NULL OR k.id = $6)"
+        )
+    };
+}
+
+const TITULARIATS: &str = titulariats!();
+const COURS: &str = cours!();
+
+/// Décompte et page d'une des deux listes, tirés de la même requête.
+struct Liste {
+    total: &'static str,
+    page: &'static str,
+}
+
+const LISTE_TITULARIATS: Liste = Liste {
+    total: concat!("SELECT count(*) FROM (", titulariats!(), ") x"),
+    page: concat!(
+        titulariats!(),
+        " ORDER BY class_name, a.start_date DESC, a.created_at DESC, a.id LIMIT $10 OFFSET $11"
+    ),
+};
+
+const LISTE_COURS: Liste = Liste {
+    total: concat!("SELECT count(*) FROM (", cours!(), ") x"),
+    page: concat!(
+        cours!(),
+        " ORDER BY class_name, subject_name, a.start_date DESC, a.created_at DESC, a.id
+          LIMIT $10 OFFSET $11"
+    ),
+};
 
 #[derive(Debug, Deserialize)]
 pub struct FiltresAffectations {
@@ -309,7 +347,8 @@ async fn lister(
     acteur: &Acteur,
     etat: &AppState,
     filtres: FiltresAffectations,
-    requete: &'static str,
+    pagination: PaginationLarge,
+    requetes: Liste,
 ) -> Resultat {
     let mut op = acteur.ouvrir_avec_une(etat, &LECTURE).await?;
     let statut = match filtres.status.as_deref() {
@@ -322,30 +361,38 @@ async fn lister(
             ]));
         }
     };
+    let pagination = Pagination::from(pagination);
     let annee = annees::charger(&mut op, filtres.year_id).await?;
-    let portee = Portee::charger(&mut op).await?;
-    let lignes: Vec<LigneAffectation> = sqlx::query_as(requete)
-        .bind(acteur.tenant_id())
-        .bind(None::<Uuid>)
-        .bind(annee.id)
-        .bind(filtres.class_id)
-        .bind(filtres.teacher_id)
-        .bind(filtres.class_subject_id)
-        .bind(statut)
+    let visibles = Portee::charger(&mut op).await?.lecture;
+    macro_rules! lier {
+        ($requete:expr) => {
+            $requete
+                .bind(acteur.tenant_id())
+                .bind(None::<Uuid>)
+                .bind(annee.id)
+                .bind(filtres.class_id)
+                .bind(filtres.teacher_id)
+                .bind(filtres.class_subject_id)
+                .bind(statut)
+                .bind(visibles.complet)
+                .bind(&visibles.classes)
+        };
+    }
+    let total: i64 = lier!(sqlx::query_scalar(requetes.total))
+        .fetch_one(&mut *op)
+        .await?;
+    let lignes: Vec<LigneAffectation> = lier!(sqlx::query_as(requetes.page))
+        .bind(pagination.limite())
+        .bind(pagination.decalage())
         .fetch_all(&mut *op)
         .await?;
-    let visibles: Vec<LigneAffectation> = lignes
-        .into_iter()
-        .filter(|ligne| portee.voit(ligne.class_id))
-        .collect();
-    let comptes: Vec<Uuid> = visibles.iter().map(|ligne| ligne.created_by).collect();
+    let comptes: Vec<Uuid> = lignes.iter().map(|ligne| ligne.created_by).collect();
     let auteurs = Auteurs::charger(&mut op, &comptes).await?;
     op.valider().await?;
-    let items: Vec<Value> = visibles
-        .iter()
-        .map(|ligne| ligne.en_json(&auteurs))
-        .collect();
-    Ok(Json(json!({ "year": annee.en_json(), "items": items })).into_response())
+    let items = lignes.iter().map(|ligne| ligne.en_json(&auteurs)).collect();
+    let mut corps = page::<Value>(items, total, &pagination);
+    corps["year"] = annee.en_json();
+    Ok(Json(corps).into_response())
 }
 
 /// `GET /staff/assignments/homeroom`
@@ -353,8 +400,9 @@ pub async fn lister_titulariats(
     acteur: Acteur,
     State(etat): State<AppState>,
     Filtres(filtres): Filtres<FiltresAffectations>,
+    Filtres(pagination): Filtres<PaginationLarge>,
 ) -> Resultat {
-    lister(&acteur, &etat, filtres, TITULARIATS).await
+    lister(&acteur, &etat, filtres, pagination, LISTE_TITULARIATS).await
 }
 
 /// `GET /staff/assignments/courses`
@@ -362,8 +410,9 @@ pub async fn lister_cours(
     acteur: Acteur,
     State(etat): State<AppState>,
     Filtres(filtres): Filtres<FiltresAffectations>,
+    Filtres(pagination): Filtres<PaginationLarge>,
 ) -> Resultat {
-    lister(&acteur, &etat, filtres, COURS).await
+    lister(&acteur, &etat, filtres, pagination, LISTE_COURS).await
 }
 
 async fn relire(
@@ -380,6 +429,8 @@ async fn relire(
         .bind(None::<Uuid>)
         .bind(None::<Uuid>)
         .bind(None::<String>)
+        .bind(true)
+        .bind(Vec::<Uuid>::new())
         .fetch_one(&mut **op)
         .await?)
 }

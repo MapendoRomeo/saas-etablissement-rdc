@@ -7,7 +7,10 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
+use socle::{
+    Acteur, AppState, Corps, ErreurApi, Operation, Pagination, PaginationLarge, Resultat,
+    contient_les_mots, mots_recherche, page,
+};
 use uuid::Uuid;
 
 use crate::commun::{Filtres, Identifiant, exiger_partout, exiger_version, partout};
@@ -29,18 +32,39 @@ struct LigneCompte {
     person_name: Option<String>,
 }
 
+macro_rules! comptes_actifs {
+    () => {
+        concat!(
+            " FROM iam_lister_membres_tenant($1) m
+              LEFT JOIN persons p ON p.tenant_id = $1 AND p.user_id = m.user_id
+              WHERE m.statut = 'active' AND (NOT $2 OR p.id IS NULL) AND ",
+            contient_les_mots!("m.email || ' ' || coalesce(p.search_name, '')", "$3")
+        )
+    };
+}
+
 /// `GET /staff/accounts` : comptes actifs de l'établissement, les libres
 /// d'abord. Ceux déjà rattachés sont montrés avec leur personne.
 pub async fn lister(
     acteur: Acteur,
     State(etat): State<AppState>,
     Filtres(filtres): Filtres<FiltresComptes>,
+    Filtres(pagination): Filtres<PaginationLarge>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "user.read").await?;
     if !partout(&mut op, "employee.update").await? {
         exiger_partout(&mut op, "employee.create").await?;
     }
-    let comptes: Vec<LigneCompte> = sqlx::query_as(
+    let pagination = Pagination::from(pagination);
+    let libres = filtres.available.unwrap_or(false);
+    let mots = mots_recherche(filtres.q.as_deref());
+    let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", comptes_actifs!()))
+        .bind(acteur.tenant_id())
+        .bind(libres)
+        .bind(&mots)
+        .fetch_one(&mut *op)
+        .await?;
+    let comptes: Vec<LigneCompte> = sqlx::query_as(concat!(
         "SELECT m.user_id, m.email, p.id AS person_id,
                 concat_ws(' ', p.last_name, nullif(p.middle_name, ''), p.first_name) AS person_name,
                 ARRAY(SELECT coalesce(s.role_name, r.name)
@@ -50,23 +74,15 @@ pub async fn lister(
                           ON r.tenant_id = a.tenant_id AND r.id = a.custom_role_id
                        WHERE a.tenant_id = $1 AND a.membership_id = m.membership_id
                          AND coalesce(s.role_name, r.name) IS NOT NULL
-                       GROUP BY 1 ORDER BY 1) AS roles
-         FROM iam_lister_membres_tenant($1) m
-         LEFT JOIN persons p ON p.tenant_id = $1 AND p.user_id = m.user_id
-         WHERE m.statut = 'active' AND (NOT $3 OR p.id IS NULL)
-           AND ($2::text IS NULL OR strpos(m.email, $2) > 0 OR strpos(p.search_name, $2) > 0)
-         ORDER BY p.id IS NOT NULL, m.email
-         LIMIT 50",
-    )
+                       GROUP BY 1 ORDER BY 1) AS roles",
+        comptes_actifs!(),
+        " ORDER BY p.id IS NOT NULL, m.email, m.user_id LIMIT $4 OFFSET $5"
+    ))
     .bind(acteur.tenant_id())
-    .bind(
-        filtres
-            .q
-            .as_deref()
-            .map(|q| q.trim().to_lowercase())
-            .filter(|q| !q.is_empty()),
-    )
-    .bind(filtres.available.unwrap_or(false))
+    .bind(libres)
+    .bind(&mots)
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
@@ -84,7 +100,7 @@ pub async fn lister(
             })
         })
         .collect();
-    Ok(Json(json!({ "items": items })).into_response())
+    Ok(Json(page(items, total, &pagination)).into_response())
 }
 
 #[derive(sqlx::FromRow)]

@@ -104,6 +104,8 @@ export type UtilisateurBff = {
   id: string;
   membership_id: string;
   email: string;
+  /** Nom de la personne rattachée au compte. */
+  display_name: string | null;
   status: StatutUtilisateurBff;
   is_owner: boolean;
   last_login_at: string | null;
@@ -188,6 +190,9 @@ export function assainirUtilisateur(valeur: unknown): UtilisateurBff | null {
     id: objet.id,
     membership_id: objet.membership_id,
     email: objet.email,
+    display_name: estTexteNonVide(objet.display_name)
+      ? objet.display_name
+      : null,
     status: objet.status,
     is_owner: objet.is_owner,
     last_login_at: objet.last_login_at,
@@ -406,43 +411,81 @@ export async function relayerVersApiUtilisateurs(
   });
 }
 
+/** Seuls paramètres d'une liste que le relais transmet à l'API. */
+const PARAMETRES_LISTE = ["q", "status", "role", "sort", "page", "page_size"];
+const TAILLE_PARAMETRE_MAX = 200;
+
+/** Chemin API d'une liste, avec les paramètres connus de l'adresse reçue. */
+export function cheminListe(cheminApi: string, request: Request): string {
+  const recus = new URL(request.url).searchParams;
+  const transmis = new URLSearchParams();
+  for (const cle of PARAMETRES_LISTE) {
+    const valeur = recus.get(cle)?.trim();
+    if (valeur && valeur.length <= TAILLE_PARAMETRE_MAX) {
+      transmis.set(cle, valeur);
+    }
+  }
+  const recherche = transmis.toString();
+  return recherche ? `${cheminApi}?${recherche}` : cheminApi;
+}
+
 /**
- * Traite `GET /api/v1/users` : ne relaie que `{ users, invitations }`
- * assainis (jamais de jeton ni de champ inattendu).
+ * Relaie une page `{ items, page, page_size, total }` dont chaque élément est
+ * assaini ; un seul élément illisible rend la page inexploitable.
  */
-export function traiterReponseListeUtilisateurs(
+export function traiterReponsePage<T>(
   texteApi: string,
   statusApi: number,
+  assainir: (valeur: unknown) => T | null,
+  messageIndisponible: string,
 ): Response {
-  if (statusApi === 401) return reponseSessionInvalideAvecPurge();
   if (statusApi !== 200) {
-    return traiterErreurAmont(
-      texteApi,
-      statusApi,
-      MESSAGE_UTILISATEURS_INDISPONIBLE,
-    );
+    return traiterErreurAmont(texteApi, statusApi, messageIndisponible);
   }
   const donnees = lireObjetJson(texteApi);
   if (
     !donnees ||
-    !Array.isArray(donnees.users) ||
-    !Array.isArray(donnees.invitations)
+    !Array.isArray(donnees.items) ||
+    !estEntierPositifOuNul(donnees.page) ||
+    !estEntierPositifOuNul(donnees.page_size) ||
+    !estEntierPositifOuNul(donnees.total)
   ) {
     return reponseIndisponible();
   }
-  const users: UtilisateurBff[] = [];
-  for (const element of donnees.users) {
-    const utilisateur = assainirUtilisateur(element);
-    if (!utilisateur) return reponseIndisponible();
-    users.push(utilisateur);
+  const items: T[] = [];
+  for (const element of donnees.items) {
+    const assaini = assainir(element);
+    if (!assaini) return reponseIndisponible();
+    items.push(assaini);
   }
-  const invitations: InvitationEnAttenteBff[] = [];
-  for (const element of donnees.invitations) {
-    const invitation = assainirInvitationEnAttente(element);
-    if (!invitation) return reponseIndisponible();
-    invitations.push(invitation);
-  }
-  return reponseJson(200, { users, invitations });
+  const { page, page_size, total } = donnees;
+  return reponseJson(200, { items, page, page_size, total });
+}
+
+/** Traite `GET /api/v1/users` : une page de membres assainis. */
+export function traiterReponseListeUtilisateurs(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  return traiterReponsePage(
+    texteApi,
+    statusApi,
+    assainirUtilisateur,
+    MESSAGE_UTILISATEURS_INDISPONIBLE,
+  );
+}
+
+/** Traite `GET /api/v1/invitations` : une page d'invitations, sans jeton. */
+export function traiterReponseListeInvitations(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  return traiterReponsePage(
+    texteApi,
+    statusApi,
+    assainirInvitationEnAttente,
+    MESSAGE_INVITATION_INDISPONIBLE,
+  );
 }
 
 /** Traite `GET /api/v1/users/{id}` : ne relaie que `{ user }` assaini. */

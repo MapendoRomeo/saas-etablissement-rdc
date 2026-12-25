@@ -40,7 +40,7 @@ function Sieges({ classe }: { classe: Classe }) {
           key={rang}
           className={cn(
             "aspect-square",
-            total > 40 ? "rounded-[5px]" : "rounded-sm",
+            total > 40 ? "rounded-case" : "rounded-sm",
             rang >= inscrits
               ? "hachure opacity-45"
               : rang < capacite

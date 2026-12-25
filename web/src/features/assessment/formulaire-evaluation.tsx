@@ -192,9 +192,10 @@ function Champs({
 export type FormulaireEvaluationProps = {
   /** Évaluation à modifier ; absente pour une création. */
   evaluation?: Evaluation;
-  /** Cours où l'utilisateur peut créer une évaluation. */
-  cours?: Cours[];
-  coursInitial?: string;
+  /** Année où chercher le cours d'une nouvelle évaluation. */
+  annee?: string;
+  /** Cours choisi d'office pour une nouvelle évaluation. */
+  coursInitial?: Cours;
   surFin: (evaluation: Evaluation) => void;
   surAnnulation: () => void;
 };
@@ -203,16 +204,13 @@ const schemaCours = z.object({ class_subject_id: z.string() });
 
 export function FormulaireEvaluation({
   evaluation,
-  cours = [],
+  annee,
   coursInitial,
   surFin,
   surAnnulation,
 }: FormulaireEvaluationProps) {
-  const seul = cours.length === 1 ? cours[0]!.class_subject_id : null;
   const initial =
-    evaluation?.class_subject_id ??
-    cours.find((c) => c.class_subject_id === coursInitial)?.class_subject_id ??
-    seul;
+    evaluation?.class_subject_id ?? coursInitial?.class_subject_id ?? null;
   const [choisi, setChoisi] = React.useState<string | null>(initial);
   const detail = useLecture<DetailCours>(
     choisi ? `/assessment/courses/${choisi}` : null,
@@ -228,8 +226,9 @@ export function FormulaireEvaluation({
           <ChampRecherche<Cours>
             nom="class_subject_id"
             libelle="Cours"
-            options={cours}
-            initial={cours.find((c) => c.class_subject_id === initial) ?? null}
+            chemin="/assessment/courses"
+            parametres={{ year_id: annee, can_create: true }}
+            initial={coursInitial}
             cleDe={(c) => c.class_subject_id}
             libelleDe={nomCours}
             surChoix={(c) => setChoisi(c?.class_subject_id ?? null)}

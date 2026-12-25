@@ -21,8 +21,13 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { FormulaireEvaluation } from "@/features/assessment/formulaire-evaluation";
 import { PastilleMatiere, encreMatiere } from "@/features/assessment/matiere";
-import type { Cours, Evaluation, Liste } from "@/features/assessment/types";
-import { useLecture } from "@/lib/api/requetes";
+import type {
+  ClasseRef,
+  Cours,
+  Evaluation,
+  Liste,
+} from "@/features/assessment/types";
+import { useLecture, type PageApi } from "@/lib/api/requetes";
 import { formatDate, formatDecimal } from "@/lib/format";
 import { useAnnee, usePermissions, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -85,41 +90,60 @@ export function EcranEvaluations() {
   const { peut } = usePermissions();
   const { annee, lectureSeule, estCourante } = useAnnee();
   const [creation, setCreation] = React.useState(false);
-  const cours = useLecture<Liste<Cours>>(annee ? "/assessment/courses" : null, {
-    parametres: { year_id: annee?.id },
-  });
+  const parametres = { year_id: annee?.id };
+  const cours = useLecture<PageApi<Cours>>(
+    annee ? "/assessment/courses" : null,
+    { parametres: { ...parametres, page_size: COURS_FILTRABLES } },
+  );
   const accessibles = cours.data?.items ?? [];
-  const creables = accessibles.filter((c) => c.can_create);
   // Un enseignant filtre par cours ; la direction, qui en voit des centaines,
   // par classe.
-  const filtreCours =
-    accessibles.length <= COURS_FILTRABLES
-      ? {
-          cle: "class_subject_id",
-          libelle: "Cours",
-          options: accessibles.map((c) => ({
-            valeur: c.class_subject_id,
-            libelle: `${c.subject.name}, ${c.class.display_name}`,
-          })),
-        }
-      : {
-          cle: "class_id",
-          libelle: "Classe",
-          options: [
-            ...new Map(
-              accessibles.map((c) => [c.class.id, c.class.display_name]),
-            ),
-          ].map(([valeur, libelle]) => ({ valeur, libelle })),
-        };
+  const parClasse = (cours.data?.total ?? 0) > COURS_FILTRABLES;
+  const classes = useLecture<Liste<ClasseRef>>(
+    annee && parClasse && peut("academic.class.read")
+      ? "/academics/classes"
+      : null,
+    { parametres },
+  );
+  const filtreCours = parClasse
+    ? {
+        cle: "class_id",
+        libelle: "Classe",
+        options: (classes.data?.items ?? []).map((c) => ({
+          valeur: c.id,
+          libelle: c.display_name,
+        })),
+      }
+    : {
+        cle: "class_subject_id",
+        libelle: "Cours",
+        options: accessibles.map((c) => ({
+          valeur: c.class_subject_id,
+          libelle: `${c.subject.name}, ${c.class.display_name}`,
+        })),
+      };
+  const creables = useLecture<PageApi<Cours>>(
+    annee && peut("exam.create") && !lectureSeule
+      ? "/assessment/courses"
+      : null,
+    { parametres: { ...parametres, can_create: true, page_size: 1 } },
+  );
   const liste = useListe<Evaluation>(
     annee ? "/assessment/evaluations" : null,
     {
       filtres: ["class_id", "class_subject_id", "period_id", "status"],
-      parametres: { year_id: annee?.id },
+      parametres,
     },
   );
-  const peutCreer =
-    peut("exam.create") && !lectureSeule && creables.length > 0;
+  const nombreCreables = creables.data?.total ?? 0;
+  const peutCreer = nombreCreables > 0;
+  // Le cours du filtre, sinon le seul où l'on peut créer.
+  const coursInitial =
+    accessibles.find(
+      (c) =>
+        c.can_create &&
+        c.class_subject_id === liste.valeurs.class_subject_id,
+    ) ?? (nombreCreables === 1 ? creables.data?.items[0] : undefined);
   const ajouter = peutCreer ? (
     <Button onClick={() => setCreation(true)}>
       <Plus aria-hidden="true" className="size-4.5" />
@@ -150,7 +174,7 @@ export function EcranEvaluations() {
         legende="Évaluations"
         entite={{ singulier: "évaluation", pluriel: "évaluations" }}
         filtres={[
-          ...(accessibles.length > 1 ? [filtreCours] : []),
+          ...(filtreCours.options.length > 1 ? [filtreCours] : []),
           ...(estCourante && session.periods.length > 0
             ? [
                 {
@@ -225,6 +249,7 @@ export function EcranEvaluations() {
             cle: "saisies",
             titre: "Notes",
             alignement: "droite",
+            mobile: "precision",
             rendu: (e) => <NotesEntrees evaluation={e} />,
           },
           {
@@ -253,8 +278,8 @@ export function EcranEvaluations() {
       <Sheet open={creation} onOpenChange={setCreation}>
         <SheetContent titre="Créer une évaluation">
           <FormulaireEvaluation
-            cours={creables}
-            coursInitial={liste.valeurs.class_subject_id}
+            annee={annee.id}
+            coursInitial={coursInitial}
             surFin={(evaluation) => {
               setCreation(false);
               router.push(`/enseignement/evaluations/${evaluation.id}`);

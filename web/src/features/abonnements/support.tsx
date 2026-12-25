@@ -60,9 +60,6 @@ const schemaDemande = z.object({
 });
 
 function FormulaireDemande({ surFin }: { surFin: () => void }) {
-  const etablissements = useLecture<{ tenants: EtablissementResume[] }>(
-    "/platform/tenants",
-  );
   const formulaire = useFormulaire({
     schema: schemaDemande,
     valeurs: { tenant_id: "", ticket: "", reason: "", duration_minutes: "" },
@@ -83,12 +80,11 @@ function FormulaireDemande({ surFin }: { surFin: () => void }) {
         L&apos;établissement est prévenu et décide. L&apos;accès est en lecture
         seule ; chaque consultation est inscrite dans son journal.
       </p>
-      <ChampRecherche
+      <ChampRecherche<EtablissementResume>
         nom="tenant_id"
         libelle="Établissement"
-        options={(etablissements.data?.tenants ?? []).filter(
-          (etablissement) => etablissement.status === "active",
-        )}
+        chemin="/platform/tenants"
+        parametres={{ status: "active" }}
         cleDe={(etablissement) => etablissement.id}
         libelleDe={(etablissement) => etablissement.name}
         detailDe={(etablissement) => etablissement.code}
@@ -233,6 +229,7 @@ export function EcranSupport() {
             cle: "duration",
             titre: "Durée",
             secondaire: true,
+            mobile: "precision",
             className: "whitespace-nowrap",
             rendu: (acces) => formatDuree(acces.duration_minutes),
           },

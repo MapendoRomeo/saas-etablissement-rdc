@@ -8,7 +8,10 @@ use axum::response::{IntoResponse, Response};
 use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::Value;
-use socle::{Acteur, AppState, Corps, ErreurApi, Pagination, Resultat};
+use socle::{
+    Acteur, AppState, Corps, ErreurApi, Pagination, PaginationLarge, Resultat, contient_les_mots,
+    mots_recherche,
+};
 use uuid::Uuid;
 
 use crate::acces::{Cible, OperationPlateforme};
@@ -76,16 +79,44 @@ pub async fn lister(
     Ok(Json(corps).into_response())
 }
 
-/// Établissements non archivés sans abonnement en cours.
-pub async fn sans_abonnement(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
+#[derive(Debug, Deserialize)]
+pub struct Recherche {
+    /// Mots du nom ou du code.
+    q: Option<String>,
+}
+
+/// Établissements non archivés sans abonnement en cours, par nom.
+pub async fn sans_abonnement(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Query(recherche): Query<Recherche>,
+    Query(pagination): Query<PaginationLarge>,
+) -> Resultat {
+    let pagination = Pagination::from(pagination);
     let mut op = OperationPlateforme::ouvrir(&etat, &acteur, LECTURE).await?;
-    let corps = op
+    let mut corps: Value = op
         .appeler(
-            sqlx::query_scalar("SELECT saas_etablissements_sans_abonnement($1)")
-                .bind(acteur.user_id()),
+            sqlx::query_scalar(concat!(
+                "WITH trouves AS MATERIALIZED (
+                     SELECT e, e ->> 'name' AS nom, e ->> 'id' AS id
+                       FROM jsonb_array_elements(
+                                saas_etablissements_sans_abonnement($1) -> 'items') e
+                      WHERE ",
+                contient_les_mots!("(e ->> 'name') || ' ' || (e ->> 'code')", "$2"),
+                "),
+                 choisis AS (SELECT * FROM trouves ORDER BY nom, id LIMIT $3 OFFSET $4)
+                 SELECT jsonb_build_object(
+                     'items', (SELECT coalesce(jsonb_agg(e ORDER BY nom, id), '[]') FROM choisis),
+                     'total', (SELECT count(*) FROM trouves))"
+            ))
+            .bind(acteur.user_id())
+            .bind(mots_recherche(recherche.q.as_deref()))
+            .bind(pagination.limite())
+            .bind(pagination.decalage()),
         )
         .await?;
     op.valider().await?;
+    paginer(&mut corps, &pagination);
     Ok(Json(corps).into_response())
 }
 

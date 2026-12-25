@@ -114,6 +114,7 @@ export function DetailFacture({ facture }: { facture: FactureComplete }) {
                 cle: "applied",
                 titre: "Imputé",
                 alignement: "droite",
+                mobile: "precision",
                 rendu: (reglement) =>
                   reglement.exchange_rate
                     ? `${montant(reglement.invoice_amount_minor)} (1 USD = ${formatDecimal(reglement.exchange_rate)} CDF)`

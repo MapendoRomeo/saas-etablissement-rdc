@@ -526,6 +526,7 @@ function Atelier({
         titre: semestre.name,
         alignement: "droite",
         secondaire: true,
+        mobile: "precision",
         rendu: (ligne) => pourcentage(ligne.semestres[semestre.id]),
       }),
     ),

@@ -794,6 +794,8 @@ async fn provisionnement_tenant_et_administrateur_initial_audites_et_isoles() ->
     assert_eq!(acceptation["account_created"], true);
     assert_eq!(acceptation["role_code"], "PROMOTEUR");
     assert_eq!(acceptation["role_assigned"], true);
+    // L'école n'est pas encore ouverte : la connexion serait refusée.
+    assert_eq!(acceptation["tenant_active"], false);
     let admin_initial = Uuid::parse_str(
         acceptation["user_id"]
             .as_str()
@@ -1009,7 +1011,7 @@ async fn cycle_de_vie_tenant_suspend_reactivation_archivage_audites() -> anyhow:
     let (status, liste) = envoyer(&app, "GET", CHEMIN_PLATEFORME, Some(&bearer_acteur), None).await;
     assert_eq!(status, StatusCode::OK, "{liste:?}");
     let liste = liste.expect("corps liste");
-    let tenants = liste["tenants"].as_array().expect("tableau tenants");
+    let tenants = liste["items"].as_array().expect("tableau items");
     let entree = tenants
         .iter()
         .find(|tenant| tenant["id"] == json!(cible.to_string()))
@@ -1595,4 +1597,47 @@ impl Charge {
             "expires_in_hours": self.expires_in_hours,
         })
     }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_etablissements_se_lisent_page_par_page_et_se_cherchent_sans_accents() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let agent = &banc.directeur;
+    attribuer_role_global(&banc.admin, agent.user_id, "SUPER_ADMIN", agent.user_id)
+        .await
+        .expect("rôle de plateforme");
+    // Les autres tests créent aussi des établissements : un mot propre à celui-ci
+    // isole ses cent un. Tous créés au même instant.
+    let mot = TenantId::new().as_uuid().simple().to_string();
+    sqlx::query(
+        "INSERT INTO tenants (id, code, name, status)
+         SELECT gen_random_uuid(), 'soeurs-' || n || '-' || $1,
+                'Lycée des Sœurs no' || n || 'z ' || $1,
+                CASE WHEN n = 7 THEN 'suspended' ELSE 'active' END
+           FROM generate_series(1, 101) n",
+    )
+    .bind(&mot)
+    .execute(&banc.admin)
+    .await
+    .expect("établissements");
+    let chemin = format!("{CHEMIN_PLATEFORME}?q={mot}");
+    let tenants = banc.parcourir(&chemin, agent, 101).await;
+    assert!(tenants.iter().all(|tenant| tenant["code"].is_string()));
+
+    let trouves = banc
+        .parcourir(&format!("{chemin}%20NO42Z%20lycee%20soeurs"), agent, 1)
+        .await;
+    assert_eq!(trouves[0]["name"], format!("Lycée des Sœurs no42z {mot}"));
+    let suspendus = banc
+        .parcourir(&format!("{chemin}&status=suspended"), agent, 1)
+        .await;
+    assert_eq!(suspendus[0]["name"], format!("Lycée des Sœurs no7z {mot}"));
+    let (statut, corps) = banc
+        .appeler("GET", &format!("{chemin}&status=ferme"), agent, None)
+        .await;
+    assert_eq!(
+        (statut, &corps["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("VALIDATION_ERROR"))
+    );
 }

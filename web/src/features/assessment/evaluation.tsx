@@ -340,7 +340,8 @@ function Saisie({
           />
         }
         aide={
-          <p className="hidden text-caption leading-7 text-texte-2 lg:block">
+          // Un doigt n'a pas de clavier ; un écran agrandi, si.
+          <p className="text-caption leading-7 text-texte-2 pointer-coarse:hidden">
             Au clavier : <Touche>Entrée</Touche> ou <Touche>↓</Touche> passe à
             l&apos;élève suivant, <Touche>A</Touche> note une absence,{" "}
             <Touche>Échap</Touche> revient à la valeur enregistrée. Une colonne

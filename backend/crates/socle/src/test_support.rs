@@ -53,3 +53,22 @@ pub async fn attendre<T>(mut lecture: impl AsyncFnMut() -> Option<T>) -> T {
     }
     panic!("toujours rien au bout de cinq secondes");
 }
+
+/// Attend qu'une requête contenant `extrait` soit arrêtée par le verrou d'une
+/// autre transaction : le moment exact où deux gestes se croisent.
+#[cfg(test)]
+pub async fn attendre_un_verrou(admin: &sqlx::PgPool, extrait: &str) {
+    attendre(async || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT true FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND position($1 IN query) > 0
+             LIMIT 1",
+        )
+        .bind(extrait)
+        .fetch_optional(admin)
+        .await
+        .expect("activité de la base")
+    })
+    .await;
+}

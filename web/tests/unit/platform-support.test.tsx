@@ -48,14 +48,24 @@ describe("accès support, côté plateforme", () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       "GET /platform/support": page([]),
-      "GET /platform/tenants": {
+      // Seule la recherche atteint le cent unième établissement ; le serveur
+      // écarte ceux qui ne sont pas ouverts.
+      "GET /platform/tenants": ({ recherche }) => ({
         corps: {
-          tenants: [
-            { id: "t-9", code: "lumiere", name: "Institut Lumière", status: "active" },
-            { id: "t-8", code: "ferme", name: "École fermée", status: "archived" },
-          ],
+          items:
+            recherche.get("q") === "lumière"
+              ? [{ id: "t-9", code: "lumiere", name: "Institut Lumière", status: "active" }]
+              : Array.from({ length: 20 }, (_, rang) => ({
+                  id: `t-1${rang}`,
+                  code: `autre-${rang}`,
+                  name: `Autre école ${rang + 1}`,
+                  status: "active",
+                })),
+          page: 1,
+          page_size: 20,
+          total: recherche.get("q") ? 1 : 101,
         },
-      },
+      }),
       "POST /platform/support": { statut: 201, corps: DEMANDE },
     });
     rendreEcran(<EcranSupport />, { url: "/plateforme/support", session: AGENT });
@@ -64,9 +74,15 @@ describe("accès support, côté plateforme", () => {
       name: "Demander un accès support",
     });
     await user.click(within(panneau).getByLabelText("Établissement"));
-    expect(await screen.findByRole("option", { name: /Institut Lumière/ })).toBeVisible();
-    expect(screen.queryByRole("option", { name: /École fermée/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("option", { name: /Institut Lumière/ }));
+    expect(
+      await screen.findByText("20 premiers sur 101 : précisez votre recherche."),
+    ).toBeVisible();
+    await user.type(within(panneau).getByLabelText("Établissement"), "lumière");
+    await user.click(await screen.findByRole("option", { name: /Institut Lumière/ }));
+    const choix = appels.mock.calls
+      .map(([appel]) => appel)
+      .filter(({ chemin }) => chemin === "/platform/tenants");
+    expect(choix.every(({ recherche }) => recherche.get("status") === "active")).toBe(true);
     await user.type(within(panneau).getByLabelText("Ticket"), "TCK-1042");
     await user.type(
       within(panneau).getByLabelText("Motif"),

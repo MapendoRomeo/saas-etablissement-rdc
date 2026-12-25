@@ -67,6 +67,20 @@ const EVENEMENT_ASSIGNATION = {
   },
 };
 
+const GRACE = {
+  id: ACTOR_ID,
+  membership_id: MEMBERSHIP_ID,
+  email: "gl2003@example.rdc",
+  display_name: "Lumbu Grâce",
+  status: "active",
+  is_owner: false,
+  last_login_at: null,
+  joined_at: null,
+  invited_by: null,
+  created_at: "2026-11-01T08:00:00Z",
+  updated_at: "2026-11-01T08:00:00Z",
+};
+
 const EVENEMENT_RETRAIT = {
   id: EVENEMENT_ID_2,
   created_at: "2026-12-20T09:00:00Z",
@@ -131,13 +145,7 @@ function page(
 }
 
 function reponse(status: number, corps: unknown): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    headers: new Headers(),
-    json: async () => corps,
-    text: async () => JSON.stringify(corps),
-  } as Response;
+  return new Response(JSON.stringify(corps), { status });
 }
 
 function reponseCsv(texte: string): Response {
@@ -329,23 +337,14 @@ describe("JournalAudit", () => {
 
   it("filtre par résultat, type de ressource et acteur choisi par son nom", async () => {
     const fetchMock = installerFetch((url) => {
-      if (url === "/api/users") {
+      if (url.startsWith("/api/users?")) {
+        // Grâce est au-delà de la centième personne : seule la recherche la rend.
+        const trouvee = new URL(url, "http://localhost").searchParams.get("q");
         return reponse(200, {
-          users: [
-            {
-              id: ACTOR_ID,
-              membership_id: MEMBERSHIP_ID,
-              email: "grace.lumbu@example.rdc",
-              status: "active",
-              is_owner: false,
-              last_login_at: null,
-              joined_at: null,
-              invited_by: null,
-              created_at: "2026-11-01T08:00:00Z",
-              updated_at: "2026-11-01T08:00:00Z",
-            },
-          ],
-          invitations: [],
+          items: trouvee === "lumbu" ? [GRACE] : [],
+          page: 1,
+          page_size: 20,
+          total: trouvee === "lumbu" ? 1 : 0,
         });
       }
       return url.startsWith("/api/audit")
@@ -373,10 +372,14 @@ describe("JournalAudit", () => {
         name: "Appartenance à l'établissement",
       }),
     );
-    // L'adresse se cherche comme le nom.
-    await user.type(screen.getByRole("combobox", { name: "Fait par" }), "lumbu@");
+    await user.type(screen.getByRole("combobox", { name: "Fait par" }), "lumbu");
     await user.click(
-      await screen.findByRole("option", { name: /grace\.lumbu@example\.rdc/ }),
+      await screen.findByRole("option", {
+        name: /Lumbu Grâce.*gl2003@example\.rdc/,
+      }),
+    );
+    expect(screen.getByRole("combobox", { name: "Fait par" })).toHaveValue(
+      "Lumbu Grâce",
     );
     await user.click(
       screen.getByRole("button", { name: "Appliquer les filtres" }),
@@ -439,6 +442,24 @@ describe("JournalAudit", () => {
     });
     expect(urlsAppelees(fetchMock)[1]).toBe("/api/audit?page=1&page_size=20");
     expect(screen.queryByText("Membre concerné")).not.toBeInTheDocument();
+  });
+
+  it("nomme la cible par sa fiche, sans lire toute la liste des comptes", async () => {
+    const fetchMock = installerFetch((url) => {
+      if (url === `/api/users/${TARGET_ID}`) {
+        return reponse(200, { user: { ...GRACE, id: TARGET_ID } });
+      }
+      return url.startsWith("/api/audit")
+        ? page([EVENEMENT_ASSIGNATION])
+        : undefined;
+    });
+    rendreEcran(<JournalAudit cibleInitiale={TARGET_ID} />, {
+      session: { permissions: ["audit.read", "user.read"] },
+    });
+    expect(await screen.findByText(GRACE.email)).toBeInTheDocument();
+    expect(
+      urlsAppelees(fetchMock).filter((url) => url.startsWith("/api/users?")),
+    ).toHaveLength(0);
   });
 
   it("ignore une cible initiale qui n'est pas un identifiant valide", async () => {

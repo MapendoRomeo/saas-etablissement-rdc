@@ -41,6 +41,7 @@ import { aujourdhui, formatDate } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
 
 export const CHEMIN_ABONNEMENTS = "/platform/subscriptions";
+const CHEMIN_SANS_ABONNEMENT = `${CHEMIN_ABONNEMENTS}/unsubscribed`;
 
 /** Phrase de retour du traitement des échéances ; nomme aussi les échecs. */
 export function resumerBilan(bilan: BilanEcheances): string {
@@ -104,9 +105,10 @@ const schemaSouscription = z.object({
 });
 
 function FormulaireSouscription({ surFin }: { surFin: () => void }) {
-  const etablissements = useLecture<{ items: EtablissementResume[] }>(
-    `${CHEMIN_ABONNEMENTS}/unsubscribed`,
-    { fraicheur: 0 },
+  // Un seul suffit pour savoir s'il en reste ; le choix se fait par recherche.
+  const etablissements = useLecture<PageApi<EtablissementResume>>(
+    CHEMIN_SANS_ABONNEMENT,
+    { parametres: { page_size: 1 } },
   );
   const offres = useLecture<OffresEtModules>("/platform/plans");
   const formulaire = useFormulaire({
@@ -132,17 +134,17 @@ function FormulaireSouscription({ surFin }: { surFin: () => void }) {
     <EtatLecture
       lecture={etablissements}
       titreErreur="Les établissements n'ont pas pu être chargés."
-      estVide={({ items }) => items.length === 0}
+      estVide={({ total }) => total === 0}
       vide={
         <EmptyState title="Tous les établissements ont déjà un abonnement." />
       }
     >
-      {({ items }) => (
+      {() => (
         <Formulaire formulaire={formulaire} surEnvoi={souscrire.mutateAsync}>
-          <ChampRecherche
+          <ChampRecherche<EtablissementResume>
             nom="tenant_id"
             libelle="Établissement"
-            options={items}
+            chemin={CHEMIN_SANS_ABONNEMENT}
             cleDe={(item) => item.id}
             libelleDe={(item) => item.name}
             detailDe={(item) => item.code}
@@ -308,6 +310,7 @@ export function EcranAbonnements() {
           {
             cle: "period_end",
             titre: "Échéance",
+            mobile: "precision",
             rendu: (a) => (
               <span className="whitespace-nowrap">
                 {a.due_soon

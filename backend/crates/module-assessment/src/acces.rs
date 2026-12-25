@@ -37,6 +37,12 @@ impl CoursModifiables {
         self.complet || self.classes.contains(&classe) || self.cours.contains(&cours)
     }
 
+    /// La même règle pour une requête : tout, sinon ces classes et ces cours.
+    pub fn bornes(&self) -> (bool, Vec<Uuid>, Vec<Uuid>) {
+        let liste = |ids: &HashSet<Uuid>| ids.iter().copied().collect();
+        (self.complet, liste(&self.classes), liste(&self.cours))
+    }
+
     pub async fn charger(op: &mut Operation<'_>, permission: &str) -> Result<Self, ErreurApi> {
         if !op.peut(permission) {
             return Ok(Self::default());

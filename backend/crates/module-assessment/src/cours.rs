@@ -9,7 +9,10 @@ use kernel::texte::nom_affiche;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, Resultat};
+use socle::{
+    Acteur, AppState, Pagination, PaginationLarge, Resultat, contient_les_mots, mots_recherche,
+    page,
+};
 use uuid::Uuid;
 
 use crate::acces::{CoursModifiables, Fenetre, cours_introuvable};
@@ -36,28 +39,43 @@ struct CoursListe {
     student_count: i64,
 }
 
-macro_rules! sql_cours {
-    ($suite:literal) => {
+macro_rules! colonnes_cours {
+    () => {
+        "SELECT cs.id, c.id AS class_id, c.display_name AS class_name, c.academic_year_id,
+                c.grade_id, c.section_id, m.id AS subject_id, m.name AS subject_name,
+                coalesce(cs.coefficient_override, o.coefficient) AS coefficient,
+                cs.is_optional, t.id AS teacher_id, pe.last_name AS teacher_last_name,
+                pe.middle_name AS teacher_middle_name, pe.first_name AS teacher_first_name,
+                (SELECT count(*) FROM enrollments i
+                 WHERE i.tenant_id = c.tenant_id AND i.class_id = c.id
+                   AND i.status IN ('active', 'completed')) AS student_count"
+    };
+}
+
+macro_rules! cours_actifs {
+    () => {
+        " FROM class_subjects cs
+          JOIN classes c ON c.tenant_id = cs.tenant_id AND c.id = cs.class_id
+          JOIN subject_offerings o
+            ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
+          JOIN subjects m ON m.tenant_id = o.tenant_id AND m.id = o.subject_id
+          LEFT JOIN teaching_assignments ta ON ta.tenant_id = cs.tenant_id
+               AND ta.class_subject_id = cs.id AND ta.status = 'active'
+          LEFT JOIN teachers t ON t.tenant_id = ta.tenant_id AND t.id = ta.teacher_id
+          LEFT JOIN persons pe ON pe.tenant_id = t.tenant_id AND pe.id = t.person_id
+          WHERE cs.tenant_id = $1 AND cs.active "
+    };
+}
+
+/// Filtre commun au décompte et à la page.
+macro_rules! cours_visibles {
+    () => {
         concat!(
-            "SELECT cs.id, c.id AS class_id, c.display_name AS class_name, c.academic_year_id,
-                    c.grade_id, c.section_id, m.id AS subject_id, m.name AS subject_name,
-                    coalesce(cs.coefficient_override, o.coefficient) AS coefficient,
-                    cs.is_optional, t.id AS teacher_id, pe.last_name AS teacher_last_name,
-                    pe.middle_name AS teacher_middle_name, pe.first_name AS teacher_first_name,
-                    (SELECT count(*) FROM enrollments i
-                     WHERE i.tenant_id = c.tenant_id AND i.class_id = c.id
-                       AND i.status IN ('active', 'completed')) AS student_count
-             FROM class_subjects cs
-             JOIN classes c ON c.tenant_id = cs.tenant_id AND c.id = cs.class_id
-             JOIN subject_offerings o
-               ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
-             JOIN subjects m ON m.tenant_id = o.tenant_id AND m.id = o.subject_id
-             LEFT JOIN teaching_assignments ta ON ta.tenant_id = cs.tenant_id
-                  AND ta.class_subject_id = cs.id AND ta.status = 'active'
-             LEFT JOIN teachers t ON t.tenant_id = ta.tenant_id AND t.id = ta.teacher_id
-             LEFT JOIN persons pe ON pe.tenant_id = t.tenant_id AND pe.id = t.person_id
-             WHERE cs.tenant_id = $1 AND cs.active ",
-            $suite
+            cours_actifs!(),
+            "AND c.academic_year_id = $2 AND ($3 OR cs.id = ANY($4))
+             AND ($5::uuid IS NULL OR c.id = $5) AND c.status <> 'archived'
+             AND (NOT $6 OR $7 OR c.id = ANY($8) OR cs.id = ANY($9)) AND ",
+            contient_les_mots!("m.name || ' ' || c.display_name", "$10")
         )
     };
 }
@@ -90,8 +108,12 @@ impl CoursListe {
 
 #[derive(Deserialize)]
 pub struct FiltresCours {
+    /// Mots de la matière ou de la classe.
+    q: Option<String>,
     year_id: Option<Uuid>,
     class_id: Option<Uuid>,
+    /// `true` : seulement les cours où l'acteur peut créer une évaluation.
+    can_create: Option<bool>,
 }
 
 /// `GET /assessment/courses`.
@@ -99,26 +121,48 @@ pub async fn lister(
     acteur: Acteur,
     State(etat): State<AppState>,
     Query(filtres): Query<FiltresCours>,
+    Query(pagination): Query<PaginationLarge>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "exam.read").await?;
     let perimetre = op.perimetre("exam.read").await?;
     let annee = annee_demandee(&mut op, filtres.year_id).await?;
     let creation = CoursModifiables::charger(&mut op, "exam.create").await?;
-    let cours: Vec<CoursListe> = sqlx::query_as(sql_cours!(
-        "AND c.academic_year_id = $2 AND ($3 OR cs.id = ANY($4))
-         AND ($5::uuid IS NULL OR c.id = $5) AND c.status <> 'archived'
-         ORDER BY c.display_name, m.name, cs.id"
-    ))
-    .bind(acteur.tenant_id())
-    .bind(annee)
-    .bind(perimetre.complet)
-    .bind(&perimetre.cours)
-    .bind(filtres.class_id)
+    let (toutes, classes, cours) = creation.bornes();
+    let mots = mots_recherche(filtres.q.as_deref());
+    let pagination = Pagination::from(pagination);
+    macro_rules! lier {
+        ($requete:expr) => {
+            $requete
+                .bind(acteur.tenant_id())
+                .bind(annee)
+                .bind(perimetre.complet)
+                .bind(&perimetre.cours)
+                .bind(filtres.class_id)
+                .bind(filtres.can_create.unwrap_or(false))
+                .bind(toutes)
+                .bind(&classes)
+                .bind(&cours)
+                .bind(&mots)
+        };
+    }
+    let total: i64 = lier!(sqlx::query_scalar(concat!(
+        "SELECT count(*)",
+        cours_visibles!()
+    )))
+    .fetch_one(&mut *op)
+    .await?;
+    let lignes: Vec<CoursListe> = lier!(sqlx::query_as(concat!(
+        colonnes_cours!(),
+        cours_visibles!(),
+        " ORDER BY c.display_name, m.name, cs.id LIMIT $11 OFFSET $12"
+    )))
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
-    let items: Vec<Value> = cours.iter().map(|cours| cours.json(&creation)).collect();
-    Ok(Json(json!({ "items": items })).into_response())
+    let items: Vec<Value> = lignes.iter().map(|cours| cours.json(&creation)).collect();
+    Ok(Json(page(items, total, &pagination)).into_response())
 }
 
 /// `GET /assessment/courses/{id}` : le cours, son barème et les périodes de son
@@ -128,12 +172,16 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
     if !op.perimetre("exam.read").await?.couvre_cours(id) {
         return Err(cours_introuvable().into());
     }
-    let cours: CoursListe = sqlx::query_as(sql_cours!("AND cs.id = $2"))
-        .bind(acteur.tenant_id())
-        .bind(id)
-        .fetch_optional(&mut *op)
-        .await?
-        .ok_or_else(cours_introuvable)?;
+    let cours: CoursListe = sqlx::query_as(concat!(
+        colonnes_cours!(),
+        cours_actifs!(),
+        "AND cs.id = $2"
+    ))
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_optional(&mut *op)
+    .await?
+    .ok_or_else(cours_introuvable)?;
     let creation = CoursModifiables::charger(&mut op, "exam.create").await?;
     let baremes = bareme::charger(
         &mut op,

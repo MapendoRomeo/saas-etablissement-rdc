@@ -7,7 +7,10 @@ import { GET as sessionsGET } from "@/app/api/users/[id]/sessions/route";
 import { POST as revokeSessionsPOST } from "@/app/api/users/[id]/sessions/revoke/route";
 import { GET as userRolesGET, POST as userRolesPOST } from "@/app/api/users/[id]/roles/route";
 import { DELETE as userRoleDELETE } from "@/app/api/users/[id]/roles/[assignmentId]/route";
-import { POST as invitationsPOST } from "@/app/api/invitations/route";
+import {
+  GET as invitationsGET,
+  POST as invitationsPOST,
+} from "@/app/api/invitations/route";
 import {
   MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE,
   MESSAGE_INVITATION_INDISPONIBLE,
@@ -65,6 +68,7 @@ const UTILISATEUR = {
   id: UUID,
   membership_id: "0195f000-0000-7000-8000-000000000020",
   email: "membre@example.rdc",
+  display_name: "Ngandu Élodie",
   status: "active",
   is_owner: false,
   last_login_at: "2026-12-19T09:30:00Z",
@@ -146,53 +150,84 @@ afterEach(() => {
 });
 
 describe("BFF — liste des utilisateurs", () => {
-  it("relaie la liste assainie (membres et invitations sans jeton)", async () => {
+  it("relaie une page assainie avec les seuls paramètres de liste connus", async () => {
     vi.stubEnv("API_URL", "http://backend.test");
     const fetchMock = vi.fn().mockResolvedValue(
       reponseApi(
         200,
         JSON.stringify({
-          users: [
+          items: [
             {
               ...UTILISATEUR,
               password_hash: "ne-doit-pas-fuiter",
               tenant_id: "champ-interne",
             },
           ],
-          invitations: [
-            {
-              ...INVITATION_EN_ATTENTE,
-              token_hash: "ne-doit-pas-fuiter-non-plus",
-            },
-          ],
-          total: 2,
+          page: 2,
+          page_size: 25,
+          total: 101,
+          debug: "champ-interne",
         }),
       ),
     );
     vi.stubGlobal("fetch", fetchMock);
 
     const reponse = await usersGET(
-      requete("/api/users", { cookie: `autre=1; ${COOKIE_ACCES}` }),
+      requete(
+        `/api/users?q=%C3%89lodie&status=active&page=2&page_size=25&tenant_id=x&role=&sort=${"e".repeat(201)}`,
+        { cookie: `autre=1; ${COOKIE_ACCES}` },
+      ),
     );
 
     expect(reponse.status).toBe(200);
     expect(reponse.headers.get("Cache-Control")).toBe("no-store");
     const corps = await reponse.json();
     expect(corps).toEqual({
-      users: [UTILISATEUR],
-      invitations: [INVITATION_EN_ATTENTE],
+      items: [UTILISATEUR],
+      page: 2,
+      page_size: 25,
+      total: 101,
     });
-    const texte = JSON.stringify(corps);
-    expect(texte).not.toContain("ne-doit-pas-fuiter");
-    expect(texte).not.toContain("total");
-    expect(texte).not.toContain("champ-interne");
 
     const { url, init } = entetesAppel(fetchMock);
-    expect(url).toBe("http://backend.test/api/v1/users");
+    expect(url).toBe(
+      "http://backend.test/api/v1/users?q=%C3%89lodie&status=active&page=2&page_size=25",
+    );
     expect(init.method).toBe("GET");
     const entetes = init.headers as Record<string, string>;
     expect(entetes.Authorization).toBe("Bearer jeton-acces-cookie");
     expect(entetes.Accept).toBe("application/json");
+  });
+
+  it("relaie une page d'invitations en attente, sans jeton", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const fetchMock = vi.fn().mockResolvedValue(
+      reponseApi(
+        200,
+        JSON.stringify({
+          items: [{ ...INVITATION_EN_ATTENTE, token_hash: "ne-doit-pas-fuiter" }],
+          page: 1,
+          page_size: 20,
+          total: 1,
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await invitationsGET(
+      requete("/api/invitations?page_size=20", { cookie: COOKIE_ACCES }),
+    );
+
+    expect(reponse.status).toBe(200);
+    expect(await reponse.json()).toEqual({
+      items: [INVITATION_EN_ATTENTE],
+      page: 1,
+      page_size: 20,
+      total: 1,
+    });
+    expect(entetesAppel(fetchMock).url).toBe(
+      "http://backend.test/api/v1/invitations?page_size=20",
+    );
   });
 
   it("refuse sans cookie d'accès sans appeler l'API", async () => {
@@ -259,7 +294,15 @@ describe("BFF — liste des utilisateurs", () => {
       vi
         .fn()
         .mockResolvedValue(
-          reponseApi(200, JSON.stringify({ users: [{ id: UUID }], invitations: [] })),
+          reponseApi(
+            200,
+            JSON.stringify({
+              items: [{ id: UUID }],
+              page: 1,
+              page_size: 25,
+              total: 1,
+            }),
+          ),
         ),
     );
 

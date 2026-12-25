@@ -154,8 +154,8 @@ pub async fn lister(
             "class_id : choisissez une classe ou un élève.".to_owned(),
         ]));
     }
-    // Une classe et une période, c'est un bulletin par élève. Toute l'année d'une
-    // classe serait coupée sans le dire à la 500e ligne.
+    // Une classe et une période, c'est un bulletin par élève : la liste a la
+    // taille de la classe. Toute l'année d'une classe n'aurait plus cette borne.
     if filtres.student_id.is_none()
         && filtres.period_id.is_none()
         && filtres.genre.as_deref() != Some(Genre::Annual.code())
@@ -191,8 +191,7 @@ pub async fn lister(
                 AND v.period_id IS NOT DISTINCT FROM rc.period_id
                 AND v.report_card_type = rc.report_card_type
                 AND (v.status = 'published' OR $7 OR rc.class_id = ANY($8)))
-         ORDER BY pe.search_name, rc.enrollment_id, ap.start_date NULLS LAST, rc.id
-         LIMIT 500"
+         ORDER BY pe.search_name, rc.enrollment_id, ap.start_date NULLS LAST, rc.id"
     ))
     .bind(acteur.tenant_id())
     .bind(filtres.class_id)

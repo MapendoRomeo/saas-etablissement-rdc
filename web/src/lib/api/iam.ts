@@ -19,6 +19,8 @@ export type ActivationReussie = {
   account_created: boolean;
   /** Faux : le compte existait déjà et garde son mot de passe. */
   password_set: boolean;
+  /** Faux : la plateforme n'a pas encore ouvert l'établissement. */
+  tenant_active: boolean;
 };
 
 /** Résultat normalisé d'un appel d'activation (jamais d'exception). */
@@ -47,7 +49,8 @@ function estActivationReussie(corps: unknown): corps is ActivationReussie {
     typeof donnees.membership_id === "string" &&
     typeof donnees.role_code === "string" &&
     typeof donnees.account_created === "boolean" &&
-    typeof donnees.password_set === "boolean"
+    typeof donnees.password_set === "boolean" &&
+    typeof donnees.tenant_active === "boolean"
   );
 }
 
@@ -94,6 +97,7 @@ export async function accepterInvitation(
           role_code: corps.role_code,
           account_created: corps.account_created,
           password_set: corps.password_set,
+          tenant_active: corps.tenant_active,
         },
       };
     }

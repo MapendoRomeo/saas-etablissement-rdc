@@ -224,8 +224,8 @@ async fn ouvrir_session(
     )
     .await
     .map_err(|erreur| match erreur {
-        ErreurSession::NonAutorise => anyhow::anyhow!("session refusée"),
         ErreurSession::Interne(message) => anyhow::anyhow!(message),
+        _ => anyhow::anyhow!("session refusée"),
     })
 }
 
@@ -316,7 +316,7 @@ async fn cycle_de_vie_utilisateur_desactive_archive_et_audite() -> anyhow::Resul
     // 1. Liste des membres et invitations en attente (propriétaire, user.read).
     let (status, corps) = get_json(&app, CHEMIN_UTILISATEURS, Some(&bearer_owner)).await;
     assert_eq!(status, StatusCode::OK, "liste : {corps}");
-    let utilisateurs = corps["users"].as_array().expect("tableau users");
+    let utilisateurs = corps["items"].as_array().expect("tableau items");
     assert_eq!(utilisateurs.len(), 2, "deux membres dans l'établissement");
     let fiche_owner = utilisateurs
         .iter()
@@ -333,7 +333,13 @@ async fn cycle_de_vie_utilisateur_desactive_archive_et_audite() -> anyhow::Resul
     assert_eq!(fiche_membre["status"], "active");
     assert_eq!(fiche_membre["is_owner"], false);
     assert_eq!(fiche_membre["membership_id"], membership_membre.to_string());
-    assert_eq!(corps["invitations"], json!([]));
+    assert_eq!(corps["total"], 2);
+    let (status, attente) = get_json(&app, "/api/v1/invitations", Some(&bearer_owner)).await;
+    assert_eq!(status, StatusCode::OK, "{attente}");
+    assert_eq!(
+        (&attente["items"], &attente["total"]),
+        (&json!([]), &json!(0))
+    );
     // Aucun jeton ni hachage dans la réponse.
     assert!(!corps.to_string().contains(&session_owner.access_token));
     assert!(!corps.to_string().contains(&session_owner.refresh_token));
@@ -552,9 +558,9 @@ async fn cycle_de_vie_utilisateur_desactive_archive_et_audite() -> anyhow::Resul
 
     // La liste reflète le statut désactivé.
     let (_, corps) = get_json(&app, CHEMIN_UTILISATEURS, Some(&bearer_owner)).await;
-    let fiche = corps["users"]
+    let fiche = corps["items"]
         .as_array()
-        .expect("users")
+        .expect("items")
         .iter()
         .find(|u| u["id"] == membre.to_string())
         .expect("membre listé");
@@ -614,9 +620,9 @@ async fn cycle_de_vie_utilisateur_desactive_archive_et_audite() -> anyhow::Resul
 
     // Le membre archivé reste visible dans la liste historique.
     let (_, corps) = get_json(&app, CHEMIN_UTILISATEURS, Some(&bearer_owner)).await;
-    let fiche = corps["users"]
+    let fiche = corps["items"]
         .as_array()
-        .expect("users")
+        .expect("items")
         .iter()
         .find(|u| u["id"] == membre.to_string())
         .expect("membre archivé toujours listé");
@@ -883,11 +889,11 @@ async fn isolation_multi_tenant_et_privileges_app_rw() -> anyhow::Result<()> {
     let (status, corps) = get_json(&app, CHEMIN_UTILISATEURS, Some(&bearer_owner_b)).await;
     assert_eq!(status, StatusCode::OK, "{corps}");
     assert_eq!(
-        corps["users"].as_array().map(Vec::len),
+        corps["items"].as_array().map(Vec::len),
         Some(1),
         "seul le propriétaire de B est listé"
     );
-    assert_eq!(corps["users"][0]["id"], owner_b.to_string());
+    assert_eq!(corps["items"][0]["id"], owner_b.to_string());
 
     for (methode, uri) in [
         ("GET", format!("{CHEMIN_UTILISATEURS}/{membre_a}")),
@@ -969,4 +975,130 @@ async fn isolation_multi_tenant_et_privileges_app_rw() -> anyhow::Result<()> {
     assert!(!audit_invitation[0].contains(&email_invite));
 
     Ok(())
+}
+
+/// Cent membres de plus, arrivés au même instant après le directeur : leur
+/// ordre ne tient qu'à l'identifiant.
+async fn ajouter_cent_membres(banc: &crate::banc::Banc) {
+    sqlx::query(
+        "WITH comptes AS (
+             INSERT INTO users (id, email, password_hash, status)
+             SELECT gen_random_uuid(), 'm' || $2 || '.no' || n || '@example.rdc', '!', 'active'
+               FROM generate_series(1, 100) n RETURNING id)
+         INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, created_at)
+         SELECT gen_random_uuid(), $1, id, 'active', false, now() + interval '1 minute'
+           FROM comptes",
+    )
+    .bind(banc.tenant)
+    .bind(banc.tenant.simple().to_string())
+    .execute(&banc.admin)
+    .await
+    .expect("cent membres");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_utilisateurs_se_lisent_page_par_page_et_se_cherchent_par_nom() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    ajouter_cent_membres(&banc).await;
+    let (directeur, chemin) = (&banc.directeur, CHEMIN_UTILISATEURS);
+    let membres = banc.parcourir(chemin, directeur, 101).await;
+    assert_eq!(
+        membres[0]["id"],
+        json!(directeur.user_id),
+        "le premier arrivé"
+    );
+
+    // Par nom de personne, sans accents, dans n'importe quel ordre, ou par adresse.
+    let cible: Uuid = membres[100]["id"].as_str().unwrap().parse().unwrap();
+    banc.personne("Ngandu", "Élodie", Some(cible)).await;
+    for recherche in ["%C3%89lodie%20ngandu", "NGANDU", "elo"] {
+        let trouves = banc
+            .parcourir(&format!("{chemin}?q={recherche}"), directeur, 1)
+            .await;
+        assert_eq!(trouves[0]["id"], json!(cible), "{recherche}");
+        assert_eq!(trouves[0]["display_name"], "Ngandu Élodie");
+    }
+    let adresse = membres[50]["email"].as_str().unwrap();
+    let trouves = banc
+        .parcourir(&format!("{chemin}?q={adresse}"), directeur, 1)
+        .await;
+    assert_eq!(trouves[0]["id"], membres[50]["id"]);
+
+    // Filtres et tris portent sur toute la liste, pas sur une page.
+    let proprietaires = banc
+        .parcourir(&format!("{chemin}?role=owner&status=active"), directeur, 1)
+        .await;
+    assert_eq!(proprietaires[0]["is_owner"], true);
+    banc.parcourir(&format!("{chemin}?role=member"), directeur, 100)
+        .await;
+    banc.parcourir(&format!("{chemin}?status=archived"), directeur, 0)
+        .await;
+    let croissants = banc
+        .parcourir(&format!("{chemin}?sort=email"), directeur, 101)
+        .await;
+    let mut decroissants = banc
+        .parcourir(&format!("{chemin}?sort=-email"), directeur, 101)
+        .await;
+    decroissants.reverse();
+    assert_eq!(croissants, decroissants);
+    let connexions = banc
+        .parcourir(&format!("{chemin}?sort=-last_login_at"), directeur, 101)
+        .await;
+    assert_eq!(connexions.len(), 101);
+    for refus in ["status=inconnu", "role=chef"] {
+        let (statut, corps) = banc
+            .appeler("GET", &format!("{chemin}?{refus}"), directeur, None)
+            .await;
+        assert_eq!(
+            (statut, &corps["code"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!("VALIDATION_ERROR"))
+        );
+    }
+
+    let (_, etranger) = banc.autre_etablissement().await;
+    banc.parcourir(chemin, &etranger, 1).await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_invitations_en_attente_se_lisent_page_par_page_sans_jeton() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let chemin = "/api/v1/invitations";
+    // Cent une en attente ; une expirée et une acceptée ne comptent pas.
+    sqlx::query(
+        "INSERT INTO tenant_invitations (id, tenant_id, email, role_code, token_hash, status,
+                                         invited_by, created_at, expires_at, accepted_at)
+         SELECT gen_random_uuid(), $1, 'invite.' || n || '@example.rdc', 'PARENT',
+                encode(sha256(convert_to($1::text || n, 'UTF8')), 'hex'),
+                CASE n WHEN 103 THEN 'accepted' ELSE 'pending' END, $2,
+                now() - interval '2 days',
+                now() + CASE n WHEN 102 THEN interval '-1 day' ELSE interval '1 day' END,
+                CASE n WHEN 103 THEN now() END
+           FROM generate_series(1, 103) n",
+    )
+    .bind(banc.tenant)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("invitations");
+    let attente = banc.parcourir(chemin, &banc.directeur, 101).await;
+    assert_eq!(attente[0]["role_code"], "PARENT");
+    assert_eq!(
+        attente[0].as_object().expect("objet").len(),
+        5,
+        "identifiant, adresse, rôle, échéance et date : {}",
+        attente[0]
+    );
+    let trouvees = banc
+        .parcourir(&format!("{chemin}?q=invite.42"), &banc.directeur, 1)
+        .await;
+    assert_eq!(trouvees[0]["email"], "invite.42@example.rdc");
+
+    let (_, etranger) = banc.autre_etablissement().await;
+    banc.parcourir(chemin, &etranger, 0).await;
+    let (statut, _) = banc
+        .appeler("GET", chemin, &banc.compte("ENSEIGNANT").await, None)
+        .await;
+    assert_eq!(statut, StatusCode::FORBIDDEN);
 }

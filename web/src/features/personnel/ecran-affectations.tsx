@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { CahierMatiere } from "@/features/academic/couleurs";
+import { Pagination } from "@/features/compte/pagination";
 import { heures, periode, pluriel } from "@/features/personnel/libelles";
 import type {
   ClasseAffectations,
@@ -35,7 +36,7 @@ import type {
   Reference,
   VueAffectations,
 } from "@/features/personnel/types";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
+import { useEcriture, useLecture, type PageApi } from "@/lib/api/requetes";
 import { formatDate } from "@/lib/format";
 import { remplacerParametres } from "@/lib/navigation/url";
 import { useAnnee, usePermissions } from "@/lib/session";
@@ -374,60 +375,95 @@ const STATUTS_HISTORIQUE = {
   ended: "Terminée",
 } as const;
 
-function Historique({ classe, annee }: { classe: string; annee: string }) {
-  const parametres = { class_id: classe, year_id: annee, status: "all" };
-  const cours = useLecture<{ items: LigneAffectation[] }>(
-    "/staff/assignments/courses",
-    { parametres },
-  );
-  const titulaires = useLecture<{ items: LigneAffectation[] }>(
-    "/staff/assignments/homeroom",
-    { parametres },
-  );
-  const ligne = (affectation: LigneAffectation) => (
-    <li
-      key={affectation.id}
-      className="flex items-start justify-between gap-4 border-b border-separateur py-2.5 text-small last:border-b-0"
-    >
-      <span className="flex flex-col">
-        <span className="font-medium">{affectation.teacher.display_name}</span>
-        <span className="text-texte-2">
-          {affectation.subject?.name ?? "Titulaire"} ·{" "}
-          {periode(affectation.start_date, affectation.end_date)}
-        </span>
-      </span>
-      <span className="text-texte-2">
-        {STATUTS_HISTORIQUE[affectation.status]}
-      </span>
-    </li>
+const HISTORIQUE_PAR_PAGE = 50;
+
+function ListeHistorique({
+  genre,
+  libelle,
+  aucun,
+  classe,
+  annee,
+}: {
+  genre: Poste["genre"];
+  libelle: string;
+  aucun: string;
+  classe: string;
+  annee: string;
+}) {
+  const [page, setPage] = React.useState(1);
+  const lecture = useLecture<PageApi<LigneAffectation>>(
+    `/staff/assignments/${genre}`,
+    {
+      parametres: {
+        class_id: classe,
+        year_id: annee,
+        status: "all",
+        page,
+        page_size: HISTORIQUE_PAR_PAGE,
+      },
+      garderPrecedent: true,
+    },
   );
   return (
+    <EtatLecture
+      lecture={lecture}
+      titreErreur="L'historique n'a pas pu être chargé."
+      chargement={<SkeletonTable rows={3} columns={2} />}
+      estVide={({ total }) => total === 0}
+      vide={<p className="text-small text-texte-2">{aucun}</p>}
+    >
+      {({ items, total }) => (
+        <div className="flex flex-col gap-2">
+          <ul aria-label={libelle} className="flex flex-col">
+            {items.map((affectation) => (
+              <li
+                key={affectation.id}
+                className="flex items-start justify-between gap-4 border-b border-separateur py-2.5 text-small last:border-b-0"
+              >
+                <span className="flex flex-col">
+                  <span className="font-medium">
+                    {affectation.teacher.display_name}
+                  </span>
+                  <span className="text-texte-2">
+                    {affectation.subject?.name ?? "Titulaire"} ·{" "}
+                    {periode(affectation.start_date, affectation.end_date)}
+                  </span>
+                </span>
+                <span className="text-texte-2">
+                  {STATUTS_HISTORIQUE[affectation.status]}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <Pagination
+            libelle={`Pagination : ${libelle.toLowerCase()}`}
+            page={page}
+            pages={Math.ceil(total / HISTORIQUE_PAR_PAGE)}
+            surPage={setPage}
+          />
+        </div>
+      )}
+    </EtatLecture>
+  );
+}
+
+function Historique({ classe, annee }: { classe: string; annee: string }) {
+  return (
     <div className="flex flex-col gap-6">
-      {[titulaires, cours].map((lecture, index) => (
-        <EtatLecture
-          key={index}
-          lecture={lecture}
-          titreErreur="L'historique n'a pas pu être chargé."
-          chargement={<SkeletonTable rows={3} columns={2} />}
-          estVide={({ items }) => items.length === 0}
-          vide={
-            <p className="text-small text-texte-2">
-              {index === 0
-                ? "Aucun titulaire n'a encore été désigné."
-                : "Aucun cours n'a encore été confié."}
-            </p>
-          }
-        >
-          {({ items }) => (
-            <ul
-              aria-label={index === 0 ? "Titulaires" : "Cours"}
-              className="flex flex-col"
-            >
-              {items.map(ligne)}
-            </ul>
-          )}
-        </EtatLecture>
-      ))}
+      <ListeHistorique
+        genre="homeroom"
+        libelle="Titulaires"
+        aucun="Aucun titulaire n'a encore été désigné."
+        classe={classe}
+        annee={annee}
+      />
+      <ListeHistorique
+        genre="courses"
+        libelle="Cours"
+        aucun="Aucun cours n'a encore été confié."
+        classe={classe}
+        annee={annee}
+      />
     </div>
   );
 }

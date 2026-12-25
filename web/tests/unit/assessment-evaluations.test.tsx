@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EcranEvaluation } from "@/features/assessment/evaluation";
 import { EcranEvaluations } from "@/features/assessment/evaluations";
 import { rendreEcran, simulerApi } from "../aide/ecran";
+import { allerA } from "../aide/navigation";
 import {
   COURS,
   DETAIL_COURS,
@@ -15,7 +16,10 @@ import {
 } from "./assessment-jeu";
 
 beforeEach(() => window.localStorage.clear());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  allerA("/");
+});
 
 const page = (items: unknown[]) => ({
   corps: { items, page: 1, page_size: 25, total: items.length },
@@ -24,7 +28,7 @@ const page = (items: unknown[]) => ({
 describe("évaluations", () => {
   it("liste les évaluations avec leur avancement", async () => {
     simulerApi({
-      "GET /assessment/courses": { corps: { items: [COURS] } },
+      "GET /assessment/courses": page([COURS]),
       "GET /assessment/evaluations": page([
         EVALUATION,
         { ...EVALUATION, id: "ev-2", title: "Devoir 1", status: "published" },
@@ -49,7 +53,7 @@ describe("évaluations", () => {
   it("crée une évaluation dans un cours de l'enseignant", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
-      "GET /assessment/courses": { corps: { items: [COURS] } },
+      "GET /assessment/courses": page([COURS]),
       "GET /assessment/courses/co-1": { corps: DETAIL_COURS },
       "GET /assessment/evaluations": page([]),
       "POST /assessment/evaluations": { statut: 201, corps: EVALUATION },
@@ -101,10 +105,65 @@ describe("évaluations", () => {
     });
   });
 
+  it("choisit un cours au-delà du centième par la recherche", async () => {
+    const user = userEvent.setup();
+    const lointain = {
+      ...COURS,
+      class_subject_id: "co-101",
+      class: { id: "cl-60", display_name: "6e Pédagogie B" },
+      subject: { id: "ma-9", name: "Français" },
+    };
+    const appels = simulerApi({
+      "GET /assessment/courses": ({ recherche }) =>
+        recherche.get("q") === "français 6e"
+          ? page([lointain])
+          : { corps: { items: [COURS], page: 1, page_size: 20, total: 101 } },
+      "GET /assessment/courses/co-101": {
+        corps: { ...DETAIL_COURS, ...lointain },
+      },
+      "GET /assessment/evaluations": page([]),
+      "GET /academics/classes": {
+        corps: { items: [COURS.class, lointain.class] },
+      },
+    });
+    rendreEcran(<EcranEvaluations />, {
+      url: "/enseignement/evaluations?status=open",
+      session: {
+        permissions: ["exam.read", "exam.create", "academic.class.read"],
+      },
+    });
+    // La direction filtre par classe ; la liste des classes est entière.
+    await user.click(await screen.findByRole("combobox", { name: "Classe" }));
+    await user.click(
+      await screen.findByRole("option", { name: "6e Pédagogie B" }),
+    );
+    await waitFor(() =>
+      expect(window.location.search).toContain("class_id=cl-60"),
+    );
+
+    await user.click(
+      screen.getAllByRole("button", { name: "Créer une évaluation" })[0]!,
+    );
+    const feuille = await screen.findByRole("dialog", {
+      name: "Créer une évaluation",
+    });
+    const choix = within(feuille).getByRole("combobox", { name: "Cours" });
+    expect(choix).toHaveValue("");
+    await user.type(choix, "français 6e");
+    await user.click(
+      await screen.findByRole("option", { name: "Français, 6e Pédagogie B" }),
+    );
+    expect(await within(feuille).findByLabelText("Titre")).toBeInTheDocument();
+    const recherches = appels.mock.calls
+      .map(([appel]) => appel)
+      .filter(({ recherche }) => recherche.get("q") === "français 6e");
+    expect(recherches[0]!.recherche.get("can_create")).toBe("true");
+  });
+
   it("explique l'absence de barème au lieu d'un formulaire inutilisable", async () => {
     const user = userEvent.setup();
     simulerApi({
-      "GET /assessment/courses": { corps: { items: [COURS] } },
+      "GET /assessment/courses": page([COURS]),
       "GET /assessment/courses/co-1": {
         corps: { ...DETAIL_COURS, scheme: null },
       },

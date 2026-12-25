@@ -84,7 +84,7 @@ export function SelecteurRecherche<T>({
     return () => clearTimeout(minuterie);
   }, [texte]);
 
-  const lecture = useLecture<{ items: T[] }>(
+  const lecture = useLecture<{ items: T[]; total?: number }>(
     ouvert && chemin ? chemin : null,
     {
       parametres: { page_size: 20, ...parametres, q: requete },
@@ -103,6 +103,8 @@ export function SelecteurRecherche<T>({
     );
   }, [options, lecture.data, texte, libelleDe, detailDe]);
   const resultats = trouves.slice(0, OPTIONS_AFFICHEES);
+  // L'API ne rend qu'une page : son total dit ce qui n'est pas montré.
+  const total = (!options && lecture.data?.total) || trouves.length;
 
   const actif = Math.min(position, resultats.length - 1);
   const libelleChoisi = valeur ? libelleDe(valeur) : "";
@@ -128,8 +130,8 @@ export function SelecteurRecherche<T>({
           return;
         }
         const pas = evenement.key === "ArrowDown" ? 1 : -1;
-        const total = resultats.length;
-        if (total > 0) setPosition((actif + pas + total) % total);
+        const nombre = resultats.length;
+        if (nombre > 0) setPosition((actif + pas + nombre) % nombre);
         return;
       }
       case "Enter":
@@ -157,8 +159,8 @@ export function SelecteurRecherche<T>({
       ? "Recherche…"
       : resultats.length === 0
         ? aucun
-        : resultats.length < trouves.length
-          ? `${resultats.length} premiers sur ${trouves.length} : précisez votre recherche.`
+        : resultats.length < total
+          ? `${resultats.length} premiers sur ${total} : précisez votre recherche.`
           : null;
 
   return (
@@ -246,7 +248,7 @@ export function SelecteurRecherche<T>({
                   onClick={() => choisir(element)}
                   className={cn(
                     "flex min-h-11 cursor-pointer flex-col justify-center rounded-md px-3 py-1.5 text-small aria-selected:bg-selection aria-selected:font-semibold md:min-h-10 pointer-coarse:min-h-11",
-                    index === actif && "bg-survol",
+                    index === actif && "trait-actif bg-survol",
                   )}
                 >
                   <span>{libelleDe(element)}</span>

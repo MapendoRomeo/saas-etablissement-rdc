@@ -4,7 +4,7 @@
  * UX-PLT-04).
  *
  * `GET /api/platform/tenants` relaie `GET /api/v1/platform/tenants`
- * (`saas.tenant.read`) et renvoie la liste assainie des établissements.
+ * (`saas.tenant.read`) et renvoie une page assainie des établissements.
  * `POST /api/platform/tenants` relaie `POST /api/v1/platform/tenants`
  * (`saas.tenant.approve`) avec une saisie limitée à une liste blanche ; le
  * jeton brut `invitation_token` n'est jamais renvoyé au navigateur.
@@ -18,12 +18,15 @@ import {
   traiterReponseListeTenants,
   traiterReponseProvisionnement,
 } from "@/lib/auth/bff-plateforme";
-import { relayerVersApiUtilisateurs } from "@/lib/auth/bff-utilisateurs";
+import {
+  cheminListe,
+  relayerVersApiUtilisateurs,
+} from "@/lib/auth/bff-utilisateurs";
 
 export async function GET(request: Request): Promise<Response> {
   return relayerVersApiUtilisateurs(
     request,
-    "/api/v1/platform/tenants",
+    cheminListe("/api/v1/platform/tenants", request),
     { method: "GET" },
     traiterReponseListeTenants,
     MESSAGE_CYCLE_VIE_INDISPONIBLE,

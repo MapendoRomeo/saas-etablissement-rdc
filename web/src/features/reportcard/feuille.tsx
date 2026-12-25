@@ -219,7 +219,7 @@ export function FeuilleBulletin({
       {filigrane ? (
         <p
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 -z-1 flex -rotate-45 items-center justify-center text-[clamp(3rem,13vw,8rem)] font-bold text-structure select-none"
+          className="pointer-events-none absolute inset-0 -z-1 flex -rotate-45 items-center justify-center text-filigrane font-bold text-structure select-none"
         >
           {filigrane}
         </p>

@@ -193,6 +193,47 @@ describe("abonnements des établissements", () => {
     expect(within(tableau).getByText(/312 sur 300, dépassé/)).toBeInTheDocument();
   });
 
+  it("abonne un établissement trouvé par recherche, même au-delà du centième", async () => {
+    const user = userEvent.setup();
+    const ecole = (rang: number) => ({
+      id: `t-${rang}`,
+      code: `ecole-${rang}`,
+      name: `École ${rang}`,
+      status: "active",
+    });
+    simulerApi({
+      "GET /platform/subscriptions": LISTE,
+      "GET /platform/plans": { corps: { items: [OFFRE], modules: MODULES } },
+      "GET /platform/subscriptions/unsubscribed": ({ recherche }) => {
+        const cherche = recherche.get("q");
+        return {
+          corps: {
+            items: cherche ? [ecole(140)] : [ecole(1)],
+            page: 1,
+            page_size: 20,
+            total: cherche ? 1 : 140,
+          },
+        };
+      },
+    });
+    rendreEcran(<EcranAbonnements />, {
+      url: "/plateforme/abonnements",
+      session: ADMIN,
+    });
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Abonner un établissement" }))[0]!,
+    );
+    const panneau = await screen.findByRole("dialog", {
+      name: "Abonner un établissement",
+    });
+    const choix = await within(panneau).findByRole("combobox", {
+      name: "Établissement",
+    });
+    await user.type(choix, "140");
+    await user.click(await screen.findByRole("option", { name: /École 140/ }));
+    expect(choix).toHaveValue("École 140");
+  });
+
   it("laisse le comptable consulter sans proposer d'action", async () => {
     simulerApi({ "GET /platform/subscriptions": LISTE });
     rendreEcran(<EcranAbonnements />, {

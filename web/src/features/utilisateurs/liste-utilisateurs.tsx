@@ -1,22 +1,22 @@
 "use client";
 
 import * as React from "react";
-import { ShieldCheck, UserPlus, X } from "lucide-react";
-import { ErrorState } from "@/components/patterns/error-state";
-import { EmptyState } from "@/components/patterns/empty-state";
+import { ShieldCheck, UserPlus } from "lucide-react";
+import { EtatLecture } from "@/components/patterns/etat-lecture";
 import {
-  ChampRechercheListe,
-  MenuFiltre,
+  TableauListe,
+  useListe,
   type FiltreListe,
 } from "@/components/patterns/liste";
 import { EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
-import { Tableau, type Colonne } from "@/components/patterns/tableau";
-import { useTriLocal } from "@/components/patterns/tri-local";
+import type { Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
+import { useLecture, type PageApi } from "@/lib/api/requetes";
 import {
-  listerUtilisateurs,
+  ROUTE_BFF_INVITATIONS,
+  ROUTE_BFF_UTILISATEURS,
   type InvitationEnAttente,
   type Utilisateur,
 } from "@/lib/api/utilisateurs";
@@ -32,24 +32,13 @@ import { IdentiteUtilisateur } from "@/features/utilisateurs/identite-utilisateu
  * Liste des utilisateurs de l'établissement (US-03-05, FR-IAM-001, FR-IAM-011,
  * UX-IAM-01).
  *
- * Les membres (adresse, propriétaire ou membre, statut, dernière connexion) se
- * cherchent et se filtrent ; toute la ligne mène à la fiche, où rôles et
- * portées se gèrent avec effet immédiat (US-03-06). Les invitations en attente
- * tiennent à côté, sans jamais montrer de jeton. Une session invalide ramène à
- * la connexion ; un manque de permission et une panne sont expliqués sans
- * message brut serveur.
+ * Les membres (nom, adresse, propriétaire ou membre, statut, dernière connexion)
+ * se cherchent, se filtrent et se trient sur le serveur, page par page ; toute
+ * la ligne mène à la fiche, où rôles et portées se gèrent avec effet immédiat
+ * (US-03-06). Les invitations en attente tiennent à côté, avec leurs propres
+ * pages, sans jamais montrer de jeton. Une session invalide ramène à la
+ * connexion ; un manque de permission est expliqué.
  */
-
-type Etat =
-  | { phase: "chargement" }
-  | {
-      phase: "liste";
-      utilisateurs: Utilisateur[];
-      invitations: InvitationEnAttente[];
-    }
-  | { phase: "expiree" }
-  | { phase: "interdit" }
-  | { phase: "panne"; requestId?: string };
 
 const FILTRE_STATUT: FiltreListe = {
   cle: "status",
@@ -71,7 +60,7 @@ const FILTRE_ROLE: FiltreListe = {
   ],
 };
 
-const PAR_PAGE = 20;
+const INVITATIONS_PAR_PAGE = 20;
 
 /** L'API ne donne que le code du rôle ; ceux-ci ont un accent ou un article. */
 const NOMS_ROLES: Record<string, string> = {
@@ -95,7 +84,9 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
     cle: "email",
     titre: "Utilisateur",
     triable: true,
-    rendu: ({ email }) => <IdentiteUtilisateur email={email} />,
+    rendu: ({ email, display_name }) => (
+      <IdentiteUtilisateur email={email} nom={display_name} />
+    ),
   },
   {
     cle: "role",
@@ -120,6 +111,7 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
     titre: "Dernière connexion",
     alignement: "droite",
     triable: true,
+    mobile: "precision",
     rendu: ({ last_login_at }) => (
       <span className="text-texte-2">
         {last_login_at ? momentLisible(last_login_at) : "Jamais"}
@@ -128,47 +120,15 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
   },
 ];
 
-const VALEURS_DE_TRI = {
-  email: ({ email }: Utilisateur) => email,
-  status: ({ status }: Utilisateur) => status,
-  last_login_at: ({ last_login_at }: Utilisateur) => last_login_at,
-};
-
-function Entete({
-  nombre,
-  contexte,
-}: {
-  nombre?: number;
-  contexte?: string;
-}) {
-  return (
-    <EntetePage
-      titre="Utilisateurs"
-      precision={nombre}
-      // Largeur de lecture : la phrase passe à la ligne, l'action reste à droite.
-      contexte={
-        contexte ? <span className="max-w-texte">{contexte}</span> : undefined
-      }
-      actions={
-        <SiPermission code="user.create">
-          <Button
-            type="button"
-            onClick={() => naviguerVers("/administration/utilisateurs/inviter")}
-          >
-            <UserPlus aria-hidden="true" className="size-4.5" />
-            Inviter un utilisateur
-          </Button>
-        </SiPermission>
-      }
-    />
+function Invitations() {
+  const [page, setPage] = React.useState(1);
+  const lecture = useLecture<PageApi<InvitationEnAttente>>(
+    ROUTE_BFF_INVITATIONS,
+    {
+      parametres: { page, page_size: INVITATIONS_PAR_PAGE },
+      garderPrecedent: true,
+    },
   );
-}
-
-function Invitations({
-  invitations,
-}: {
-  invitations: readonly InvitationEnAttente[];
-}) {
   return (
     <section
       aria-labelledby="invitations-en-attente-titre"
@@ -178,32 +138,48 @@ function Invitations({
         id="invitations-en-attente-titre"
         className="text-title font-semibold"
       >
-        Invitations en attente ({invitations.length})
+        Invitations en attente{lecture.data ? ` (${lecture.data.total})` : ""}
       </h2>
-      {invitations.length === 0 ? (
-        <div className="flex flex-col gap-1 text-small">
-          <p className="font-semibold">Aucune invitation en attente</p>
-          <p className="text-texte-2">
-            Toutes les invitations émises ont été acceptées, révoquées ou ont
-            expiré.
-          </p>
-        </div>
-      ) : (
-        <ul className="flex flex-col gap-4">
-          {invitations.map((invitation) => (
-            <li key={invitation.id} className="text-small">
-              <IdentiteUtilisateur email={invitation.email} attendue>
-                <span className="flex flex-wrap gap-x-1.5 text-caption font-normal text-texte-2">
-                  <RoleInvite code={invitation.role_code} />
-                  <span>
-                    · expire {momentEnPhrase(invitation.expires_at)}
-                  </span>
-                </span>
-              </IdentiteUtilisateur>
-            </li>
-          ))}
-        </ul>
-      )}
+      <EtatLecture
+        lecture={lecture}
+        titreErreur="Les invitations n'ont pas pu être chargées."
+        chargement={<SkeletonTable rows={3} columns={1} />}
+        estVide={({ total }) => total === 0}
+        vide={
+          <div className="flex flex-col gap-1 text-small">
+            <p className="font-semibold">Aucune invitation en attente</p>
+            <p className="text-texte-2">
+              Toutes les invitations émises ont été acceptées, révoquées ou ont
+              expiré.
+            </p>
+          </div>
+        }
+      >
+        {({ items, total }) => (
+          <>
+            <ul className="flex flex-col gap-4">
+              {items.map((invitation) => (
+                <li key={invitation.id} className="text-small">
+                  <IdentiteUtilisateur email={invitation.email} attendue>
+                    <span className="flex flex-wrap gap-x-1.5 text-caption font-normal text-texte-2">
+                      <RoleInvite code={invitation.role_code} />
+                      <span>
+                        · expire {momentEnPhrase(invitation.expires_at)}
+                      </span>
+                    </span>
+                  </IdentiteUtilisateur>
+                </li>
+              ))}
+            </ul>
+            <Pagination
+              libelle="Pagination des invitations"
+              page={page}
+              pages={Math.ceil(total / INVITATIONS_PAR_PAGE)}
+              surPage={setPage}
+            />
+          </>
+        )}
+      </EtatLecture>
       <p className="text-caption text-texte-2">
         Le lien d&apos;activation est transmis uniquement par e-mail : aucun
         jeton n&apos;est affiché ici.
@@ -212,166 +188,13 @@ function Invitations({
   );
 }
 
-function Membres({ utilisateurs }: { utilisateurs: readonly Utilisateur[] }) {
-  const { lignes, tri, surTri } = useTriLocal(utilisateurs, VALEURS_DE_TRI);
-  const [recherche, setRecherche] = React.useState("");
-  const [statut, setStatut] = React.useState<string | null>(null);
-  const [role, setRole] = React.useState<string | null>(null);
-  const [page, setPage] = React.useState(1);
-
-  const filtree = recherche !== "" || statut !== null || role !== null;
-  const requete = recherche.toLowerCase();
-  const retenus = lignes.filter(
-    (membre) =>
-      membre.email.toLowerCase().includes(requete) &&
-      (statut === null || membre.status === statut) &&
-      (role === null || membre.is_owner === (role === "owner")),
-  );
-  const pages = Math.max(1, Math.ceil(retenus.length / PAR_PAGE));
-  const courante = Math.min(page, pages);
-  const visibles = retenus.slice(
-    (courante - 1) * PAR_PAGE,
-    courante * PAR_PAGE,
-  );
-
-  const chercher = React.useCallback((valeur: string) => {
-    setRecherche(valeur);
-    setPage(1);
-  }, []);
-
-  function effacer() {
-    setRecherche("");
-    setStatut(null);
-    setRole(null);
-    setPage(1);
-  }
-
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <ChampRechercheListe
-          valeur={recherche}
-          surChangement={chercher}
-          invite="Rechercher par e-mail…"
-        />
-        <MenuFiltre
-          filtre={FILTRE_STATUT}
-          valeur={statut ?? ""}
-          surChangement={(valeur) => {
-            setStatut(valeur);
-            setPage(1);
-          }}
-        />
-        <MenuFiltre
-          filtre={FILTRE_ROLE}
-          valeur={role ?? ""}
-          surChangement={(valeur) => {
-            setRole(valeur);
-            setPage(1);
-          }}
-        />
-        {filtree ? (
-          <>
-            <Button type="button" variant="ghost" onClick={effacer}>
-              <X aria-hidden="true" className="size-4" />
-              Effacer
-            </Button>
-            <p role="status" className="ml-auto text-small text-texte-2 tabular">
-              {retenus.length} sur {utilisateurs.length}
-            </p>
-          </>
-        ) : null}
-      </div>
-      {visibles.length === 0 ? (
-        <EmptyState
-          title="Aucun utilisateur ne correspond aux critères."
-          action={
-            <Button type="button" variant="secondary" onClick={effacer}>
-              Effacer les filtres
-            </Button>
-          }
-        />
-      ) : (
-        <Tableau
-          legende="Utilisateurs de l'établissement"
-          colonnes={COLONNES}
-          lignes={visibles}
-          tri={tri}
-          surTri={(cle) => {
-            surTri(cle);
-            setPage(1);
-          }}
-          cle={({ id }) => id}
-          href={({ id }) => `/administration/utilisateurs/${id}`}
-        />
-      )}
-      <Pagination
-        libelle="Pagination des utilisateurs"
-        page={courante}
-        pages={pages}
-        surPage={setPage}
-      />
-    </div>
-  );
-}
-
 export function ListeUtilisateurs() {
-  const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
-  const lanceRef = React.useRef(false);
+  const liste = useListe<Utilisateur>(ROUTE_BFF_UTILISATEURS, {
+    filtres: ["status", "role"],
+  });
+  const refus = liste.lecture.error?.code;
 
-  const charger = React.useCallback(async () => {
-    setEtat({ phase: "chargement" });
-    const resultat = await listerUtilisateurs();
-    if (resultat.ok) {
-      setEtat({
-        phase: "liste",
-        utilisateurs: resultat.utilisateurs,
-        invitations: resultat.invitations,
-      });
-      return;
-    }
-    if (resultat.code === "SESSION_INVALID") {
-      setEtat({ phase: "expiree" });
-      return;
-    }
-    if (resultat.code === "FORBIDDEN") {
-      setEtat({ phase: "interdit" });
-      return;
-    }
-    setEtat({ phase: "panne", requestId: resultat.requestId });
-  }, []);
-
-  React.useEffect(() => {
-    if (lanceRef.current) return;
-    lanceRef.current = true;
-    void charger();
-  }, [charger]);
-
-  if (etat.phase === "chargement") {
-    return (
-      <>
-        <Entete />
-        <SkeletonTable rows={8} label="Chargement des utilisateurs…" />
-      </>
-    );
-  }
-
-  if (etat.phase === "panne") {
-    return (
-      <>
-        <Entete />
-        <ErrorState
-          description="Le chargement des utilisateurs n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-          requestId={etat.requestId}
-          onRetry={() => {
-            void charger();
-          }}
-        />
-      </>
-    );
-  }
-
-  if (etat.phase === "interdit") {
+  if (refus === "FORBIDDEN") {
     return (
       <>
         <EntetePage titre="Utilisateurs" />
@@ -383,7 +206,7 @@ export function ListeUtilisateurs() {
     );
   }
 
-  if (etat.phase === "expiree") {
+  if (refus === "SESSION_INVALID") {
     return (
       <>
         <EntetePage titre="Utilisateurs" />
@@ -395,18 +218,43 @@ export function ListeUtilisateurs() {
     );
   }
 
-  const { utilisateurs, invitations } = etat;
-  const membres = utilisateurs.length > 1 ? "membres" : "membre";
-
   return (
     <>
-      <Entete
-        nombre={utilisateurs.length}
-        contexte={`${utilisateurs.length} ${membres} dans l'établissement. Ouvrez la fiche d'un membre pour lui attribuer ou retirer un rôle dans une portée donnée, avec effet immédiat.`}
+      <EntetePage
+        titre="Utilisateurs"
+        // Largeur de lecture : la phrase passe à la ligne, l'action reste à droite.
+        contexte={
+          <span className="max-w-texte">
+            Ouvrez la fiche d&apos;un membre pour lui attribuer ou retirer un
+            rôle dans une portée donnée, avec effet immédiat.
+          </span>
+        }
+        actions={
+          <SiPermission code="user.create">
+            <Button
+              type="button"
+              onClick={() =>
+                naviguerVers("/administration/utilisateurs/inviter")
+              }
+            >
+              <UserPlus aria-hidden="true" className="size-4.5" />
+              Inviter un utilisateur
+            </Button>
+          </SiPermission>
+        }
       />
       <div className="grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_18rem]">
-        <Membres utilisateurs={utilisateurs} />
-        <Invitations invitations={invitations} />
+        <TableauListe
+          liste={liste}
+          legende="Utilisateurs de l'établissement"
+          entite={{ singulier: "membre", pluriel: "membres" }}
+          recherche="Rechercher par nom ou e-mail…"
+          filtres={[FILTRE_STATUT, FILTRE_ROLE]}
+          colonnes={COLONNES}
+          cle={({ id }) => id}
+          href={({ id }) => `/administration/utilisateurs/${id}`}
+        />
+        <Invitations />
       </div>
     </>
   );

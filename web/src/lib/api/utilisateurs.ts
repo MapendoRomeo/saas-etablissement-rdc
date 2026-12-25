@@ -27,6 +27,8 @@ export type Utilisateur = {
   id: string;
   membership_id: string;
   email: string;
+  /** Nom de la personne rattachée au compte, s'il y en a une. */
+  display_name?: string | null;
   status: StatutUtilisateur;
   is_owner: boolean;
   last_login_at: string | null;
@@ -118,11 +120,6 @@ type EchecAppel = {
   requestId?: string;
 };
 
-/** Résultat normalisé de la liste des utilisateurs et invitations. */
-export type ResultatListeUtilisateurs =
-  | { ok: true; utilisateurs: Utilisateur[]; invitations: InvitationEnAttente[] }
-  | EchecAppel;
-
 /** Résultat normalisé de la fiche d'un utilisateur. */
 export type ResultatUtilisateur =
   | { ok: true; utilisateur: Utilisateur }
@@ -211,6 +208,7 @@ function normaliserUtilisateur(valeur: unknown): Utilisateur | null {
     id: utilisateur.id,
     membership_id: utilisateur.membership_id,
     email: utilisateur.email,
+    display_name: texteOuIndefini(utilisateur.display_name) ?? null,
     status: utilisateur.status,
     is_owner: utilisateur.is_owner,
     last_login_at: utilisateur.last_login_at,
@@ -218,32 +216,6 @@ function normaliserUtilisateur(valeur: unknown): Utilisateur | null {
     invited_by: utilisateur.invited_by,
     created_at: utilisateur.created_at,
     updated_at: utilisateur.updated_at,
-  };
-}
-
-function normaliserInvitationEnAttente(
-  valeur: unknown,
-): InvitationEnAttente | null {
-  if (typeof valeur !== "object" || valeur === null) return null;
-  const invitation = valeur as Record<string, unknown>;
-  if (
-    typeof invitation.id !== "string" ||
-    invitation.id.trim() === "" ||
-    typeof invitation.email !== "string" ||
-    invitation.email.trim() === "" ||
-    typeof invitation.role_code !== "string" ||
-    invitation.role_code.trim() === "" ||
-    typeof invitation.expires_at !== "string" ||
-    typeof invitation.created_at !== "string"
-  ) {
-    return null;
-  }
-  return {
-    id: invitation.id,
-    email: invitation.email,
-    role_code: invitation.role_code,
-    expires_at: invitation.expires_at,
-    created_at: invitation.created_at,
   };
 }
 
@@ -403,42 +375,6 @@ async function requeteJson(
     return { ok: true, reponse, corps: corpsLu };
   }
   return { ok: false, echec: resultatEchec(reponse, corpsLu) };
-}
-
-/**
- * Charge les membres de l'établissement courant et les invitations en
- * attente. Permission requise côté API : `user.read`.
- */
-export async function listerUtilisateurs(): Promise<ResultatListeUtilisateurs> {
-  const resultat = await requeteJson(ROUTE_BFF_UTILISATEURS, "GET");
-  if (!resultat.ok) return resultat.echec;
-  if (typeof resultat.corps !== "object" || resultat.corps === null) {
-    return { ok: false, code: "INTERNAL_ERROR", details: [] };
-  }
-  const enveloppe = resultat.corps as Record<string, unknown>;
-  if (
-    !Array.isArray(enveloppe.users) ||
-    !Array.isArray(enveloppe.invitations)
-  ) {
-    return { ok: false, code: "INTERNAL_ERROR", details: [] };
-  }
-  const utilisateurs: Utilisateur[] = [];
-  for (const element of enveloppe.users) {
-    const utilisateur = normaliserUtilisateur(element);
-    if (!utilisateur) {
-      return { ok: false, code: "INTERNAL_ERROR", details: [] };
-    }
-    utilisateurs.push(utilisateur);
-  }
-  const invitations: InvitationEnAttente[] = [];
-  for (const element of enveloppe.invitations) {
-    const invitation = normaliserInvitationEnAttente(element);
-    if (!invitation) {
-      return { ok: false, code: "INTERNAL_ERROR", details: [] };
-    }
-    invitations.push(invitation);
-  }
-  return { ok: true, utilisateurs, invitations };
 }
 
 /** Charge la fiche d'un membre de l'établissement courant (`user.read`). */

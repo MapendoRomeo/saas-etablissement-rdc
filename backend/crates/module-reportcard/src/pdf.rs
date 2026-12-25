@@ -764,7 +764,7 @@ pub async fn imprimer_classe(
                   AND v.period_id IS NOT DISTINCT FROM rc.period_id
                   AND v.report_card_type = rc.report_card_type
                   AND ($4 OR v.status = 'published'))
-         ORDER BY p.search_name, rc.id LIMIT 500",
+         ORDER BY p.search_name, rc.id",
     )
     .bind(op.acteur.tenant_id())
     .bind(selection.class_id)

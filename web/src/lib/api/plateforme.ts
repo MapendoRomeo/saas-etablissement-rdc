@@ -323,10 +323,6 @@ function normaliserEtablissementPlateforme(
   };
 }
 
-export type ResultatListeTenants =
-  | { ok: true; tenants: EtablissementPlateforme[] }
-  | EchecAppel;
-
 export type ResultatTransitionTenant =
   | {
       ok: true;
@@ -335,42 +331,6 @@ export type ResultatTransitionTenant =
       sessionsRevoked: number;
     }
   | EchecAppel;
-
-/** Liste des établissements de la plateforme (`saas.tenant.read`). */
-export async function listerTenants(): Promise<ResultatListeTenants> {
-  let reponse: Response;
-  try {
-    reponse = await fetch(ROUTE_BFF_TENANTS, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-    });
-  } catch {
-    return { ok: false, code: "NETWORK_ERROR", details: [] };
-  }
-  let corpsLu: unknown;
-  try {
-    corpsLu = await reponse.json();
-  } catch {
-    corpsLu = null;
-  }
-  if (!reponse.ok) return resultatEchec(reponse, corpsLu);
-  if (typeof corpsLu !== "object" || corpsLu === null) {
-    return { ok: false, code: "INTERNAL_ERROR", details: [] };
-  }
-  const enveloppe = corpsLu as Record<string, unknown>;
-  if (!Array.isArray(enveloppe.tenants)) {
-    return { ok: false, code: "INTERNAL_ERROR", details: [] };
-  }
-  const tenants: EtablissementPlateforme[] = [];
-  for (const element of enveloppe.tenants) {
-    const tenant = normaliserEtablissementPlateforme(element);
-    if (!tenant) return { ok: false, code: "INTERNAL_ERROR", details: [] };
-    tenants.push(tenant);
-  }
-  return { ok: true, tenants };
-}
 
 /**
  * Applique une transition motivée (`activate`, `suspend`, `reactivate`,

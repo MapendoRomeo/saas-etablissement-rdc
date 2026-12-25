@@ -37,11 +37,19 @@ pub async fn recevoir(
     // conserve et explique celles qui sont devenues interdites.
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let modules = Modules::charger(&mut op).await?;
+    let types: Vec<Value> = lot.mutations.iter().map(|m| m["type"].clone()).collect();
     let mut resultats = Vec::with_capacity(lot.mutations.len());
     for brute in lot.mutations {
         resultats.push(traiter(&mut op, &modules, brute).await?);
     }
     op.valider().await?;
+    // Une fois validé seulement : un lot annulé est renvoyé, il compterait deux fois.
+    for (saisie, resultat) in types.iter().zip(&resultats) {
+        etat.metrics.record_sync_mutation(
+            saisie.as_str().unwrap_or_default(),
+            resultat["status"].as_str().unwrap_or_default(),
+        );
+    }
     Ok(Json(json!({ "results": resultats })).into_response())
 }
 

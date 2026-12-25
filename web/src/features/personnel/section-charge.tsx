@@ -13,7 +13,7 @@ import { MenuActions } from "@/components/patterns/menu-actions";
 import { SectionPage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
-import { Tableau } from "@/components/patterns/tableau";
+import { SOUS_LE_NOM, Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { NomMatiere } from "@/features/academic/couleurs";
 import { heures, pluriel } from "@/features/personnel/libelles";
@@ -174,6 +174,7 @@ export function SectionCharge({
               {charge.courses.length > 0 ? (
                 <Tableau
                   legende={`Cours confiés à ${nom}`}
+                  className={SOUS_LE_NOM}
                   lignes={charge.courses}
                   cle={(cours) => cours.assignment_id}
                   colonnes={[
@@ -185,11 +186,7 @@ export function SectionCharge({
                     {
                       cle: "class",
                       titre: "Classe",
-                      rendu: (cours) => (
-                        <span className="max-md:pl-12">
-                          {cours.class.display_name}
-                        </span>
-                      ),
+                      rendu: (cours) => cours.class.display_name,
                     },
                     {
                       cle: "start_date",

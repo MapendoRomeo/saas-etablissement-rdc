@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import {
   ArrowRight,
@@ -48,8 +47,8 @@ import {
   type PaginationAudit,
   type ResultatAudit,
 } from "@/lib/api/audit";
-import { ErreurApi, cleLecture } from "@/lib/api/requetes";
-import { listerUtilisateurs, type Utilisateur } from "@/lib/api/utilisateurs";
+import { useLecture } from "@/lib/api/requetes";
+import { ROUTE_BFF_UTILISATEURS, type Utilisateur } from "@/lib/api/utilisateurs";
 import { formatDate, formatLongDate, formatTime } from "@/lib/format";
 import { remplacerParametres } from "@/lib/navigation/url";
 import { estIdentifiantUuid, normaliserPortees } from "@/lib/roles/portee";
@@ -71,7 +70,6 @@ import { jourProche } from "@/features/compte/moments";
 import { Pagination } from "@/features/compte/pagination";
 import { PorteeNommee } from "@/features/roles/cibles";
 import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
-import { messageErreurUtilisateur } from "@/features/utilisateurs/messages-utilisateurs";
 
 /**
  * Journal d'audit de l'établissement (US-03-07, US-18-03, FR-AUD-001..004,
@@ -149,25 +147,6 @@ function porteeAudit(evenement: EvenementAudit): React.ReactNode {
   if (scope === "tenant") return "Établissement";
   if (scope === "restricted") return "Portée restreinte";
   return null;
-}
-
-/** Membres de l'école, pour choisir quelqu'un par son nom ou son adresse. */
-function useMembres() {
-  const { peut } = usePermissions();
-  return useQuery<Utilisateur[], ErreurApi>({
-    queryKey: cleLecture("/users"),
-    enabled: peut("user.read"),
-    staleTime: 5 * 60_000,
-    queryFn: async () => {
-      const resultat = await listerUtilisateurs();
-      if (resultat.ok) return resultat.utilisateurs;
-      throw new ErreurApi({
-        ...resultat,
-        statut: 500,
-        message: messageErreurUtilisateur(resultat.code),
-      });
-    },
-  });
 }
 
 /** Filtre posé ailleurs que dans le formulaire, et qu'on retire d'un clic. */
@@ -568,7 +547,11 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
   const [ressource, setRessource] = React.useState<string | null>(
     depart.ressource,
   );
-  const membres = useMembres();
+  // Sans accès aux comptes, il n'y a personne à proposer ni à nommer.
+  const voitComptes = usePermissions().peut("user.read");
+  const membreVise = useLecture<{ user: Utilisateur }>(
+    cible && voitComptes ? `${ROUTE_BFF_UTILISATEURS}/${cible}` : null,
+  );
   const [action, setAction] = React.useState<ChoixCode | null>(null);
   const [resultat, setResultat] = React.useState<string>(TOUS_RESULTATS);
   const [acteur, setActeur] = React.useState<Utilisateur | null>(null);
@@ -855,25 +838,21 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
               Chercher une personne ou un type d&apos;élément
             </summary>
             <div className="grid gap-4 pt-3 md:grid-cols-2">
-              {/* Sans accès aux comptes, il n'y a personne à proposer. */}
-              {membres.isEnabled ? (
+              {voitComptes ? (
                 <FormField id="audit-acteur" label="Fait par">
                   {(controlProps) => (
                     <SelecteurRecherche<Utilisateur>
                       {...controlProps}
-                      options={membres.data ?? []}
+                      chemin={ROUTE_BFF_UTILISATEURS}
                       cleDe={(membre) => membre.id}
-                      libelleDe={(membre) => nomDepuisEmail(membre.email)}
+                      libelleDe={(membre) =>
+                        membre.display_name ?? nomDepuisEmail(membre.email)
+                      }
                       detailDe={(membre) => membre.email}
                       valeur={acteur}
                       surChangement={setActeur}
                       invite="Tout le monde"
-                      aucun={
-                        membres.error?.message ??
-                        (membres.isLoading
-                          ? "Chargement…"
-                          : "Personne de ce nom.")
-                      }
+                      aucun="Personne de ce nom."
                     />
                   )}
                 </FormField>
@@ -910,8 +889,7 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
 
         {cible ? (
           <FiltrePose libelle="Membre concerné" surRetrait={retirerCible}>
-            {membres.data?.find((membre) => membre.id === cible)?.email ??
-              "un membre de l'école"}
+            {membreVise.data?.user.email ?? "un membre de l'école"}
           </FiltrePose>
         ) : null}
         {ressource ? (

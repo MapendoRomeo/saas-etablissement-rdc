@@ -9,6 +9,8 @@ mod commun;
 mod configuration;
 #[path = "api/evaluations.rs"]
 mod evaluations;
+#[path = "api/listes.rs"]
+mod listes;
 #[path = "api/publication.rs"]
 mod publication;
 #[path = "api/resultats.rs"]
