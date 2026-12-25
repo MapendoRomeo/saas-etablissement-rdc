@@ -234,16 +234,40 @@ export function nomDeFichier(disposition: string | null): string | null {
 
 export type FichierApi = { blob: Blob; nom: string | null };
 
+/**
+ * PDF qui passent par un lien signé, valable cinq minutes : bulletin, fiche de
+ * paie, reçu, facture, avoir. La même liste que l'API (`liens_signes.rs`).
+ */
+const PDF_PAR_LIEN =
+  /^\/api\/v1\/(report-cards|payroll\/payslips|finance\/(receipts|invoices|credit-notes))\/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\/pdf$/i;
+
+/** Demande un lien puis l'ouvre ; un lien expiré en route est redemandé une fois. */
+async function ouvrirParLien(
+  path: string,
+  signal?: AbortSignal,
+): Promise<Response | EchecApi> {
+  const ouvrir = async () => {
+    const lien = await appelApi<{ url: string }>("POST", "/downloads", {
+      corps: { path },
+      signal,
+    });
+    return lien.ok ? requeteApi("GET", lien.donnees.url, { signal }) : lien;
+  };
+  const reponse = await ouvrir();
+  const expire =
+    !(reponse instanceof Response) && reponse.code === "DOWNLOAD_LINK_EXPIRED";
+  return expire ? ouvrir() : reponse;
+}
+
 /** Récupère un fichier (PDF, CSV…) sans quitter la page. */
 export async function chargerFichier(
   chemin: string,
   options?: OptionsAppel & { methode?: MethodeApi },
 ): Promise<ResultatApi<FichierApi>> {
-  const reponse = await requeteApi(
-    options?.methode ?? "GET",
-    chemin,
-    options,
-  );
+  const adresse = urlApi(chemin, options?.parametres);
+  const reponse = PDF_PAR_LIEN.test(adresse)
+    ? await ouvrirParLien(adresse, options?.signal)
+    : await requeteApi(options?.methode ?? "GET", chemin, options);
   if (!(reponse instanceof Response)) return reponse;
   try {
     const blob = await reponse.blob();

@@ -7,6 +7,8 @@
 //!   session), `jti`, `iat`, `exp` et un type `access` ;
 //! * tickets de sélection courts (5 minutes, type `tenant_selection`) émis
 //!   après une connexion multi-établissement avant le choix du tenant ;
+//! * liens de téléchargement (5 minutes, type `download`) vers un seul document,
+//!   émis pour la session qui les demande ;
 //! * jetons de rafraîchissement opaques (256 bits, 64 caractères hexadécimaux
 //!   issus de deux UUIDv4) dont seul le hachage SHA-256 est stocké en base ;
 //!   ils tournent à chaque rafraîchissement et la réutilisation d'un ancien
@@ -45,6 +47,9 @@ pub const MFA_ENROLLMENT_TTL_SECONDS: i64 = 10 * 60;
 /// Durée de vie d'un jeton de step-up (réauthentification pour une action
 /// sensible, UX-AUTH-09, architecture § 7.4) : 5 minutes.
 pub const STEP_UP_TTL_SECONDS: i64 = 5 * 60;
+/// Durée de vie d'un lien de téléchargement (US-12-06, US-14-06) : 5 minutes,
+/// comme les adresses signées des fichiers déposés.
+pub const DOWNLOAD_LINK_TTL_SECONDS: i64 = 5 * 60;
 
 const TAILLE_MINIMALE_SECRET: usize = 32;
 
@@ -114,6 +119,27 @@ pub struct StepUpClaims {
     pub tenant_id: TenantId,
     /// Identifiant unique du jeton (`jti`).
     pub jti: Uuid,
+    /// Émission (secondes Unix).
+    pub iat: i64,
+    /// Expiration (secondes Unix).
+    pub exp: i64,
+}
+
+/// Claims d'un lien de téléchargement (`typ = download`) : un seul document,
+/// pour la session qui l'a demandé. Il n'accorde aucun droit : l'API revérifie la
+/// session et le droit à l'usage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadClaims {
+    /// Identifiant de l'utilisateur (`sub`).
+    pub sub: Uuid,
+    /// Identifiant de la session serveur (`sid`).
+    pub sid: Uuid,
+    /// Établissement actif de la session (`tenant_id`).
+    pub tenant_id: TenantId,
+    /// Version de session vérifiée en base (`ver`).
+    pub ver: i64,
+    /// Chemin d'API du document (`path`).
+    pub path: String,
     /// Émission (secondes Unix).
     pub iat: i64,
     /// Expiration (secondes Unix).
@@ -488,6 +514,49 @@ pub fn verify_step_up_token(
     })
 }
 
+/// Signe un lien de téléchargement (`typ = download`).
+pub fn sign_download_token(secret: &[u8], claims: &DownloadClaims) -> String {
+    let payload = json!({
+        "typ": "download",
+        "sub": claims.sub.to_string(),
+        "sid": claims.sid.to_string(),
+        "tenant_id": claims.tenant_id.as_uuid().to_string(),
+        "ver": claims.ver,
+        "path": claims.path,
+        "iat": claims.iat,
+        "exp": claims.exp,
+    });
+    signer(secret, &payload)
+}
+
+/// Vérifie la signature, le type et l'expiration d'un lien de téléchargement.
+pub fn verify_download_token(
+    secret: &[u8],
+    token: &str,
+    now: i64,
+) -> Result<DownloadClaims, TokenError> {
+    let charge = verifier(secret, token, "download", now)?;
+    let nombre = |cle: &str| {
+        charge
+            .get(cle)
+            .and_then(Value::as_i64)
+            .ok_or(TokenError::Format)
+    };
+    Ok(DownloadClaims {
+        sub: uuid_champ(&charge, "sub")?,
+        sid: uuid_champ(&charge, "sid")?,
+        tenant_id: TenantId::from_uuid(uuid_champ(&charge, "tenant_id")?),
+        ver: nombre("ver")?,
+        path: charge
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or(TokenError::Format)?,
+        iat: nombre("iat")?,
+        exp: nombre("exp")?,
+    })
+}
+
 /// Génère un jeton de rafraîchissement opaque et son hachage SHA-256.
 ///
 /// Retourne `(jeton_brut, hachage)` : le jeton brut n'est remis qu'au client,
@@ -793,6 +862,74 @@ mod tests {
             verify_step_up_token(SECRET, &defi, 1_800_000_100),
             Err(TokenError::Type)
         );
+    }
+
+    fn claims_lien() -> DownloadClaims {
+        DownloadClaims {
+            sub: Uuid::from_u128(1),
+            sid: Uuid::from_u128(2),
+            tenant_id: TenantId::from_uuid(Uuid::from_u128(3)),
+            ver: 1,
+            path: format!("/api/v1/report-cards/{}/pdf", Uuid::from_u128(8)),
+            iat: 1_800_000_000,
+            exp: 1_800_000_300,
+        }
+    }
+
+    #[test]
+    fn un_lien_de_telechargement_se_relit_puis_expire() {
+        let claims = claims_lien();
+        let lien = sign_download_token(SECRET, &claims);
+        assert_eq!(
+            verify_download_token(SECRET, &lien, claims.exp - 1).as_ref(),
+            Ok(&claims)
+        );
+        assert_eq!(
+            verify_download_token(SECRET, &lien, claims.exp),
+            Err(TokenError::Expired)
+        );
+        let autre_secret = b"autre-secret-de-test-uniquement-non-produit-9876543210";
+        assert_eq!(
+            verify_download_token(autre_secret, &lien, claims.iat),
+            Err(TokenError::Signature)
+        );
+    }
+
+    #[test]
+    fn un_lien_modifie_d_un_seul_caractere_est_refuse() {
+        let lien = sign_download_token(SECRET, &claims_lien());
+        for rang in 0..lien.len() {
+            let autre = if lien[rang..].starts_with('A') {
+                "B"
+            } else {
+                "A"
+            };
+            let altere = format!("{}{autre}{}", &lien[..rang], &lien[rang + 1..]);
+            assert!(
+                verify_download_token(SECRET, &altere, 1_800_000_100).is_err(),
+                "caractère {rang}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_lien_ne_sert_qu_a_telecharger_et_rien_d_autre_n_y_sert() {
+        let lien = sign_download_token(SECRET, &claims_lien());
+        let refus = |erreur: Option<TokenError>| assert_eq!(erreur, Some(TokenError::Type));
+        refus(verify_access_token(SECRET, &lien, 1_800_000_100).err());
+        refus(verify_selection_ticket(SECRET, &lien, 1_800_000_100).err());
+        refus(verify_mfa_challenge_ticket(SECRET, &lien, 1_800_000_100).err());
+        refus(verify_mfa_enrollment_ticket(SECRET, &lien, 1_800_000_100).err());
+        refus(verify_step_up_token(SECRET, &lien, 1_800_000_100).err());
+        for autre in [
+            sign_access_token(SECRET, &claims_acces()),
+            sign_selection_ticket(SECRET, &claims_selection()),
+            sign_mfa_challenge_ticket(SECRET, &claims_mfa()),
+            sign_mfa_enrollment_ticket(SECRET, &claims_mfa()),
+            sign_step_up_token(SECRET, &claims_step_up()),
+        ] {
+            refus(verify_download_token(SECRET, &autre, 1_800_000_100).err());
+        }
     }
 
     #[test]

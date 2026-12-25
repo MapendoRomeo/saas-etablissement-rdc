@@ -49,6 +49,7 @@ export const DOMAINES_RELAYES: ReadonlySet<string> = new Set([
   "finance",
   "payroll",
   "documents",
+  "downloads",
   "notifications",
   "reports",
   "sync",
@@ -68,6 +69,7 @@ const DELAI_MS = 30_000;
 const DELAI_DOCUMENTS_MS = 120_000;
 const DOMAINES_DOCUMENTS = new Set([
   "documents",
+  "downloads",
   "report-cards",
   "reports",
   "payroll",
@@ -222,12 +224,18 @@ function entetesVersApi(
   return entetes;
 }
 
-/** `true` si le `401` porte sur la session, et non sur un step-up requis. */
+/** `401` qui ne disent rien de la session : la prolonger ou la purger serait faux. */
+const REFUS_HORS_SESSION: ReadonlySet<unknown> = new Set([
+  "STEP_UP_REQUIRED",
+  "DOWNLOAD_LINK_EXPIRED",
+]);
+
+/** `true` si le `401` porte sur la session elle-même. */
 async function estRefusDeSession(reponse: Response): Promise<boolean> {
   if (reponse.status !== 401) return false;
   try {
     const corps = (await reponse.clone().json()) as { code?: unknown };
-    return corps.code !== "STEP_UP_REQUIRED";
+    return !REFUS_HORS_SESSION.has(corps.code);
   } catch {
     return true;
   }

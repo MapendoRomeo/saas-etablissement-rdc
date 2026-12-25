@@ -96,6 +96,8 @@ describe("relais API — chemins", () => {
     "/api/v1/tenant/education-levels",
     "/api/v1/platform/plans",
     "/api/v1/me",
+    // Lien signé : l'en-tête, la charge et la signature du plus long jeton émis.
+    `/api/v1/downloads/${"e".repeat(36)}.${"y".repeat(374)}.${"J-_".repeat(14)}Q`,
   ])("accepte %s", (chemin) => {
     expect(cheminApiAutorise(chemin)).toBe(chemin);
   });
@@ -631,6 +633,17 @@ describe("relais API — prolongation de session", () => {
     );
     expect(reponse.status).toBe(401);
     expect((await reponse.json()).code).toBe("STEP_UP_REQUIRED");
+    expect(reponse.headers.getSetCookie()).toEqual([]);
+    expect(appels).toHaveLength(1);
+  });
+
+  it("ne ferme pas la session pour un lien de téléchargement expiré", async () => {
+    installerApi(() =>
+      json({ code: "DOWNLOAD_LINK_EXPIRED", message: "…", details: [] }, 401),
+    );
+    const reponse = await GET(requete("/api/v1/downloads/entete.charge.signature"));
+    expect(reponse.status).toBe(401);
+    expect((await reponse.json()).code).toBe("DOWNLOAD_LINK_EXPIRED");
     expect(reponse.headers.getSetCookie()).toEqual([]);
     expect(appels).toHaveLength(1);
   });
