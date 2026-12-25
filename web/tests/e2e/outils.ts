@@ -9,7 +9,8 @@ export type Compte =
   | "surveillant"
   | "enseignant"
   | "parent"
-  | "eleve";
+  | "eleve"
+  | "superadmin";
 
 function motDePasse(): string {
   const valeur = process.env.E2E_MOT_DE_PASSE;
@@ -37,28 +38,33 @@ const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
 
 type Manquement = { id: string; impact: string | null; aide: string; cibles: string[] };
 
-/** Manquements WCAG 2.1 A et AA relevés par axe sur la page affichée. */
-export async function manquements(page: Page): Promise<Manquement[]> {
+/**
+ * Manquements WCAG 2.1 A et AA relevés par axe sur la page affichée ; `regles`
+ * limite la lecture à quelques règles.
+ */
+export async function manquements(page: Page, regles?: string[]): Promise<Manquement[]> {
   await page.evaluate(AXE);
-  return page.evaluate(async () => {
+  return page.evaluate(async (regles) => {
     const { axe } = window as unknown as {
       axe: {
         run(
           racine: Document,
           options: object,
-        ): Promise<{ violations: { id: string; impact: string | null; help: string; nodes: { target: string[] }[] }[] }>;
+        ): Promise<{ violations: { id: string; impact: string | null; help: string; nodes: { target: string[]; html: string }[] }[] }>;
       };
     };
     const { violations } = await axe.run(document, {
-      runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+      runOnly: regles
+        ? { type: "rule", values: regles }
+        : { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
     });
     return violations.map(({ id, impact, help, nodes }) => ({
       id,
       impact,
       aide: help,
-      cibles: nodes.slice(0, 3).map((noeud) => noeud.target.join(" ")),
+      cibles: nodes.slice(0, 8).map((noeud) => `${noeud.target.join(" ")} ${noeud.html.slice(0, 160)}`),
     }));
-  });
+  }, regles);
 }
 
 /** Échoue si la page a écrit une erreur pendant le parcours. */

@@ -60,7 +60,12 @@ function ChangerDEnfant({
                     : "font-medium hover:bg-fond/50",
                 )}
               >
-                <Initiales nom={student.display_name} taille="sm" />
+                {/* Cerclées : deux enfants peuvent avoir la même couleur. */}
+                <Initiales
+                  nom={student.display_name}
+                  taille="sm"
+                  className="ring-2 ring-fond"
+                />
                 {distincts ? student.first_name : student.display_name}
               </Link>
             </li>
@@ -148,13 +153,17 @@ export function DossierEnfant({ eleveId }: { eleveId: string }) {
       avant={nom ? <Initiales nom={nom} taille="lg" /> : undefined}
       parent={PARENT}
       contexte={
-        enfant
-          ? [
-              enfant.class?.display_name ?? "Sans classe",
-              enfant.year?.name,
-              enfant.student.matricule,
-            ]
-          : undefined
+        enfant ? (
+          // Le matricule passe seul à la ligne, sans point médian orphelin.
+          <span className="flex flex-wrap gap-x-4 gap-y-0.5">
+            <span>
+              {[enfant.class?.display_name ?? "Sans classe", enfant.year?.name]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            <span className="tabular">{enfant.student.matricule}</span>
+          </span>
+        ) : undefined
       }
     />
   );

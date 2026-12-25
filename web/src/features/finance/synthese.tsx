@@ -27,7 +27,12 @@ import { Tableau } from "@/components/patterns/tableau";
 import { Tuile } from "@/components/patterns/tuile";
 import { Button } from "@/components/ui/button";
 import { useLecture } from "@/lib/api/requetes";
-import { formatDate, formatDateHeure, formatMontant } from "@/lib/format";
+import {
+  formatDate,
+  formatDateHeure,
+  formatMontant,
+  formatPercent,
+} from "@/lib/format";
 import { pageExiste } from "@/lib/navigation/plan";
 import { useAnnee, usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -102,9 +107,13 @@ function ResteAEncaisser({
 }) {
   const id = React.useId();
   const montant = (mineur: number) => formatMontant(mineur, total.currency);
+  // Arrondi comme sur l'accueil ; jamais 100 % tant qu'il reste un solde.
   const part =
     total.invoiced_minor > 0
-      ? Math.floor((total.paid_minor / total.invoiced_minor) * 100)
+      ? Math.min(
+          (total.paid_minor / total.invoiced_minor) * 100,
+          total.paid_minor < total.invoiced_minor ? 99.9 : 100,
+        )
       : 0;
   return (
     <section
@@ -127,7 +136,7 @@ function ResteAEncaisser({
         />
         <p className="flex flex-wrap justify-between gap-x-4 text-caption tabular">
           <span>
-            {montant(total.paid_minor)} encaissés, soit {part} %
+            {montant(total.paid_minor)} encaissés, soit {formatPercent(part)}
           </span>
           <span>{montant(total.invoiced_minor)} facturés</span>
         </p>

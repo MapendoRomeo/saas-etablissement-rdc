@@ -27,22 +27,24 @@ function Evaluation({ note }: { note: Note }) {
   const { score, max_score } = note;
   return (
     <li className="flex flex-col gap-2 border-t border-current/15 pt-3">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-headline font-semibold">{note.title}</span>
-          <span className="text-caption">
-            {formatDateSimple(note.date)} · {note.category.name}
+      <div className="flex flex-col">
+        <div className="flex items-baseline justify-between gap-4">
+          <span className="min-w-0 text-headline font-semibold break-words">
+            {note.title}
           </span>
+          {note.is_absent ? (
+            <span className="shrink-0 text-headline font-semibold">Absent</span>
+          ) : score === null ? (
+            <span className="shrink-0 text-small font-medium">Non noté</span>
+          ) : (
+            <Valeur className="shrink-0 text-heading">
+              {formatNote(score, max_score)}
+            </Valeur>
+          )}
         </div>
-        {note.is_absent ? (
-          <span className="shrink-0 text-headline font-semibold">Absent</span>
-        ) : score === null ? (
-          <span className="shrink-0 text-small font-medium">Non noté</span>
-        ) : (
-          <Valeur className="shrink-0 text-heading">
-            {formatNote(score, max_score)}
-          </Valeur>
-        )}
+        <span className="text-caption">
+          {formatDateSimple(note.date)} · {note.category.name}
+        </span>
       </div>
       {score !== null && !note.is_absent ? (
         <Avancement

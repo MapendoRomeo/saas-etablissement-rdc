@@ -47,7 +47,7 @@ describe("synthèse des finances", () => {
 
     // Une devise par aplat : ni addition, ni mélange.
     const dollars = screen.getByRole("region", { name: "Reste à encaisser en dollars" });
-    expect(dollars).toHaveTextContent(/400,00.USD.*100,00.USD encaissés, soit 20 %/);
+    expect(dollars).toHaveTextContent(/400,00.USD.*100,00.USD encaissés, soit 20,0.%/);
     expect(dollars).not.toHaveTextContent("CDF");
     expect(within(dollars).getByRole("link", { name: "4 factures ouvertes" })).toHaveAttribute(
       "href",

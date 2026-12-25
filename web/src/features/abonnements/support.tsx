@@ -216,7 +216,12 @@ export function EcranSupport() {
               </span>
             ),
           },
-          { cle: "ticket", titre: "Ticket", rendu: (acces) => acces.ticket },
+          {
+            cle: "ticket",
+            titre: "Ticket",
+            className: "whitespace-nowrap",
+            rendu: (acces) => acces.ticket,
+          },
           {
             cle: "agent",
             titre: "Agent",
@@ -228,6 +233,7 @@ export function EcranSupport() {
             cle: "duration",
             titre: "Durée",
             secondaire: true,
+            className: "whitespace-nowrap",
             rendu: (acces) => formatDuree(acces.duration_minutes),
           },
           { cle: "repere", titre: "Date", rendu: repereAcces },

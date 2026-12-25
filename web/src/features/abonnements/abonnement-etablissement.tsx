@@ -15,10 +15,8 @@ import {
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
-import { Avancement } from "@/components/patterns/avancement";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { TableauListe, useListe } from "@/components/patterns/liste";
 import {
   CorpsPage,
@@ -29,6 +27,7 @@ import { StatusBadge } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Conditions } from "@/features/abonnements/conditions";
 import { DetailFacture } from "@/features/abonnements/detail-facture";
 import { COLONNES_FACTURE } from "@/features/abonnements/factures";
 import { motifRequis } from "@/features/abonnements/fiche-abonnement";
@@ -36,8 +35,6 @@ import { StatutAcces, repereAcces } from "@/features/abonnements/support";
 import {
   STATUTS_ABONNEMENT,
   formatDuree,
-  formatPrix,
-  pluriel,
   type Abonnement,
   type AccesSupport,
   type FactureComplete,
@@ -71,96 +68,7 @@ function AlerteEcole({ abonnement }: { abonnement: AbonnementEcole }) {
       />
     );
   }
-  if (abonnement.due_soon) {
-    return (
-      <Alerte
-        titre={
-          abonnement.status === "trial"
-            ? `L'essai se termine le ${formatDate(abonnement.current_period_end)}.`
-            : `La période en cours se termine le ${formatDate(abonnement.current_period_end)}.`
-        }
-      />
-    );
-  }
   return null;
-}
-
-/** Jours écoulés d'une période, bornes comprises. */
-function joursDe(debut: string, fin: string): number {
-  return Math.round((Date.parse(fin) - Date.parse(debut)) / 86_400_000) + 1;
-}
-
-/** L'offre, le temps qu'il reste et la place qu'il reste. */
-function Conditions({ abonnement }: { abonnement: AbonnementEcole }) {
-  const {
-    current_period_start: debut,
-    current_period_end: fin,
-    student_count: eleves,
-    max_students: plafond,
-  } = abonnement;
-  const duree = joursDe(debut, fin);
-  const restants = Math.max(0, Math.min(duree, abonnement.days_left));
-  const depasse = eleves !== null && plafond !== null && eleves > plafond;
-  return (
-    <div className="grid gap-3 lg:grid-cols-3">
-      <section
-        aria-label="Offre en cours"
-        className="flex flex-col justify-between gap-8 rounded-xl bg-lilas p-5 text-encre-lilas md:p-8 lg:col-span-2"
-      >
-        <div className="flex flex-col gap-1">
-          <h2 className="text-small font-semibold">Offre</h2>
-          <p className="text-heading font-semibold break-words">
-            {abonnement.plan.name}
-          </p>
-          <p className="text-small">{formatPrix(abonnement)}</p>
-        </div>
-        <div className="flex flex-col gap-2.5">
-          <p className="text-headline font-semibold">
-            {pluriel(restants, "jour restant", "jours restants")}
-          </p>
-          <Avancement
-            fait={duree - restants}
-            total={duree}
-            libelle={`${duree - restants} jours écoulés sur ${duree}`}
-          />
-          <p className="flex flex-wrap justify-between gap-x-4 text-small">
-            <span>
-              {abonnement.status === "trial"
-                ? "Période d'essai"
-                : "Période en cours"}
-              , depuis le {formatDate(debut)}
-            </span>
-            <span className="font-semibold">jusqu&apos;au {formatDate(fin)}</span>
-          </p>
-        </div>
-      </section>
-      <section
-        aria-label="Élèves inscrits"
-        className="flex flex-col justify-between gap-8 rounded-xl bg-ciel p-5 text-encre-ciel md:p-8"
-      >
-        <h2 className="text-small font-semibold">Élèves inscrits</h2>
-        <div className="flex flex-col gap-2.5">
-          <GrandChiffre>{eleves ?? "—"}</GrandChiffre>
-          {plafond === null ? (
-            <p className="text-small">Sans plafond dans cette offre</p>
-          ) : (
-            <>
-              <Avancement
-                fait={eleves ?? 0}
-                total={plafond}
-                libelle={`${eleves ?? 0} élèves sur ${plafond}`}
-              />
-              <p className="text-small">
-                {depasse
-                  ? `Plafond de ${plafond} dépassé`
-                  : `sur ${plafond} prévus par l'offre`}
-              </p>
-            </>
-          )}
-        </div>
-      </section>
-    </div>
-  );
 }
 
 /** Ce que l'offre ouvre : un module ouvert est plein, un module fermé hachuré. */
@@ -209,7 +117,7 @@ function Modules({ abonnement }: { abonnement: AbonnementEcole }) {
                 {module.included ? null : (
                   <span className="font-normal text-texte-2">
                     {" "}
-                    non inclus
+                    hors de l&apos;offre
                   </span>
                 )}
               </span>
@@ -476,23 +384,14 @@ export function AbonnementEtablissement() {
     <CorpsPage largeur="fiche">
       <EntetePage
         titre="Abonnement"
+        // L'offre est nommée juste dessous : ici, seulement l'état.
+        precision={apparence?.ton ? undefined : apparence?.libelle.toLowerCase()}
         contexte={
-          abonnement && apparence
-            ? [
-                abonnement.plan.name,
-                apparence.ton && apparence.icone ? (
-                  <StatusBadge
-                    key="statut"
-                    tone={apparence.ton}
-                    icon={apparence.icone}
-                  >
-                    {apparence.libelle}
-                  </StatusBadge>
-                ) : (
-                  apparence.libelle
-                ),
-              ]
-            : undefined
+          apparence?.ton && apparence.icone ? (
+            <StatusBadge tone={apparence.ton} icon={apparence.icone}>
+              {apparence.libelle}
+            </StatusBadge>
+          ) : null
         }
       />
       <EtatLecture

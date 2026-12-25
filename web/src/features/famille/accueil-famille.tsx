@@ -91,7 +91,7 @@ export function actionsAttendues(enfants: readonly Enfant[]): Action[] {
         "absence non justifiée",
         "absences non justifiées",
       ),
-      detail: `${student.display_name} · 30 derniers jours`,
+      detail: `${student.display_name} · 30\u00a0derniers\u00a0jours`,
       href: lienEnfant(student.id, "absences"),
     }));
   const factures = enfants
@@ -116,20 +116,21 @@ function resumeAbsences({ absences_30d, late_30d }: Enfant["alerts"]): string {
     absences_30d > 0 ? compter(absences_30d, "absence") : null,
     late_30d > 0 ? compter(late_30d, "retard") : null,
   ].filter(Boolean);
-  return morceaux.length > 0
-    ? `${morceaux.join(", ")} en 30 jours`
-    : "Rien à signaler depuis 30 jours";
+  return morceaux.length > 0 ? morceaux.join(", ") : "Rien à signaler";
 }
 
 /** Une rubrique et ce qu'elle dit aujourd'hui, en une phrase. */
 function Fait({
   icone: Icone,
   rubrique,
+  precision,
   href,
   children,
 }: {
   icone: LucideIcon;
   rubrique: string;
+  /** Sur quoi porte la phrase : une période. */
+  precision?: string;
   href: string;
   children: React.ReactNode;
 }) {
@@ -137,12 +138,15 @@ function Fait({
     <li className="group/fait relative flex min-h-17 items-center gap-3 border-b border-current/15 px-2.5 py-2.5 last:border-b-0">
       <Icone aria-hidden="true" strokeWidth={1.9} className="size-6 shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col">
-        <Link
-          href={href}
-          className="text-caption font-medium after:absolute after:inset-0 after:rounded-md"
-        >
-          {rubrique}
-        </Link>
+        <span className="text-caption">
+          <Link
+            href={href}
+            className="font-medium after:absolute after:inset-0 after:rounded-md"
+          >
+            {rubrique}
+          </Link>
+          {precision ? ` · ${precision}` : null}
+        </span>
         <span className="text-headline font-semibold tabular">{children}</span>
       </div>
       <ChevronRight
@@ -166,7 +170,7 @@ function CahierEnfant({ enfant }: { enfant: Enfant }) {
         <div className="flex items-center gap-4">
           <Initiales nom={student.display_name} taille="lg" />
           <div className="flex min-w-0 flex-1 flex-col">
-            <h2 id={id}>
+            <h2 id={id} className="pr-12">
               <Link
                 href={lienEnfant(student.id)}
                 className="after:absolute after:inset-0 after:rounded-lg"
@@ -182,14 +186,18 @@ function CahierEnfant({ enfant }: { enfant: Enfant }) {
               </Link>
             </h2>
             <p className="text-small text-texte-2">
-              {[enfant.class?.display_name ?? "Sans classe", enfant.year?.name]
-                .filter(Boolean)
-                .join(" · ")}
+              {enfant.class?.display_name ?? "Sans classe"}
+              {enfant.year ? (
+                <>
+                  {" · "}
+                  <span className="whitespace-nowrap">{enfant.year.name}</span>
+                </>
+              ) : null}
             </p>
           </div>
           <span
             aria-hidden="true"
-            className="inline-flex size-10 shrink-0 items-center justify-center self-start rounded-full bg-survol text-texte-1 transition-transform duration-200 ease-out group-hover/etiquette:rotate-45"
+            className="absolute top-4 right-4 inline-flex size-10 items-center justify-center rounded-full bg-survol text-texte-1 transition-transform duration-200 ease-out group-hover/etiquette:rotate-45"
           >
             <ArrowUpRight strokeWidth={1.9} className="size-5" />
           </span>
@@ -223,6 +231,7 @@ function CahierEnfant({ enfant }: { enfant: Enfant }) {
         <Fait
           icone={CalendarCheck}
           rubrique="Absences et retards"
+          precision="30 derniers jours"
           href={lienEnfant(student.id, "absences")}
         >
           {resumeAbsences(enfant.alerts)}
@@ -249,10 +258,10 @@ function CahierEnfant({ enfant }: { enfant: Enfant }) {
             ["documents", "Documents"],
           ] as const
         ).map(([onglet, libelle]) => (
-          <li key={onglet}>
+          <li key={onglet} className="flex-auto">
             <Link
               href={lienEnfant(student.id, onglet)}
-              className="inline-flex min-h-11 items-center rounded-full bg-fond px-4 text-small font-semibold text-texte-1 transition-transform duration-150 ease-out hover:-translate-y-0.5 active:translate-y-0"
+              className="flex min-h-11 items-center justify-center rounded-full bg-fond px-3.5 text-small font-semibold text-texte-1 transition-transform duration-150 ease-out hover:-translate-y-0.5 active:translate-y-0"
             >
               {libelle}
             </Link>

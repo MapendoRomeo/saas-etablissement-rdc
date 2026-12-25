@@ -241,7 +241,8 @@ function FicheCycle({
           cycle.corrects_run_id ? "Cycle correctif" : null,
         ]}
         actions={
-          <>
+          // Sur un petit téléphone, les boutons passent à la ligne.
+          <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
             {boutonCalcul}
             {decision ? (
               <Button
@@ -272,7 +273,7 @@ function FicheCycle({
                 },
               ]}
             />
-          </>
+          </div>
         }
       />
 

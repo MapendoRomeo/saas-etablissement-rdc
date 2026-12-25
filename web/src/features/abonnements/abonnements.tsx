@@ -244,10 +244,11 @@ export function EcranAbonnements() {
         contexte={contexteSynthese(synthese)}
         actions={
           gerer && synthese && synthese.open > 0 ? (
-            <>
+            // Au téléphone, le second bouton passe à la ligne.
+            <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
               {echeances.bouton}
               {abonner}
-            </>
+            </div>
           ) : null
         }
       />
@@ -307,10 +308,13 @@ export function EcranAbonnements() {
           {
             cle: "period_end",
             titre: "Échéance",
-            rendu: (a) =>
-              a.due_soon
-                ? `${formatDate(a.current_period_end)}, dans ${pluriel(a.days_left, "jour", "jours")}`
-                : formatDate(a.current_period_end),
+            rendu: (a) => (
+              <span className="whitespace-nowrap">
+                {a.due_soon
+                  ? `${formatDate(a.current_period_end)}, dans ${pluriel(a.days_left, "jour", "jours")}`
+                  : formatDate(a.current_period_end)}
+              </span>
+            ),
           },
           {
             cle: "status",

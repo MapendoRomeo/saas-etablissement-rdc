@@ -15,7 +15,7 @@ import {
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Tableau } from "@/components/patterns/tableau";
 import { MontantPaie } from "@/features/paie/affichage";
-import { DetailRubriques } from "@/features/paie/tableau-paie";
+import { DetailRubriques, TotauxPaie } from "@/features/paie/tableau-paie";
 import type { Fiche, MaFiche } from "@/features/paie/types";
 import { useLecture } from "@/lib/api/requetes";
 import { formatDate, formatMontant } from "@/lib/format";
@@ -106,12 +106,18 @@ export function EcranFiche({
           </section>
           <SectionPage titre="Détail du calcul">
             <DetailRubriques lignes={fiche.lines} devise={fiche.currency} />
+            <dl className="flex flex-col gap-2 rounded-lg bg-structure px-4 py-3.5 text-small font-semibold">
+              <TotauxPaie totaux={fiche.totals} devise={fiche.currency} />
+            </dl>
           </SectionPage>
         </div>
         <ApercuDocument
           chemin={`/payroll/payslips/${id}/pdf`}
           titre={`Fiche de paie ${fiche.number}`}
           nomFichier={`${fiche.number}.pdf`}
+          // Au téléphone, un PDF intégré reste souvent blanc : le détail est
+          // déjà écrit ci-dessus, le document se télécharge.
+          className="max-md:[&>[role=status]]:hidden max-md:[&>iframe]:hidden"
         />
       </div>
     </CorpsPage>

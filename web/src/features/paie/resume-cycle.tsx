@@ -16,6 +16,10 @@ import { cn } from "@/lib/utils";
 const employes = (nombre: number) =>
   `${nombre} employé${nombre > 1 ? "s" : ""}`;
 
+/** Ce que dit le grand chiffre, selon que l'argent est parti ou non. */
+export const libelleNet = ({ status }: Pick<Cycle, "status">) =>
+  status === "paid" ? "Net versé" : "Net à verser";
+
 /** La devise de l'école d'abord, l'autre ensuite. */
 export function totauxOrdonnes(
   cycle: Pick<Cycle, "totals" | "base_currency">,
@@ -74,7 +78,9 @@ export function MontantsCycle({ cycle }: { cycle: Cycle }) {
           <span className="text-small font-medium">
             {employes(total.employee_count)}
           </span>
-          <span className="text-caption tabular">{explication(total)}</span>
+          <span className="max-w-60 text-caption tabular">
+            {explication(total)}
+          </span>
         </li>
       ))}
     </ul>
@@ -99,14 +105,14 @@ function Reperes({ cycle }: { cycle: Cycle }) {
     },
   ].filter((repere) => typeof repere === "object" && repere !== null);
   return (
-    <dl className="flex w-full flex-col text-small md:w-80">
+    <dl className="grid w-full shrink-0 gap-x-12 text-small md:max-xl:grid-cols-2 xl:w-80">
       {reperes.map(({ libelle, valeur }) => (
         <div
           key={libelle}
-          className="flex justify-between gap-6 border-b border-current/15 py-2 first:pt-0 last:border-b-0 last:pb-0"
+          className="flex justify-between gap-6 border-t border-current/15 py-2 xl:first:border-t-0 xl:first:pt-0"
         >
           <dt>{libelle}</dt>
-          <dd className="font-semibold tabular">{valeur}</dd>
+          <dd className="font-semibold whitespace-nowrap tabular">{valeur}</dd>
         </div>
       ))}
     </dl>
@@ -122,7 +128,6 @@ export function ResumeCycle({
   obstacle?: { id: string; titre: string; raison: ReactNode } | null;
 }) {
   const annule = cycle.status === "cancelled";
-  const libelle = cycle.status === "paid" ? "Net versé" : "Net à verser";
   return (
     <section
       aria-label="Résumé du cycle"
@@ -131,9 +136,9 @@ export function ResumeCycle({
         APLATS[annule ? "brume" : "rose"],
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-x-12 gap-y-6">
+      <div className="flex flex-col gap-x-12 gap-y-6 xl:flex-row xl:items-start xl:justify-between">
         <div className="flex min-w-0 flex-col gap-2">
-          <h2 className="text-headline font-semibold">{libelle}</h2>
+          <h2 className="text-headline font-semibold">{libelleNet(cycle)}</h2>
           <MontantsCycle cycle={cycle} />
         </div>
         {cycle.status === "draft" ? null : <Reperes cycle={cycle} />}

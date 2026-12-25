@@ -276,13 +276,24 @@ function FormulaireLot({
     .filter(({ status }) => status === "active" || status === "planned")
     .map(({ id, name }) => ({ valeur: id, libelle: name }));
   const cible = classesCible.find((classe) => classe.id === class_id);
-  const nombre =
-    retenues.length > 0
-      ? pluriel(retenues.length, "élève", "élèves")
-      : "les élèves";
+  const champCible = (
+    <ChampChoix
+      nom="class_id"
+      libelle={textes.cible}
+      options={optionsClasses(classesCible, source_class)}
+      invite="Choisir la classe"
+    />
+  );
+  const nombre = pluriel(retenues.length, "élève", "élèves");
+  const libelleAction =
+    retenues.length === 0
+      ? changement
+        ? "Changer de classe"
+        : "Réinscrire"
+      : `${changement ? "Changer" : "Réinscrire"} ${nombre}`;
   const actions = (
     <ActionsFormulaire
-      libelle={changement ? `Changer ${nombre}` : `Réinscrire ${nombre}`}
+      libelle={libelleAction}
       surAnnulation={() => router.push("/eleves/inscriptions")}
       desactive={retenues.length === 0}
     />
@@ -319,22 +330,18 @@ function FormulaireLot({
               }))}
               invite="Choisir la classe"
             />
+            {changement ? champCible : null}
           </RangeeChamps>
-          <RangeeChamps>
-            {changement ? null : (
+          {changement ? null : (
+            <RangeeChamps>
               <ChampChoix
                 nom="target_year"
                 libelle="Année d'accueil"
                 options={ouvertes}
               />
-            )}
-            <ChampChoix
-              nom="class_id"
-              libelle={textes.cible}
-              options={optionsClasses(classesCible, source_class)}
-              invite="Choisir la classe"
-            />
-          </RangeeChamps>
+              {champCible}
+            </RangeeChamps>
+          )}
           {sansClasse ? (
             <Alerte
               titre={`L'année ${annees.find(({ id }) => id === anneeCible)?.name ?? "choisie"} n'a pas encore de classe.`}

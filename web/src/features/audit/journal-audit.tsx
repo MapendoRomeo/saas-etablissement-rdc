@@ -276,9 +276,14 @@ function LigneJournal({
           <span className="break-all text-texte-1">
             {acteurAudit(evenement)}
           </span>
-          <ArrowRight aria-hidden="true" className="size-3.5 text-texte-3" />
-          <span className="sr-only">sur </span>
-          <Cible evenement={evenement} />
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <ArrowRight
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-texte-3"
+            />
+            <span className="sr-only">sur </span>
+            <Cible evenement={evenement} />
+          </span>
         </p>
         {roleEtPortee ? (
           <p className="text-caption break-words text-texte-2">

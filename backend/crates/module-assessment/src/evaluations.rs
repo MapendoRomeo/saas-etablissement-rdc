@@ -58,10 +58,13 @@ pub struct Evaluation {
     missing_count: i64,
 }
 
-/// `$1` établissement. Les élèves arrivés après l'évaluation n'ont pas de note
-/// manquante ; le repêchage ne concerne que ceux qui le passent.
+/// `$1` établissement ; `$choix` filtre, trie et coupe la page. Les notes se
+/// comptent ensuite, pour les seules évaluations retenues : compter d'abord
+/// parcourait toutes les notes de l'année à chaque affichage. Les élèves arrivés
+/// après l'évaluation n'ont pas de note manquante ; le repêchage ne concerne que
+/// ceux qui le passent.
 macro_rules! sql_evaluations {
-    ($suite:literal) => {
+    ($choix:literal) => {
         concat!(
             "SELECT e.id, e.title, e.class_subject_id, cs.class_id, c.display_name AS class_name,
                     m.id AS subject_id, m.name AS subject_name, e.period_id, p.name AS period_name,
@@ -71,7 +74,13 @@ macro_rules! sql_evaluations {
                     e.evaluation_date, e.max_score, e.weight, e.status, e.published_at, e.version,
                     compte.student_count, compte.entered_count, compte.absent_count,
                     compte.missing_count
-             FROM evaluations e
+             FROM (SELECT e.*
+                   FROM evaluations e
+                   JOIN class_subjects cs
+                     ON cs.tenant_id = e.tenant_id AND cs.id = e.class_subject_id
+                   WHERE e.tenant_id = $1 ",
+            $choix,
+            ") e
              JOIN class_subjects cs ON cs.tenant_id = e.tenant_id AND cs.id = e.class_subject_id
              JOIN classes c ON c.tenant_id = cs.tenant_id AND c.id = cs.class_id
              JOIN subject_offerings o
@@ -99,8 +108,7 @@ macro_rules! sql_evaluations {
                        AND j.class_id = i.class_id) h ON true
                  WHERE i.tenant_id = e.tenant_id AND i.class_id = cs.class_id
                    AND i.status IN ('active', 'completed')) compte
-             WHERE e.tenant_id = $1 ",
-            $suite
+             ORDER BY e.evaluation_date DESC, e.created_at DESC, e.id"
         )
     };
 }

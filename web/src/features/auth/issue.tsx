@@ -17,6 +17,9 @@ const TONS: Record<TonIssue, string> = {
   erreur: "bg-danger-fond text-danger",
 };
 
+/** La ponctuation haute reste avec son mot : jamais « : » en début de ligne. */
+const insecable = (texte: string) => texte.replace(/ (?=[:;?!])/g, "\u00a0");
+
 /** Fin d'un parcours : ce qui s'est passé, puis la suite. */
 export function Issue({
   issue: { ton, titre, description },
@@ -52,7 +55,9 @@ export function Issue({
         <h1 className="text-heading font-semibold text-balance text-texte-1">
           {titre}
         </h1>
-        <p className="text-body text-balance text-texte-2">{description}</p>
+        <p className="text-body text-balance text-texte-2">
+          {insecable(description)}
+        </p>
       </div>
       {children ? <div className="flex flex-col gap-3">{children}</div> : null}
     </div>

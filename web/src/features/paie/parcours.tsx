@@ -108,12 +108,14 @@ export function ParcoursCycle({
                 <p
                   className={cn(
                     "font-semibold",
-                    resume ? "text-caption max-md:sr-only" : "text-headline",
+                    resume
+                      ? "text-caption max-md:sr-only"
+                      : "flex flex-wrap items-center gap-x-2 gap-y-1 text-headline",
                   )}
                 >
                   {libelle}
                   {prochain && !resume ? (
-                    <span className="ml-2 inline-flex rounded-full bg-fond px-2.5 py-0.5 align-middle text-micro text-texte-1">
+                    <span className="rounded-full bg-fond px-2.5 py-0.5 text-micro text-texte-1">
                       Prochaine étape
                     </span>
                   ) : null}

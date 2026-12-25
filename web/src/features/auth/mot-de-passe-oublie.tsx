@@ -123,8 +123,8 @@ export function MotDePasseOublieForm() {
   return (
     <div className="flex flex-col gap-8">
       <EnteteEtape titre="Mot de passe oublié">
-        Saisissez l&apos;adresse e-mail de votre compte : si elle correspond à
-        un compte actif, vous recevrez un lien de réinitialisation.
+        Saisissez l&apos;adresse e-mail de votre compte&nbsp;: si elle correspond
+        à un compte actif, vous recevrez un lien de réinitialisation.
       </EnteteEtape>
 
       <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">

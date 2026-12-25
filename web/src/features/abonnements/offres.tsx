@@ -261,7 +261,7 @@ export function EcranOffres() {
                 cle: "name",
                 titre: "Offre",
                 rendu: (offre) => (
-                  <span className="font-medium text-texte-1">{offre.name}</span>
+                  <span className="font-semibold text-texte-1">{offre.name}</span>
                 ),
               },
               {
@@ -296,7 +296,12 @@ export function EcranOffres() {
                 cle: "active",
                 titre: "Statut",
                 rendu: (offre) => (
-                  <Statut>{offre.active ? "Proposée" : "Retirée"}</Statut>
+                  <Statut
+                    ton={offre.active ? undefined : "neutral"}
+                    icone={EyeOff}
+                  >
+                    {offre.active ? "Proposée" : "Retirée"}
+                  </Statut>
                 ),
               },
             ]}

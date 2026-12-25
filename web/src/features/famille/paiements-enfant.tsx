@@ -70,10 +70,42 @@ function Soldes({
   const ordonnes = [...totaux].sort(
     (a, b) => Number(b.balance_minor > 0) - Number(a.balance_minor > 0),
   );
+  const dus = totaux.filter((total) => total.balance_minor > 0).length;
   return (
-    <dl className="grid gap-3 md:grid-cols-[repeat(auto-fit,minmax(20rem,1fr))]">
+    <dl
+      className={cn(
+        "grid gap-3",
+        totaux.length > 1 && dus !== 1 && "md:grid-cols-2",
+      )}
+    >
       {ordonnes.map((total) => {
         const ensuite = prochaineEcheance(factures, total.currency);
+        // Une devise soldée s'efface devant celle qui reste due.
+        if (dus > 0 && total.balance_minor <= 0) {
+          return (
+            <div
+              key={total.currency}
+              className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-lg bg-structure px-5 py-4 tabular md:px-7"
+            >
+              <dt className="text-headline font-semibold">
+                Reste à payer en {total.currency === "USD" ? "dollars" : "francs"}
+              </dt>
+              <dd className="text-headline font-semibold">
+                {formatMontant(total.balance_minor, total.currency)}
+              </dd>
+              <dd className="basis-full text-small text-texte-2">
+                {formatMontant(total.paid_minor, total.currency)} payés sur{" "}
+                {formatMontant(total.invoiced_minor, total.currency)}
+              </dd>
+              {total.credit_minor > 0 ? (
+                <dd className="basis-full text-small text-texte-2">
+                  Avance disponible :{" "}
+                  {formatMontant(total.credit_minor, total.currency)}
+                </dd>
+              ) : null}
+            </div>
+          );
+        }
         return (
           <div
             key={total.currency}
@@ -101,7 +133,7 @@ function Soldes({
               </dd>
             ) : null}
             {ensuite ? (
-              <dd className="pt-3 text-headline font-semibold tabular">
+              <dd className="pt-3 text-headline font-semibold text-balance tabular">
                 {formatMontant(ensuite.montant, total.currency)} à payer avant le{" "}
                 {formatDateSimple(ensuite.date)}
               </dd>

@@ -32,7 +32,7 @@ export function EtatErreur({
   return (
     <div className="flex flex-col gap-8">
       <EnteteEtape titre="Cette page a rencontré un problème">
-        Vos données enregistrées ne sont pas touchées. Réessayez ; si le
+        Vos données enregistrées ne sont pas touchées. Réessayez&nbsp;; si le
         problème persiste, contactez votre support.
       </EnteteEtape>
       {reference ? <ReferenceSupport requestId={reference} /> : null}

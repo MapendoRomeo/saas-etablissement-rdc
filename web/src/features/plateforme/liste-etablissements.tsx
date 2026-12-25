@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   Archive,
+  ChevronDown,
   CirclePause,
   Clock,
   Plus,
@@ -197,25 +198,30 @@ function LigneEtablissement({
       className="relative flex flex-col gap-3 border-b border-separateur py-5 last:border-b-0 md:gap-0"
     >
       {/* À partir de 768 px, « Changer l'état » se place au bout de la ligne. */}
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-3 md:pr-42">
+      <header className="flex items-start gap-4 md:pr-42">
         <Initiales nom={tenant.name} className="mt-0.5" />
-        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
-          <h2 className="text-headline font-semibold break-words text-texte-1">
-            {tenant.name}
-          </h2>
-          <p className="text-small break-words text-texte-2">
-            {tenant.code}
-            {tenant.domain ? ` · ${tenant.domain}` : ""}
-          </p>
-          <p className="text-caption text-texte-3">{historiqueDe(tenant)}</p>
+        <div className="flex min-w-0 flex-1 flex-col gap-x-4 gap-y-1.5 md:flex-row md:justify-between">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <h2 className="text-headline font-semibold break-words text-texte-1">
+              {tenant.name}
+            </h2>
+            <p className="text-small break-words text-texte-2">
+              {tenant.code}
+              {tenant.domain ? ` · ${tenant.domain}` : ""}
+            </p>
+            <p className="text-caption text-texte-3">{historiqueDe(tenant)}</p>
+          </div>
+          <span
+            data-slot="statut-tenant"
+            className="shrink-0 text-small md:pt-2"
+          >
+            <StatutEtablissement statut={tenant.status} />
+          </span>
         </div>
-        <span data-slot="statut-tenant" className="text-small md:pt-2">
-          <StatutEtablissement statut={tenant.status} />
-        </span>
       </header>
 
       {actions.length > 0 ? (
-        <details className="group/etat md:pl-13">
+        <details className="group/etat pl-13">
           <summary className="inline-flex min-h-11 cursor-pointer list-none items-center rounded-full bg-survol px-4.5 text-small font-semibold text-texte-1 transition-colors select-none group-open/etat:bg-selection hover:bg-selection md:absolute md:top-5 md:right-0 md:min-h-9 [&::-webkit-details-marker]:hidden">
             Changer l&apos;état
           </summary>
@@ -228,20 +234,26 @@ function LigneEtablissement({
               <label htmlFor={selectId} className="text-small font-semibold">
                 Transition pour {tenant.name}
               </label>
-              <select
-                id={selectId}
-                value={transitionEffective}
-                onChange={(evenement) =>
-                  setTransition(evenement.target.value as TransitionTenant)
-                }
-                className="h-11 rounded-md border border-bordure-champ bg-fond px-3 text-body text-texte-1 md:h-10"
-              >
-                {actions.map((action) => (
-                  <option key={action.transition} value={action.transition}>
-                    {action.libelle}
-                  </option>
-                ))}
-              </select>
+              <span className="relative flex">
+                <select
+                  id={selectId}
+                  value={transitionEffective}
+                  onChange={(evenement) =>
+                    setTransition(evenement.target.value as TransitionTenant)
+                  }
+                  className="h-11 w-full appearance-none rounded-md border border-bordure-champ bg-fond pr-10 pl-3.5 text-body text-texte-1"
+                >
+                  {actions.map((action) => (
+                    <option key={action.transition} value={action.transition}>
+                      {action.libelle}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 right-3.5 size-4.5 -translate-y-1/2 text-texte-3"
+                />
+              </span>
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor={inputId} className="text-small font-semibold">
@@ -263,7 +275,7 @@ function LigneEtablissement({
           </form>
         </details>
       ) : (
-        <p className="max-w-texte text-small text-texte-2 md:pt-3 md:pl-13">
+        <p className="max-w-texte text-small text-texte-2 pl-13 md:pt-3">
           Établissement archivé : les écritures sont interdites et les données
           sont conservées selon la politique de rétention. Aucune transition
           n&apos;est possible depuis cet état.

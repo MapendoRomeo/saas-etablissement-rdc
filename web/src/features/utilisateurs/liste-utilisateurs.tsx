@@ -78,8 +78,7 @@ const NOMS_ROLES: Record<string, string> = {
   DIRECTEUR_DISCIPLINES: "Directeur des disciplines",
   DIRECTEUR_ETUDES: "Directeur des études",
   ELEVE: "Élève",
-  PREFET: "Préfet",
-  SECRETAIRE: "Secrétaire",
+  PREFET_ETUDES: "Préfet des études",
 };
 
 function RoleInvite({ code }: { code: string }) {
@@ -101,7 +100,7 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
     titre: "Rôle",
     rendu: ({ is_owner }) =>
       is_owner ? (
-        <Statut ton="info" icone={ShieldCheck}>
+        <Statut ton="info" icone={ShieldCheck} className="align-bottom">
           Propriétaire
         </Statut>
       ) : (

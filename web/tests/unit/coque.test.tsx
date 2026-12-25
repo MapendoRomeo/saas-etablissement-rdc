@@ -243,7 +243,7 @@ describe("coque de l'application", () => {
       </Coque>,
     );
     await user.click(
-      await screen.findByRole("button", { name: "Compte de Jean Mukendi" }),
+      await screen.findByRole("button", { name: /^Compte de Jean Mukendi/ }),
     );
     await user.click(
       await screen.findByRole("menuitem", { name: "Se déconnecter" }),
@@ -298,7 +298,7 @@ describe("coque de l'application", () => {
       </Coque>,
     );
     await user.click(
-      await screen.findByRole("button", { name: "Compte de Jean Mukendi" }),
+      await screen.findByRole("button", { name: /^Compte de Jean Mukendi/ }),
     );
     await user.click(
       await screen.findByRole("menuitemradio", { name: "Sombre" }),

@@ -86,6 +86,8 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
 export function ListeEleves() {
   const { annee } = useAnnee();
   const { classes } = useClasses();
+  // Les inscrits de l'année, à ne pas confondre avec tous les élèves de la liste.
+  const inscrits = inscritsDans(classes);
   const liste = useListe<LigneEleve>("/students", {
     filtres: ["class_id", "status", "enrolled"],
     parametres: { year_id: annee?.id },
@@ -101,8 +103,7 @@ export function ListeEleves() {
     <CorpsPage>
       <EntetePage
         titre="Élèves"
-        precision={inscritsDans(classes)}
-        contexte={annee?.name}
+        precision={inscrits && annee ? `${inscrits} en ${annee.name}` : inscrits}
         actions={inscrire}
       />
       <TableauListe

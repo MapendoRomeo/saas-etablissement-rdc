@@ -29,9 +29,11 @@ function Appareil({ device, agent, current }: AppareilConnecte) {
       >
         <Icone strokeWidth={1.75} className="size-5" />
       </span>
-      <span className="flex min-w-0 flex-col items-start">
+      <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className="font-semibold text-texte-1">{device}</span>
+          <span className="font-semibold text-texte-1 md:whitespace-nowrap">
+            {device}
+          </span>
           {current ? (
             <StatusBadge tone="info" icon={CircleCheck}>
               Session actuelle
@@ -39,9 +41,10 @@ function Appareil({ device, agent, current }: AppareilConnecte) {
           ) : null}
         </span>
         {agent ? (
+          // Sans largeur propre : il prend la place qui reste, jamais plus.
           <span
             title={agent}
-            className="hidden max-w-72 truncate text-caption font-normal text-texte-3 md:block"
+            className="hidden w-0 min-w-full truncate text-caption font-normal text-texte-3 md:block"
           >
             {agent}
           </span>
@@ -51,11 +54,12 @@ function Appareil({ device, agent, current }: AppareilConnecte) {
   );
 }
 
+/** À l'étroit, l'heure passe sous la date. */
 function Moment({ iso }: { iso: string }) {
   return (
-    <span className="whitespace-nowrap tabular">
-      <span>{formatDate(iso)}</span>{" "}
-      <span className="text-texte-2">{formatTime(iso)}</span>
+    <span className="tabular">
+      <span className="whitespace-nowrap">{formatDate(iso)}</span>{" "}
+      <span className="whitespace-nowrap text-texte-2">{formatTime(iso)}</span>
     </span>
   );
 }
@@ -104,7 +108,8 @@ export function TableauAppareils<T extends AppareilConnecte>({
     {
       cle: "ip_address",
       titre: "Adresse IP",
-      secondaire: true,
+      // À partir de 1280 px : avant, les dates et la commande ont besoin de la place.
+      className: "hidden xl:table-cell",
       rendu: ({ ip_address }) => (
         <span className="tabular">{ip_address ?? "Inconnue"}</span>
       ),

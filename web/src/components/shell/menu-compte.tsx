@@ -83,7 +83,8 @@ export function MenuCompte() {
       }}
     >
       <DropdownMenuTrigger
-        aria-label={`Compte de ${nom}`}
+        // Les initiales affichées font partie du nom : on peut les dicter.
+        aria-label={`Compte de ${nom}, ${initiales(nom)}`}
         className="inline-flex size-11 items-center justify-center rounded-full transition-colors hover:bg-selection-nav/55 data-[state=open]:bg-selection-nav/55 lg:size-10"
       >
         <span

@@ -202,7 +202,7 @@ function LivreDevise({
                   key={colonne.cle}
                   scope="col"
                   className={cn(
-                    "sticky top-0 z-10 h-11 min-w-27 px-3 text-right text-micro font-semibold",
+                    "sticky top-0 z-10 h-11 min-w-26 px-2.5 text-right text-micro font-semibold",
                     colonne.net
                       ? "right-0 z-20 rounded-t-lg bg-rose text-encre-rose"
                       : "border-b border-separateur bg-fond text-texte-2",
@@ -245,7 +245,7 @@ function LivreDevise({
                   <td
                     key={colonne.cle}
                     className={cn(
-                      "h-14 px-3 text-right whitespace-nowrap tabular",
+                      "h-14 px-2.5 text-right whitespace-nowrap tabular",
                       teinte(colonne),
                       !colonne.net &&
                         "border-b border-separateur group-hover:bg-survol",
@@ -281,7 +281,7 @@ function LivreDevise({
                 >
                   <span
                     className={cn(
-                      "flex h-13 items-center justify-end px-3",
+                      "flex h-13 items-center justify-end px-2.5",
                       colonne.net
                         ? "rounded-b-lg bg-rose text-encre-rose"
                         : "bg-structure group-last/total:rounded-r-lg",
@@ -392,19 +392,51 @@ export function DetailRubriques({
   );
 }
 
+/** Du brut au net : ce qui s'ajoute, puis ce qui vient en moins. */
+export function TotauxPaie({
+  totaux,
+  devise,
+}: {
+  totaux: Pick<
+    LignePaie,
+    | "gross_minor"
+    | "deductions_minor"
+    | "advances_minor"
+    | "already_settled_minor"
+  >;
+  devise: Currency;
+}) {
+  const lignes: [string, Montant, boolean][] = [
+    ["Brut", totaux.gross_minor, false],
+    [
+      "Retenues et avances",
+      somme(totaux.deductions_minor, totaux.advances_minor),
+      true,
+    ],
+  ];
+  if (totaux.already_settled_minor !== 0) {
+    lignes.push(["Déjà réglé pour ce mois", totaux.already_settled_minor, true]);
+  }
+  return lignes.map(([libelle, valeur, deduction]) => (
+    <div key={libelle} className="flex justify-between gap-4">
+      <dt>{libelle}</dt>
+      <dd>
+        <MontantPaie
+          valeur={valeur}
+          devise={devise}
+          deduction={deduction && valeur !== 0}
+        />
+      </dd>
+    </div>
+  ));
+}
+
 function DetailPaie({ ligne }: { ligne: LignePaie }) {
   const { currency: devise } = ligne;
   const partiel =
     ligne.days_covered !== null &&
     ligne.days_in_period !== null &&
     ligne.days_covered < ligne.days_in_period;
-  const totaux: [string, Montant, boolean][] = [
-    ["Brut", ligne.gross_minor, false],
-    ["Retenues et avances", somme(ligne.deductions_minor, ligne.advances_minor), true],
-  ];
-  if (ligne.already_settled_minor !== 0) {
-    totaux.push(["Déjà réglé pour ce mois", ligne.already_settled_minor, true]);
-  }
   return (
     <div className="flex flex-col gap-5">
       {partiel ? (
@@ -414,18 +446,7 @@ function DetailPaie({ ligne }: { ligne: LignePaie }) {
       ) : null}
       <DetailRubriques lignes={ligne.lines} devise={devise} />
       <dl className="flex flex-col gap-2 rounded-xl bg-rose p-5 text-small text-encre-rose">
-        {totaux.map(([libelle, valeur, deduction]) => (
-          <div key={libelle} className="flex justify-between gap-4">
-            <dt>{libelle}</dt>
-            <dd>
-              <MontantPaie
-                valeur={valeur}
-                devise={devise}
-                deduction={deduction && valeur !== 0}
-              />
-            </dd>
-          </div>
-        ))}
+        <TotauxPaie totaux={ligne} devise={devise} />
         <div className="mt-1 flex flex-col border-t border-current/15 pt-3">
           <dt className="font-semibold">Net à payer</dt>
           <dd>
@@ -483,6 +504,7 @@ export function LivreDePaie({ cycle }: { cycle: CycleDetail }) {
           valeur={recherche}
           surChangement={chercher}
           invite="Rechercher un employé"
+          className="max-md:w-72"
         />
       }
     >

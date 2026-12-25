@@ -278,7 +278,6 @@ export function RechercheGlobale({ className }: { className?: string }) {
   return (
     <DialogPrimitive.Root open={ouverte} onOpenChange={setOuverte}>
       <DialogPrimitive.Trigger
-        aria-label="Rechercher"
         aria-keyshortcuts="Control+K Meta+K"
         className={cn(
           "inline-flex h-11 w-11 items-center justify-center gap-2 rounded-full text-texte-2 transition-[color,box-shadow] hover:text-texte-1 md:h-10 md:w-72 md:justify-start md:bg-selection-nav md:px-3.5 md:shadow-posee md:hover:shadow-menu pointer-coarse:h-11",
@@ -290,10 +289,13 @@ export function RechercheGlobale({ className }: { className?: string }) {
           strokeWidth={1.75}
           className="size-5 shrink-0 max-md:text-texte-2 md:size-4.5"
         />
-        <span className="hidden flex-1 text-left text-small md:inline">
+        <span className="flex-1 text-left text-small max-md:sr-only">
           Rechercher
         </span>
-        <kbd className="hidden rounded-full bg-structure px-2 py-0.5 font-sans text-micro md:inline">
+        <kbd
+          aria-hidden="true"
+          className="hidden rounded-full bg-structure px-2 py-0.5 font-sans text-micro md:inline"
+        >
           Ctrl K
         </kbd>
       </DialogPrimitive.Trigger>

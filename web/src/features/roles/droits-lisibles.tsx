@@ -72,12 +72,15 @@ export function DroitsDuRole({
     <ul
       aria-label={libelle}
       className={cn(
-        "grid gap-x-10 gap-y-7 md:grid-cols-2 xl:grid-cols-3",
+        "-mb-7 gap-x-10 md:columns-2 xl:columns-3",
         className,
       )}
     >
       {grouperPermissions(permissions, (code) => code).map((domaine) => (
-        <li key={domaine.cle} className="flex min-w-0 flex-col gap-2.5">
+        <li
+          key={domaine.cle}
+          className="mb-7 flex break-inside-avoid flex-col gap-2.5"
+        >
           <span className="-ml-0.5">
             <PuceDomaine domaine={domaine} />
           </span>

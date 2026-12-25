@@ -35,11 +35,9 @@ import { StatusBadge } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import {
-  CHEMIN_ABONNEMENTS,
-  EffectifAbonnement,
-} from "@/features/abonnements/abonnements";
+import { CHEMIN_ABONNEMENTS } from "@/features/abonnements/abonnements";
 import { ChoixModules } from "@/features/abonnements/choix-modules";
+import { Conditions } from "@/features/abonnements/conditions";
 import {
   STATUTS_ABONNEMENT,
   formatPrix,
@@ -344,17 +342,16 @@ function Contenu({ abonnement }: { abonnement: Abonnement }) {
     <>
       <EntetePage
         titre={abonnement.tenant.name}
-        contexte={[
-          abonnement.plan.name,
-          formatPrix(abonnement),
+        // L'offre et son prix sont juste dessous : ici, seulement l'état.
+        contexte={
           ton && icone ? (
-            <StatusBadge key="statut" tone={ton} icon={icone}>
+            <StatusBadge tone={ton} icon={icone}>
               {libelle}
             </StatusBadge>
           ) : (
             libelle
-          ),
-        ]}
+          )
+        }
         actions={
           gerer ? (
             <>
@@ -403,38 +400,11 @@ function Contenu({ abonnement }: { abonnement: Abonnement }) {
         }
       />
       <AlerteAbonnement abonnement={abonnement} />
-      <SectionPage titre="Conditions">
+      <Conditions abonnement={abonnement} />
+      <SectionPage titre="Contrat">
         <ListeDefinitions
           elements={[
             { libelle: "Début", valeur: formatDate(abonnement.start_date) },
-            {
-              libelle: status === "trial" ? "Période d'essai" : "Période en cours",
-              valeur: `Du ${formatDate(abonnement.current_period_start)} au ${formatDate(abonnement.current_period_end)}`,
-            },
-            {
-              libelle: "À l'échéance",
-              valeur: abonnement.ended_at
-                ? `Terminé le ${formatDate(abonnement.ended_at)}`
-                : abonnement.cancellation_requested_at || !abonnement.auto_renew
-                  ? "S'arrête"
-                  : status === "trial"
-                    ? "S'arrête si l'essai n'est pas converti"
-                    : "Se renouvelle",
-            },
-            {
-              libelle: "Élèves inscrits",
-              valeur: (
-                <>
-                  <EffectifAbonnement abonnement={abonnement} />
-                  {abonnement.student_count_at ? (
-                    <span className="text-texte-2">
-                      {" "}
-                      (compté le {formatDate(abonnement.student_count_at)})
-                    </span>
-                  ) : null}
-                </>
-              ),
-            },
             {
               libelle: "Statut de l'établissement",
               valeur:

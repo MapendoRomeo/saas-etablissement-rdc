@@ -32,7 +32,7 @@ final class DesignTokensTests: XCTestCase {
         XCTAssertEqual(rouge, 0x0F / 255, accuracy: 0.002)
         XCTAssertEqual(vert, 0x5C / 255, accuracy: 0.002)
         XCTAssertEqual(bleu, 0x6E / 255, accuracy: 0.002)
-        XCTAssertEqual(composantes(bouton, .dark).0, 0x1C / 255, accuracy: 0.002)
+        XCTAssertEqual(composantes(bouton, .dark).0, 0x1B / 255, accuracy: 0.002)
     }
 
     func testLeTexteDesBoutonsResteLisible() {

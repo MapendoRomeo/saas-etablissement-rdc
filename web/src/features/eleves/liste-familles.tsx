@@ -82,7 +82,7 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
     cle: "children",
     titre: "Enfants",
     rendu: (t) => (
-      <ul className="flex flex-col gap-0.5">
+      <ul className="flex flex-col gap-0.5 max-md:gap-2">
         {t.children.map((enfant) => (
           <li key={enfant.link_id}>
             <Link
@@ -91,9 +91,10 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
             >
               {enfant.student.display_name}
             </Link>
-            <span className="text-texte-2">
-              {" "}
-              · {enfant.class?.display_name ?? "sans classe"}
+            {/* Au téléphone, la classe tient sur sa propre ligne. */}
+            <span className="text-texte-2 max-md:block">
+              <span className="max-md:hidden"> · </span>
+              {enfant.class?.display_name ?? "sans classe"}
             </span>
           </li>
         ))}

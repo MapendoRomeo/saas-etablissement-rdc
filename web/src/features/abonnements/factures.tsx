@@ -69,9 +69,20 @@ const COLONNES_SUITE: readonly Colonne<FacturePlateforme>[] = [
     cle: "period",
     titre: "Période",
     secondaire: true,
+    mobile: "masquee",
     rendu: (f) => `${formatDate(f.period_start)} – ${formatDate(f.period_end)}`,
   },
-  { cle: "due_date", titre: "Échéance", rendu: (f) => formatDate(f.due_date) },
+  {
+    cle: "due_date",
+    titre: "Échéance",
+    rendu: (f) => (
+      <>
+        {/* Au téléphone, la colonne n'a plus de titre. */}
+        <span className="md:hidden">échéance le </span>
+        {formatDate(f.due_date)}
+      </>
+    ),
+  },
   {
     cle: "amount",
     titre: "Montant",
@@ -205,13 +216,14 @@ export function EcranFactures() {
         titre="Facturation"
         contexte={contexteTotaux(totaux)}
         actions={
-          <>
+          // Au téléphone, le second bouton passe à la ligne.
+          <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
             {peut("saas.billing.manage") ? echeances.bouton : null}
             <Button variant="secondary" onClick={() => setTaux(true)}>
               <ArrowLeftRight aria-hidden="true" className="size-4.5" />
               Taux de change
             </Button>
-          </>
+          </div>
         }
       />
       {echeances.echec}
@@ -219,7 +231,7 @@ export function EcranFactures() {
         liste={liste}
         legende="Factures de la plateforme"
         entite={{ singulier: "facture", pluriel: "factures" }}
-        recherche="Rechercher un numéro ou un établissement"
+        recherche="Numéro ou établissement"
         filtres={[
           {
             cle: "status",

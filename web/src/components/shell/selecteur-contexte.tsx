@@ -41,6 +41,9 @@ export function SelecteurContexte() {
             <span className="truncate text-[15px] leading-5 font-semibold tracking-[-0.01em]">
               {tenant.name}
             </span>
+            {/* Une espace, invisible ici : sans elle, les deux lignes se lisent en
+                un seul mot et ne correspondent plus au nom du bouton. */}
+            {" "}
             <span className="truncate text-caption text-texte-2">
               {libelleAnnee}
             </span>

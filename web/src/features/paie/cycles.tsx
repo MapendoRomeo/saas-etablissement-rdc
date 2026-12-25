@@ -32,7 +32,7 @@ import {
   StatutDuCycle,
 } from "@/features/paie/affichage";
 import { ParcoursCycle } from "@/features/paie/parcours";
-import { MontantsCycle } from "@/features/paie/resume-cycle";
+import { MontantsCycle, libelleNet } from "@/features/paie/resume-cycle";
 import type { Cycle, CycleDetail, StatutCycle } from "@/features/paie/types";
 import { useEcriture } from "@/lib/api/requetes";
 import { aujourdhui, formatDate } from "@/lib/format";
@@ -140,7 +140,12 @@ function DernierCycle({ cycle }: { cycle: Cycle }) {
           <ArrowUpRight strokeWidth={1.9} className="size-5" />
         </span>
       </div>
-      <MontantsCycle cycle={cycle} />
+      <div className="flex flex-col gap-1">
+        {cycle.status === "draft" ? null : (
+          <p className="text-small font-semibold">{libelleNet(cycle)}</p>
+        )}
+        <MontantsCycle cycle={cycle} />
+      </div>
       {cycle.status === "cancelled" ? null : (
         <ParcoursCycle cycle={cycle} resume />
       )}
@@ -169,12 +174,13 @@ export function EcranCycles() {
       <EntetePage
         titre="Paie"
         actions={
-          <>
+          // Sur un petit téléphone, le second bouton passe à la ligne.
+          <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
             <Button asChild variant="secondary">
               <Link href="/personnel/paie/rubriques">Rubriques et avances</Link>
             </Button>
             {preparer("primary")}
-          </>
+          </div>
         }
       />
       {dernier ? <DernierCycle cycle={dernier} /> : null}
@@ -214,7 +220,13 @@ export function EcranCycles() {
                 c.status === "draft" ? (
                   <span className="text-texte-3">à calculer</span>
                 ) : (
-                  c.employee_count
+                  <>
+                    {c.employee_count}
+                    {/* Au téléphone, la colonne n'a plus de titre. */}
+                    <span className="md:hidden">
+                      {c.employee_count > 1 ? " employés" : " employé"}
+                    </span>
+                  </>
                 ),
             },
             {

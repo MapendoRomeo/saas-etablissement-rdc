@@ -87,7 +87,14 @@ export function MonCompte() {
                 libelle: roles.length > 1 ? "Rôles" : "Rôle",
                 valeur: roles.join(", "),
               },
-              { libelle: "Apparence", valeur: <ChoixApparence /> },
+              {
+                libelle: "Apparence",
+                valeur: (
+                  <div className="max-md:mt-1.5 md:-my-2">
+                    <ChoixApparence />
+                  </div>
+                ),
+              },
             ]}
           />
         </SectionPage>

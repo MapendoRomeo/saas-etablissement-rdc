@@ -194,7 +194,10 @@ function LigneRoleAttribue({
             {formatTime(role.assigned_at)}
           </span>{" "}
           par{" "}
-          <code className="font-mono text-micro break-all text-texte-3">
+          <code
+            title={role.assigned_by}
+            className="inline-block max-w-24 truncate align-bottom font-mono text-micro text-texte-3"
+          >
             {role.assigned_by}
           </code>
         </p>
@@ -535,6 +538,8 @@ export function FicheUtilisateur({
           <Button
             type="button"
             variant="secondary"
+            // Au téléphone, la barre d'outils porte déjà ce retour.
+            className="max-md:hidden"
             onClick={() => naviguerVers("/administration/utilisateurs")}
           >
             Retour à la liste
@@ -544,7 +549,7 @@ export function FicheUtilisateur({
 
       {succes ? <Alerte ton="succes" titre={succes} /> : null}
 
-      <div className="grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_19rem]">
+      <div className="grid gap-10 xl:grid-cols-[minmax(0,1fr)_17rem]">
         <TabsPrimitive.Root
           value={onglet}
           onValueChange={(valeur) => setOnglet(valeur as Onglet)}

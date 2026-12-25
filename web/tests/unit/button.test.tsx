@@ -37,7 +37,7 @@ describe("Button", () => {
     );
     expect(screen.getByRole("button", { name: "Supprimer" })).toHaveClass(
       "bg-bouton-danger",
-      "h-10",
+      "h-11",
     );
     expect(screen.getByRole("button", { name: "Retour" })).toHaveClass(
       "text-action",

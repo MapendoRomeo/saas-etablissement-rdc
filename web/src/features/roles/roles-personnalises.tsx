@@ -98,7 +98,7 @@ function LigneRole({ role }: { role: RolePersonnalise }) {
         <DroitsDuRole
           permissions={role.permissions}
           libelle={`Permissions du rôle ${role.name}`}
-          className="xl:grid-cols-2"
+          className="xl:columns-2"
         />
       </div>
     </article>
