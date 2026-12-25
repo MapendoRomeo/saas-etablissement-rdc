@@ -1,0 +1,427 @@
+package rdc.saasetablissement.app.ui.navigation
+
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import java.time.LocalDate
+import rdc.saasetablissement.app.R
+import rdc.saasetablissement.app.domain.formats.Formats
+import rdc.saasetablissement.app.domain.modele.CleAppel
+import rdc.saasetablissement.app.domain.modele.ProfilSession
+import rdc.saasetablissement.app.domain.navigation.Espace
+import rdc.saasetablissement.app.domain.navigation.Onglet
+import rdc.saasetablissement.app.domain.navigation.espaceActif
+import rdc.saasetablissement.app.domain.navigation.espacesDe
+import rdc.saasetablissement.app.domain.navigation.ongletsDe
+import rdc.saasetablissement.app.ui.LocalConteneur
+import rdc.saasetablissement.app.ui.composants.Bandeau
+import rdc.saasetablissement.app.ui.composants.EtatErreur
+import rdc.saasetablissement.app.ui.composants.Page
+import rdc.saasetablissement.app.ui.composants.Squelette
+import rdc.saasetablissement.app.ui.composants.Ton
+import rdc.saasetablissement.app.ui.composants.ecranLarge
+import rdc.saasetablissement.app.ui.document.EcranDocument
+import rdc.saasetablissement.app.ui.eleves.EcranEleves
+import rdc.saasetablissement.app.ui.enseignant.EcranAppel
+import rdc.saasetablissement.app.ui.enseignant.EcranClasse
+import rdc.saasetablissement.app.ui.enseignant.EcranClasses
+import rdc.saasetablissement.app.ui.enseignant.EcranEmploiDuTempsClasse
+import rdc.saasetablissement.app.ui.enseignant.EcranEvaluations
+import rdc.saasetablissement.app.ui.enseignant.EcranMaJournee
+import rdc.saasetablissement.app.ui.enseignant.EcranPresences
+import rdc.saasetablissement.app.ui.enseignant.EcranSaisieNotes
+import rdc.saasetablissement.app.ui.modele
+import rdc.saasetablissement.app.ui.notifications.EcranNotifications
+import rdc.saasetablissement.app.ui.parent.EcranAbsencesEnfant
+import rdc.saasetablissement.app.ui.parent.EcranAccueilFamille
+import rdc.saasetablissement.app.ui.parent.EcranBulletinsEnfant
+import rdc.saasetablissement.app.ui.parent.EcranDocumentsEnfant
+import rdc.saasetablissement.app.ui.parent.EcranEmploiDuTempsEnfant
+import rdc.saasetablissement.app.ui.parent.EcranEnfant
+import rdc.saasetablissement.app.ui.parent.EcranEnfants
+import rdc.saasetablissement.app.ui.parent.EcranNotesEnfant
+import rdc.saasetablissement.app.ui.parent.EcranPaiements
+import rdc.saasetablissement.app.ui.profil.EcranAppareils
+import rdc.saasetablissement.app.ui.profil.EcranEtablissements
+import rdc.saasetablissement.app.ui.profil.EcranLicences
+import rdc.saasetablissement.app.ui.profil.EcranProfil
+import rdc.saasetablissement.app.ui.synchro.EcranSynchronisation
+import rdc.saasetablissement.app.ui.theme.Couverture
+import rdc.saasetablissement.app.ui.theme.Espace as Espacement
+import rdc.saasetablissement.app.ui.theme.Theme
+
+/** Coque de l'application connectée : onglets selon l'espace, bandeau d'état, pile d'écrans. */
+@Composable
+fun Coque(profil: ProfilSession) {
+    val conteneur = LocalConteneur.current
+    val modele = modele("coque") { CoqueViewModel(it, profil) }
+    LifecycleStartEffect(modele) {
+        modele.actualiser()
+        onStopOrDispose { }
+    }
+
+    if (!profil.droitsConnus) {
+        val erreur by modele.erreurDroits.collectAsStateWithLifecycle()
+        Page(titre = profil.etablissement.nom) { marges ->
+            Box(Modifier.padding(marges)) {
+                erreur?.let { EtatErreur(it, modele::actualiser) } ?: Squelette()
+            }
+        }
+        return
+    }
+
+    val choix by conteneur.choixEspace.nom.collectAsStateWithLifecycle()
+    val espaces = espacesDe(profil)
+    val espace = espaceActif(espaces, choix)
+    // Changer d'espace repart d'une pile neuve : les onglets ne sont plus les mêmes.
+    key(espace) { CoqueEspace(profil, espace, espaces, modele) }
+}
+
+@Composable
+private fun CoqueEspace(
+    profil: ProfilSession,
+    espace: Espace,
+    espaces: List<Espace>,
+    modele: CoqueViewModel,
+) {
+    val navigateur = rememberNavController()
+    val onglets = ongletsDe(espace, profil.permissions, profil.modules)
+    val entree by navigateur.currentBackStackEntryAsState()
+    var courant by rememberSaveable { mutableStateOf(onglets.first()) }
+    val racine = onglets.firstOrNull { entree?.destination.estSur(it.route) }
+    LaunchedEffect(racine) { if (racine != null) courant = racine }
+
+    val saisies by modele.saisies.collectAsStateWithLifecycle()
+    val nonLues by modele.nonLues.collectAsStateWithLifecycle()
+    val connecte by modele.connecte.collectAsStateWithLifecycle()
+
+    val pastilles = mapOf(
+        Onglet.Notifications to nonLues,
+        Onglet.Plus to saisies.aTraiter,
+        Onglet.Profil to if (Onglet.Plus in onglets) 0 else saisies.aTraiter,
+    )
+    val pleinEcran = PLEIN_ECRAN.any { entree?.destination?.hasRoute(it) == true }
+    val large = ecranLarge()
+    val ouvrirOnglet = { onglet: Onglet ->
+        if (onglet == courant) {
+            navigateur.popBackStack(onglet.route, inclusive = false)
+        } else {
+            navigateur.navigate(onglet.route) {
+                popUpTo(navigateur.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+        Unit
+    }
+
+    Couverture(cahierDe(entree?.destination, espace)) {
+        val couverture = Theme.couverture
+        Row(
+            Modifier
+                .fillMaxSize()
+                .background(couverture.fond),
+        ) {
+            if (large && !pleinEcran) {
+                NavigationRail(containerColor = couverture.fond) {
+                    onglets.forEach { onglet ->
+                        NavigationRailItem(
+                            selected = onglet == courant,
+                            onClick = { ouvrirOnglet(onglet) },
+                            icon = { IconeOnglet(onglet, pastilles[onglet] ?: 0) },
+                            label = { Text(onglet.libelle) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = couverture.encre,
+                                selectedTextColor = couverture.encre,
+                                indicatorColor = Theme.palette.selectionNav,
+                                unselectedIconColor = Theme.palette.texte2,
+                                unselectedTextColor = Theme.palette.texte2,
+                            ),
+                        )
+                    }
+                }
+            }
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                containerColor = couverture.fond,
+                contentWindowInsets = WindowInsets(0),
+                bottomBar = {
+                    Column {
+                        BandeauEtat(
+                            connecte = connecte,
+                            saisies = saisies,
+                            onOuvrir = { navigateur.navigate(Route.Synchronisation) },
+                            modifier = (if (large || pleinEcran) Modifier.navigationBarsPadding() else Modifier)
+                                .padding(horizontal = Espacement.s, vertical = Espacement.xs),
+                        )
+                        if (!large && !pleinEcran) {
+                            NavigationBar(containerColor = couverture.fond, tonalElevation = 0.dp) {
+                                onglets.forEach { onglet ->
+                                    NavigationBarItem(
+                                        selected = onglet == courant,
+                                        onClick = { ouvrirOnglet(onglet) },
+                                        icon = { IconeOnglet(onglet, pastilles[onglet] ?: 0) },
+                                        label = { LibelleOnglet(onglet.libelle) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = couverture.encre,
+                                            selectedTextColor = couverture.encre,
+                                            indicatorColor = Theme.palette.selectionNav,
+                                            unselectedIconColor = Theme.palette.texte2,
+                                            unselectedTextColor = Theme.palette.texte2,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { marges ->
+                Destinations(
+                    navigateur = navigateur,
+                    depart = onglets.first().route,
+                    profil = profil,
+                    espace = espace,
+                    espaces = espaces,
+                    modele = modele,
+                    modifier = Modifier
+                        .padding(marges)
+                        .consumeWindowInsets(marges),
+                )
+            }
+        }
+    }
+}
+
+/** Écrans de saisie et documents : toute la place, sans barre d'onglets. */
+private val PLEIN_ECRAN = listOf(Route.Appel::class, Route.SaisieNotes::class, Route.Document::class)
+
+private fun NavDestination?.estSur(route: Route): Boolean = this?.hasRoute(route::class) == true
+
+@Composable
+private fun IconeOnglet(onglet: Onglet, pastille: Int) {
+    val icone = @Composable { Icon(painterResource(onglet.icone), contentDescription = null) }
+    if (pastille == 0) {
+        icone()
+    } else {
+        val annonce = when (onglet) {
+            Onglet.Notifications -> "$pastille non lues"
+            else -> "$pastille à vérifier"
+        }
+        BadgedBox(
+            badge = {
+                Badge(Modifier.semantics { contentDescription = annonce }) {
+                    Text(if (pastille > 99) "99+" else "$pastille")
+                }
+            },
+        ) { icone() }
+    }
+}
+
+/** Un seul bandeau à la fois : hors ligne, puis saisies refusées, puis saisies en attente. */
+@Composable
+private fun BandeauEtat(
+    connecte: Boolean,
+    saisies: ResumeSaisies,
+    onOuvrir: () -> Unit,
+    modifier: Modifier,
+) {
+    val enAttente = Formats.compter(saisies.aEnvoyer, "saisie")
+    when {
+        !connecte -> Bandeau(
+            texte = if (saisies.aEnvoyer > 0) "Hors ligne. $enAttente à envoyer." else "Hors ligne.",
+            ton = Ton.Alerte,
+            icone = R.drawable.ic_hors_ligne,
+            action = if (saisies.aEnvoyer > 0) "Voir" else null,
+            onAction = onOuvrir,
+            modifier = modifier,
+        )
+        saisies.aTraiter > 0 -> Bandeau(
+            texte = "${Formats.compter(saisies.aTraiter, "saisie")} à vérifier.",
+            ton = Ton.Danger,
+            action = "Voir",
+            onAction = onOuvrir,
+            modifier = modifier,
+        )
+        saisies.aEnvoyer > 0 -> Bandeau(
+            texte = "$enAttente à envoyer.",
+            ton = Ton.Info,
+            icone = R.drawable.ic_nuage_attente,
+            action = "Voir",
+            onAction = onOuvrir,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun Destinations(
+    navigateur: NavHostController,
+    depart: Route,
+    profil: ProfilSession,
+    espace: Espace,
+    espaces: List<Espace>,
+    modele: CoqueViewModel,
+    modifier: Modifier,
+) {
+    val retour: () -> Unit = { navigateur.popBackStack() }
+    val ouvrir: (Route) -> Unit = { navigateur.navigate(it) { launchSingleTop = true } }
+    val montee = with(LocalDensity.current) { MONTEE.roundToPx() }
+    NavHost(
+        navController = navigateur,
+        startDestination = depart,
+        modifier = modifier,
+        // La feuille reste, le contenu monte de 10 dp (direction artistique § 6).
+        enterTransition = { fadeIn(tween(ENTREE_MS)) + slideInVertically(tween(ENTREE_MS)) { montee } },
+        exitTransition = { fadeOut(tween(SORTIE_MS)) },
+        popEnterTransition = { fadeIn(tween(ENTREE_MS)) },
+        popExitTransition = { fadeOut(tween(SORTIE_MS)) },
+    ) {
+        composable<Route.Accueil> {
+            when (espace) {
+                Espace.Parent, Espace.Eleve -> EcranAccueilFamille(profil, ouvrir)
+                else -> EcranMaJournee(profil, ouvrir)
+            }
+        }
+        composable<Route.Classes> { EcranClasses(ouvrir) }
+        composable<Route.Classe> {
+            val route = it.toRoute<Route.Classe>()
+            EcranClasse(route.id, route.nom, "attendance.create" in profil.permissions, retour, ouvrir)
+        }
+        composable<Route.EmploiDuTempsClasse> {
+            val route = it.toRoute<Route.EmploiDuTempsClasse>()
+            EcranEmploiDuTempsClasse(route.id, route.nom, retour)
+        }
+        composable<Route.Presences> { EcranPresences("attendance.create" in profil.permissions, ouvrir) }
+        composable<Route.Appel> {
+            val route = it.toRoute<Route.Appel>()
+            EcranAppel(
+                profil = profil,
+                cle = CleAppel(route.classeId, route.date),
+                classe = route.classe,
+                seanceId = route.seanceId,
+                date = LocalDate.parse(route.date),
+                onRetour = retour,
+            )
+        }
+        composable<Route.Notes> { EcranEvaluations(ouvrir) }
+        composable<Route.SaisieNotes> {
+            val route = it.toRoute<Route.SaisieNotes>()
+            EcranSaisieNotes(profil, route.evaluationId, route.titre, retour)
+        }
+        composable<Route.Eleves> { EcranEleves() }
+        composable<Route.Enfants> { EcranEnfants(ouvrir) }
+        composable<Route.Enfant> {
+            val route = it.toRoute<Route.Enfant>()
+            EcranEnfant(route.id, route.nom, profil.modules?.contains("documents") ?: true, retour, ouvrir)
+        }
+        composable<Route.NotesEnfant> {
+            val route = it.toRoute<Route.NotesEnfant>()
+            EcranNotesEnfant(route.id, route.nom, retour)
+        }
+        composable<Route.BulletinsEnfant> {
+            val route = it.toRoute<Route.BulletinsEnfant>()
+            EcranBulletinsEnfant(route.id, route.nom, retour, ouvrir)
+        }
+        composable<Route.AbsencesEnfant> {
+            val route = it.toRoute<Route.AbsencesEnfant>()
+            EcranAbsencesEnfant(route.id, route.nom, retour)
+        }
+        composable<Route.EmploiDuTempsEnfant> {
+            val route = it.toRoute<Route.EmploiDuTempsEnfant>()
+            EcranEmploiDuTempsEnfant(route.id, route.nom, retour)
+        }
+        composable<Route.DocumentsEnfant> {
+            val route = it.toRoute<Route.DocumentsEnfant>()
+            EcranDocumentsEnfant(route.id, route.nom, retour, ouvrir)
+        }
+        composable<Route.Paiements> { EcranPaiements(ouvrir) }
+        composable<Route.Document> {
+            val route = it.toRoute<Route.Document>()
+            EcranDocument(TypeDocument.valueOf(route.type), route.id, route.titre, retour)
+        }
+        composable<Route.Notifications> {
+            val racine = Onglet.Notifications in ongletsDe(espace, profil.permissions, profil.modules)
+            // Les liens connus mènent à l'espace famille, absent des autres espaces.
+            EcranNotifications(
+                ouvrirLien = ouvrir.takeIf { espace == Espace.Parent },
+                onChange = modele::compterNonLues,
+                onRetour = retour.takeUnless { racine },
+            )
+        }
+        composable<Route.Profil> { EcranProfil(profil, espace, espaces, false, ouvrir) }
+        composable<Route.Plus> { EcranProfil(profil, espace, espaces, true, ouvrir) }
+        composable<Route.Synchronisation> { EcranSynchronisation(profil, retour) }
+        composable<Route.Appareils> { EcranAppareils(retour) }
+        composable<Route.Etablissements> { EcranEtablissements(profil, retour) }
+        composable<Route.Licences> { EcranLicences(retour) }
+    }
+}
+
+/**
+ * Sur 360 dp, « Notifications » dépasse de 2 dp la largeur d'un onglet : à la taille de texte
+ * normale il déborde dans l'intervalle, au-delà il est abrégé.
+ */
+@Composable
+private fun LibelleOnglet(libelle: String) {
+    val entier = LocalDensity.current.fontScale <= 1.1f
+    Text(
+        text = libelle,
+        maxLines = 1,
+        softWrap = false,
+        letterSpacing = 0.sp,
+        overflow = if (entier) TextOverflow.Visible else TextOverflow.Ellipsis,
+        modifier = if (entier) Modifier.wrapContentWidth(unbounded = true) else Modifier,
+    )
+}
+
+private val MONTEE = 10.dp
+private const val ENTREE_MS = 260
+private const val SORTIE_MS = 120

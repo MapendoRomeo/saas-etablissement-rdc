@@ -1,67 +1,46 @@
 package rdc.saasetablissement.app
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.fragment.app.FragmentActivity
+import rdc.saasetablissement.app.ui.LocalConteneur
+import rdc.saasetablissement.app.ui.Racine
 import rdc.saasetablissement.app.ui.theme.SaasEtablissementTheme
 
-class MainActivity : ComponentActivity() {
+/** `FragmentActivity` est exigée par `BiometricPrompt`. */
+class MainActivity : FragmentActivity() {
+    private val conteneur get() = (application as SaasApplication).conteneur
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Notes, absences et soldes d'enfants : ni capture d'écran, ni aperçu dans
+        // les applications récentes. Laissé libre en debug pour la recette visuelle.
+        if (!BuildConfig.DEBUG) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE,
+            )
+        }
         enableEdgeToEdge()
         setContent {
             SaasEtablissementTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    AccueilScreen()
-                }
+                CompositionLocalProvider(LocalConteneur provides conteneur) { Racine() }
             }
         }
     }
-}
 
-@Composable
-fun AccueilScreen(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = stringResource(R.string.accueil_titre),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(
-            text = stringResource(R.string.accueil_description),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 12.dp),
-        )
+    override fun onStart() {
+        super.onStart()
+        conteneur.auPremierPlan = true
+        conteneur.verrou.revenirAuPremierPlan()
     }
-}
 
-@Preview(showBackground = true)
-@Composable
-private fun AccueilScreenPreview() {
-    SaasEtablissementTheme {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            AccueilScreen()
-        }
+    override fun onStop() {
+        super.onStop()
+        conteneur.auPremierPlan = false
+        if (!isChangingConfigurations) conteneur.verrou.passerEnArrierePlan()
     }
 }

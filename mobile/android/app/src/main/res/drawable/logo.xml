@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Marque de l'application : même tracé que l'icône, sur sa pastille. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="1.6"
+        android:scaleY="1.6">
+    <path
+        android:fillColor="#FF0F5C6E"
+        android:pathData="M29,20.5L79,20.5A8.5,8.5 0,0 1,87.5 29L87.5,79A8.5,8.5 0,0 1,79 87.5L29,87.5A8.5,8.5 0,0 1,20.5 79L20.5,29A8.5,8.5 0,0 1,29 20.5Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M52,45C47,41 40,39.5 33,39.5L33,64C40,64 47,65.5 52,69.5Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M56,45C61,41 68,39.5 75,39.5L75,64C68,64 61,65.5 56,69.5Z" />
+    <path
+        android:fillColor="#FFF2B705"
+        android:pathData="M64,40.8C66,40.2 68,39.9 70,39.7L70,52L67,49.4L64,52Z" />
+    </group>
+</vector>
