@@ -132,6 +132,8 @@ export type Facture = {
   due_date: string;
   next_due_date: string | null;
   currency: Currency;
+  /** Remise déjà déduite du total. */
+  discount_minor: number;
   total_minor: number;
   paid_minor: number;
   balance_minor: number;

@@ -13,6 +13,7 @@ import { EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
 import { Tableau, type Colonne } from "@/components/patterns/tableau";
+import { useTriLocal } from "@/components/patterns/tri-local";
 import { Button } from "@/components/ui/button";
 import {
   listerUtilisateurs,
@@ -93,6 +94,7 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
   {
     cle: "email",
     titre: "Utilisateur",
+    triable: true,
     rendu: ({ email }) => <IdentiteUtilisateur email={email} />,
   },
   {
@@ -110,12 +112,14 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
   {
     cle: "status",
     titre: "Statut",
+    triable: true,
     rendu: ({ status }) => <StatutUtilisateurListe statut={status} />,
   },
   {
     cle: "last_login_at",
     titre: "Dernière connexion",
     alignement: "droite",
+    triable: true,
     rendu: ({ last_login_at }) => (
       <span className="text-texte-2">
         {last_login_at ? momentLisible(last_login_at) : "Jamais"}
@@ -123,6 +127,12 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
     ),
   },
 ];
+
+const VALEURS_DE_TRI = {
+  email: ({ email }: Utilisateur) => email,
+  status: ({ status }: Utilisateur) => status,
+  last_login_at: ({ last_login_at }: Utilisateur) => last_login_at,
+};
 
 function Entete({
   nombre,
@@ -203,6 +213,7 @@ function Invitations({
 }
 
 function Membres({ utilisateurs }: { utilisateurs: readonly Utilisateur[] }) {
+  const { lignes, tri, surTri } = useTriLocal(utilisateurs, VALEURS_DE_TRI);
   const [recherche, setRecherche] = React.useState("");
   const [statut, setStatut] = React.useState<string | null>(null);
   const [role, setRole] = React.useState<string | null>(null);
@@ -210,7 +221,7 @@ function Membres({ utilisateurs }: { utilisateurs: readonly Utilisateur[] }) {
 
   const filtree = recherche !== "" || statut !== null || role !== null;
   const requete = recherche.toLowerCase();
-  const retenus = utilisateurs.filter(
+  const retenus = lignes.filter(
     (membre) =>
       membre.email.toLowerCase().includes(requete) &&
       (statut === null || membre.status === statut) &&
@@ -285,6 +296,11 @@ function Membres({ utilisateurs }: { utilisateurs: readonly Utilisateur[] }) {
           legende="Utilisateurs de l'établissement"
           colonnes={COLONNES}
           lignes={visibles}
+          tri={tri}
+          surTri={(cle) => {
+            surTri(cle);
+            setPage(1);
+          }}
           cle={({ id }) => id}
           href={({ id }) => `/administration/utilisateurs/${id}`}
         />

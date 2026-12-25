@@ -358,6 +358,37 @@ describe("ListeUtilisateurs", () => {
     expect(screen.getAllByText(MEMBRE.email).length).toBeGreaterThan(0);
   });
 
+  it("trie les membres par colonne ; qui ne s'est jamais connecté reste en fin", async () => {
+    installerFetch(reponse(200, { users: [OWNER, MEMBRE], invitations: [] }));
+    const user = userEvent.setup({ delay: null });
+    rendreListe();
+    const tableau = await screen.findByRole("table", {
+      name: "Utilisateurs de l'établissement",
+    });
+    const ordre = () =>
+      within(tableau)
+        .getAllByRole("link")
+        .map((lien) => lien.getAttribute("href")?.split("/").at(-1));
+    expect(ordre()).toEqual([OWNER_ID, USER_ID]);
+
+    const parNom = within(tableau).getByRole("button", { name: "Utilisateur" });
+    await user.click(parNom);
+    expect(ordre()).toEqual([USER_ID, OWNER_ID]);
+    expect(
+      within(tableau).getByRole("columnheader", { name: "Utilisateur" }),
+    ).toHaveAttribute("aria-sort", "ascending");
+    await user.click(parNom);
+    expect(ordre()).toEqual([OWNER_ID, USER_ID]);
+
+    const parConnexion = within(tableau).getByRole("button", {
+      name: "Dernière connexion",
+    });
+    await user.click(parConnexion);
+    expect(ordre()).toEqual([USER_ID, OWNER_ID]);
+    await user.click(parConnexion);
+    expect(ordre()).toEqual([USER_ID, OWNER_ID]);
+  });
+
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup({ delay: null });

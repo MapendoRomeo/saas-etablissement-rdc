@@ -26,7 +26,7 @@ Le détail par story est dans [etat-avancement.md](etat-avancement.md), les déc
 - **Site** : tous les écrans de ces modules, pour neuf rôles.
 - **Android** : espaces enseignant, direction et famille, saisie hors ligne des présences et des notes, conflits visibles.
 - **iOS** : les mêmes espaces, même synchronisation.
-- **Outils** : école de démonstration, parcours de bout en bout contre la vraie pile, documentation d'installation et de déploiement.
+- **Outils** : école de démonstration, parcours réels dans un navigateur contre le vrai serveur et une base neuve, audit d'accessibilité de toutes les pages, documentation d'installation et de déploiement.
 
 ## 4. Défauts trouvés et corrigés
 
@@ -44,9 +44,23 @@ Une relecture indépendante du backend a prouvé chaque défaut par un test qui 
 | Un bibliothécaire ouvrait les diplômes de ses collègues | Fuite de données personnelles |
 | Les modules non souscrits restaient ouverts | Abonnement sans effet |
 | L'approbateur d'une paie n'en voyait pas les montants | Approbation à l'aveugle |
-| Onze notifications déclarées n'étaient jamais envoyées | Familles et personnel non prévenus |
+| Huit notifications déclarées n'étaient jamais envoyées ; sept le sont, la dernière (rapport prêt) attend les exports en arrière-plan | Familles et personnel non prévenus |
+
+Les premiers parcours réels, les contrôles d'écrans et la compilation iOS ont ajouté ceci, corrigé aussi :
+
+| Défaut | Conséquence |
+|---|---|
+| La liste des évaluations comptait les notes de toute l'année à chaque affichage | Écran de plus en plus lent au fil de l'année |
+| Trois boutons de la barre d'outils portaient un autre nom que leur texte | Inutilisables à la voix |
+| « Prochaine échéance » affichait une date passée | Famille et caissier induits en erreur |
+| « Net versé » coiffait un nombre d'employés quand les salaires sont masqués | Lecture fausse |
+| Une date se coupait en deux lignes dans les PDF | Fiche de paie peu lisible |
+| Le tri des utilisateurs avait disparu avec la refonte | Fonction perdue, rétablie |
+| Sur Android, garder une note vide du serveur n'était pas transmis | Décision absente du journal |
 
 ## 5. Design
+
+**Références regardées** : les recommandations d'Apple (mise en page, couleur, mouvement, accessibilité), le guide de design [apple-design](https://github.com/dickwu/apple-design-skill), et une sélection d'images et de vidéos d'interfaces. Aucun code ni aucune image de tiers n'est entré dans le dépôt.
 
 La première version, sobre et entièrement blanche, a été jugée trop austère. La seconde part de l'école : **on travaille sur une feuille blanche, posée sur la couverture du cahier ouvert.** Sa couleur dit où l'on est (élèves en bleu, classes en vert, notes en lilas, finances en jaune, personnel en rose). Ce qui est fait est plein, ce qui reste est hachuré. Voir [direction-artistique.md](../ux/direction-artistique.md), qui donne les couleurs, les contrastes calculés, les mouvements et les références regardées.
 
@@ -55,9 +69,12 @@ La première version, sobre et entièrement blanche, a été jugée trop austèr
 | Mesure | Avant | Après |
 |---|---|---|
 | Recherche de conflits d'emploi du temps, 7 200 occupations | 423 ms | 15,9 ms |
+| Liste des évaluations, 1 105 évaluations et 23 935 notes | 1 156 ms | 29 à 36 ms |
 | Calcul des résultats, 60 élèves × 15 cours × 6 évaluations | — | 437 ms |
+| Page de connexion, première visite sans cache | — | 236 Ko, dont 186 Ko de JavaScript |
+| Écrans de travail, première visite sans cache | — | 476 à 528 Ko, dont 418 à 465 Ko de JavaScript |
 
-@@MESURES@@
+Les deux requêtes réécrites rendent exactement les mêmes lignes qu'avant. Mesures prises sur un poste de développement chargé, avec une API compilée sans optimisation : elles majorent ce que donnera la production. **Non mesurés** : la tenue sous charge, plusieurs écoles à la fois, un vrai réseau 2G ou 3G, la mémoire et la batterie des téléphones.
 
 ## 7. Tests et constructions
 

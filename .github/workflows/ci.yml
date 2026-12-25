@@ -193,8 +193,11 @@ jobs:
           npm run build
 
       - name: Navigateur
+        timeout-minutes: 5
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        # Les bibliothèques système de Chromium sont déjà dans l'image de GitHub :
+        # les réinstaller dépend de miroirs parfois bloqués plusieurs minutes.
+        run: npx playwright install chromium
 
       - name: Parcours de bout en bout et accessibilité
         working-directory: web
@@ -246,10 +249,15 @@ jobs:
       - name: Build, tests unitaires et lint Android
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 
+      # La version de production est réduite par R8, contrairement à celle de
+      # développement : elle se vérifie à part. Adresse fictive, APK non signé.
+      - name: Version de production Android
+        run: ./gradlew :app:assembleRelease -Psaas.api.url.release=https://api.exemple.invalid --no-daemon
+
   ios:
     name: ios
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: mobile/ios
@@ -287,6 +295,18 @@ jobs:
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             build test
+
+      # Pour un vrai iPhone, sans signature : elle demande un compte Apple.
+      - name: Version de production iOS
+        run: |
+          xcodebuild \
+            -project SaasEtablissement.xcodeproj \
+            -scheme SaasEtablissement \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            API_BASE_URL=https://api.exemple.invalid \
+            build
 
   secrets:
     name: secrets

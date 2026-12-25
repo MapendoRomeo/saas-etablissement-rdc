@@ -258,8 +258,9 @@ fn composer(base: u8, accent: char) -> Option<u8> {
 }
 
 /// Découpe un texte codé en lignes qui tiennent dans `largeur` points. Coupe
-/// aux espaces et après un trait d'union ou une barre ; un mot trop long est
-/// coupé au caractère plutôt que de déborder.
+/// aux espaces et après un trait d'union ou une barre, sauf dans une date ou un
+/// numéro (« 02/09/2019 », « REC-2026-00102 »), qui passe entier à la ligne ; un
+/// mot trop long est coupé au caractère plutôt que de déborder.
 pub(crate) fn couper(octets: &[u8], style: &Style, largeur: f64) -> Vec<Vec<u8>> {
     let police = style.police();
     let mesurer = |ligne: &[u8]| police.mesurer(ligne, style.taille);
@@ -270,8 +271,9 @@ pub(crate) fn couper(octets: &[u8], style: &Style, largeur: f64) -> Vec<Vec<u8>>
             .split(|octet| *octet == b' ')
             .filter(|mot| !mot.is_empty())
         {
+            let entier = mot.iter().any(u8::is_ascii_digit) && mesurer(mot) <= largeur;
             let mut premier = true;
-            for morceau in mot.split_inclusive(|octet| matches!(octet, b'-' | b'/')) {
+            for morceau in mot.split_inclusive(|octet| !entier && matches!(octet, b'-' | b'/')) {
                 let separation = usize::from(premier && !ligne.is_empty());
                 premier = false;
                 let mut essai = ligne.clone();
@@ -342,6 +344,25 @@ mod tests {
             };
             assert_eq!(sans_espace(lignes.concat()), sans_espace(coder(texte)));
         }
+    }
+
+    #[test]
+    fn une_date_ou_un_numero_passe_entier_a_la_ligne() {
+        let style = Style::corps();
+        let assez = |texte: &str| style.police().mesurer(&coder(texte), style.taille) + 0.1;
+        assert_eq!(
+            couper(b"Depuis le 02/09/2019", &style, assez("Depuis le 02/")),
+            [b"Depuis le".to_vec(), b"02/09/2019".to_vec()]
+        );
+        assert_eq!(
+            couper(b"Recu REC-2026-00102", &style, assez("REC-2026-00102")),
+            [b"Recu".to_vec(), b"REC-2026-00102".to_vec()]
+        );
+        // Un nom se coupe toujours après son trait d'union.
+        assert_eq!(
+            couper(b"Ecole Notre-Dame", &style, assez("Ecole Notre-")),
+            [b"Ecole Notre-".to_vec(), b"Dame".to_vec()]
+        );
     }
 
     #[test]

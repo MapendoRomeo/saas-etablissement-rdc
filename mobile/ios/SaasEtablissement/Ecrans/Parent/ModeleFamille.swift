@@ -132,9 +132,16 @@ enum RubriqueEnfant: Hashable, CaseIterable {
         }
     }
 
-    /// Un élève n'a pas accès aux finances : la rubrique n'apparaît pas.
-    static func accessibles(_ enfant: Enfant?) -> [RubriqueEnfant] {
-        enfant?.financesAccessibles == false ? allCases.filter { $0 != .finances } : allCases
+    /// Un élève n'a pas accès aux finances, et une école peut ne pas avoir souscrit les
+    /// documents : la rubrique n'apparaît pas.
+    static func accessibles(_ enfant: Enfant?, documents: Bool) -> [RubriqueEnfant] {
+        allCases.filter { rubrique in
+            switch rubrique {
+            case .finances: return enfant?.financesAccessibles != false
+            case .documents: return documents
+            default: return true
+            }
+        }
     }
 
     var libelle: String {
@@ -173,7 +180,10 @@ struct DestinationEnfant: View {
     var body: some View {
         switch route.rubrique {
         case nil:
-            DossierEnfantView(famille: session.modeleFamille, id: route.enfant)
+            DossierEnfantView(
+                famille: session.modeleFamille, id: route.enfant,
+                documents: session.profil?.aLeModule("documents") ?? true
+            )
         case .notes:
             NotesEnfantView(service: session.famille, enfant: route.enfant)
         case .bulletins:

@@ -371,6 +371,10 @@ describe("vérification d'un cycle", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("318,00 USD")).not.toBeInTheDocument();
     expect(screen.queryByText(/au taux de/)).not.toBeInTheDocument();
+    // Le grand chiffre compte alors des employés, plus un net.
+    expect(
+      screen.getByRole("heading", { name: /^Employés (à payer|payés)$/ }),
+    ).toBeInTheDocument();
   });
 
   it("montre la masse salariale à qui approuve, sans les salaires", async () => {

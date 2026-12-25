@@ -20,21 +20,6 @@ import {
 } from "./format";
 import type { BlocNotes, CaseNote, Instantane, StatutBulletin } from "./types";
 
-/**
- * Le papier garde les couleurs claires, quel que soit le thème de l'écran. Ce
- * sont les tokens clairs, sauf deux : les filets et les lignes de total sont
- * plus soutenus, pour rester nets sur une imprimante en noir et blanc.
- */
-const PAPIER = {
-  colorScheme: "light",
-  "--fond": "#ffffff",
-  "--structure": "#e9eeee",
-  "--separateur": "#586a70",
-  "--texte-1": "#10262c",
-  "--texte-2": "#44575d",
-  "--texte-3": "#586a70",
-} as React.CSSProperties;
-
 const FILIGRANES: Partial<Record<StatutBulletin, string>> = {
   draft: "BROUILLON",
   generated: "BROUILLON",
@@ -229,8 +214,7 @@ export function FeuilleBulletin({
   return (
     <article
       aria-label={`Bulletin de ${eleve.display_name}, ${intitule(bulletin)}`}
-      style={PAPIER}
-      className="relative isolate flex flex-col gap-4 overflow-hidden rounded-md bg-fond px-4 py-6 text-caption text-texte-1 md:px-5 md:py-7 2xl:px-7 print:rounded-none print:p-0"
+      className="papier relative isolate flex flex-col gap-4 overflow-hidden rounded-md bg-fond px-4 py-6 text-caption text-texte-1 md:px-5 md:py-7 2xl:px-7 print:rounded-none print:p-0"
     >
       {filigrane ? (
         <p

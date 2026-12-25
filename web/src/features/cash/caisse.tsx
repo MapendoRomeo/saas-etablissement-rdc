@@ -485,10 +485,16 @@ function Historique({ caisses }: { caisses: readonly Caisse[] }) {
             titre: "Clôturée le",
             rendu: (s) => (s.closed_at ? formatDateHeure(s.closed_at) : "—"),
           },
-          { cle: "register", titre: "Caisse", rendu: (s) => s.register.name },
+          {
+            cle: "register",
+            titre: "Caisse",
+            className: "whitespace-nowrap",
+            rendu: (s) => s.register.name,
+          },
           {
             cle: "closed_by",
             titre: "Par",
+            className: "whitespace-nowrap",
             secondaire: true,
             mobile: "masquee",
             rendu: (s) => s.closed_by?.label ?? "—",

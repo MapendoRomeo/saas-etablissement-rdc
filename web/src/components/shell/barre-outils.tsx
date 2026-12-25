@@ -85,6 +85,19 @@ export function BarreOutils({
             {rappel}
           </span>
         ) : null}
+        {/* L'école reste nommée quand la barre latérale n'est pas là pour le
+            faire ; au téléphone, le lien de retour et le titre passent avant. */}
+        <span
+          className={cn(
+            "min-w-0 truncate text-small",
+            entete?.parent || rappel
+              ? "text-texte-2 max-md:hidden"
+              : "font-semibold",
+            barreVisible && "lg:hidden",
+          )}
+        >
+          {session.tenant.name}
+        </span>
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">

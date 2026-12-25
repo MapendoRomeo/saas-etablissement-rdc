@@ -125,14 +125,16 @@ data class ValeurServeur(
     val auteur: String? = null,
     val modifieA: Instant? = null,
 ) {
-    /** La saisie réécrite avec la valeur du serveur, ou nul s'il ne l'a pas communiquée. */
+    /**
+     * La saisie réécrite avec la valeur du serveur ; une note vide en est une. Nul
+     * si elle ne se renvoie pas.
+     */
     fun commeContenu(local: ContenuSaisie): ContenuSaisie? = when (local) {
         is ContenuSaisie.Presence -> statut?.let {
             local.copy(statut = it, minutesRetard = minutesRetard, note = remarque, versionBase = version)
         }
         is ContenuSaisie.Note ->
             local.copy(note = note, absent = absent, commentaire = remarque, versionBase = version)
-                .takeIf { note != null || absent }
         is ContenuSaisie.ValidationAppel -> null
     }
 }

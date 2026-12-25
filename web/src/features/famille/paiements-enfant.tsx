@@ -236,6 +236,11 @@ function LigneFacture({ facture }: { facture: Facture }) {
         </span>
       }
     >
+      {facture.discount_minor > 0 ? (
+        <p className="mt-1 text-small text-texte-2 tabular">
+          Remise déduite : {formatMontant(facture.discount_minor, currency)}
+        </p>
+      ) : null}
       {ouverte && installments.length > 1 ? (
         <details className="group/echeances mt-3">
           <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-full bg-survol pr-3.5 pl-4.5 text-small font-semibold text-texte-1 transition-colors hover:bg-selection [&::-webkit-details-marker]:hidden">

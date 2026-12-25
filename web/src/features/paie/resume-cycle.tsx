@@ -16,9 +16,19 @@ import { cn } from "@/lib/utils";
 const employes = (nombre: number) =>
   `${nombre} employé${nombre > 1 ? "s" : ""}`;
 
-/** Ce que dit le grand chiffre, selon que l'argent est parti ou non. */
-export const libelleNet = ({ status }: Pick<Cycle, "status">) =>
-  status === "paid" ? "Net versé" : "Net à verser";
+/** Aucun net lisible : le rôle ne voit pas les salaires. */
+const sansNet = ({ totals }: Pick<Cycle, "totals">) =>
+  totals.every(({ net_minor }) => net_minor === null);
+
+/**
+ * Ce que dit le grand chiffre : le net, parti ou non, ou le nombre d'employés
+ * quand le net est masqué.
+ */
+export function libelleNet(cycle: Pick<Cycle, "status" | "totals">): string {
+  const verse = cycle.status === "paid";
+  if (sansNet(cycle)) return verse ? "Employés payés" : "Employés à payer";
+  return verse ? "Net versé" : "Net à verser";
+}
 
 /** La devise de l'école d'abord, l'autre ensuite. */
 export function totauxOrdonnes(
@@ -60,7 +70,7 @@ export function MontantsCycle({ cycle }: { cycle: Cycle }) {
     );
   }
   const totaux = totauxOrdonnes(cycle);
-  if (totaux.every(({ net_minor }) => net_minor === null)) {
+  if (sansNet(cycle)) {
     return (
       <div className="flex flex-col">
         <GrandChiffre>{employes(cycle.employee_count)}</GrandChiffre>

@@ -1,4 +1,4 @@
-import { expect, seConnecter, test, type Compte } from "./outils";
+import { expect, seConnecter, test, type CompteEcole } from "./outils";
 
 const ECRANS: Record<string, readonly string[]> = {
   directeur: ["/espace", "/eleves", "/scolarite/emploi-du-temps", "/scolarite/presences", "/finances", "/rapports"],
@@ -8,7 +8,7 @@ const ECRANS: Record<string, readonly string[]> = {
 
 for (const [compte, chemins] of Object.entries(ECRANS)) {
   test(`au téléphone, aucun écran du compte ${compte} ne déborde en largeur`, async ({ page }) => {
-    await seConnecter(page, compte as Compte);
+    await seConnecter(page, compte as CompteEcole);
     for (const largeur of [360, 412]) {
       await page.setViewportSize({ width: largeur, height: 780 });
       for (const chemin of chemins) {

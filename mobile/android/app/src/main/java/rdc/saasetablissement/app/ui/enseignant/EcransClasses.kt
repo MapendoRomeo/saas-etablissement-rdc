@@ -209,7 +209,14 @@ fun EcranClasses(ouvrir: (Route) -> Unit) {
 }
 
 @Composable
-fun EcranClasse(id: String, nom: String, peutAppeler: Boolean, onRetour: () -> Unit, ouvrir: (Route) -> Unit) {
+fun EcranClasse(
+    id: String,
+    nom: String,
+    peutAppeler: Boolean,
+    emploiDuTemps: Boolean,
+    onRetour: () -> Unit,
+    ouvrir: (Route) -> Unit,
+) {
     val inscrits = lecture("inscrits/$id") { it.inscrits(id) }
     val aujourdhui = Formats.aujourdhui(LocalConteneur.current.horloge.maintenant())
     Page(
@@ -231,13 +238,15 @@ fun EcranClasse(id: String, nom: String, peutAppeler: Boolean, onRetour: () -> U
             estVide = { it.isEmpty() },
             vide = { EtatVide("Aucun élève inscrit", texte = "Les inscriptions de cette classe apparaîtront ici.") },
         ) { liste ->
-            item(key = "emploi") {
-                Ligne(
-                    "Emploi du temps",
-                    icone = R.drawable.ic_calendrier,
-                    aplat = Aplat.Menthe,
-                    onClick = { ouvrir(Route.EmploiDuTempsClasse(id, nom)) },
-                )
+            if (emploiDuTemps) {
+                item(key = "emploi") {
+                    Ligne(
+                        "Emploi du temps",
+                        icone = R.drawable.ic_calendrier,
+                        aplat = Aplat.Menthe,
+                        onClick = { ouvrir(Route.EmploiDuTempsClasse(id, nom)) },
+                    )
+                }
             }
             item(key = "titre") { TitreSection("Élèves") }
             itemsIndexed(liste, key = { _, inscrit -> inscrit.inscriptionId }) { index, inscrit ->

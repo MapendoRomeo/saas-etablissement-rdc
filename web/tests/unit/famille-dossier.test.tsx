@@ -223,6 +223,9 @@ describe("dossier d'un enfant", () => {
 
     const factures = screen.getByRole("region", { name: "Factures" });
     expect(factures).toHaveTextContent("FAC-2026-00012");
+    // La remise accordée se voit, une seule fois : l'autre facture n'en a pas.
+    expect(within(factures).getAllByText(/^Remise déduite/)).toHaveLength(1);
+    expect(factures).toHaveTextContent(/Remise déduite : 30,00.USD/);
     expect(factures).toHaveTextContent("En retard");
     expect(factures).toHaveTextContent("Annulée");
     await user.click(within(factures).getByText("Voir les 2 échéances"));

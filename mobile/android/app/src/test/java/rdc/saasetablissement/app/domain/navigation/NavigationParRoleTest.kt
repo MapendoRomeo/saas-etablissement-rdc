@@ -45,6 +45,14 @@ class NavigationParRoleTest {
     }
 
     @Test
+    fun `sans le module Famille, un parent n'a pas d'espace vide`() {
+        val parent = profil.copy(roles = listOf("PARENT"), tuteurId = "g")
+        assertEquals(listOf(Espace.Parent), espacesDe(parent))
+        assertEquals(listOf(Espace.Parent), espacesDe(parent.copy(modules = setOf("family"))))
+        assertEquals(listOf(Espace.Consultation), espacesDe(parent.copy(modules = setOf("school"))))
+    }
+
+    @Test
     fun `aucun espace ne depasse cinq onglets et chacun mene au profil`() {
         val toutes = enseignant + "invoice.read"
         Espace.entries.forEach { espace ->

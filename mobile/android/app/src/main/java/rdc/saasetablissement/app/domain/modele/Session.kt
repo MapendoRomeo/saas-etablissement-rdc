@@ -34,6 +34,9 @@ data class ProfilSession(
     val peutChangerEtablissement: Boolean
         get() = appartenances.any { it.id != etablissement.id }
 
+    /** Un abonnement encore inconnu ne masque rien : le serveur tranche à chaque appel. */
+    fun souscrit(module: String): Boolean = modules?.contains(module) ?: true
+
     fun memeContexte(autre: ProfilSession?): Boolean =
         autre != null && utilisateurId == autre.utilisateurId && etablissement.id == autre.etablissement.id
 }

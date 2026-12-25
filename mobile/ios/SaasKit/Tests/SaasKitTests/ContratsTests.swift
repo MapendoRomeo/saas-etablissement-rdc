@@ -254,6 +254,8 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(NavigationParRole.onglets(.enseignant, enseignantLimite), [.accueil, .classes, .presences, .plus])
         let parentLimite = try ContratsTests.profil(roles: ["PARENT"], permissions: [], modules: ["family"], tuteur: true)
         XCTAssertEqual(NavigationParRole.onglets(.parent, parentLimite), [.accueil, .enfants, .notifications, .profil])
+        let sansFamille = try ContratsTests.profil(roles: ["PARENT"], permissions: [], modules: ["school"], tuteur: true)
+        XCTAssertEqual(NavigationParRole.espaces(sansFamille), [.consultation], "Pas d'espace où tout serait refusé.")
     }
 
     func testUnParentNaQueLesOngletsFamiliaux() throws {

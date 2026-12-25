@@ -20,6 +20,9 @@ export default defineConfig({
     baseURL: process.env.E2E_URL ?? "http://localhost:3100",
     locale: "fr-FR",
     timezoneId: "Africa/Kinshasa",
+    // Un bouton introuvable se dit tout de suite, pas à la fin du parcours.
+    actionTimeout: 15_000,
+    navigationTimeout: 30_000,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },

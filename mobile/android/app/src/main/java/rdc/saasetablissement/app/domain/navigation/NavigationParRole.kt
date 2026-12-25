@@ -35,8 +35,11 @@ fun espacesDe(profil: ProfilSession): List<Espace> = buildList {
     if (profil.enseignantId != null || "ENSEIGNANT" in roles) add(Espace.Enseignant)
     if (profil.proprietaire || roles.any { it in ROLES_DIRECTION }) add(Espace.Direction)
     if (roles.any { it in ROLES_SURVEILLANCE }) add(Espace.Surveillant)
-    if (profil.tuteurId != null || "PARENT" in roles) add(Espace.Parent)
-    if (profil.eleveId != null || "ELEVE" in roles) add(Espace.Eleve)
+    // Ces deux espaces ne lisent que le module Famille.
+    if (profil.souscrit("family")) {
+        if (profil.tuteurId != null || "PARENT" in roles) add(Espace.Parent)
+        if (profil.eleveId != null || "ELEVE" in roles) add(Espace.Eleve)
+    }
     if (isEmpty()) add(Espace.Consultation)
 }
 

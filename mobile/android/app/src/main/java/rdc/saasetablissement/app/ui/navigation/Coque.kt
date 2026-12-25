@@ -333,7 +333,14 @@ private fun Destinations(
         composable<Route.Classes> { EcranClasses(ouvrir) }
         composable<Route.Classe> {
             val route = it.toRoute<Route.Classe>()
-            EcranClasse(route.id, route.nom, "attendance.create" in profil.permissions, retour, ouvrir)
+            EcranClasse(
+                route.id,
+                route.nom,
+                peutAppeler = "attendance.create" in profil.permissions && profil.souscrit("attendance"),
+                emploiDuTemps = profil.souscrit("timetable"),
+                onRetour = retour,
+                ouvrir = ouvrir,
+            )
         }
         composable<Route.EmploiDuTempsClasse> {
             val route = it.toRoute<Route.EmploiDuTempsClasse>()
@@ -360,7 +367,7 @@ private fun Destinations(
         composable<Route.Enfants> { EcranEnfants(ouvrir) }
         composable<Route.Enfant> {
             val route = it.toRoute<Route.Enfant>()
-            EcranEnfant(route.id, route.nom, profil.modules?.contains("documents") ?: true, retour, ouvrir)
+            EcranEnfant(route.id, route.nom, profil.souscrit("documents"), retour, ouvrir)
         }
         composable<Route.NotesEnfant> {
             val route = it.toRoute<Route.NotesEnfant>()

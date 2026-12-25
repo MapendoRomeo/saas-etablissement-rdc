@@ -3,6 +3,7 @@ import { expect, test as base, type Page } from "@playwright/test";
 
 /** Comptes de l'école de démonstration (`scripts/db/jeu-demo.sql`). */
 export type Compte =
+  | "admin"
   | "directeur"
   | "prefet"
   | "comptable"
@@ -10,9 +11,13 @@ export type Compte =
   | "enseignant"
   | "parent"
   | "eleve"
-  | "superadmin";
+  | "superadmin"
+  | "supercomptable";
 
-function motDePasse(): string {
+/** Ceux qui entrent avec leur seul mot de passe. */
+export type CompteEcole = Exclude<Compte, "superadmin" | "supercomptable">;
+
+export function motDePasse(): string {
   const valeur = process.env.E2E_MOT_DE_PASSE;
   if (!valeur) {
     throw new Error("Lancez les parcours par scripts/e2e/pile.sh, qui prépare la base et les comptes.");
@@ -20,16 +25,21 @@ function motDePasse(): string {
   return valeur;
 }
 
+/** Adresse et mot de passe, sur la page de connexion déjà ouverte. */
+export async function saisirIdentifiants(page: Page, compte: Compte): Promise<void> {
+  await page.getByLabel("Adresse e-mail").fill(`${compte}@demo.rdc`);
+  await page.getByLabel("Mot de passe", { exact: true }).fill(motDePasse());
+  await page.getByRole("button", { name: "Se connecter" }).click();
+}
+
 export async function seConnecter(
   page: Page,
-  compte: Compte,
+  compte: CompteEcole,
   /** `depuisIci` : la page de connexion est déjà ouverte par une redirection. */
   { depuisIci = false }: { depuisIci?: boolean } = {},
 ): Promise<void> {
   if (!depuisIci) await page.goto("/connexion");
-  await page.getByLabel("Adresse e-mail").fill(`${compte}@demo.rdc`);
-  await page.getByLabel("Mot de passe", { exact: true }).fill(motDePasse());
-  await page.getByRole("button", { name: "Se connecter" }).click();
+  await saisirIdentifiants(page, compte);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page).not.toHaveURL(/connexion/);
 }
@@ -65,6 +75,36 @@ export async function manquements(page: Page, regles?: string[]): Promise<Manque
       cibles: nodes.slice(0, 8).map((noeud) => `${noeud.target.join(" ")} ${noeud.html.slice(0, 160)}`),
     }));
   }, regles);
+}
+
+/** Manquements de plusieurs pages, en clair puis en sombre, une ligne chacun. */
+export async function auditer(page: Page, chemins: readonly string[]): Promise<string[]> {
+  const releves: string[] = [];
+  for (const chemin of chemins) {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await page.goto(chemin);
+    await expect(page.getByRole("heading", { level: 1 }), chemin).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    // La page demandée, pas celle de connexion ni un refus d'accès.
+    expect(new URL(page.url()).pathname, chemin).toBe(chemin.split("?")[0]);
+    if (await page.getByText("Vous n'avez pas accès à cette page").isVisible()) {
+      releves.push(`${chemin} : page refusée à ce compte, à confier à un autre`);
+      continue;
+    }
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      // Les nouvelles couleurs sont peintes avant d'être mesurées.
+      await page.evaluate(
+        () => new Promise((suite) => requestAnimationFrame(() => requestAnimationFrame(suite))),
+      );
+      // En sombre, seules les couleurs changent.
+      const relus = await manquements(page, colorScheme === "dark" ? ["color-contrast"] : undefined);
+      releves.push(
+        ...relus.map((m) => `${chemin} (${colorScheme}) ${m.id} : ${m.aide} → ${m.cibles.join(" | ")}`),
+      );
+    }
+  }
+  return releves;
 }
 
 /** Échoue si la page a écrit une erreur pendant le parcours. */

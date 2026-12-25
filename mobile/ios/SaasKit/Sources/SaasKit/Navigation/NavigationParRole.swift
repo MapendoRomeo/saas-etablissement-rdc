@@ -69,8 +69,11 @@ public enum NavigationParRole {
             espaces.append(.direction)
         }
         if profil.aLeRole("SURVEILLANT", "DIRECTEUR_DISCIPLINES") { espaces.append(.surveillance) }
-        if profil.profiles.guardianId != nil || profil.aLeRole("PARENT") { espaces.append(.parent) }
-        if profil.profiles.studentId != nil || profil.aLeRole("ELEVE") { espaces.append(.eleve) }
+        // Ces deux espaces ne lisent que le module Famille.
+        if profil.aLeModule("family") {
+            if profil.profiles.guardianId != nil || profil.aLeRole("PARENT") { espaces.append(.parent) }
+            if profil.profiles.studentId != nil || profil.aLeRole("ELEVE") { espaces.append(.eleve) }
+        }
         return espaces.isEmpty ? [.consultation] : espaces
     }
 

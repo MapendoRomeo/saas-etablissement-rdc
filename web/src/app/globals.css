@@ -573,6 +573,21 @@
   }
 }
 
+/*
+ * Un document garde le papier blanc, quel que soit le thème de l'écran. Ce sont
+ * les tokens clairs, sauf deux : les filets et les lignes de total sont plus
+ * soutenus, pour rester nets sur une imprimante en noir et blanc.
+ */
+.papier {
+  color-scheme: light;
+  --fond: #ffffff;
+  --structure: #e9eeee;
+  --separateur: #586a70;
+  --texte-1: #10262c;
+  --texte-2: #44575d;
+  --texte-3: #586a70;
+}
+
 /* Impression : le document, sans la coque ni les commandes. */
 @media print {
   @page {

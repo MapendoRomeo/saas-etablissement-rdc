@@ -80,7 +80,8 @@ INSERT INTO demo_comptes VALUES
     ('surveillant', 'SURVEILLANT'), ('enseignant', 'ENSEIGNANT'), ('enseignant2', 'ENSEIGNANT'),
     ('enseignant3', 'ENSEIGNANT'), ('enseignant4', 'ENSEIGNANT'), ('enseignant5', 'ENSEIGNANT'),
     ('enseignant6', 'ENSEIGNANT'), ('enseignant7', 'ENSEIGNANT'), ('enseignant8', 'ENSEIGNANT'),
-    ('parent', 'PARENT'), ('parent2', 'PARENT'), ('eleve', 'ELEVE'), ('superadmin', NULL);
+    ('parent', 'PARENT'), ('parent2', 'PARENT'), ('eleve', 'ELEVE'),
+    ('superadmin', NULL), ('supercomptable', NULL);
 
 INSERT INTO users (id, email, password_hash, email_verified_at, status)
 SELECT pg_temp.ident('compte:' || c.adresse), c.adresse || '@demo.rdc', a.password_hash, now(), 'active'
@@ -103,7 +104,8 @@ ON CONFLICT DO NOTHING;
 -- Membre sans rôle dans l'école : il n'y voit aucune donnée, seulement les
 -- écrans de la plateforme.
 INSERT INTO global_role_assignments (user_id, role_code, granted_by)
-VALUES (pg_temp.compte('superadmin'), 'SUPER_ADMIN', pg_temp.compte('admin'))
+VALUES (pg_temp.compte('superadmin'), 'SUPER_ADMIN', pg_temp.compte('admin')),
+       (pg_temp.compte('supercomptable'), 'SUPER_COMPTABLE', pg_temp.compte('admin'))
 ON CONFLICT DO NOTHING;
 COMMIT;
 
@@ -128,7 +130,7 @@ SELECT least(greatest(current_date, DATE '2026-12-24'), DATE '2027-06-30') AS jo
 INSERT INTO schools (id, tenant_id, name, legal_name, school_code, approval_number,
                      education_province, district, commune, address, phone, email, motto)
 VALUES (pg_temp.ident('ecole'), pg_temp.t(), 'École de démonstration',
-        'Complexe scolaire de démonstration', 'DEMO-001', 'Agrément fictif 0000/DEMO',
+        'Complexe scolaire de démonstration', 'DEMO-001', '0000/DEMO (fictif)',
         'Kinshasa — Mont-Amba', 'Mont-Amba', 'Lemba', 'Avenue de la Science 12, quartier Salongo',
         '+243 990 000 001', 'ecole@demo.rdc', 'Savoir, discipline, travail')
 ON CONFLICT DO NOTHING;

@@ -77,6 +77,8 @@ struct AlertesEnfant: View {
 struct DossierEnfantView: View {
     @ObservedObject var famille: ModeleFamille
     let id: UUID
+    /// L'école a souscrit le module Documents.
+    let documents: Bool
 
     var body: some View {
         List {
@@ -90,7 +92,7 @@ struct DossierEnfantView: View {
                 }
             }
             Section {
-                ForEach(RubriqueEnfant.accessibles(famille.enfant(id)), id: \.self) { rubrique in
+                ForEach(RubriqueEnfant.accessibles(famille.enfant(id), documents: documents), id: \.self) { rubrique in
                     NavigationLink(value: RouteEnfant(enfant: id, rubrique: rubrique)) {
                         Label(rubrique.libelle, systemImage: rubrique.symbole)
                     }

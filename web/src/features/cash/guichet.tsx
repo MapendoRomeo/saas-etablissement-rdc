@@ -635,7 +635,9 @@ function SaisieMontant({ devise }: { devise: Currency }) {
               inputMode="decimal"
               autoComplete="off"
               placeholder="0"
-              className="col-start-1 row-start-1 w-full min-w-0 bg-transparent tracking-tighter outline-none placeholder:text-current placeholder:opacity-35"
+              // Largeur donnée par le texte au-dessus, pas par le champ : la devise
+              // reste contre le chiffre.
+              className="col-start-1 row-start-1 w-0 min-w-full bg-transparent tracking-tighter outline-none placeholder:text-current placeholder:opacity-35"
             />
           </span>
           <span className="text-[0.42em] font-medium tracking-normal">

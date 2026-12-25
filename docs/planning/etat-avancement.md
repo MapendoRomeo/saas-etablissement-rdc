@@ -1,24 +1,27 @@
 # État d'avancement du MVP
 
 **Date** : 25 décembre 2026.
-**Code examiné** : branche `feat/refonte-produit`, commit `fa62a26`, avec le travail non encore commité (nouveau site, nouvelle application Android, corrections en cours).
+**Code examiné** : branche `feat/refonte-produit`, commit `ed541af`, poussé sur GitHub ([pull request 41](https://github.com/MapendoRomeo/saas-etablissement-rdc/pull/41)). Les modifications non commitées ne sont pas comptées.
 
 **Méthode**
 1. Les critères d'acceptation des 140 stories P0 (704 points) ont été comparés un par un au code : route, table, écran ou test nommé.
 2. « Faite » : chaque critère a une preuve. « Partielle » : au moins un critère manque ou reste non vérifié. « Absente » : aucun critère n'est satisfait.
-3. Aucun test n'a été lancé pour ce bilan ; les résultats cités viennent de la CI GitHub ou des derniers journaux du poste.
+3. Un premier bilan portait sur le commit `fa62a26`. Sept commits ont suivi. Seules les 48 stories alors « Partielle » ou « Absente » ont été rejugées, sur `ed541af`. Les 92 autres gardent leur premier jugement : elles n'ont pas été relues, alors que le code a beaucoup changé.
+4. Aucun test n'a été lancé pour ce bilan ; les résultats cités viennent de la CI GitHub.
 
 ## 1. L'essentiel
 
-**92 stories sur 140 sont faites, soit 455 points sur 704 (65 %).** 42 sont partielles (225 points) et 6 absentes (24 points).
+**99 stories sur 140 sont faites, soit 490 points sur 704 (70 %).** 35 sont partielles (190 points) et 6 absentes (24 points).
 
-Le MVP ne peut pas encore être mis en service : rien n'a été déployé, et 48 stories restent à terminer.
+Depuis le premier bilan, sept stories sont passées à « Faite » : US-05-03, US-07-04, US-12-03, US-12-05, US-12-08, US-16-02 et US-21-09. Pour US-12-03, le code n'a pas changé : c'est le critère de la story qui a été corrigé pour suivre le PRD.
 
-| Pour terminer ces 48 stories | Stories | Points |
+Le MVP ne peut pas encore être mis en service : rien n'a été déployé, et 41 stories restent à terminer.
+
+| Pour terminer ces 41 stories | Stories | Points |
 |---|---:|---:|
 | Il faut un élément extérieur (§ 3.1 à 3.6) | 17 | 95 |
-| Il suffit d'une décision de votre part (§ 3.7) | 7 | 35 |
-| Il reste du travail dans le dépôt (§ 4) | 24 | 119 |
+| Il suffit d'une décision de votre part (§ 3.7) | 8 | 40 |
+| Il reste du travail dans le dépôt (§ 4) | 16 | 79 |
 
 Les 17 premières ne peuvent pas être closes aujourd'hui, même en écrivant tout le code possible.
 
@@ -32,26 +35,26 @@ Les 17 premières ne peuvent pas être closes aujourd'hui, même en écrivant to
 | E-02 Comptes, connexion et sessions | 8 | 0 | 0 | 31 | 0 | 0 | 8 stories, 31 points |
 | E-03 Rôles et droits d'accès | 7 | 0 | 0 | 32 | 0 | 0 | 7 stories, 32 points |
 | E-04 Cloisonnement entre établissements | 5 | 0 | 0 | 41 | 0 | 0 | 5 stories, 41 points |
-| E-05 Plateforme et abonnements | 5 | 1 | 0 | 25 | 5 | 0 | 6 stories, 30 points |
+| E-05 Plateforme et abonnements | 6 | 0 | 0 | 30 | 0 | 0 | 6 stories, 30 points |
 | E-06 Configuration de l'école | 8 | 1 | 0 | 28 | 2 | 0 | 9 stories, 30 points |
-| E-07 Élèves et familles | 5 | 1 | 0 | 22 | 5 | 0 | 6 stories, 27 points |
+| E-07 Élèves et familles | 6 | 0 | 0 | 27 | 0 | 0 | 6 stories, 27 points |
 | E-08 Personnel | 6 | 0 | 0 | 24 | 0 | 0 | 6 stories, 24 points |
 | E-09 Emploi du temps et salles | 2 | 1 | 0 | 7 | 5 | 0 | 3 stories, 12 points |
 | E-10 Présences | 3 | 0 | 0 | 15 | 0 | 0 | 3 stories, 15 points |
 | E-11 Évaluations et notes | 6 | 0 | 0 | 38 | 0 | 0 | 6 stories, 38 points |
-| E-12 Bulletins | 4 | 4 | 0 | 28 | 20 | 0 | 8 stories, 48 points |
+| E-12 Bulletins | 7 | 1 | 0 | 43 | 5 | 0 | 8 stories, 48 points |
 | E-13 Finances de l'école | 5 | 5 | 0 | 25 | 25 | 0 | 10 stories, 50 points |
 | E-14 Paie | 1 | 6 | 0 | 5 | 46 | 0 | 7 stories, 51 points |
 | E-15 Documents | 3 | 1 | 0 | 12 | 5 | 0 | 4 stories, 17 points |
-| E-16 Notifications | 1 | 2 | 0 | 5 | 10 | 0 | 3 stories, 15 points |
+| E-16 Notifications | 2 | 1 | 0 | 10 | 5 | 0 | 3 stories, 15 points |
 | E-17 Tableaux de bord et rapports | 4 | 1 | 0 | 20 | 5 | 0 | 5 stories, 25 points |
 | E-18 Journal d'audit | 4 | 0 | 0 | 25 | 0 | 0 | 4 stories, 25 points |
 | E-19 Site : charte, navigation, accessibilité | 0 | 5 | 0 | 0 | 27 | 0 | 5 stories, 27 points |
 | E-20 Synchronisation hors ligne | 4 | 1 | 0 | 20 | 5 | 0 | 5 stories, 25 points |
-| E-21 Application Android | 3 | 5 | 1 | 15 | 25 | 2 | 9 stories, 42 points |
+| E-21 Application Android | 4 | 4 | 1 | 20 | 20 | 2 | 9 stories, 42 points |
 | E-22 Application iPhone | 4 | 4 | 1 | 20 | 20 | 2 | 9 stories, 42 points |
 | E-25 Préparation de la production | 0 | 2 | 4 | 0 | 10 | 20 | 6 stories, 30 points |
-| **Total** | **92** | **42** | **6** | **455** | **225** | **24** | **140 stories, 704 points** |
+| **Total** | **99** | **35** | **6** | **490** | **190** | **24** | **140 stories, 704 points** |
 
 Les epics E-23 (import) et E-24 (bibliothèque) ne font pas partie du MVP.
 
@@ -59,15 +62,16 @@ Les epics E-23 (import) et E-24 (bibliothèque) ne font pas partie du MVP.
 
 | Partie | Résultat | Portée |
 |---|---|---|
-| Serveur | 870 tests réussis, aucun échec | CI du commit `fa62a26` |
-| iPhone | 122 tests réussis | CI du commit `d6eebd5`, même code iOS. Sur `fa62a26`, GitHub n'a trouvé aucune machine macOS libre et a annulé le contrôle |
-| Site | 922 tests réussis sur 951 | Poste de développement, le 25/12 à 00 h 26. Les 29 échecs étaient en cours de correction. Le nouveau site n'est pas commité : la CI n'a vu que l'ancien |
-| Android | 105 tests réussis sur 110 | Poste de développement, le 25/12 à 05 h 48. Les 5 échecs concernent les tests d'écrans. Même remarque : la CI n'a vu que l'ancienne application |
+| Serveur | @@CI@@ | CI, tâche `backend` : règles de code, tests unitaires, tests sur un vrai PostgreSQL |
+| iPhone | @@CI@@ | CI, tâche `ios` : compilation et tests sur simulateur |
+| Site | @@CI@@ | CI, tâche `web` : règles de code, types, tests unitaires, construction |
+| Android | @@CI@@ | CI, tâche `android` : compilation, tests unitaires et tests d'écrans, contrôle du code |
+| Parcours dans un vrai navigateur | 15 réussis sur 17 | CI du commit `ed541af`, tâche `e2e` : vraie API, école de démonstration. Les deux échecs sont ceux de l'audit d'accessibilité (US-19-05) |
 | Staging | 22 déploiements échoués, aucun réussi ; 6 sauvegardes planifiées, 6 échecs | GitHub Actions |
 
 ## 2. Détail par epic
 
-Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les noms de tests décrivent le comportement vérifié ; ceux du serveur et de l'iPhone cités ici ont tous réussi en CI. Dans la dernière colonne : « À faire » relève du dépôt, « À décider » attend votre accord, « Extérieur » dépend d'un tiers ou d'un matériel.
+Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les noms de tests décrivent le comportement vérifié ; ceux du serveur et de l'iPhone cités ici ont tous réussi en CI sur `ed541af`. Dans la dernière colonne : « À faire » relève du dépôt, « À décider » attend votre accord, « Extérieur » dépend d'un tiers ou d'un matériel.
 
 ### E-01 : Socle technique et mise en ligne
 
@@ -77,7 +81,7 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 |---|---:|---|---|---|---|
 | EN-01-01 | 5 | Environnement local reproductible | Faite | `les_migrations_creent_le_socle_et_sont_idempotentes` (`worker/tests/migrations_integration.rs`) ; `docker-compose.yml` ; `worker/src/bin/seed-demo.rs` ; `docs/runbooks/dev-setup.md` | — |
 | EN-01-02 | 5 | Contrôles automatiques (CI) | Faite | `.github/workflows/ci.yml` ; branche `main` protégée, dix vérifications obligatoires (lu sur GitHub le 25/12) | — |
-| EN-01-03 | 5 | Déploiement staging et migrations | **Partielle** | `.github/workflows/deploy-staging.yml` ; route `GET /version` (`socle/src/lib.rs:126`) | Extérieur : pas d'identifiants AWS. Aucun déploiement n'a réussi (22 échecs, 7 ignorés) ; le retour arrière n'a donc jamais été démontré. À faire : décrire l'infrastructure (aucun fichier Terraform dans le dépôt) ; réafficher la version déployée dans le site (`web/src/lib/version.ts:8` n'est plus appelé). |
+| EN-01-03 | 5 | Déploiement staging et migrations | **Partielle** | `.github/workflows/deploy-staging.yml` ; route `GET /version` (`socle/src/lib.rs:133`) | Extérieur : pas d'identifiants AWS. Aucun déploiement n'a réussi (22 échecs, 7 ignorés) ; le retour arrière n'a donc jamais été démontré. À faire : décrire l'infrastructure (aucun fichier Terraform dans le dépôt) ; réafficher la version déployée dans le site (`web/src/lib/version.ts:8` n'est plus appelé). |
 | EN-01-04 | 5 | Observabilité et contrôles de santé | Faite | `chaque_requete_porte_request_id_et_trace_id`, `les_logs_json_excluent_secrets_et_pii` (`socle/src/lib.rs`) ; routes `/health/live`, `/health/ready`, `/metrics` | — |
 | EN-01-05 | 2 | Secrets externalisés, images sécurisées | Faite | CI : tâches `secrets`, `dependencies` et `images` réussies sur `fa62a26` | — |
 | EN-01-06 | 5 | Sauvegarde et restauration initiales | **Partielle** | CI : tâche `backup-restore` réussie ; `scripts/backup/` ; `docs/runbooks/backup-restore.md` | Extérieur : pas d'identifiants AWS. Aucune restauration en staging (journal du runbook, § 10, vide) ; les six sauvegardes planifiées ont échoué, l'alerte d'échec aussi. |
@@ -125,13 +129,13 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 
 ### E-05 : Plateforme et abonnements
 
-5 faites, 1 partielle. 25 points acquis sur 30.
+6 faites. 30 points acquis sur 30.
 
 | Story | Points | Titre | État | Preuve principale | Ce qui manque |
 |---|---:|---|---|---|---|
 | US-05-01 | 5 | Créer un établissement et son administrateur | Faite | `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` (`socle/src/plateforme_tests.rs`) | — |
 | US-05-02 | 5 | Suspendre, réactiver, archiver | Faite | `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` (`socle/src/plateforme_tests.rs`) | — |
-| US-05-03 | 5 | Plans et modules souscrits | **Partielle** | `une_offre_se_cree_se_modifie_et_garde_ses_modules` (`module-platform/tests/offres/mod.rs`) | À faire : brancher le contrôle. `exiger_module_souscrit` (`module-platform/src/modules.rs:67`) n'est utilisé que par son propre test ; le serveur assemble les modules sans lui (`api/src/main.rs:81`). Une école peut donc utiliser des modules qu'elle ne paie pas. `GET /me` n'envoie pas la liste des modules : le site (`web/src/lib/navigation/plan.ts:397`) et les applications n'en masquent aucun. |
+| US-05-03 | 5 | Plans et modules souscrits | Faite | `un_module_non_souscrit_est_ferme_dans_l_application_servie`, `la_synchronisation_ne_contourne_pas_l_abonnement` (`api/tests/assemblage.rs`) ; `changer_d_offre_garde_les_factures_et_l_historique` (`module-platform/tests/abonnements/mod.rs`) ; « retire les modules que l'abonnement ne comprend pas » (`web/tests/unit/navigation-plan.test.ts`) | Critères satisfaits. Sans abonnement enregistré, rien n'est fermé. Sur le site, deux onglets restent visibles quand leur module est fermé : Présences dans la fiche de l'élève, Documents dans le dossier d'un enfant ; le serveur les refuse. Pour les applications, voir US-21-03 et US-22-03. |
 | US-05-04 | 5 | Abonnements et échéances | Faite | `un_impaye_passe_par_la_grace_puis_suspend_et_le_reglement_retablit` (`module-platform/tests/abonnements/mod.rs`) ; `la_boucle_envoie_clot_reprend_et_s_arrete_proprement` (`worker/tests/boucle.rs`) | — |
 | US-05-05 | 5 | Facturer et encaisser un établissement | Faite | `une_facture_se_corrige_par_un_avoir_jamais_autrement`, `un_reglement_n_est_enregistre_qu_une_fois` (`module-platform/tests/factures/mod.rs`) | — |
 | US-05-06 | 5 | Accès support tracé | Faite | `un_acces_support_s_autorise_se_trace_et_se_revoque` (`module-platform/tests/support/mod.rs`) | — |
@@ -154,14 +158,14 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 
 ### E-07 : Élèves et familles
 
-5 faites, 1 partielle. 22 points acquis sur 27.
+6 faites. 27 points acquis sur 27.
 
 | Story | Points | Titre | État | Preuve principale | Ce qui manque |
 |---|---:|---|---|---|---|
 | US-07-01 | 5 | Créer un élève avec ses tuteurs | Faite | `un_eleve_est_cree_avec_ses_tuteurs_et_son_inscription`, `un_doublon_probable_est_signale_puis_confirme` (`module-people/tests/api/eleves.rs`) | — |
 | US-07-02 | 5 | Inscrire dans une classe | Faite | `une_seule_inscription_en_cours_par_annee`, `les_frais_applicables_suivent_la_grille` (`module-people/tests/api/inscriptions.rs`) | — |
 | US-07-03 | 5 | Tuteurs et coordonnées | Faite | `la_verification_ouvre_l_acces_et_la_fin_du_lien_le_coupe` (`module-people/tests/api/tuteurs.rs`) | — |
-| US-07-04 | 5 | Dossier de l'élève | **Partielle** | `la_recherche_ignore_les_accents_et_les_filtres_se_combinent`, `chacun_ne_voit_que_son_perimetre` (`module-people/tests/api/eleves.rs`) | À faire : la fiche n'a que trois onglets, Dossier, Présences et Santé (`web/src/features/eleves/onglets-fiche.tsx:26`). La situation financière manque, alors que l'API la fournit (`GET /finance/balances/students/{id}`). Les documents aussi : le composant existe (`web/src/features/documents/documents-lies.tsx:32`) mais n'est affiché nulle part. |
+| US-07-04 | 5 | Dossier de l'élève | Faite | `la_recherche_ignore_les_accents_et_les_filtres_se_combinent`, `chacun_ne_voit_que_son_perimetre` (`module-people/tests/api/eleves.rs`) ; « réunit identité, inscription et tuteurs » (`web/tests/unit/eleves-fiche.test.tsx`) ; tuile « Reste à payer » (`web/src/features/eleves/reperes-eleve.tsx:141`) | Critères satisfaits. La tuile n'a pas de test ; elle est absente d'une fiche archivée et disparaît sans message si la lecture échoue. L'onglet Documents n'existe toujours pas (`web/src/features/documents/documents-lies.tsx:32` n'est affiché nulle part), mais ce n'est pas un critère. |
 | US-07-05 | 5 | Changer de classe, transférer, clôturer | Faite | `un_changement_de_classe_garde_l_ancienne_affectation`, `transfert_et_retrait_sont_motives_dates_et_reversibles_par_reinscription` (`module-people/tests/api/inscriptions.rs`) | — |
 | US-07-06 | 2 | Corriger et archiver un élève | Faite | `une_correction_garde_l_avant_et_l_apres`, `l_archivage_garde_l_historique_et_coupe_les_acces` (`module-people/tests/api/eleves.rs`) | — |
 
@@ -213,18 +217,18 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 
 ### E-12 : Bulletins
 
-4 faites, 4 partielles. 28 points acquis sur 48.
+7 faites, 1 partielle. 43 points acquis sur 48.
 
 | Story | Points | Titre | État | Preuve principale | Ce qui manque |
 |---|---:|---|---|---|---|
 | US-12-01 | 5 | Modèle de bulletin et règles | Faite | `un_modele_utilise_ne_change_plus_une_nouvelle_version_le_remplace` (`module-reportcard/tests/api/modele.rs`) | — |
 | US-12-02 | 13 | Générer les bulletins | Faite | `une_ligne_par_cours_actif_avec_totaux_ponderes_et_rang`, `une_note_manquante_est_signalee_et_jamais_comptee_zero` (`module-reportcard/tests/api/generation.rs`) | — |
-| US-12-03 | 5 | Classement et ex æquo | **Partielle** | `les_ex_aequo_suivent_nom_prenom_post_nom_sans_casse_ni_accents` (`module-assessment/src/calcul_tests.rs`) | À décider : l'ordre des ex æquo. La story demande nom, post-nom, prénom ; le code suit le PRD (FR-RCP-005, DRC-017) : nom, prénom, post-nom. Les deux documents se contredisent. |
+| US-12-03 | 5 | Classement et ex æquo | Faite | `les_ex_aequo_suivent_nom_prenom_post_nom_sans_casse_ni_accents` (`module-assessment/src/calcul_tests.rs`) ; `une_ligne_par_cours_actif_avec_totaux_ponderes_et_rang` (`module-reportcard/tests/api/generation.rs`) ; rang et effectif classé affichés (`module-reportcard/src/pdf.rs:107`, `web/src/features/reportcard/feuille.tsx:219`) | Critères satisfaits. Le code n'a pas changé : le critère de la story a été corrigé pour suivre le PRD, nom, prénom, post-nom (`docs/architecture/decisions-refonte.md`, § 16). |
 | US-12-04 | 5 | Prévisualiser et contrôler | Faite | `un_parent_ne_lit_que_les_bulletins_publies_de_ses_enfants` (`module-reportcard/tests/api/lecture.rs`) ; `module-reportcard/src/controles.rs` ; `web/src/features/reportcard/controles.tsx` | — |
-| US-12-05 | 5 | Publier les bulletins | **Partielle** | `publier_fige_le_bulletin_et_previent_la_famille` (`module-reportcard/tests/api/publication.rs`) | À faire : inscrire au journal d'audit la consultation à l'écran par le personnel (`GET /report-cards/{id}`, `module-reportcard/src/lecture.rs:277`). Le téléchargement et la consultation par la famille y sont déjà. |
-| US-12-06 | 5 | Consulter et télécharger un bulletin | **Partielle** | `le_pdf_se_regenere_a_l_identique_et_refuse_un_contenu_altere` (`module-reportcard/tests/api/lecture.rs`) | À faire : la même consultation non auditée. À décider : le PDF est servi par l'API (`module-reportcard/src/pdf.rs:568`), pas par l'URL signée à durée limitée que demande la story. |
+| US-12-05 | 5 | Publier les bulletins | Faite | `publier_fige_le_bulletin_et_previent_la_famille` (`module-reportcard/tests/api/publication.rs`) ; `chaque_consultation_a_l_ecran_laisse_une_trace_nominative` (`module-reportcard/tests/api/lecture.rs`) | — |
+| US-12-06 | 5 | Consulter et télécharger un bulletin | **Partielle** | `le_pdf_se_regenere_a_l_identique_et_refuse_un_contenu_altere`, `chaque_consultation_a_l_ecran_laisse_une_trace_nominative` (`module-reportcard/tests/api/lecture.rs`) | À décider : le PDF est servi par l'API (`module-reportcard/src/pdf.rs:568`), pas par l'URL signée à durée limitée que demande la story. C'est le seul manque. |
 | US-12-07 | 5 | Corriger par une nouvelle version | Faite | `un_avenant_remplace_le_bulletin_a_sa_publication_et_garde_l_ancien` (`module-reportcard/tests/api/publication.rs`) | — |
-| US-12-08 | 5 | Synthèse annuelle et rattrapage | **Partielle** | `la_synthese_annuelle_suit_la_regle_configuree`, `le_repechage_n_apparait_que_chez_l_eleve_qui_l_a_passe` (`module-reportcard/tests/api/generation.rs`) | À décider : qui a droit au rattrapage. À faire ensuite : appliquer cette règle. Aujourd'hui, le repêchage apparaît chez tout élève qui a une note de repêchage. |
+| US-12-08 | 5 | Synthèse annuelle et rattrapage | Faite | `la_synthese_annuelle_suit_la_regle_configuree`, `la_decision_suit_la_regle_la_plus_precise_et_ses_conditions` (`module-reportcard/tests/api/generation.rs`) ; `le_repechage_suit_l_eligibilite_reglee_par_l_ecole` (`module-assessment/tests/api/resultats.rs`) ; réglage à l'écran (`web/src/features/assessment/notation-baremes.tsx:307`) | Critères satisfaits. Chaque école règle le pourcentage en dessous duquel le repêchage est ouvert. Tant qu'elle ne l'a pas fait, il l'est à tous. |
 
 ### E-13 : Finances de l'école
 
@@ -237,7 +241,7 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 | US-13-03 | 5 | Dépenses | **Partielle** | `une_depense_suit_son_circuit_jusqu_au_paiement_en_especes`, `une_depense_payee_se_corrige_par_contre_ecriture` (`module-cash/tests/api/depenses.rs`) | À faire : aucun écran ne permet de joindre la pièce. L'API l'accepte (`module-cash/src/depenses.rs:216`), mais ni le formulaire de dépense ni l'ajout de document (`web/src/features/documents/depot.tsx:155`) ne le proposent. |
 | US-13-04 | 5 | Encaisser au guichet | Faite | `un_paiement_solde_la_facture_et_emet_son_recu_en_une_fois`, `l_excedent_devient_un_credit_puis_regle_une_autre_facture` (`module-cash/tests/api/paiements.rs`) | — |
 | US-13-05 | 5 | Reçus | Faite | `le_pdf_se_reimprime_a_l_identique_depuis_l_instantane` (`module-cash/tests/api/recus.rs`) | Critères satisfaits. Le reçu porte le nom et les coordonnées de l'école ; le logo dépend d'US-06-01. |
-| US-13-06 | 5 | Remises et échéanciers | **Partielle** | `une_remise_est_decidee_par_une_autre_personne`, `une_remise_ne_touche_que_les_factures_suivantes_et_reste_exacte` (`module-finance/tests/api.rs`) | À faire : pas de pièce justificative sur une remise. Sur le site, le parent ne voit pas la remise (`web/src/features/famille/paiements-enfant.tsx:76`) ; dans les applications, elle n'apparaît que dans le PDF de la facture. |
+| US-13-06 | 5 | Remises et échéanciers | **Partielle** | `une_remise_est_decidee_par_une_autre_personne`, `une_remise_ne_touche_que_les_factures_suivantes_et_reste_exacte` (`module-finance/tests/api.rs`) | À faire : pas de pièce justificative sur une remise. Sur le site, le parent ne voit pas la remise (`web/src/features/famille/paiements-enfant.tsx:219`), alors que l'API l'envoie (`module-family/src/finances.rs:179`) ; dans les applications, elle n'apparaît que dans le PDF de la facture. |
 | US-13-07 | 5 | Soldes et échéances | **Partielle** | `le_retard_se_lit_sur_les_echeances_et_les_devises_restent_separees`, `un_parent_ne_lit_que_les_factures_de_ses_enfants` (`module-finance/tests/api.rs`) | À faire : tenir compte des avoirs dans le solde. Ils n'existent pas encore (US-13-02). |
 | US-13-08 | 5 | Rembourser ou annuler un paiement | Faite | `un_remboursement_se_demande_s_approuve_par_un_autre_puis_se_verse` (`module-cash/tests/api/remboursements.rs`) | — |
 | US-13-09 | 5 | Clôture de caisse | Faite | `la_cloture_calcule_l_attendu_et_exige_l_explication_d_un_ecart` (`module-cash/tests/api/caisse.rs`) | — |
@@ -270,12 +274,12 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 
 ### E-16 : Notifications
 
-1 faite, 2 partielles. 5 points acquis sur 15.
+2 faites, 1 partielle. 10 points acquis sur 15.
 
 | Story | Points | Titre | État | Preuve principale | Ce qui manque |
 |---|---:|---|---|---|---|
 | US-16-01 | 5 | Boîte de notifications | Faite | `la_boite_est_personnelle_paginee_et_triee`, `la_lecture_met_a_jour_le_compteur_et_reste_consultable` (`module-notification/tests/api/boite.rs`) | — |
-| US-16-02 | 5 | Notifications des événements | **Partielle** | `un_evenement_rejoue_n_envoie_qu_un_message`, `une_panne_est_reprise_puis_abandonnee_apres_huit_tentatives` (`module-notification/tests/api/envois.rs`) | À faire : une inscription ne prévient personne. Le catalogue la prévoit (`module-notification/src/catalogue.rs:133`), aucun module ne l'envoie. Même constat pour sept autres types : facture en retard, contrat arrivant à échéance, retard d'un élève, affectation modifiée, rapport prêt, rôles modifiés, sécurité du compte. |
+| US-16-02 | 5 | Notifications des événements | Faite | `la_famille_apprend_l_inscription_le_changement_de_classe_et_le_depart` (`module-people/tests/api/inscriptions.rs`) ; `un_evenement_rejoue_n_envoie_qu_un_message`, `une_reprise_reussit_sans_doublon` (`module-notification/tests/api/envois.rs`) ; `chaque_type_declare_est_depose_par_le_projet` (`module-notification/src/catalogue.rs`) | Critères satisfaits. Sur les huit types qui ne partaient jamais, sept partent. Le dernier, « rapport prêt », attend les exports en arrière-plan (US-17-04). En service, aucun e-mail ne part sans fournisseur (§ 3.6). |
 | US-16-03 | 5 | Push et préférences | **Partielle** | `une_preference_enregistree_filtre_les_depots_et_est_auditee` (`module-notification/tests/api/preferences.rs`) | Extérieur : comptes Firebase et Apple. À faire ensuite : tout l'envoi push. Seule l'interface existe (`module-notification/src/push.rs:1`), sans table d'appareils ni route. |
 
 ### E-17 : Tableaux de bord et rapports
@@ -307,11 +311,11 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 
 | Story | Points | Titre | État | Preuve principale | Ce qui manque |
 |---|---:|---|---|---|---|
-| US-19-01 | 2 | Charte graphique | **Partielle** | `web/src/app/globals.css` : tous les couples texte et fond atteignent 4,5:1, en clair et en sombre (calcul fait pour ce bilan) | À faire : six couleurs écrites en dur dans l'aperçu du bulletin (`web/src/features/reportcard/feuille.tsx:26`). Non vérifié : affichage de 360 à 1440 px. |
-| US-19-02 | 5 | Navigation par rôle | **Partielle** | « affiche l'écran, le contexte et la section active », « explique un accès refusé sans rendre l'écran » (`web/tests/unit/coque.test.tsx`) | À faire : masquer les modules non souscrits (US-05-03). À décider : le fil d'Ariane complet a été remplacé par un lien vers l'écran parent (`docs/ux/direction-artistique.md`, § 11). |
-| US-19-03 | 2 | Établissement, année et période affichés | **Partielle** | « change d'année, la porte dans l'URL et signale la lecture seule », « change d'établissement depuis le contexte de travail » (`web/tests/unit/coque.test.tsx`) | À faire : garder l'établissement actif toujours visible. Il disparaît sous 1024 px, ou quand on masque la barre latérale (`web/src/components/shell/coque.tsx:86`). |
-| US-19-04 | 13 | Formulaires, tableaux et états | **Partielle** | `web/tests/unit/data-table.test.tsx`, `web/tests/unit/form-field.test.tsx`, `web/tests/unit/a11y-keyboard.test.tsx` | À faire : documenter les états de 21 composants sur 45, ajoutés par la refonte et absents de `docs/ux/design-system-states.md`. Les autres critères sont satisfaits. |
-| US-19-05 | 5 | Accessibilité et petits écrans | **Partielle** | `web/tests/unit/a11y-keyboard.test.tsx` ; focus visible (`web/src/app/globals.css:300`) | À faire : aucun audit automatique d'accessibilité en CI. Playwright est installé (`web/package.json:47`), sans configuration ni test. Non vérifié : zoom à 200 %, écrans critiques à 360 px. |
+| US-19-01 | 2 | Charte graphique | **Partielle** | `web/src/app/globals.css` ; contrastes mesurés par axe en CI, en clair et en sombre (`web/tests/e2e/06-accessibilite.spec.ts`) | À faire : six couleurs écrites en dur dans l'aperçu du bulletin (`web/src/features/reportcard/feuille.tsx:28`) ; un contraste trop faible sur `/famille` en sombre, pour le nom de l'école et l'année (`web/src/components/shell/selecteur-contexte.tsx:41`). Non vérifié : affichage au-delà de 1 366 px. |
+| US-19-02 | 5 | Navigation par rôle | **Partielle** | « limite chaque rôle à ses permissions », « retire les modules que l'abonnement ne comprend pas » (`web/tests/unit/navigation-plan.test.ts`) ; « explique un accès refusé sans rendre l'écran » (`web/tests/unit/coque.test.tsx`) | À décider : le fil d'Ariane a été remplacé par un lien vers l'écran parent (`web/src/components/shell/barre-outils.tsx:70`). C'est le seul manque ; plus aucun document ne consigne cet écart. |
+| US-19-03 | 2 | Établissement, année et période affichés | **Partielle** | « change d'année, la porte dans l'URL et signale la lecture seule », « change d'établissement depuis le contexte de travail » (`web/tests/unit/coque.test.tsx`) | À faire : garder l'établissement actif toujours visible. Il ne s'affiche que dans la barre latérale, absente sous 1024 px ou quand on la masque (`web/src/components/shell/coque.tsx:96`). Au téléphone, il faut ouvrir la navigation pour le lire, sauf sur l'accueil des familles. |
+| US-19-04 | 13 | Formulaires, tableaux et états | **Partielle** | `web/tests/unit/data-table.test.tsx`, `web/tests/unit/form-field.test.tsx`, `web/tests/unit/a11y-keyboard.test.tsx` | À faire : documenter les états de 27 fichiers de composants sur 51, absents de `docs/ux/design-system-states.md`. Les autres critères sont satisfaits. |
+| US-19-05 | 5 | Accessibilité et petits écrans | **Partielle** | `web/tests/unit/a11y-keyboard.test.tsx` ; focus visible (`web/src/app/globals.css:553`) ; audit axe, WCAG 2.1 AA (`web/tests/e2e/06-accessibilite.spec.ts`) ; neuf écrans sans débordement à 360 et 412 px, réussi en CI (`web/tests/e2e/07-telephone.spec.ts`) | À faire : l'audit tourne en CI mais échoue sur `ed541af`. La connexion et les écrans du comptable, de l'enseignant et de la plateforme passent. Ceux de la direction ne sont pas mesurés : l'essai s'arrête avant, faute de cycle de paie dans l'école de démonstration. `/famille` manque de contraste en sombre (US-19-01). Non vérifié : zoom à 200 %. |
 
 ### E-20 : Synchronisation hors ligne
 
@@ -322,24 +326,24 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 | US-20-01 | 5 | File de saisies sur l'appareil | Faite | Android : « la file survit a la fermeture de l'application et garde son ordre » (`BaseLocaleTest`) ; iOS : `testLesSaisiesSurviventALaFermetureDeLApplication` | — |
 | US-20-02 | 5 | Synchroniser les présences | Faite | `un_appel_fait_hors_ligne_est_ecrit_une_seule_fois`, `les_droits_sont_relus_a_chaque_envoi` (`module-sync/tests/api.rs`) | — |
 | US-20-03 | 5 | Synchroniser les notes | Faite | `le_verrou_du_serveur_prime_sur_la_saisie_hors_ligne` (`module-sync/tests/api.rs`) ; `une_mutation_s_applique_une_seule_fois` (`module-assessment/tests/api/synchronisation.rs`) | — |
-| US-20-04 | 5 | Résoudre les conflits | **Partielle** | `un_conflit_montre_la_valeur_du_serveur_puis_se_tranche` (`module-sync/tests/api.rs`) ; iOS : `testGarderLaValeurDuServeurLuiEstConfirmePourEtreJournalise` | À faire : sur Android, « Garder celle du serveur » efface la saisie sans prévenir le serveur (`mobile/android/app/src/main/java/rdc/saasetablissement/app/data/synchro/FileSaisies.kt:85`). La décision n'est donc pas journalisée ; sur iPhone, elle l'est. |
+| US-20-04 | 5 | Résoudre les conflits | **Partielle** | `un_conflit_montre_la_valeur_du_serveur_puis_se_tranche` (`module-sync/tests/api.rs`) ; Android : « garder la valeur du serveur la lui confirme pour le journal » (`MoteurSynchroTest`) ; iOS : `testGarderLaValeurDuServeurLuiEstConfirmePourEtreJournalise` | À faire : sur Android, traiter le cas où la note du serveur a été effacée. Si l'enseignant garde cette note vide, l'application efface sa saisie sans prévenir le serveur (`mobile/android/app/src/main/java/rdc/saasetablissement/app/domain/modele/Saisies.kt:129`) : la décision n'est pas journalisée. Dans les autres cas elle l'est ; l'iPhone n'a pas ce défaut. |
 | US-20-05 | 5 | Reprendre après une coupure | Faite | Android : « les delais de reprise croissent, plafonnent et varient » (`MoteurSynchroTest`) ; iOS : `testLeDelaiDeRepriseCroitEstPlafonneEtSuitLeConseilDuServeur` | — |
 
 ### E-21 : Application Android
 
-3 faites, 5 partielles, 1 absente. 15 points acquis sur 42.
+4 faites, 4 partielles, 1 absente. 20 points acquis sur 42.
 
 | Story | Points | Titre | État | Preuve principale | Ce qui manque |
 |---|---:|---|---|---|---|
 | US-21-01 | 5 | Socle Android | **Partielle** | `mobile/android/app/build.gradle.kts:41` (Android 8 et plus) ; « le theme sombre couvre les ecrans principaux » (`EcransTest`) | Extérieur : appareil d'entrée de gamme et réseau faible, non vérifiés. Aucun essai sur appareil réel. |
 | US-21-02 | 5 | Connexion sécurisée | Faite | « une session revoquee est fermee et le cache efface, les saisies restent », « la deconnexion efface tout et previent le serveur » (`DepotSessionTest`) | — |
-| US-21-03 | 5 | Navigation par rôle | **Partielle** | « un onglet sans permission disparait » (`NavigationParRoleTest`) ; « changer d'etablissement purge les donnees de l'ancien » (`DepotSessionTest`) | À faire : masquer les modules non souscrits (US-05-03). Extérieur : TalkBack, non vérifié sur appareil. |
+| US-21-03 | 5 | Navigation par rôle | **Partielle** | « un onglet sans permission disparait », « un module non souscrit n'a pas d'onglet » (`NavigationParRoleTest`) ; « changer d'etablissement purge les donnees de l'ancien » (`DepotSessionTest`) | À faire : finir de masquer les modules non souscrits. Présences, Notes et Paiements disparaissent. L'onglet Enfants (module Espace famille) et l'emploi du temps d'une classe restent, et mènent à « Votre rôle ne permet pas cette action » (`mobile/android/app/src/main/java/rdc/saasetablissement/app/domain/navigation/NavigationParRole.kt:87`). Extérieur : TalkBack, non vérifié sur appareil. |
 | US-21-04 | 5 | Présences hors ligne | Faite | « la preparation telecharge la journee, les listes et les evaluations ouvertes » (`LecteurTest`) ; « l'appel s'enregistre hors ligne et se relit aussitot » (`SaisieViewModelsTest`) | — |
 | US-21-05 | 5 | Notes hors ligne | Faite | « une note est bornee par le maximum de l'evaluation » (`FusionTest`) ; « seules les notes modifiees sont transmises, avec leur version » (`SaisieViewModelsTest`) | — |
-| US-21-06 | 5 | Bulletins et situation familiale | **Partielle** | `seule_la_derniere_revision_publiee_d_un_bulletin_apparait`, `les_consultations_de_bulletins_et_de_finances_sont_auditees` (`module-family/tests/api/lectures.rs`) | À décider : le PDF est servi par l'API, sans URL signée (`mobile/android/app/src/main/java/rdc/saasetablissement/app/data/depots/DepotScolarite.kt:133`). |
+| US-21-06 | 5 | Bulletins et situation familiale | **Partielle** | `seule_la_derniere_revision_publiee_d_un_bulletin_apparait`, `les_consultations_de_bulletins_et_de_finances_sont_auditees` (`module-family/tests/api/lectures.rs`) | À décider : le PDF est servi par l'API, sans URL signée (`mobile/android/app/src/main/java/rdc/saasetablissement/app/data/depots/DepotScolarite.kt:146`). |
 | US-21-07 | 2 | Notifications push (FCM) | **Absente** | Aucune : `PushAbsent` (`mobile/android/app/src/main/java/rdc/saasetablissement/app/data/appareil/ServicePush.kt:15`) | Extérieur : projet Firebase. À faire ensuite : réception, enregistrement de l'appareil, ouverture du bon écran. |
-| US-21-08 | 5 | Factures, reçus et soldes | **Partielle** | `la_situation_financiere_ignore_brouillons_et_annulations` (`module-family/tests/api/lectures.rs`) | À décider : le reçu est servi par l'API et audité (`module-cash/src/recus.rs:176`), sans URL signée. |
-| US-21-09 | 5 | Vie scolaire de l'enfant | **Partielle** | `les_presences_viennent_d_appels_valides_et_restent_legeres`, `seul_l_emploi_du_temps_publie_de_la_classe_apparait` (`module-family/tests/api/lectures.rs`) | À faire : les documents de l'enfant n'existent pas sur Android (aucun appel à `/documents`). Ils existent sur iPhone et sur le site. |
+| US-21-08 | 5 | Factures, reçus et soldes | **Partielle** | `la_situation_financiere_ignore_brouillons_et_annulations` (`module-family/tests/api/lectures.rs`) | À décider : le reçu est servi par l'API et audité (`module-cash/src/recus.rs:208`), sans URL signée. |
+| US-21-09 | 5 | Vie scolaire de l'enfant | Faite | `les_presences_viennent_d_appels_valides_et_restent_legeres`, `seul_l_emploi_du_temps_publie_de_la_classe_apparait` (`module-family/tests/api/lectures.rs`) ; « la liste ne demande que les documents de l'enfant », « le fichier se lit a l'adresse signee sans le jeton de session » (`DocumentsEnfantTest`) ; « sans reseau, la copie reste affichee avec sa date » (`LecteurTest`) | — |
 
 ### E-22 : Application iPhone
 
@@ -349,7 +353,7 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 |---|---:|---|---|---|---|
 | US-22-01 | 5 | Socle iOS | **Partielle** | `mobile/ios/project.yml:8` (iOS 16) ; `testLaTacheDeFondEstDeclaree`, `testChaqueRoleAAuPlusCinqOnglets` | À décider : SwiftData, exigé par la story, demande iOS 17 alors que la cible est iOS 16 ; l'écart est documenté (`docs/architecture/decisions-refonte.md`, § 10). Extérieur : appareil d'entrée de gamme et réseau faible, non vérifiés. |
 | US-22-02 | 5 | Connexion, Keychain et biométrie | Faite | `testUneSessionRevoqueeEstFermeeEtEffacee`, `testLaDeconnexionEffaceMemeHorsLigneEtLeDit` ; `mobile/ios/SaasEtablissement/Systeme/CoffreKeychain.swift:53` | — |
-| US-22-03 | 5 | Navigation par rôle | **Partielle** | `testLesOngletsSuiventLesPermissions`, `testChangerDeProprietaireEffaceLesDonneesPrecedentes` | À faire : masquer les modules non souscrits (US-05-03). Extérieur : VoiceOver, non vérifié sur appareil. |
+| US-22-03 | 5 | Navigation par rôle | **Partielle** | `testLesOngletsSuiventLesPermissions`, `testUnModuleNonSouscritNAPasDOnglet`, `testChangerDeProprietaireEffaceLesDonneesPrecedentes` | À faire : finir de masquer les modules non souscrits. Comme sur Android, l'onglet Enfants et l'emploi du temps d'une classe restent ; la rubrique Documents d'un enfant aussi (`mobile/ios/SaasEtablissement/Ecrans/Parent/ModeleFamille.swift:136`). Extérieur : VoiceOver, non vérifié sur appareil. |
 | US-22-04 | 5 | Présences hors ligne | Faite | `testUneClasseJamaisOuverteEstDisponibleHorsLigne`, `testRienNEstPreselectionneEtToutPresentEstReversible` | — |
 | US-22-05 | 5 | Notes hors ligne | Faite | `testLesBornesSuiventLeMaximumDeLEvaluation`, `testUneNoteHorsBaremeEstSignaleeSansEtreEffaceeNiEnvoyee` | — |
 | US-22-06 | 5 | Bulletins et situation familiale | **Partielle** | `testUnBulletinAfficheResultatEtRang` ; `les_consultations_de_bulletins_et_de_finances_sont_auditees` (`module-family/tests/api/lectures.rs`) | À décider : le PDF est servi par l'API, sans URL signée (`mobile/ios/SaasKit/Sources/SaasKit/Services/ServicesFamille.swift:62`). |
@@ -366,7 +370,7 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 | US-25-01 | 5 | Performance sous charge | **Absente** | Mesures isolées seulement : `une_classe_de_soixante_eleves_et_quinze_cours_se_genere_en_secondes` (`module-reportcard/tests/api/volume.rs`) | À faire : scénarios de charge, temps de réponse p95, essai avec plusieurs écoles à la fois. La limite de 100 lignes par liste n'est pas générale : 500 pour les bulletins (`module-reportcard/src/lecture.rs:185`), 200 pour les crédits (`module-cash/src/credits.rs:56`). |
 | US-25-02 | 5 | Sécurité avant production | **Partielle** | `les_entetes_de_securite_sont_presents_et_hsts_seulement_en_https` (`socle/src/garde_fous_tests.rs`) ; CI : tâches `secrets` et `dependencies` | Extérieur : test d'intrusion, sur un staging qui n'existe pas encore. À faire : revue OWASP Top 10 et revue de la matrice de permissions, introuvables dans le dépôt. |
 | US-25-03 | 5 | Reprise après sinistre | **Partielle** | CI : tâche `backup-restore`, restauration complète dans une base et un stockage isolés | Extérieur : RPO et RTO jamais mesurés, faute de staging. À faire : l'essai de la CI porte sur la première migration et trois lignes, pas sur le schéma actuel ni sur le cloisonnement entre écoles ; responsables non désignés ; aucun exercice tracé. |
-| US-25-04 | 5 | Parité et accessibilité | **Absente** | Aucune | À faire : matrice de parité entre site, Android et iPhone ; audit WCAG 2.1 AA. Extérieur : appareils réels pour TalkBack et VoiceOver. |
+| US-25-04 | 5 | Parité et accessibilité | **Absente** | Aucune | À faire : matrice de parité entre site, Android et iPhone ; audit WCAG 2.1 AA complet. Le site n'a qu'un audit automatique, en échec (US-19-05) ; les applications n'en ont pas. Extérieur : appareils réels pour TalkBack et VoiceOver. |
 | US-25-05 | 5 | Alertes et astreinte | **Absente** | Aucune : les métriques sont exposées (`/metrics`), sans règle d'alerte (`docs/runbooks/observability.md`, § 8) | Extérieur : un environnement en service. À faire : seuils, responsables, procédures, tableaux de bord, astreinte, canal d'incident. |
 | US-25-06 | 5 | Pilote et mise en production | **Absente** | Aucune | Extérieur : école pilote et décision de lancement. À faire : critères de sortie vérifiés, plan de retour arrière et de communication. |
 
@@ -405,7 +409,7 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 ### 3.5 Machine macOS et appareils réels
 
 - **Bloque** : US-21-01, US-21-03, US-22-01, US-22-03 et US-25-04 (25 points), et l'envoi sur l'App Store.
-- **Pourquoi** : le poste de développement est sous Windows. L'application iPhone n'est compilée et testée que sur les machines macOS de GitHub, qui n'étaient pas disponibles le 25 décembre. Un simulateur ne remplace ni VoiceOver ou TalkBack sur un téléphone, ni un réseau faible.
+- **Pourquoi** : le poste de développement est sous Windows. L'application iPhone n'est compilée et testée que sur les machines macOS de GitHub, qui ont manqué une partie du 25 décembre. Un simulateur ne remplace ni VoiceOver ou TalkBack sur un téléphone, ni un réseau faible.
 - **Il faut** : un Mac avec Xcode, un iPhone sous iOS 16, un Android d'entrée de gamme sous Android 8. Échéance du plan pour les appareils : 30 avril 2027.
 - **Ensuite** : recette sur appareils, icône de l'application iPhone (absente), signature et envoi aux magasins.
 
@@ -422,41 +426,43 @@ Les chemins du serveur partent de `backend/crates/`, sauf mention contraire. Les
 
 | Question | Ce que fait le code | Effet de votre accord |
 |---|---|---|
-| Accepter que les PDF passent par l'API, sans URL signée ? | L'API revérifie les droits et journalise chaque téléchargement de bulletin, reçu, facture ou fiche de paie. Les documents déposés, eux, utilisent une URL signée de cinq minutes | Clôt US-14-06, US-21-06, US-21-08, US-22-06 et US-22-08 (25 points) ; lève un des deux manques d'US-12-06 |
-| Quel ordre pour les ex æquo ? | Nom, prénom, post-nom, comme le PRD | Clôt US-12-03 (5 points) ; la story est alors à corriger. Sinon, c'est le code |
+| Accepter que les PDF passent par l'API, sans URL signée ? | L'API revérifie les droits et journalise chaque téléchargement de bulletin, reçu, facture ou fiche de paie. Les documents déposés, eux, utilisent une URL signée de cinq minutes | Clôt US-12-06, US-14-06, US-21-06, US-21-08, US-22-06 et US-22-08 (30 points) |
+| Remplacer le fil d'Ariane par un lien vers l'écran parent ? | C'est déjà le cas sur le site | Clôt US-19-02 (5 points) |
 | Accepter un cycle correctif à la place d'un cycle de paie inverse ? | Un complément est versé ; un trop-perçu est retenu comme une avance | Clôt US-14-07 (5 points) |
-| Quel élève a droit au rattrapage ? | Aucune règle | Permet de coder US-12-08 |
-| Remplacer le fil d'Ariane par un lien vers l'écran parent ? | C'est déjà le cas | Lève un des deux manques d'US-19-02 |
 | Renoncer à SwiftData pour garder iOS 16 ? | Fichiers protégés sur l'appareil | Lève un des deux manques d'US-22-01 |
 
-Recommandation pour la première question : accepter. Une URL signée reste utilisable par quiconque la reçoit pendant sa durée de validité, alors que l'API contrôle chaque demande. Toute dérogation se consigne selon la règle RP-10 du plan de release.
+Recommandation pour la première question : accepter. Une URL signée reste utilisable par quiconque la reçoit pendant sa durée de validité, alors que l'API contrôle chaque demande. L'écart est décrit dans `docs/architecture/decisions-refonte.md`, § 13, et attend votre accord. Toute dérogation se consigne selon la règle RP-10 du plan de release.
+
+Deux questions du premier bilan ont reçu une réponse pendant la refonte. Dites-le si vous en voulez une autre :
+
+- **Ordre des ex æquo** : nom, prénom, post-nom, comme le PRD. Le critère d'US-12-03 a été corrigé en ce sens.
+- **Droit au rattrapage** : chaque école règle son seuil. Sans réglage, le repêchage est ouvert à tous (US-12-08).
 
 ## 4. Reste à faire, par ordre de valeur
 
-1. **Enregistrer et contrôler le travail en cours.** Le nouveau site et la nouvelle application Android n'existent que sur le poste de développement. Les commiter, corriger les tests encore rouges, obtenir les dix vérifications vertes, puis fusionner.
-2. **Fermer les modules non souscrits.** Sans cela, l'abonnement ne protège pas votre revenu. US-05-03, puis US-19-02, US-21-03 et US-22-03.
-3. **Créer l'avoir.** Une facture qui a reçu un paiement ne peut pas être corrigée aujourd'hui sans annuler ce paiement. US-13-02, US-13-07.
-4. **Prendre les décisions du § 3.7.** Sept stories closes sans coder : US-12-03, US-14-06, US-14-07, US-21-06, US-21-08, US-22-06, US-22-08.
-5. **Mettre en service l'e-mail et l'antivirus.** Sans eux, ni invitation, ni mot de passe oublié, ni document consultable, même si les stories sont faites.
-6. **Ouvrir le staging et prouver la restauration.** C'est la condition de la porte G0 et du pilote. EN-01-03, EN-01-06, US-25-03, US-25-05.
-7. **Finir ce que l'école et les parents utilisent chaque jour.**
+1. **Obtenir une CI entièrement verte, puis fusionner.** Le code est poussé, mais la pull request 41 est encore un brouillon. Sur `ed541af`, la tâche `e2e` échoue : l'école de démonstration n'a pas de cycle de paie, et `/famille` manque de contraste en sombre. Cette tâche reste à ajouter aux vérifications obligatoires.
+2. **Créer l'avoir.** Une facture qui a reçu un paiement ne peut pas être corrigée aujourd'hui sans annuler ce paiement. US-13-02, US-13-07.
+3. **Prendre les décisions du § 3.7.** Huit stories closes sans coder : US-12-06, US-14-06, US-14-07, US-19-02, US-21-06, US-21-08, US-22-06, US-22-08.
+4. **Mettre en service l'e-mail et l'antivirus.** Sans eux, ni invitation, ni mot de passe oublié, ni document consultable, même si les stories sont faites.
+5. **Ouvrir le staging et prouver la restauration.** C'est la condition de la porte G0 et du pilote. EN-01-03, EN-01-06, US-25-03, US-25-05.
+6. **Finir ce que l'école et les parents utilisent chaque jour.**
    - Logo et signatures sur les documents : US-06-01.
    - Frais par classe : US-13-01.
    - Pièce jointe aux dépenses, aux remises et aux paiements : US-13-03, US-13-06, US-15-01.
    - Remise visible par le parent sur le site : US-13-06.
-   - Situation financière dans la fiche de l'élève : US-07-04.
-   - Documents de l'enfant sur Android : US-21-09.
-8. **Compléter la traçabilité et les alertes aux familles.** Bulletins consultés à l'écran : US-12-05, US-12-06. Conflits tranchés sur Android : US-20-04. Inscription, facture en retard et autres notifications jamais envoyées : US-16-02.
-9. **Clore la paie.** Règles Q28 et versement par salarié : US-14-01, US-14-03, US-14-05. Absences et heures du personnel : US-14-02.
-10. **Combler les autres écarts.** Gros exports en arrière-plan : US-17-04. Droit au rattrapage : US-12-08. Emploi du temps par période : US-09-02.
-11. **Contrôler l'affichage et l'accessibilité du site.** Audit automatique en CI, essais à 360 px et au zoom de 200 %, établissement toujours visible, états des composants documentés. US-19-01, US-19-03, US-19-04, US-19-05.
-12. **Ajouter les push**, une fois les comptes ouverts. US-16-03, US-21-07, US-22-07.
-13. **Préparer la production.** Essais sur appareils réels : US-21-01, US-22-01. Charge, sécurité, parité, pilote : US-25-01, US-25-02, US-25-04, US-25-06.
+   - Nom de l'école toujours visible au téléphone : US-19-03.
+7. **Finir les applications.** Masquer les derniers modules non souscrits : US-21-03, US-22-03. Journaliser, sur Android, le choix d'une note vide du serveur : US-20-04.
+8. **Clore la paie.** Règles Q28 et versement par salarié : US-14-01, US-14-03, US-14-05. Absences et heures du personnel : US-14-02.
+9. **Combler les autres écarts.** Gros exports en arrière-plan : US-17-04. Emploi du temps par période : US-09-02.
+10. **Finir la charte et l'accessibilité du site.** Audit réussi sur tous les écrans, direction comprise ; essai au zoom de 200 % ; couleurs écrites en dur ; états des composants documentés. US-19-01, US-19-04, US-19-05.
+11. **Ajouter les push**, une fois les comptes ouverts. US-16-03, US-21-07, US-22-07.
+12. **Préparer la production.** Essais sur appareils réels : US-21-01, US-22-01. Charge, sécurité, parité, pilote : US-25-01, US-25-02, US-25-04, US-25-06.
 
 ## 5. Ce que ce bilan n'a pas pu vérifier
 
-- **L'usage réel.** Aucun écran n'a été ouvert et aucune application lancée ; site et applications ont été jugés sur leur code et leurs tests.
-- **L'affichage** de 360 à 1440 px, le zoom à 200 %, VoiceOver, TalkBack, les appareils d'entrée de gamme et le réseau faible.
+- **L'usage réel.** Aucun écran n'a été ouvert et aucune application lancée pour ce bilan. La CI rejoue dix-sept parcours du site dans un vrai navigateur ; cela ne remplace pas des utilisateurs.
+- **L'affichage** au-delà de 1 366 px, le zoom à 200 %, VoiceOver, TalkBack, les appareils d'entrée de gamme et le réseau faible.
+- **L'accessibilité des écrans de la direction**, que l'audit de la CI n'a pas atteints sur `ed541af`.
 - **Les temps de réponse** et la tenue en charge.
 - **Les services réels.** L'e-mail et l'antivirus n'ont été essayés qu'avec des services simulés, le stockage qu'avec un service simulé ou MinIO. Rien n'a tourné sur AWS.
-- **Le nouveau site et la nouvelle application Android en CI.** Des corrections étaient en cours pendant ce bilan ; les numéros de ligne cités peuvent avoir bougé.
+- **Les 92 stories jugées faites sur `fa62a26`.** Elles n'ont pas été relues ; les numéros de ligne cités pour elles peuvent avoir bougé.

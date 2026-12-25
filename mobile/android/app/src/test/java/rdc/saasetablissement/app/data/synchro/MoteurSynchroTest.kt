@@ -330,6 +330,35 @@ class MoteurSynchroTest {
     }
 
     @Test
+    fun `garder une note vide du serveur la lui confirme aussi`() = runTest {
+        val file = file()
+        var conflit = true
+        val serveur = ServeurSimule { requete ->
+            json(
+                reponse(requete) {
+                    if (conflit) {
+                        """"status":"conflict","server":{"score":null,"is_absent":false,"version":4}"""
+                    } else {
+                        """"status":"duplicate","version":4"""
+                    }
+                },
+            )
+        }
+        file.ajouter(profil, listOf(note("e1", "12")))
+        val moteur = moteur(file, serveur)
+        moteur.synchroniser()
+
+        conflit = false
+        file.accepterServeur(profil, file.lister(profil).single())
+        moteur.synchroniser()
+
+        val decision = serveur.requetes.last().mutations().single()
+        assertEquals("4", decision.valeur("base_version"))
+        assertEquals(JsonNull, decision.getValue("payload").jsonObject["score"])
+        assertEquals(StatutSaisie.Envoyee, file.lister(profil).single().statut)
+    }
+
+    @Test
     fun `retirer une saisie refusee n'envoie rien`() = runTest {
         val file = file()
         val serveur = ServeurSimule { requete ->

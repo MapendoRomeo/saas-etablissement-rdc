@@ -96,8 +96,9 @@ export function formatDecimal(valeur: string | number, decimales = 2): string {
   });
 }
 
+/** « 25/12/2026 à 05:47 », en espaces insécables : l'heure suit sa date. */
 export const formatDateHeure = (d: Date | string) =>
-  `${formatDate(d)} à ${formatTime(d)}`;
+  `${formatDate(d)}\u00a0à\u00a0${formatTime(d)}`;
 
 /** Date du jour à Kinshasa, au format des champs et de l'API. */
 export function aujourdhui(): string {

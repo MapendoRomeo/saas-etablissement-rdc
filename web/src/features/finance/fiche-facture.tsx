@@ -191,6 +191,7 @@ function Echeances({ facture }: { facture: FactureDetaillee }) {
         className="flex flex-col gap-5 md:flex-row md:gap-2"
       >
         <div role="row" className="sr-only">
+          <span role="columnheader">Réglé</span>
           <span role="columnheader">Échéance</span>
           <span role="columnheader">Au plus tard le</span>
           <span role="columnheader">Montant</span>
@@ -203,7 +204,7 @@ function Echeances({ facture }: { facture: FactureDetaillee }) {
             className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 md:min-w-32 md:basis-0 md:grid-cols-1 md:pr-3"
             style={{ flexGrow: echeance.amount_minor }}
           >
-            <span className="col-span-full pb-2">
+            <span role="cell" className="col-span-full pb-2">
               <Avancement
                 fait={exigible ? echeance.paid_minor : 0}
                 total={echeance.amount_minor}

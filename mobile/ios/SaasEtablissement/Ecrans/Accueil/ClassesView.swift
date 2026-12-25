@@ -65,9 +65,11 @@ private struct ClasseView: View {
         VueChargee(chargeur: chargeur) { eleves in
             let visibles = eleves.filter { recherche.isEmpty || $0.student.displayName.localizedStandardContains(recherche) }
             List {
-                Section {
-                    NavigationLink("Emploi du temps") {
-                        EmploiDuTempsView(ressource: session.scolarite.emploiDuTemps(classe: classe.id), montrerClasse: false)
+                if session.profil?.aLeModule("timetable") ?? true {
+                    Section {
+                        NavigationLink("Emploi du temps") {
+                            EmploiDuTempsView(ressource: session.scolarite.emploiDuTemps(classe: classe.id), montrerClasse: false)
+                        }
                     }
                 }
                 Section(Pluriel.texte(eleves.count, "élève")) {
