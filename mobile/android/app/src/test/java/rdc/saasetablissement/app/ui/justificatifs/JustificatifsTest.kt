@@ -3,6 +3,7 @@ package rdc.saasetablissement.app.ui.justificatifs
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,6 +15,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -138,6 +140,61 @@ class JustificatifsTest {
             assertNotNull(etat.ouvert)
             assertEquals("Vu avec la famille", etat.note)
             assertNull(etat.envoi)
+        }
+    }
+
+    @Test
+    fun `apres une reponse perdue, le second essai n'accuse personne d'autre`() = runTest(repartiteur) {
+        var decidee = false
+        val banc = BancScolaire(repartiteur) { requete ->
+            when {
+                requete.method != HttpMethod.Post -> json(LISTE)
+                decidee -> refus(HttpStatusCode.Conflict, "JUSTIFICATION_ALREADY_REVIEWED")
+                // Le serveur a enregistré la décision ; sa réponse se perd en chemin.
+                else -> throw IOException("coupure").also { decidee = true }
+            }
+        }
+        banc.session.demarrer()
+        val modele = ouvrir(banc)
+        modele.ouvrir(modele.etat.value.liste.valeur!!.elements.single())
+        repeat(2) {
+            modele.decider(accepte = true)
+            advanceUntilIdle()
+        }
+        val message = modele.etat.value.erreur!!
+        assertEquals("Déjà traité", message.titre)
+        assertFalse(message.texte, "autre personne" in message.texte)
+    }
+
+    @Test
+    fun `une reponse tardive ne touche pas la demande ouverte entre-temps`() = runTest(repartiteur) {
+        for (acceptee in listOf(true, false)) {
+            val reponse = CompletableDeferred<Unit>()
+            val banc = BancScolaire(repartiteur) { requete ->
+                if (requete.method == HttpMethod.Post) {
+                    reponse.await()
+                    if (acceptee) json("""{"id":"j1","status":"accepted"}""") else throw IOException("coupure")
+                } else {
+                    json(LISTE)
+                }
+            }
+            banc.session.demarrer()
+            val modele = ouvrir(banc)
+            val premiere = modele.etat.value.liste.valeur!!.elements.single()
+            modele.ouvrir(premiere)
+            modele.decider(accepte = true)
+            advanceUntilIdle()
+
+            modele.fermer()
+            modele.ouvrir(premiere.copy(id = "j2"))
+            modele.noter("Certificat illisible")
+            reponse.complete(Unit)
+            advanceUntilIdle()
+
+            val etat = modele.etat.value
+            assertEquals("la demande en cours de lecture se ferme", "j2", etat.ouvert?.id)
+            assertEquals("Certificat illisible", etat.note)
+            assertNull("l'échec d'une autre demande s'affiche ici", etat.erreur)
         }
     }
 

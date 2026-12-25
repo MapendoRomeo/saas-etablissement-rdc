@@ -10,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
@@ -46,6 +47,7 @@ import org.robolectric.annotation.GraphicsMode
 import rdc.saasetablissement.app.Conteneur
 import rdc.saasetablissement.app.outils.ChiffreurDeTest
 import rdc.saasetablissement.app.outils.HorlogeReglable
+import rdc.saasetablissement.app.outils.motsCoupes
 import rdc.saasetablissement.app.ui.LocalConteneur
 import rdc.saasetablissement.app.ui.Racine
 import rdc.saasetablissement.app.ui.theme.SaasEtablissementTheme
@@ -140,6 +142,7 @@ class EcransTest {
         File("build/captures").apply { mkdirs() }.resolve("$nom.png").outputStream().use {
             image.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+        File("build/captures/mots-coupes.txt").appendText("$nom ${regle.motsCoupes()}\n")
         val minimum = 48 * contexte.resources.displayMetrics.density - 1
         regle.onAllNodes(hasClickAction()).fetchSemanticsNodes().forEach { noeud ->
             // Un élément rogné par le défilement serait mesuré sur sa seule partie visible.
@@ -295,6 +298,13 @@ class EcransTest {
         toucherPlusBas("Voir la pièce jointe")
         attendreImage("Pièce du justificatif")
         retour()
+        serveur.enLigne = false
+        toucherPlusBas("Accepter le justificatif")
+        attendre("Le serveur est injoignable")
+        // La page a défilé jusqu'aux boutons : l'échec doit se lire là où l'on vient de toucher.
+        regle.onNodeWithText("Le serveur est injoignable", substring = true).assertIsDisplayed()
+        controler("direction-decision-sans-reseau")
+        serveur.enLigne = true
         toucherPlusBas("Accepter le justificatif")
         attendre("2\u00A0absences justifiées")
         attendre("Aucun justificatif à traiter")
@@ -395,6 +405,34 @@ class EcransTest {
         toucherPlusBas("Choisir ce que je reçois")
         attendre("Absence d'un élève")
         controler("sombre-grand-texte-preferences")
+    }
+
+    @Test
+    fun `la direction lit les notes d'une classe en grand texte`() {
+        RuntimeEnvironment.setFontScale(2f)
+        connecter("DIRECTEUR")
+        toucher("Classes")
+        toucher("1re Électronique A")
+        controler("grand-texte-classe")
+        toucher("Notes")
+        attendre("Aucun enseignant")
+        controler("grand-texte-notes-matieres")
+        toucher("Mathématiques")
+        attendre("1re période")
+        controler("grand-texte-notes-evaluations")
+        toucher("Interrogation 2")
+        attendre("pas encore publiées")
+        controler("grand-texte-notes")
+    }
+
+    @Test
+    fun `un texte un peu agrandi garde les montants lisibles`() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        connecter("ENSEIGNANT")
+        toucher("Plus")
+        toucherPlusBas("Mes fiches de paie")
+        attendre("Septembre 2026")
+        controler("texte-130-fiches")
     }
 
     @Test
