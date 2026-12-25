@@ -43,6 +43,7 @@ const COLONNES: readonly Colonne<LigneInscription>[] = [
     cle: "matricule",
     titre: "Matricule",
     secondaire: true,
+    mobile: "masquee",
     className: "whitespace-nowrap tabular",
     rendu: (i) => <span className="text-texte-2">{i.student.matricule}</span>,
   },
@@ -65,7 +66,12 @@ const COLONNES: readonly Colonne<LigneInscription>[] = [
     cle: "status",
     titre: "Statut",
     mobile: "valeur",
-    rendu: (i) => <StatutDeLInscription statut={i.status} />,
+    // Au téléphone, l'état normal se tait : la place va au nom.
+    rendu: (i) => (
+      <span className={i.status === "active" ? "max-md:sr-only" : undefined}>
+        <StatutDeLInscription statut={i.status} />
+      </span>
+    ),
   },
 ];
 

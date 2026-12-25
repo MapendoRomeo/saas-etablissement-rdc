@@ -45,7 +45,7 @@ export function GraphiqueRapport({
     choisi ??
     (forme === "colonnes"
       ? points.length - 1
-      : plusHaut));
+      : plusHaut);
   const point = choisi === null ? null : points[choisi];
   const teinte = TEINTES[aplat] ?? "bg-toile";
   const nombreux = points.length > VALEURS_VISIBLES;

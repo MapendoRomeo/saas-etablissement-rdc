@@ -225,6 +225,8 @@ export type Bareme = {
   absence_rule: "exclude" | "zero";
   remedial_enabled: boolean;
   remedial_rule: "best" | "replace";
+  /** Le repêchage s'ouvre en dessous de ce pourcentage ; `null` : à tous. */
+  remedial_max_percentage: string | null;
   active: boolean;
   categories: {
     category_id: string;

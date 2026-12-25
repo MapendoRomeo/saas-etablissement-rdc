@@ -13,11 +13,10 @@ import { APLATS } from "@/components/patterns/aplats";
 import { Avancement } from "@/components/patterns/avancement";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { SectionPage } from "@/components/patterns/page";
 import { StatusBadge, Statut } from "@/components/patterns/status-badge";
 import { BoutonFichier } from "@/features/famille/bouton-fichier";
-import { Ligne, SqueletteAplats } from "@/features/famille/ligne";
+import { Ligne, SqueletteAplats, Valeur } from "@/features/famille/ligne";
 import { FRAICHEUR, formatDateSimple, nomFichier } from "@/features/famille/textes";
 import type { Facture, FinancesEnfant, Paiement } from "@/features/famille/types";
 import { telecharger } from "@/lib/api/client";
@@ -85,9 +84,9 @@ function Soldes({
             </dt>
             {/* La taille suit la largeur de l'aplat : des millions de francs tiennent. */}
             <dd className="@container pt-1">
-              <GrandChiffre className="[font-size:clamp(1.75rem,14cqi,3.75rem)]">
+              <Valeur className="text-[length:clamp(1.75rem,14cqi,3.75rem)] leading-[1.1] tracking-[-0.035em]">
                 {formatMontant(total.balance_minor, total.currency)}
-              </GrandChiffre>
+              </Valeur>
             </dd>
             {total.overdue_minor > 0 ? (
               <dd className="pt-2">

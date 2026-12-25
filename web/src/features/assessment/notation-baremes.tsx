@@ -26,7 +26,7 @@ import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { enChamp } from "@/features/assessment/outils";
+import { enChamp, enDecimal } from "@/features/assessment/outils";
 import { useGrades, type GradeNotation } from "@/features/assessment/structure";
 import type {
   Bareme,
@@ -49,6 +49,19 @@ const MODELES: Record<
 
 const maximum = decimalRequis("Indiquez un maximum supérieur à zéro.", 9999.99);
 
+/** Vide : le repêchage est ouvert à tous. */
+const seuilRepechage = z
+  .string()
+  .trim()
+  .refine(
+    (texte) =>
+      texte === "" ||
+      (/^\d{1,3}(?:[.,]\d{1,2})?$/.test(texte) &&
+        Number(enDecimal(texte)) > 0 &&
+        Number(enDecimal(texte)) <= 100),
+    "Indiquez un pourcentage entre 0 et 100, ou laissez vide.",
+  );
+
 const schema = z.object({
   grade_id: choixRequis("Choisissez un grade."),
   section_id: z.string(),
@@ -59,6 +72,7 @@ const schema = z.object({
   absence_rule: choixRequis("Choisissez comment compter une absence."),
   remedial_enabled: z.boolean(),
   remedial_rule: z.string(),
+  remedial_max_percentage: seuilRepechage,
   active: z.boolean(),
 });
 
@@ -123,6 +137,7 @@ function FormulaireBareme({
       absence_rule: bareme?.absence_rule ?? "",
       remedial_enabled: bareme?.remedial_enabled ?? false,
       remedial_rule: bareme?.remedial_rule ?? "best",
+      remedial_max_percentage: enChamp(bareme?.remedial_max_percentage),
       active: bareme?.active ?? true,
     } satisfies Valeurs,
   });
@@ -135,6 +150,10 @@ function FormulaireBareme({
       ...saisie,
       section_id: saisie.section_id || null,
       subject_id: saisie.subject_id || null,
+      remedial_max_percentage:
+        saisie.remedial_enabled && saisie.remedial_max_percentage
+          ? enDecimal(saisie.remedial_max_percentage)
+          : null,
       categories: categories
         .filter((c) => saisie.remedial_enabled || c.kind !== "remedial")
         .map((c) => ({
@@ -283,17 +302,26 @@ function FormulaireBareme({
         aide="Désactivé, aucune colonne de repêchage n'apparaît au bulletin."
       />
       {repechage ? (
-        <ChampChoix
-          nom="remedial_rule"
-          libelle="Note retenue après repêchage"
-          options={[
-            {
-              valeur: "best",
-              libelle: "La meilleure, entre l'examen et le repêchage",
-            },
-            { valeur: "replace", libelle: "Toujours celle du repêchage" },
-          ]}
-        />
+        <>
+          <ChampTexte
+            nom="remedial_max_percentage"
+            libelle="Ouvert en dessous de (%)"
+            facultatif
+            inputMode="decimal"
+            aide="Pourcentage de l'élève dans le cours, avant repêchage. Vide : ouvert à tous."
+          />
+          <ChampChoix
+            nom="remedial_rule"
+            libelle="Note retenue après repêchage"
+            options={[
+              {
+                valeur: "best",
+                libelle: "La meilleure, entre l'examen et le repêchage",
+              },
+              { valeur: "replace", libelle: "Toujours celle du repêchage" },
+            ]}
+          />
+        </>
       ) : null}
       {bareme && !verrouille ? (
         <ChampInterrupteur nom="active" libelle="Barème actif" />

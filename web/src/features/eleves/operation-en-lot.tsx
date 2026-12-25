@@ -276,6 +276,17 @@ function FormulaireLot({
     .filter(({ status }) => status === "active" || status === "planned")
     .map(({ id, name }) => ({ valeur: id, libelle: name }));
   const cible = classesCible.find((classe) => classe.id === class_id);
+  const nombre =
+    retenues.length > 0
+      ? pluriel(retenues.length, "élève", "élèves")
+      : "les élèves";
+  const actions = (
+    <ActionsFormulaire
+      libelle={changement ? `Changer ${nombre}` : `Réinscrire ${nombre}`}
+      surAnnulation={() => router.push("/eleves/inscriptions")}
+      desactive={retenues.length === 0}
+    />
+  );
 
   return (
     <CorpsPage largeur="formulaire">
@@ -410,27 +421,20 @@ function FormulaireLot({
           </SectionPage>
         ) : null}
 
-        <BarreActions
-          resume={
-            source_class && lignes.length > 0
-              ? `${retenues.length} sur ${pluriel(lignes.length, "élève", "élèves")}${
-                  cible?.capacity
-                    ? ` · ${cible.display_name} : ${cible.student_count} sur ${cible.capacity} places`
-                    : ""
-                }`
-              : null
-          }
-        >
-          <ActionsFormulaire
-            libelle={
-              changement
-                ? `Changer ${pluriel(retenues.length, "élève", "élèves")}`
-                : `Réinscrire ${pluriel(retenues.length, "élève", "élèves")}`
-            }
-            surAnnulation={() => router.push("/eleves/inscriptions")}
-            desactive={retenues.length === 0}
-          />
-        </BarreActions>
+        {source_class && lignes.length > 0 ? (
+          <BarreActions
+            resume={`${retenues.length} sur ${pluriel(lignes.length, "élève", "élèves")}${
+              cible?.capacity
+                ? ` · ${cible.display_name} : ${cible.student_count} sur ${cible.capacity} places`
+                : ""
+            }`}
+          >
+            {actions}
+          </BarreActions>
+        ) : (
+          // Rien à résumer : la barre flottante ne ferait que cacher la page.
+          actions
+        )}
       </Formulaire>
       <ConfirmDialog
         open={pleine !== null}

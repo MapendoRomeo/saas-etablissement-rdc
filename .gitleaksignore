@@ -1,3 +1,5 @@
 # Faux positifs vérifiés un par un : une empreinte par ligne, jamais un motif.
 # Mot de passe inventé d'un compte créé puis détruit par le test de réinitialisation.
 c00fca39414e14009fd7b600862f1b5275ca8451:backend/crates/socle/src/alertes_compte_tests.rs:generic-api-key:169
+# Numéro d'envoi inventé (en-tête Idempotency-Key) dans un test du relais.
+37f1ef77c07b0a209a792a90a7990a9152ba30ac:web/tests/unit/relais-api.test.ts:generic-api-key:174

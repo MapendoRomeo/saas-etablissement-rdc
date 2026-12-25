@@ -131,6 +131,7 @@ describe("notation", () => {
         maxima_scheme: "20_20_40_80",
         absence_rule: "exclude",
         remedial_enabled: false,
+        remedial_max_percentage: null,
         pass_threshold: "50",
         categories: [
           { category_id: "ca-1", max_score: "20" },

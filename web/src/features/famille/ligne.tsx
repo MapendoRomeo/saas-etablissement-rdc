@@ -87,9 +87,8 @@ export function Ligne({
 }
 
 /**
- * Un chiffre dans une ligne ou dans un anneau : le nombre, puis son unité plus
- * petite. `GrandChiffre` impose la taille du chiffre unique d'un écran ; ici
- * elle vient de la classe reçue.
+ * Une valeur et son unité, plus petite : note, pourcentage, montant. La taille
+ * vient de la classe reçue, et le texte n'est écrit qu'une fois dans la page.
  */
 export function Valeur({
   children,

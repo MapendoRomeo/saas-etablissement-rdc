@@ -21,7 +21,7 @@ import {
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
-import { BarreActions, useAvertissementSortie } from "@/components/patterns/barre-actions";
+import { useAvertissementSortie } from "@/components/patterns/barre-actions";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { CorpsPage, EntetePage, SectionPage } from "@/components/patterns/page";
 import { AccesRefuse } from "@/components/shell/acces-refuse";
@@ -305,14 +305,12 @@ function Inscription() {
               )}
             </SectionPage>
 
-            <BarreActions>
-              <ActionsFormulaire
-                libelle="Inscrire l'élève"
-                libelleEnCours="Inscription…"
-                desactive={creer.isSuccess}
-                surAnnulation={() => router.push("/eleves")}
-              />
-            </BarreActions>
+            <ActionsFormulaire
+              libelle="Inscrire l'élève"
+              libelleEnCours="Inscription…"
+              desactive={creer.isSuccess}
+              surAnnulation={() => router.push("/eleves")}
+            />
           </div>
           <ApercuInscription classes={classes} reprises={reprises} />
         </div>

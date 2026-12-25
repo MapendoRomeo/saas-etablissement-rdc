@@ -94,17 +94,26 @@ function Fiche({ eleve }: { eleve: Eleve }) {
       <EntetePage
         titre={eleve.display_name}
         avant={<Initiales nom={eleve.display_name} taille="lg" />}
-        contexte={[
-          inscription ? (
-            <span key="classe" className="font-semibold text-texte-1">
-              {inscription.class.display_name}
+        contexte={
+          // L'étiquette se détache seule : sans point médian, elle passe à la
+          // ligne au téléphone sans laisser un point orphelin.
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span>
+              {inscription ? (
+                <>
+                  <span className="font-semibold text-texte-1">
+                    {inscription.class.display_name}
+                  </span>
+                  <span aria-hidden="true"> · </span>
+                </>
+              ) : null}
+              <span className="whitespace-nowrap tabular">
+                {eleve.matricule}
+              </span>
             </span>
-          ) : null,
-          <span key="matricule" className="tabular">
-            {eleve.matricule}
-          </span>,
-          <EtatEleve key="etat" eleve={eleve} />,
-        ]}
+            <EtatEleve eleve={eleve} />
+          </span>
+        }
         actions={
           <>
             {modifier}

@@ -165,13 +165,15 @@ describe("relais API — transmission", () => {
   });
 
   it("transmet corps, clé d'idempotence, If-Match et step-up", async () => {
+    // Numéro d'envoi, unique par saisie : ce n'est pas un secret.
+    const envoi = "envoi-12345678";
     installerApi(() => json({ id: "p-1" }, 201));
     const reponse = await POST(
       requete("/api/v1/finance/payments", {
         methode: "POST",
         corps: '{"amount_minor":125000}',
         cookies: `${COOKIES}; saas_stepup=preuve-recente`,
-        entetes: { "Idempotency-Key": "cle-12345678", "If-Match": '"7"' },
+        entetes: { "Idempotency-Key": envoi, "If-Match": '"7"' },
       }),
     );
     expect(reponse.status).toBe(201);
@@ -181,7 +183,7 @@ describe("relais API — transmission", () => {
       '{"amount_minor":125000}',
     );
     expect(entetes.get("Content-Type")).toBe("application/json");
-    expect(entetes.get("Idempotency-Key")).toBe("cle-12345678");
+    expect(entetes.get("Idempotency-Key")).toBe(envoi);
     expect(entetes.get("If-Match")).toBe('"7"');
     expect(entetes.get("X-Step-Up-Token")).toBe("preuve-recente");
   });

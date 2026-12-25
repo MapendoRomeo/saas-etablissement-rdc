@@ -26,26 +26,54 @@ import {
 import { LIGNES_DE_PERSONNES, Personne } from "@/features/eleves/personne";
 import type { Enfant, Tuteur } from "@/features/eleves/types";
 import { usePermissions } from "@/lib/session";
+import { cn } from "@/lib/utils";
+
+function LienTelephone({
+  numero,
+  className,
+}: {
+  numero: string;
+  className?: string;
+}) {
+  return (
+    <a
+      href={lienTelephone(numero)}
+      className={cn(
+        "font-medium tabular underline-offset-4 hover:underline",
+        className,
+      )}
+    >
+      {formatTelephone(numero)}
+    </a>
+  );
+}
 
 const COLONNES: readonly Colonne<Tuteur>[] = [
   {
     cle: "name",
     titre: "Tuteur",
     className: "font-semibold",
-    rendu: (t) => <Personne nom={t.person.display_name} />,
+    // Au téléphone, le numéro se lit sous le nom, prêt à être appelé.
+    rendu: (t) => (
+      <>
+        <Personne nom={t.person.display_name} />
+        {t.phone ? (
+          <LienTelephone
+            numero={t.phone}
+            className="relative inline-flex min-h-8 items-center text-small text-action after:absolute after:-inset-x-2 after:-inset-y-1.5 md:hidden"
+          />
+        ) : null}
+      </>
+    ),
   },
   {
     cle: "phone",
     titre: "Téléphone",
-    className: "tabular whitespace-nowrap",
+    mobile: "masquee",
+    className: "whitespace-nowrap",
     rendu: (t) =>
       t.phone ? (
-        <a
-          href={lienTelephone(t.phone)}
-          className="font-medium underline-offset-4 hover:underline"
-        >
-          {formatTelephone(t.phone)}
-        </a>
+        <LienTelephone numero={t.phone} />
       ) : (
         <span className="text-texte-3">Aucun</span>
       ),
@@ -91,7 +119,14 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
     cle: "account",
     titre: "Accès",
     mobile: "valeur",
-    rendu: (t) => <EtatCompte compte={t.account} />,
+    // Au téléphone, seuls l'invitation et l'accès actif sont signalés.
+    rendu: (t) => (
+      <span
+        className={t.account.status === "none" ? "max-md:sr-only" : undefined}
+      >
+        <EtatCompte compte={t.account} />
+      </span>
+    ),
   },
 ];
 

@@ -41,7 +41,7 @@ function Bilan({ classes }: { classes: readonly ClasseSuivie[] }) {
   const placees = somme("planned_hours");
   const prevues = somme("expected_hours");
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+    <div className="grid gap-3 md:grid-cols-3">
       <Tuile
         aplat="menthe"
         titre="Classes publiées"
@@ -79,7 +79,6 @@ function Bilan({ classes }: { classes: readonly ClasseSuivie[] }) {
             ? "Chaque classe est publiée, sans conflit"
             : `${reprises > 1 ? "classes" : "classe"} à établir, en conflit ou sans enseignant`
         }
-        className={prevues > 0 ? "max-md:col-span-2" : undefined}
       >
         {/* Ce qui reste à reprendre est la part hachurée. */}
         <Registre

@@ -12,10 +12,7 @@ import {
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
-import {
-  BarreActions,
-  useAvertissementSortie,
-} from "@/components/patterns/barre-actions";
+import { useAvertissementSortie } from "@/components/patterns/barre-actions";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { CorpsPage, EntetePage, SectionPage } from "@/components/patterns/page";
 import { AccesRefuse } from "@/components/shell/acces-refuse";
@@ -125,12 +122,10 @@ function FormulaireEleve({
           </RangeeChamps>
         </ChampsComplementsEleve>
       </SectionPage>
-      <BarreActions>
-        <ActionsFormulaire
-          libelle="Enregistrer la fiche"
-          surAnnulation={retour}
-        />
-      </BarreActions>
+      <ActionsFormulaire
+        libelle="Enregistrer la fiche"
+        surAnnulation={retour}
+      />
     </Formulaire>
   );
 }
