@@ -61,11 +61,13 @@ async fn un_module_non_souscrit_est_ferme_dans_l_application_servie() {
             assert_eq!(corps["code"], "MODULE_NOT_SUBSCRIBED", "{chemin}");
         }
     }
-    // Le cœur du produit et l'accueil restent ouverts.
+    // Le cœur du produit et l'accueil restent ouverts, comme la copie des données : elles
+    // sont à l'école, quelle que soit son offre (FR-SBS-006).
     for chemin in [
         "/api/v1/students",
         "/api/v1/school",
         "/api/v1/reports/dashboard",
+        "/api/v1/school/data-exports",
     ] {
         let (statut, corps) = lire(&banc, directeur, chemin).await;
         assert_eq!(statut, StatusCode::OK, "{chemin} : {corps}");

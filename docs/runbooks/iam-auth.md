@@ -1616,13 +1616,15 @@ portée (US-03-03), mais son application aux routes de ressources métier
 et les ressources concernées (US-06+) ; `scope_id` n'est pas encore vérifié
 contre une entité existante (aucune table de structure scolaire à ce stade).
 
-### 4.30 `GET /api/v1/users` — membres et invitations en attente (US-03-05)
+### 4.30 `GET /api/v1/users` et `GET /api/v1/invitations` — membres et invitations en attente (US-03-05)
 
 - **Contexte** : session Bearer + permission `user.read` (droits résolus par
   `charger_droits_acteur` : propriétaire = les 91 permissions de tenant ;
   membre non propriétaire = union de ses rôles attribués — US-03-06.)
 - **Réponse `200`** :
-  `{ "users": [{ "id", "membership_id", "email", "status", "is_owner", "last_login_at", "joined_at", "invited_by", "created_at", "updated_at" }], "invitations": [{ "id", "email", "role_code", "expires_at", "created_at" }] }`.
+  `{ "items": [{ "id", "membership_id", "email", "display_name", "status", "is_owner", "last_login_at", "joined_at", "invited_by", "created_at", "updated_at" }], "page", "page_size", "total" }`.
+  Les invitations en attente se lisent par `GET /api/v1/invitations`, même
+  enveloppe : `{ "id", "email", "role_code", "expires_at", "created_at" }`.
   `status` vaut `invited`, `active`, `suspended` ou `archived` (l'appartenance
   `revoked` est présentée `archived`) ; les invitations sont `pending` et non
   échues, sans aucun jeton ni hachage.
@@ -1950,10 +1952,11 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   sans permission `403 FORBIDDEN` (la liste renvoie `403` via
   `iam_permissions_globales_utilisateur` ; la fonction de liste ne renvoie
   aucune ligne sans permission).
-- **Liste** : `GET /api/v1/platform/tenants` renvoie `200 { "tenants": [ {
+- **Liste** : `GET /api/v1/platform/tenants` renvoie `200 { "items": [ {
   "id", "code", "name", "status", "establishment_type", "country", "domain",
   "activated_at", "suspended_at", "archived_at", "created_at",
-  "updated_at" } ] }`, dates ISO 8601 UTC, triés par création décroissante.
+  "updated_at" } ], "page", "page_size", "total" }`, dates ISO 8601 UTC, triés
+  par création décroissante.
 - **Corps d'une transition** : `{ "reason": "…" }` ; le motif est obligatoire,
   espaces de bord retirés, 5 à 500 caractères (`422 VALIDATION_ERROR` sinon).
   Un identifiant non UUID ou inconnu renvoie `404 TENANT_NOT_FOUND`.

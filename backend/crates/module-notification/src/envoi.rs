@@ -110,10 +110,11 @@ fn decider(ligne: &AEnvoyer, courrier: bool) -> Result<&str, &'static str> {
     if !voulu {
         return Err("e-mail non souhaité pour ce type");
     }
-    if ligne.lue {
+    // Un message imposé part même lu : qui tient la session d'un autre le lirait avant lui.
+    if ligne.lue && !type_connu.email_impose() {
         return Err("notification déjà lue dans l'application");
     }
-    if !ligne.etablissement_actif {
+    if !ligne.etablissement_actif && !type_connu.ecole_fermee {
         return Err("établissement non actif");
     }
     let Some(adresse) = ligne.adresse.as_deref() else {
@@ -331,9 +332,11 @@ mod tests {
     }
 
     #[test]
-    fn la_securite_du_compte_part_malgre_une_preference_contraire() {
+    fn la_securite_du_compte_part_malgre_une_preference_contraire_et_meme_deja_lue() {
         let mut securite = ligne("account.security");
         securite.email_choisi = Some(false);
+        assert!(decider(&securite, true).is_ok());
+        securite.lue = true;
         assert!(decider(&securite, true).is_ok());
     }
 
@@ -353,6 +356,19 @@ mod tests {
             modifier(&mut cas);
             assert!(decider(&cas, true).is_err());
         }
+    }
+
+    /// École suspendue, personne n'ouvre sa boîte : l'e-mail est le seul moyen de le dire.
+    #[test]
+    fn la_fermeture_d_une_ecole_part_par_e_mail_meme_ecole_fermee() {
+        for type_code in ["subscription.access_changed", "platform.message"] {
+            let mut fermee = ligne(type_code);
+            fermee.etablissement_actif = false;
+            assert!(decider(&fermee, true).is_ok(), "{type_code}");
+        }
+        let mut couper = ligne("subscription.access_changed");
+        couper.email_choisi = Some(false);
+        assert!(decider(&couper, true).is_ok(), "ne se coupe pas");
     }
 
     #[test]

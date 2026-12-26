@@ -103,9 +103,10 @@ ni école, ni compte, ni message.
 | `telephone_prevenu` | accepté par le fournisseur |
 | `telephone_desactive` | jeton refusé : application désinstallée ou réinstallée. Normal, en petit nombre |
 | `telephone_non_prevenu` | échec, avec son motif ; repris avec un délai croissant pendant une heure environ s'il est passager |
+| `telephones_echus_retires` | téléphones de sessions arrivées à échéance (trente jours), retirés par le passage horaire |
 
-Le jeton d'un téléphone n'est jamais journalisé, et il est effacé de la base dès qu'il
-ne sert plus.
+Le jeton d'un téléphone n'est jamais journalisé. Il est effacé de la base dès qu'il ne
+sert plus ; pour une session arrivée à échéance, dans l'heure.
 
 | Motif | Cause probable | Que faire |
 |---|---|---|

@@ -121,7 +121,7 @@ pub async fn inscrire(
               device_name)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (tenant_id, user_id, token_hash)
-         DO UPDATE SET session_id = excluded.session_id,
+         DO UPDATE SET session_id = excluded.session_id, platform = excluded.platform,
                        environment = excluded.environment, token = excluded.token,
                        device_name = coalesce(excluded.device_name, device_tokens.device_name),
                        registered_at = now(), disabled_at = NULL, disabled_reason = NULL

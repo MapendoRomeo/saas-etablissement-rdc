@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 
 use module_document::Services;
 use module_document::analyse::{self, Demande, EVENEMENT_DEMANDE, EVENEMENT_RECU};
+use module_document::conservation::{self, Bilan};
 use module_notification::envoi::{self, EVENEMENT_NOTIFICATION, Envois};
 use module_notification::evenements::{self, Evenement, Issue, TENTATIVES_MAX};
 use module_notification::push::{self, Mesure};
 use module_reporting::arriere_plan::{self, EVENEMENT_EXPORT, Fichiers};
+use module_reporting::ecole::{self, EVENEMENT_COPIE};
 use socle::AppState;
 use tenant_db::TenantDb;
 use tokio::sync::{Semaphore, watch};
@@ -22,9 +24,14 @@ use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 /// Événements traités en même temps. Un document occupe jusqu'à 40 Mo.
 const SIMULTANES: usize = 8;
-/// Un gros export occupe plus de cent mégaoctets : jamais deux à la fois.
+/// Un gros export, ou une archive de la copie d'une école, occupe plus de cent
+/// mégaoctets : jamais deux à la fois.
 static UN_EXPORT: Semaphore = Semaphore::const_new(1);
 const DELAI_TRAITEMENT: Duration = Duration::from_secs(240);
+/// La copie d'une école lit tous ses tableaux d'un seul instant : elle ne se coupe pas. Son
+/// événement redevient libre après cinq minutes, mais la copie donne signe de vie : qui le
+/// reprend alors attend.
+const DELAI_COPIE: Duration = Duration::from_secs(30 * 60);
 const DELAI_ARRET: Duration = Duration::from_secs(30);
 const PERIODE_ENTRETIEN: Duration = Duration::from_secs(3600);
 /// L'alerte `WorkerArrete` part après trois minutes sans battement.
@@ -118,7 +125,12 @@ async fn traiter_un(taches: Arc<Taches>, evenement: Evenement) {
     } else {
         let (contexte, copie) = (taches.clone(), evenement.clone());
         let mut tache = tokio::spawn(async move { aiguiller(&contexte, &copie).await });
-        match timeout(DELAI_TRAITEMENT, &mut tache).await {
+        let delai = if evenement.event_type == EVENEMENT_COPIE {
+            DELAI_COPIE
+        } else {
+            DELAI_TRAITEMENT
+        };
+        match timeout(delai, &mut tache).await {
             Ok(Ok(issue)) => issue,
             Ok(Err(_)) => Err("arrêt inattendu du traitement".to_string()),
             Err(_) => {
@@ -160,17 +172,21 @@ async fn aiguiller(taches: &Taches, evenement: &Evenement) -> Result<Issue, Stri
                 .await
                 .map(issue)
         }
-        EVENEMENT_EXPORT => {
+        EVENEMENT_EXPORT | EVENEMENT_COPIE => {
             let Ok(_place) = UN_EXPORT.try_acquire() else {
                 return Ok(Issue::Reporte {
                     delai_secondes: 15,
                     motif: "un autre export est en préparation".to_string(),
                 });
             };
-            let fichiers = &taches.documents.stockage;
-            arriere_plan::traiter(&taches.etat, fichiers, &demande(evenement))
-                .await
-                .map(issue)
+            let (etat, fichiers) = (&taches.etat, &taches.documents.stockage);
+            let demande = demande(evenement);
+            if evenement.event_type == EVENEMENT_COPIE {
+                ecole::traiter(etat, fichiers, &demande).await
+            } else {
+                arriere_plan::traiter(etat, fichiers, &demande).await
+            }
+            .map(issue)
         }
         autre => Err(format!("aucun traitement pour « {autre} »")),
     }
@@ -205,6 +221,7 @@ async fn abandonner(taches: &Taches, evenement: &Evenement, motif: &str) -> Resu
             let fichiers = &taches.documents.stockage;
             arriere_plan::abandonner(&taches.db, fichiers, &demande(evenement)).await
         }
+        EVENEMENT_COPIE => ecole::abandonner(&taches.db, &demande(evenement)).await,
         _ => analyse::abandonner(&taches.db, &demande(evenement), motif).await,
     }
 }
@@ -250,10 +267,13 @@ fn journaliser_telephones(mesure: &Mesure) {
 }
 
 /// Chaque heure : purge des événements traités, échéances d'abonnement, factures
-/// en retard, contrats à terme, téléphones de sessions échues, mesures des
-/// téléphones et exports arrivés à échéance. Rejouable, donc sans risque avec
-/// plusieurs workers.
+/// en retard, dates des affectations, contrats à terme, téléphones de sessions échues, mesures des
+/// téléphones, demandes d'inscription d'école et exports arrivés à échéance,
+/// fichiers des documents supprimés et envois jamais confirmés. Rejouable, donc sans
+/// risque avec plusieurs workers.
 pub async fn entretenir(db: TenantDb, fichiers: Fichiers, mut arret: watch::Receiver<bool>) {
+    // Un délai illisible n'efface rien : le processus refuse d'ailleurs de démarrer.
+    let conservation_jours = conservation::delai_depuis_env().ok();
     let mut horloge = interval(PERIODE_ENTRETIEN);
     horloge.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -275,12 +295,15 @@ pub async fn entretenir(db: TenantDb, fichiers: Fichiers, mut arret: watch::Rece
             Ok(echeances) => tracing::info!(echeances, "factures_en_retard_signalees"),
             Err(erreur) => tracing::error!(%erreur, "factures_en_retard_impossibles"),
         }
+        if let Err(erreur) = module_staff::accorder_affectations(&db).await {
+            tracing::error!(%erreur, "affectations_impossibles");
+        }
         match module_staff::signaler_contrats(&db).await {
             Ok(0) => {}
             Ok(contrats) => tracing::info!(contrats, "contrats_a_terme_signales"),
             Err(erreur) => tracing::error!(%erreur, "contrats_a_terme_impossibles"),
         }
-        match Ok::<i64, sqlx::Error>(0) {
+        match push::retirer_echus(db.pool()).await {
             Ok(0) => {}
             Ok(telephones) => tracing::info!(telephones, "telephones_echus_retires"),
             Err(erreur) => tracing::error!(%erreur, "telephones_echus_impossibles"),
@@ -289,10 +312,30 @@ pub async fn entretenir(db: TenantDb, fichiers: Fichiers, mut arret: watch::Rece
             Ok(mesures) => mesures.iter().for_each(journaliser_telephones),
             Err(erreur) => tracing::error!(%erreur, "telephones_mesures_impossibles"),
         }
+        match socle::demandes::effacer_echues(db.pool()).await {
+            Ok(0) => {}
+            Ok(demandes) => tracing::info!(demandes, "demandes_ecole_effacees"),
+            Err(erreur) => tracing::error!(%erreur, "demandes_ecole_impossibles"),
+        }
         match arriere_plan::effacer_echus(&db, &fichiers).await {
             Ok(0) => {}
             Ok(fichiers) => tracing::info!(fichiers, "exports_echus_effaces"),
             Err(erreur) => tracing::error!(%erreur, "exports_echus_impossibles"),
+        }
+        match ecole::effacer_echues(&db, &fichiers).await {
+            Ok(0) => {}
+            Ok(fichiers) => tracing::info!(fichiers, "copies_echues_effacees"),
+            Err(erreur) => tracing::error!(%erreur, "copies_echues_impossibles"),
+        }
+        if let (Some(stockage), Some(jours)) = (&fichiers, conservation_jours) {
+            match conservation::faire_le_menage(&db, stockage, jours).await {
+                Ok(bilan) if bilan == Bilan::default() => {}
+                Ok(Bilan {
+                    supprimes,
+                    abandonnes,
+                }) => tracing::info!(supprimes, abandonnes, "documents_effaces"),
+                Err(erreur) => tracing::error!(%erreur, "documents_menage_impossible"),
+            }
         }
     }
 }

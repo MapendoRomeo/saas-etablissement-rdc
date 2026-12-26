@@ -125,6 +125,32 @@ Suivre `ConnexionsSaturees`, `LecturesLentes` et `FileEnRetard` dans
 [`alertes.md`](alertes.md). Ne pas relever les limites de débit pour « laisser passer » :
 elles empêchent une école de prendre tout le service.
 
+### 4.5 Second facteur perdu, plus assez de codes de secours
+
+Sans téléphone, deux codes de secours suffisent : un pour se connecter, un autre pour
+« Mon compte », « Remplacer mon second facteur ». Avec moins, seul le support peut aider :
+
+1. **Vérifier son identité par un autre canal que l'e-mail** : appeler un numéro déjà connu,
+   ou la direction de son école. Une demande arrivée par e-mail ne prouve rien : la boîte a
+   pu être prise.
+2. Mot de passe oublié aussi : le lui faire changer d'abord (« Mot de passe oublié » sur l'écran
+   de connexion). Un nouveau mot de passe annule le lien de l'étape 4.
+3. Plateforme, « Support », « Débloquer un compte » : son adresse exacte, et comment son
+   identité a été vérifiée. Chacune de ses écoles lit ce motif dans son journal.
+4. Un lien part à son adresse, valable une heure et une seule fois. Rien n'est retiré :
+   l'ancien second facteur sert jusqu'à ce qu'elle ait donné son mot de passe et activé le
+   nouveau, ce qui ferme toutes ses sessions.
+5. Aucun message reçu : vérifier l'adresse et l'envoi des e-mails, puis recommencer. Une
+   nouvelle demande annule la précédente.
+
+Droit : `saas.support.access` (`SUPER_ADMIN`). Personne ne se débloque soi-même : il faut
+toujours au moins deux administrateurs de la plateforme. S'il n'en reste qu'un et qu'il est
+bloqué, en nommer un autre avec `compte-plateforme` ([`infrastructure.md`](infrastructure.md),
+§ 3.4), qui le débloquera.
+
+Un appel qui presse, qui refuse d'être rappelé, ou un compte qui n'a rien demandé : traiter
+comme un compte détourné (§ 4.2).
+
 ## 5. Prévenir les écoles et les familles
 
 Modèles prêts à envoyer : [dossier de sortie](../planning/dossier-de-sortie.md), § 5. Trois

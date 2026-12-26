@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 use socle::garde_fous;
 use socle::mail::ENVOIS;
-use socle::metrics::{Metrics, TransportCompte};
+use socle::metrics::Metrics;
 use socle::state::{AppState, AuthConfig, ReadinessConfig};
 use sqlx::postgres::PgPoolOptions;
 use tenant_db::TenantDb;
@@ -70,17 +70,15 @@ async fn main() -> anyhow::Result<()> {
     let redis_url = non_empty_env("REDIS_URL");
     let garde_fous = Arc::new(garde_fous::GardeFous::depuis_env(redis_url.as_deref())?);
 
-    let metrics = Arc::new(Metrics::default());
-    let messagerie = module_notification::smtp::transport_depuis_env()
-        .context("configuration SMTP invalide (voir .env.example)")?;
     let state = AppState {
         tenant_db: TenantDb::new(pool),
         readiness: ReadinessConfig {
             redis_url,
             s3_endpoint: non_empty_env("S3_ENDPOINT"),
         },
-        metrics: metrics.clone(),
-        mailer: Arc::new(TransportCompte::nouveau(messagerie, metrics)),
+        metrics: Arc::new(Metrics::default()),
+        mailer: module_notification::smtp::transport_depuis_env()
+            .context("configuration SMTP invalide (voir .env.example)")?,
         auth: AuthConfig::depuis_env()?,
         garde_fous,
     };

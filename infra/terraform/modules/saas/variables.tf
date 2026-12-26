@@ -98,8 +98,14 @@ variable "redis" {
 }
 
 variable "fichiers" {
-  description = "Jours pendant lesquels un fichier remplacé ou effacé reste récupérable, et durée des copies de sauvegarde."
-  type        = object({ versions = number, copies = number })
+  description = "En jours : attente avant d'effacer le fichier d'un document supprimé, durée de son ancienne version dans S3, durée des copies de sauvegarde."
+  type        = object({ suppression = number, versions = number, copies = number })
+
+  # Le worker refuse de démarrer avec une autre valeur : autant le savoir avant.
+  validation {
+    condition     = var.fichiers.suppression >= 30 && var.fichiers.suppression <= 3650 && floor(var.fichiers.suppression) == var.fichiers.suppression
+    error_message = "fichiers.suppression : un nombre entier de jours, de 30 à 3650."
+  }
 }
 
 variable "sauvegarde" {

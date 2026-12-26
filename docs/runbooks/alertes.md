@@ -42,12 +42,12 @@ neuve.
 | Base | `BaseLente` | plus de 100 ms pour répondre à une requête vide | 5 min | Majeure | DevOps / SRE (à nommer) | § 4 |
 | Base | `EspaceBase` | moins de 20 % d'espace libre ; 10 % : Critique | 10 min | Majeure | DevOps / SRE (à nommer) | AWS (§ 5) |
 | Base | `RequetesLentes` | plus de 20 requêtes SQL de plus d'une seconde | en 15 min | Mineure | Backend Rust (à nommer) | existe (journaux) |
-| Files | `WorkerArrete` | aucun passage du worker depuis 3 min | immédiat | Majeure | DevOps / SRE (à nommer) | § 4 |
+| Files | `WorkerArrete` | aucun passage du worker depuis 3 min | 1 min | Majeure | DevOps / SRE (à nommer) | § 4 |
 | Files | `FileEnRetard` | un événement attend depuis plus de 5 min | 5 min | Majeure | DevOps / SRE (à nommer) | § 4 |
 | Files | `TraitementsEnEchec` | plus de 10 événements d'un même type en échec | 10 min | Majeure | DevOps / SRE (à nommer) | § 4 |
 | Files | `TraitementBloque` | un événement n'aboutit pas depuis plus d'une heure | 10 min | Majeure | Backend Rust (à nommer) | § 4 |
 | Files | `EvenementsAbandonnes` | un événement abandonné de plus en une heure | immédiat | Majeure | Backend Rust (à nommer) | § 4 ; existe dans les journaux |
-| Files | `MesuresAbsentes` | l'API n'expose plus l'état de la file | 10 min | Mineure | DevOps / SRE (à nommer) | § 4 |
+| Files | `MesuresAbsentes` | l'API n'expose plus l'état de la file, ou plus rien n'appelle `/health/ready` | 10 min | Mineure | DevOps / SRE (à nommer) | § 4 |
 | Sauvegardes | `SauvegardeEnEchec` | une exécution du workflow échoue | immédiat | Majeure | DevOps / SRE (à nommer) | existe, **branchée** |
 | Sauvegardes | `SauvegardeAbsente` | aucune sauvegarde réussie depuis 30 h | immédiat | Critique | DevOps / SRE (à nommer) | AWS (§ 5) |
 | Sauvegardes | `RepriseEnRetard` | dernier journal archivé vieux de plus de 15 min, ou aucun archivage | 10 min | Critique | DevOps / SRE (à nommer) | § 4, à recouper avec AWS |
@@ -112,12 +112,16 @@ sum(increase(http_requests_total{route="/health/ready",status="503"}[2m])) > 0
 or min(db_up) == 0
 ```
 
-`/health/ready` doit être appelée au moins toutes les 30 secondes, sinon rien n'est
-compté. Le répartiteur, lui, surveille `/health/live` : l'API sait servir sans Redis,
-et retirer toutes les instances pour une panne de Redis couperait le service.
+`/health/ready` doit être appelée au moins toutes les 30 secondes (tâche
+« sonde-dependances », § 5), sinon rien n'est compté : ni Redis, ni le stockage, ni les
+migrations. `MesuresAbsentes` prévient si cette tâche manque. Le répartiteur, lui, surveille
+`/health/live` : l'API sait servir sans Redis, et retirer toutes les instances pour une
+panne de Redis couperait le service.
 
 1. `curl -s https://<api>/health/ready` : le champ `checks` nomme la panne. Le journal
-   `readiness_check_failed` la donne aussi, avec son heure de début.
+   `readiness_check_failed` la donne aussi, avec son heure de début. Tout y est `ok` : une
+   seule instance de l'API a perdu la base ; ses journaux disent `base_injoignable` ou
+   `base_muette`.
 2. `database: error` : ouvrir RDS (état, bascule en cours, connexions). Base arrêtée ou
    perdue : [`backup-restore.md`](backup-restore.md), § 7.1.
 3. `migrations: pending` : la version déployée attend une migration. Relancer la tâche
@@ -348,14 +352,18 @@ technique) et le motif.
 
 ```promql
 absent(outbox_oldest_due_age_seconds)
+or
+absent(probe_success{job="sonde-dependances"})
 ```
 
-Sans ces mesures, les autres alertes sur la file se taisent.
+Sans ces mesures, les autres alertes sur la file se taisent, et `DependanceEnPanne` ne voit
+plus que la base. Le résumé de l'alerte dit laquelle manque.
 
 1. `db_up` vaut 0 : suivre `DependanceEnPanne`, cette alerte n'en est que la suite.
 2. `db_up` vaut 1 : chercher `mesures_illisibles` ou `mesures_trop_lentes` dans les
    journaux de l'API. Le plus souvent, une migration manque.
 3. Rien du tout : la collecte ne lit plus `/metrics`. Vérifier le réseau privé.
+4. « Plus rien n'appelle /health/ready » : remettre la tâche « sonde-dependances » (§ 5).
 
 Les tâches horaires (échéances d'abonnement, factures en retard, contrats à terme,
 exports périmés) n'ont pas de mesure. Un journal `ERROR` finissant par `_impossible` ou
@@ -400,10 +408,11 @@ le stockage, contrôler la date du dernier `storage-manifest.json`.
 
 ```promql
 max(db_wal_archive_age_seconds) > 900
-or (max(db_up) == 1 unless max(db_wal_archive_age_seconds))
+or (max(db_server_connections) unless max(db_wal_archive_age_seconds))
 ```
 
-La seconde ligne voit une base qui répond mais n'archive pas du tout.
+La seconde ligne voit une base qui n'archive pas du tout : l'API vient de lire son état et
+n'y a trouvé aucun archivage. Des mesures illisibles relèvent de `MesuresAbsentes`.
 
 Le RPO de 15 minutes repose sur la restauration à un instant donné de RDS, qui envoie ses
 journaux toutes les cinq minutes. La mesure vient de PostgreSQL et n'a jamais été essayée
@@ -447,10 +456,10 @@ sum(increase(account_emails_total{result="failed"}[15m])) > 3
 Invitations, mots de passe oubliés et vérifications d'adresse partent de l'API, sans passer
 par la file : un envoi refusé n'est pas réessayé.
 
-Les notifications partent par le même serveur, mais du worker. Un refus définitif, comme un
-mot de passe `SMTP_*` expiré (code 535), y clôt l'e-mail sans reprise ni abandon : la file
-paraît saine. Cette alerte est alors le seul signal ; le journal `email_refuse` du worker
-le confirme.
+Les notifications partent par le même serveur, mais du worker, qui les reprend pendant une
+heure environ : une panne ou un mot de passe `SMTP_*` expiré (code 535) déclenche aussi
+`TraitementsEnEchec`. Seule une adresse que le serveur refuse est close sans reprise :
+journal `email_refuse`.
 
 1. Vérifier `SMTP_*` et l'état du fournisseur.
 2. Une fois rétabli, demander aux personnes de refaire leur demande, et aux écoles de
@@ -521,10 +530,27 @@ pour ces alertes. Fichiers : à partir de `backend/crates/`.
 | Mesure | Source | Sert à |
 |---|---|---|
 | Sonde externe sur l'API et le site | outil à choisir, hébergé hors d'AWS | `ServiceInjoignable` |
+| Appel de `/health/ready` toutes les 30 secondes au plus | la même sonde, tâche « sonde-dependances » | `DependanceEnPanne` : rien d'autre ne l'appelle |
 | `FreeStorageSpace`, `DatabaseConnections`, `CPUUtilization` | CloudWatch, `AWS/RDS` | `EspaceBase`, diagnostic |
 | `NumberOfBackupJobsCompleted`, `NumberOfBackupJobsFailed` | CloudWatch, `AWS/Backup` | `SauvegardeAbsente` |
 | `LatestRestorableTime` | API de RDS | recouper `RepriseEnRetard` |
 | Filtres sur les journaux JSON | collecte à mettre en place | `RequetesLentes`, tâches horaires |
+
+Les alarmes d'`infra/terraform/` partent par e-mail, sans Prometheus. Chacune a la gravité,
+le propriétaire et la procédure d'une alerte du § 2. Leur nom commence par celui de
+l'environnement :
+
+| Alarme AWS | Alerte à suivre (§ 3) |
+|---|---|
+| `api-absente`, `site-absent`, `erreurs-repartiteur` | `ServiceInjoignable` |
+| `erreurs-5xx` | `ErreursServeur` |
+| `latence-api` | `EcrituresLentes` |
+| `base-processeur` | `BaseLente` |
+| `base-disque` | `EspaceBase` |
+| `base-connexions` | `ConnexionsSaturees` |
+| `worker-absent` | `WorkerArrete` |
+| `limites-de-debit` | `LimiteurIndisponible` |
+| `backup-job-failed` | `SauvegardeEnEchec` |
 
 `/metrics` n'est pas authentifiée : elle se lit depuis le réseau privé et ne se publie
 jamais sur le répartiteur ([`deploy-staging.md`](deploy-staging.md), § 5.1).
@@ -551,7 +577,7 @@ non plus.
 |---|---|
 | Voir vertes en CI les mesures du § 4 | Backend Rust |
 | Créer l'environnement, la collecte et la sonde externe, puis y charger `infra/alertes/` | DevOps / SRE, une fois le compte AWS ouvert |
-| Poser `EspaceBase`, `RequetesLentes` et `SauvegardeAbsente` dans CloudWatch | DevOps / SRE |
+| Poser `RequetesLentes`, `SauvegardeAbsente` et le palier à 10 % d'`EspaceBase` dans CloudWatch ; celui à 20 % est écrit dans `infra/terraform/` | DevOps / SRE |
 | Nommer les propriétaires et choisir le canal ([`incidents.md`](incidents.md), § 1) | Product Owner |
 | Provoquer chaque alerte une fois en staging et noter le résultat | DevOps / SRE et QA |
 | Revoir les seuils après un mois de mesures | Responsable technique |

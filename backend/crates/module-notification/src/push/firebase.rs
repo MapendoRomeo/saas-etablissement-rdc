@@ -222,7 +222,7 @@ fn classer(statut: u16, corps: &Value) -> ErreurPush {
         .map(code_sur);
     // Une API non activée ou un rôle absent se refuse avant Firebase : seul l'état
     // général de Google dit alors pourquoi.
-    let etat = code.unwrap_or("sans motif");
+    let etat = code.unwrap_or_else(|| code_sur(&corps["error"]["status"]));
     let motif = format!("refus de Firebase ({statut}, {etat})");
     // Le message est figé dans le code : seul le jeton peut être invalide, sauf si
     // Firebase désigne un autre champ.

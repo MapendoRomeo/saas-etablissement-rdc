@@ -77,6 +77,12 @@ override_resource {
   }
 }
 
+# Un ARN à lui, pour voir qui peut le lire ; les autres secrets partagent le même.
+override_resource {
+  target = aws_secretsmanager_secret.tous["database-url"]
+  values = { arn = "arn:aws:secretsmanager:af-south-1:000000000000:secret:proprietaire-AbCdEf" }
+}
+
 variables {
   environnement     = "staging"
   protection        = false
@@ -89,7 +95,7 @@ variables {
   budget_mensuel    = 100
   journaux_jours    = 30
   redis             = { type = "cache.t4g.micro", noeuds = 1 }
-  fichiers          = { versions = 7, copies = 35 }
+  fichiers          = { suppression = 30, versions = 7, copies = 35 }
   sauvegarde        = { quotidienne = 7, mensuelle = 35 }
   services = {
     api    = { cpu = 256, memoire = 512, instances = 1 }
@@ -105,6 +111,7 @@ run "staging" {
       "STAGING_API_CONTAINER_NAME", "STAGING_API_SERVICE", "STAGING_API_TASK_DEFINITION", "STAGING_API_URL",
       "STAGING_AWS_REGION", "STAGING_BACKUP_ALERT_TOPIC_ARN", "STAGING_BACKUP_BUCKET", "STAGING_BACKUP_ROLE_ARN",
       "STAGING_BACKUP_VAULT", "STAGING_ECR_REGISTRY", "STAGING_ECS_CLUSTER", "STAGING_ECS_SECURITY_GROUPS",
+      "STAGING_OPERATIONS_CONTAINER_NAME", "STAGING_OPERATIONS_TASK_DEFINITION",
       "STAGING_PRIVATE_SUBNETS", "STAGING_RDS_INSTANCE_ARN", "STAGING_S3_BUCKET", "STAGING_WEB_CONTAINER_NAME",
       "STAGING_WEB_SERVICE", "STAGING_WEB_TASK_DEFINITION", "STAGING_WEB_URL", "STAGING_WORKER_CONTAINER_NAME",
       "STAGING_WORKER_SERVICE", "STAGING_WORKER_TASK_DEFINITION",
@@ -137,6 +144,25 @@ run "staging" {
     error_message = "Aucun compartiment public."
   }
 
+  # Déposer un document et le relire dans la visionneuse, depuis le site et lui seul.
+  assert {
+    condition = [
+      for r in aws_s3_bucket_cors_configuration.documents.cors_rule : [r.allowed_methods, r.allowed_origins]
+    ] == [[toset(["GET", "PUT"]), toset(["https://staging.exemple.invalid"])]]
+    error_message = "Le navigateur dépose (PUT) et lit (GET) un fichier, depuis le site seulement."
+  }
+
+  # Le worker efface en écrasant : PutObject le permet, sous tenants/ seulement. Aucun
+  # droit Delete, ni sur les anciennes versions.
+  assert {
+    condition = (
+      [for s in data.aws_iam_policy_document.stockage.statement : [s.actions, s.resources] if s.sid == "Fichiers"]
+      == [[toset(["s3:GetObject", "s3:PutObject"]), toset(["${aws_s3_bucket.tous["documents"].arn}/tenants/*"])]]
+      && !anytrue([for a in flatten(data.aws_iam_policy_document.stockage.statement[*].actions) : can(regex("Delete|Version|[*]", a))])
+    )
+    error_message = "L'application lit, écrit et écrase sous tenants/, sans pouvoir détruire une version."
+  }
+
   # Même contrôle que le travail validate-secrets du pipeline.
   assert {
     condition = alltrue(flatten([
@@ -149,14 +175,37 @@ run "staging" {
     error_message = "Aucun secret en clair dans une définition de tâche."
   }
 
+  # Moindre privilège (PRD § 11) : le compte propriétaire voit toutes les écoles.
   assert {
-    condition = (
-      contains(jsondecode(aws_ecs_task_definition.tous["worker"].container_definitions)[0].secrets[*].name, "DATABASE_URL")
-      && !contains(jsondecode(aws_ecs_task_definition.tous["api"].container_definitions)[0].secrets[*].name, "DATABASE_URL")
-      && contains(jsondecode(aws_ecs_task_definition.tous["api"].container_definitions)[0].secrets[*].name, "APP_DATABASE_URL")
-      && length(jsondecode(aws_ecs_task_definition.tous["web"].container_definitions)[0].secrets) == 0
-    )
-    error_message = "Le compte propriétaire ne va qu'au worker (migrations), app_rw à l'API et au worker, rien au site."
+    condition = jsonencode({
+      for nom, t in aws_ecs_task_definition.tous : nom => flatten([
+        for c in jsondecode(t.container_definitions) : [for v in c.secrets : v.name if endswith(v.name, "DATABASE_URL")]
+      ])
+      }) == jsonencode({
+      api = ["APP_DATABASE_URL"], web = [], worker = ["APP_DATABASE_URL"], operations = ["DATABASE_URL"]
+    })
+    error_message = "Le compte propriétaire ne va qu'à « operations », app_rw à l'API et au worker, rien au site."
+  }
+
+  # La vraie barrière : sans ce droit, ECS ne démarre pas une tâche qui demande ce secret.
+  assert {
+    condition = toset([
+      for nom, p in data.aws_iam_policy_document.execution : nom
+      if contains(flatten(p.statement[*].resources), aws_secretsmanager_secret.tous["database-url"].arn)
+    ]) == toset(["operations", "role-app"])
+    error_message = "Seules « operations » et « role-app » peuvent lire le secret du compte propriétaire."
+  }
+
+  assert {
+    condition     = toset(keys(aws_ecs_service.tous)) == toset(["api", "web", "worker"])
+    error_message = "« operations » n'a pas de service : elle ne tourne qu'à la demande."
+  }
+
+  assert {
+    condition = [
+      for s in data.aws_iam_policy_document.github.statement : one(s.resources) if contains(s.actions, "ecs:RunTask")
+    ] == ["${aws_ecs_task_definition.tous["operations"].arn_without_revision}:*"]
+    error_message = "GitHub ne lance que « operations »."
   }
 
   # Les deux moitiés de la règle de garde-fous-reseau.md § 2.5.
@@ -184,9 +233,9 @@ run "staging" {
   # Commande à recopier dans un terminal : ce qui suit --overrides est du JSON.
   assert {
     condition = jsondecode(split("'", split("--overrides ", output.tache_compte_plateforme)[1])[1]) == {
-      containerOverrides = [{ name = "worker", command = ["/usr/local/bin/compte-plateforme", "ADRESSE", "SUPER_ADMIN"] }]
+      containerOverrides = [{ name = "operations", command = ["/usr/local/bin/compte-plateforme", "ADRESSE", "SUPER_ADMIN"] }]
     }
-    error_message = "La commande du premier accès vise le conteneur du worker."
+    error_message = "La commande du premier accès vise le conteneur d'« operations »."
   }
 
   assert {
@@ -239,8 +288,11 @@ run "production" {
   }
 
   assert {
-    condition     = jsondecode(aws_ecs_task_definition.tous["worker"].container_definitions)[*].name == ["worker", "clamav"]
-    error_message = "L'antivirus accompagne le worker."
+    condition = (
+      jsondecode(aws_ecs_task_definition.tous["worker"].container_definitions)[*].name == ["worker", "clamav"]
+      && jsondecode(aws_ecs_task_definition.tous["operations"].container_definitions)[*].name == ["operations"]
+    )
+    error_message = "L'antivirus accompagne le worker, pas les migrations."
   }
 }
 

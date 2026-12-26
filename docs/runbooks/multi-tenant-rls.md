@@ -67,7 +67,7 @@
 
 | Variable | Rôle PostgreSQL | Usage | Où |
 |---|---|---|---|
-| `DATABASE_URL` | Propriétaire des tables (migrations) | `migrate`, `seed-demo`, sauvegardes/restauration | Local `.env`, secret AWS Secrets Manager (worker/migration), CI |
+| `DATABASE_URL` | Propriétaire des tables (migrations) | `migrate`, `compte-plateforme`, `seed-demo`, sauvegardes/restauration | Local `.env`, secret AWS Secrets Manager (tâches `operations` et `role-app` seulement), CI |
 | `APP_DATABASE_URL` | `app_rw` (moindre privilège) | `api`, `worker` (runtime) | Local `.env`, secret AWS Secrets Manager (api + worker) |
 
 - La migration `0002_tenant_rls.sql` crée `app_rw` si absent, et lui rend
@@ -111,9 +111,9 @@ Le mot de passe ne transite jamais par une migration ni par le dépôt.
   Secrets Manager et l'injecter dans les définitions de tâche `api` et
   `worker` (bloc `secrets`, nom `APP_DATABASE_URL`). Le job `validate-secrets`
   du workflow `Deploy staging` refuse un déploiement si `APP_DATABASE_URL`
-  manque ou n'est pas injectée via Secrets Manager ; la définition worker doit
-  aussi conserver `DATABASE_URL` (rôle propriétaire) pour le job `migrate` qui
-  réutilise cette définition.
+  manque ou n'est pas injectée via Secrets Manager, ou si un service reçoit
+  `DATABASE_URL` : le rôle propriétaire ne va qu'à la tâche `operations`, qui
+  exécute `migrate`.
 - **Rotation** : mettre à jour le secret dans Secrets Manager puis exécuter,
   avec le rôle propriétaire et un mot de passe fourni hors ligne :
   ```sql

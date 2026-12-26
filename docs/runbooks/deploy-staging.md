@@ -12,7 +12,7 @@
   `CI` sur `main` (`workflow_run`, `types: [completed]`), uniquement si la CI
   est **verte**. Une PR ne déclenche jamais de déploiement.
 - **Migrations avant l'application** : le job `migrate` exécute une tâche ECS
-  Fargate dédiée (image `worker`, commande surchargée
+  Fargate dédiée (définition `operations`, image `worker`, commande surchargée
   `["/usr/local/bin/migrate"]`) avant que `deploy` ne mette à jour les services
   `api`, `web` et `worker`. Si la migration échoue, aucun service n'est mis à
   jour.
@@ -30,9 +30,9 @@
 | Job | Rôle |
 |---|---|
 | `images (api, worker, web)` | Construit et pousse les images vers ECR (`sha-<commit>`) avec `GIT_SHA` en argument de build. Cibles : `backend/Dockerfile` (`api`, `worker`) et `web/Dockerfile` (`runner`, Next.js standalone). |
-| `validate-secrets` | Lit les task definitions de référence `api`, `web` et `worker` (`aws ecs describe-task-definition`) et **échoue** si `api` ne reçoit pas `APP_DATABASE_URL` ou si `worker` ne reçoit pas `APP_DATABASE_URL` et `DATABASE_URL` via des `valueFrom` AWS Secrets Manager (US-04-01 : rôle applicatif `app_rw` sans `BYPASSRLS` pour api/worker, rôle propriétaire pour le job `migrate`), ou si une variable d'environnement en clair évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`, `private_key`, `credential`). Détails : [`secrets-supply-chain.md`](secrets-supply-chain.md) § 2.4 et [`multi-tenant-rls.md`](multi-tenant-rls.md). |
-| `migrate` (`needs: [images, validate-secrets]`) | Enregistre une nouvelle révision de la task definition worker avec l'image du commit, puis lance une tâche ECS ponctuelle exécutant `/usr/local/bin/migrate`. Échoue si le code de sortie est non nul ou si les secrets sont mal configurés. Expose l'ARN de la task definition worker au job suivant. |
-| `deploy` | Enregistre les nouvelles révisions `api` et `web`, met à jour les services ECS `api`, `web` et `worker`, attend `services-stable`, puis exécute les smoke tests. |
+| `validate-secrets` | Lit les task definitions de référence `api`, `web`, `worker` et `operations` (`aws ecs describe-task-definition`) et **échoue** si `api` ou `worker` ne reçoit pas `APP_DATABASE_URL` depuis AWS Secrets Manager (`valueFrom`), si `operations` n'en reçoit pas `DATABASE_URL`, si un service reçoit `DATABASE_URL` (US-04-01 : rôle applicatif `app_rw` sans `BYPASSRLS` pour les services, rôle propriétaire pour la seule tâche `operations`), ou si une variable d'environnement en clair évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`, `private_key`, `credential`). Détails : [`secrets-supply-chain.md`](secrets-supply-chain.md) § 2.4 et [`multi-tenant-rls.md`](multi-tenant-rls.md). |
+| `migrate` (`needs: [images, validate-secrets]`) | Enregistre une nouvelle révision de la task definition `operations` avec l'image `worker` du commit, puis lance une tâche ECS ponctuelle exécutant `/usr/local/bin/migrate`. Échoue si le code de sortie est non nul ou si les secrets sont mal configurés. |
+| `deploy` | Enregistre les nouvelles révisions `api`, `web` et `worker`, met à jour les trois services ECS, attend `services-stable`, puis exécute les smoke tests. |
 | `rollback` | Sur déclenchement manuel uniquement : pour chaque service, sélectionne la révision active la plus récente différente de la révision courante, met à jour le service et vérifie la santé. |
 
 ### Smoke tests post-déploiement
@@ -70,7 +70,7 @@ staging (`af-south-1`) :
 
 - cluster ECS Fargate et services `api`, `web`, `worker` (task definitions
   de référence existantes, avec variables/secrets injectés depuis AWS Secrets
-  Manager) ;
+  Manager), et task definition `operations`, sans service, pour `migrate` ;
 - dépôts ECR `saas-staging/api`, `saas-staging/worker`, `saas-staging/web` ;
 - sous-réseaux privés et groupe de sécurité permettant aux tâches Fargate
   d'atteindre RDS PostgreSQL (et le serveur SMTP/S3 selon les services) ;
@@ -98,8 +98,8 @@ branches de déploiement à `main`, puis renseigner :
 | `STAGING_ECR_REGISTRY` | Registre ECR, ex. `<compte>.dkr.ecr.af-south-1.amazonaws.com` |
 | `STAGING_ECS_CLUSTER` | Nom du cluster ECS staging |
 | `STAGING_API_SERVICE`, `STAGING_WEB_SERVICE`, `STAGING_WORKER_SERVICE` | Noms des services ECS |
-| `STAGING_API_TASK_DEFINITION`, `STAGING_WEB_TASK_DEFINITION`, `STAGING_WORKER_TASK_DEFINITION` | Familles des task definitions de référence |
-| `STAGING_API_CONTAINER_NAME`, `STAGING_WEB_CONTAINER_NAME`, `STAGING_WORKER_CONTAINER_NAME` | Noms de conteneurs (défaut `api`, `web`, `worker`) |
+| `STAGING_API_TASK_DEFINITION`, `STAGING_WEB_TASK_DEFINITION`, `STAGING_WORKER_TASK_DEFINITION`, `STAGING_OPERATIONS_TASK_DEFINITION` | Familles des task definitions de référence |
+| `STAGING_API_CONTAINER_NAME`, `STAGING_WEB_CONTAINER_NAME`, `STAGING_WORKER_CONTAINER_NAME`, `STAGING_OPERATIONS_CONTAINER_NAME` | Noms de conteneurs (défaut `api`, `web`, `worker`, `operations`) |
 | `STAGING_PRIVATE_SUBNETS` | Sous-réseaux privés séparés par des virgules |
 | `STAGING_ECS_SECURITY_GROUPS` | Groupes de sécurité séparés par des virgules |
 | `STAGING_API_URL`, `STAGING_WEB_URL` | URLs publiques staging (smoke tests) |
@@ -112,12 +112,12 @@ branches de déploiement à `main`, puis renseigner :
 
 Aucun autre secret n'est stocké dans GitHub ni dans le dépôt :
 `APP_DATABASE_URL` (rôle applicatif `app_rw`), `DATABASE_URL` (rôle
-propriétaire, job `migrate`), `REDIS_URL`, clés S3/SMTP, etc. sont fournis aux
+propriétaire, tâche `operations`), `REDIS_URL`, clés S3/SMTP, etc. sont fournis aux
 conteneurs par AWS Secrets Manager au travers du bloc `secrets` des task
-definitions. Le job `validate-secrets` refuse tout déploiement dont la task
-definition `api` ne référence pas `APP_DATABASE_URL`, dont la task definition
-`worker` ne référence pas `APP_DATABASE_URL` et `DATABASE_URL` depuis Secrets
-Manager, ou qui contient un secret en clair. Procédure détaillée, exemple de
+definitions. Le job `validate-secrets` refuse le déploiement si `api` ou `worker`
+ne reçoit pas `APP_DATABASE_URL` depuis Secrets Manager, si `operations` n'en
+reçoit pas `DATABASE_URL`, si un service reçoit `DATABASE_URL`, ou si une task
+definition contient un secret en clair. Procédure détaillée, exemple de
 task definition, rôles IAM et rotation :
 [`docs/runbooks/secrets-supply-chain.md`](secrets-supply-chain.md) ; rôles
 PostgreSQL et provisionnement du mot de passe `app_rw` :
@@ -136,6 +136,7 @@ démarrage.
 | `WEB_PUBLIC_URL` | oui | oui | Base des liens envoyés par e-mail |
 | `S3_*` | oui | oui | Dépôt et téléchargement par URL signée, lecture par l'analyse |
 | `CLAMAV_ADDR` | | oui | `hôte:port` de clamd. Sans lui, un document déposé reste « en attente d'analyse » |
+| `DOCUMENTS_CONSERVATION_JOURS` | | oui | Jours entre la suppression d'un document et l'effacement de son fichier : 30 par défaut, de 30 à 3650. Ce qu'il en reste ensuite : [`infrastructure.md`](infrastructure.md) § 4.1 |
 | `WORKER_POLL_SECONDS` | | oui | Attente quand la file d'événements est vide (2 s) |
 | `API_DB_MAX_CONNECTIONS` | oui | | Connexions PostgreSQL au plus, 20 par défaut ; à dimensionner avec le nombre d'instances |
 | `API_TRUSTED_PROXY_HOPS` | oui | | **`1` derrière un répartiteur AWS**, pour le site comme pour les téléphones. Sans lui (`0`), l'API ne connaît que deux adresses, celle du répartiteur et celle du site : limites communes à tous, journal d'audit sans adresse utile |
@@ -186,8 +187,8 @@ python -c "import tomllib; tomllib.load(open('.gitleaks.toml','rb')); print('TOM
   environnement GitHub `staging` non encore configuré ; les task definitions,
   rôles et sous-réseaux sont des prérequis ops décrits au § 4. Les task
   definitions devront injecter `APP_DATABASE_URL` (rôle `app_rw`, US-04-01)
-  pour `api` et `worker`, et conserver `DATABASE_URL` (rôle propriétaire) sur
-  `worker` pour le job `migrate`.
+  pour `api` et `worker`, et `DATABASE_URL` (rôle propriétaire) pour
+  `operations` seulement.
 - **Images Docker non construites localement** le 2026-12-18 (démon Docker
   arrêté) : les Dockerfiles sont fournis (multi-étapes, utilisateur non root
   UID 10001) et le build Next.js standalone web est vérifié localement via

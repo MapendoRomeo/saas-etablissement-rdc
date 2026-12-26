@@ -49,8 +49,16 @@ resource "aws_ecs_cluster" "principal" {
   }
 }
 
+# Les trois services, et `operations`, lancée à la demande : `migrate` par le pipeline,
+# `compte-plateforme` à la main. Avec role-app, elle est seule à recevoir le compte
+# propriétaire de la base, qui voit toutes les écoles ; elle n'a pas de service.
+locals {
+  taches = merge(var.services, { operations = { cpu = 256, memoire = 512 } })
+  depot  = { for nom in keys(local.taches) : nom => nom == "operations" ? "worker" : nom }
+}
+
 resource "aws_cloudwatch_log_group" "tous" {
-  for_each = toset(concat(keys(var.services), ["role-app"]))
+  for_each = toset(concat(keys(local.taches), ["role-app"]))
 
   name              = "/saas/${var.environnement}/${each.key}"
   retention_in_days = var.journaux_jours
@@ -124,24 +132,27 @@ locals {
       port = null
       env = merge(
         local.communes,
+        { DOCUMENTS_CONSERVATION_JOURS = tostring(var.fichiers.suppression) },
         var.antivirus ? { CLAMAV_ADDR = "127.0.0.1:3310" } : {},
         var.apple == null ? {} : { APNS_TEAM_ID = var.apple.equipe, APNS_KEY_ID = var.apple.cle_id },
       )
       secrets = merge(
         local.secrets_communs,
-        # Le propriétaire de la base ne sert qu'aux tâches ponctuelles, `migrate` et
-        # `compte-plateforme`, lancées avec cette même définition. Le pipeline l'exige
-        # (validate-secrets).
-        { DATABASE_URL = local.secret["database-url"] },
         # Les clés d'envoi vers les téléphones : au worker seul.
         var.firebase_projet == null ? {} : { FCM_CREDENTIALS = local.secret["fcm-credentials"] },
         var.apple == null ? {} : { APNS_PRIVATE_KEY = local.secret["apns-private-key"] },
       )
     }
+    # Rien de plus que ce que lisent `migrate` et `compte-plateforme`. Lancée sans
+    # commande, l'image démarrerait le worker, qui s'arrête faute d'APP_DATABASE_URL.
+    operations = {
+      port    = null
+      env     = {}
+      secrets = { DATABASE_URL = local.secret["database-url"] }
+    }
   }
 
-  # ClamAV dans la tâche du worker : joignable de lui seul. Son arrêt n'arrête pas le
-  # worker, et la tâche `migrate`, qui l'embarque aussi, ne l'attend pas.
+  # ClamAV dans la tâche du worker : joignable de lui seul. Son arrêt n'arrête pas le worker.
   antivirus = {
     name              = "clamav"
     image             = "clamav/clamav:1.5.5"
@@ -160,7 +171,7 @@ locals {
 }
 
 resource "aws_ecs_task_definition" "tous" {
-  for_each = var.services
+  for_each = local.taches
 
   family                   = "${local.nom}-${each.key}"
   requires_compatibilities = ["FARGATE"]
@@ -178,7 +189,7 @@ resource "aws_ecs_task_definition" "tous" {
   container_definitions = jsonencode(concat(
     [{
       name         = each.key
-      image        = "${aws_ecr_repository.tous[each.key].repository_url}:${var.image_en_service}"
+      image        = "${aws_ecr_repository.tous[local.depot[each.key]].repository_url}:${var.image_en_service}"
       essential    = true
       portMappings = [for p in [local.reglages[each.key].port] : { containerPort = p, protocol = "tcp" } if p != null]
       environment  = [for n, v in local.reglages[each.key].env : { name = n, value = v }]
@@ -298,12 +309,10 @@ resource "aws_ecs_task_definition" "role_app" {
 
 locals {
   # Secrets lus par chaque tâche, sans la clé JSON qui suit éventuellement l'ARN.
-  secrets_lus = {
-    api      = distinct([for v in values(local.reglages.api.secrets) : join(":", slice(split(":", v), 0, 7))])
-    web      = []
-    worker   = distinct([for v in values(local.reglages.worker.secrets) : join(":", slice(split(":", v), 0, 7))])
-    role-app = [local.secret["database-url"], local.secret["mot-de-passe-app-rw"]]
-  }
+  secrets_lus = merge(
+    { for nom, r in local.reglages : nom => distinct([for v in values(r.secrets) : join(":", slice(split(":", v), 0, 7))]) },
+    { role-app = [local.secret["database-url"], local.secret["mot-de-passe-app-rw"]] },
+  )
 }
 
 data "aws_iam_policy_document" "ecs" {
@@ -336,7 +345,7 @@ data "aws_iam_policy_document" "execution" {
     content {
       sid       = "Image"
       actions   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-      resources = [aws_ecr_repository.tous[each.key].arn]
+      resources = [aws_ecr_repository.tous[local.depot[each.key]].arn]
     }
   }
 

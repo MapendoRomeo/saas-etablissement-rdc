@@ -53,7 +53,7 @@ ni par les variables d'environnement des workflows.
 | Variable injectée | Type | Contenu | Priorité |
 |---|---|---|---|
 | `APP_DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle applicatif `app_rw` (sans `SUPERUSER`/`BYPASSRLS`, non propriétaire — US-04-01) | **Obligatoire** pour `api` et `worker` |
-| `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle propriétaire (migrations, seed) | **Obligatoire** pour `worker` (job `migrate` exécuté depuis sa task definition) ; non injectée dans `api` |
+| `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle propriétaire (migrations, seed) | **Obligatoire** pour `operations` (`migrate`, `compte-plateforme`) ; **refusée** dans `api`, `web` et `worker` |
 | `REDIS_URL` | en clair | Adresse d'ElastiCache dans le réseau privé. Elle ne contient aucun mot de passe : ElastiCache n'en propose pas sans TLS, que le client de l'API ne parle pas ([`infrastructure.md`](infrastructure.md) § 4) | Recommandé |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | secret (`secret`) | Clé d'un compte IAM limité à un compartiment, dans `saas/<environnement>/s3`. L'application signe elle-même ses adresses et ne sait pas utiliser le jeton d'un rôle de tâche ; à changer chaque année | **Obligatoire** pour `api` et `worker` |
 | `AUTH_JWT_SECRET` | secret (`secret`) | Secret HS256 de signature des jetons d'accès et tickets de sélection (US-02-04), **≥ 32 caractères aléatoires** ; **obligatoire** au démarrage de l'API (l'API refuse de démarrer s'il manque ou est trop court). Jamais dans le dépôt ni dans les journaux ; la valeur d'`.env.example` est factice et réservée au développement local. Rotation : mettre à jour le secret puis redéployer (les jetons émis avant rotation deviennent invalides — reconnexion) | **Obligatoire** pour `api` |
@@ -92,11 +92,12 @@ Exemple de task definition (extrait) :
 }
 ```
 
-La task definition `worker` reçoit **les deux** secrets de base de données :
-`APP_DATABASE_URL` (rôle `app_rw`, vérifié au démarrage du worker) et
-`DATABASE_URL` (rôle propriétaire, utilisé uniquement par la commande
-`/usr/local/bin/migrate` et `/usr/local/bin/compte-plateforme`). Le provisionnement du mot de
-passe de `app_rw` et sa rotation sont décrits dans
+Les services permanents ne reçoivent que `APP_DATABASE_URL` (rôle `app_rw`, vérifié au
+démarrage de l'API et du worker). `DATABASE_URL`, le compte propriétaire, voit toutes les
+écoles : seules deux tâches lancées à la demande l'ont, `operations`
+(`/usr/local/bin/migrate` et `/usr/local/bin/compte-plateforme`) et `role-app`, qui règle
+le mot de passe de `app_rw` ([`infrastructure.md`](infrastructure.md) § 3.4). Le
+provisionnement de ce mot de passe et sa rotation sont décrits dans
 [`multi-tenant-rls.md`](multi-tenant-rls.md) § 2.1.
 
 - **Notifications des téléphones** : un groupe de réglages incomplet, ou un secret vide,
@@ -119,12 +120,13 @@ passe de `app_rw` et sa rotation sont décrits dans
 Le workflow `.github/workflows/deploy-staging.yml` exécute le job
 `validate-secrets` avant `migrate` et `deploy`. Il lit les task definitions de
 référence (`STAGING_API_TASK_DEFINITION`, `STAGING_WEB_TASK_DEFINITION`,
-`STAGING_WORKER_TASK_DEFINITION`) et **échoue** si :
+`STAGING_WORKER_TASK_DEFINITION`, `STAGING_OPERATIONS_TASK_DEFINITION`) et
+**échoue** si :
 
-- `api` ne reçoit pas `APP_DATABASE_URL` via un `valueFrom` désignant
+- `api` ou `worker` ne reçoit pas `APP_DATABASE_URL` via un `valueFrom` désignant
   AWS Secrets Manager (`secretsmanager`), ou ;
-- `worker` ne reçoit pas `APP_DATABASE_URL` **et** `DATABASE_URL` via des
-  `valueFrom` désignant AWS Secrets Manager (`secretsmanager`), ou ;
+- `operations` ne reçoit pas `DATABASE_URL` de la même façon, ou ;
+- `api`, `web` ou `worker` reçoit `DATABASE_URL`, ou ;
 - un conteneur définit en clair une variable d'environnement dont le nom
   évoque un secret (`secret`, `password`, `token`, `database_url`, `api_key`,
   `private_key`, `credential`).

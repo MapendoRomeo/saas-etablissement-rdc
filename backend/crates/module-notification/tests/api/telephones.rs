@@ -309,6 +309,34 @@ async fn une_panne_se_reprend_plus_tard_sans_doubler_ce_qui_est_parti() {
     );
 }
 
+/// Firebase peut changer le jeton d'un téléphone entre deux essais : c'est toujours le
+/// même téléphone, il ne reçoit pas le message une seconde fois.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_jeton_renouvele_entre_deux_essais_ne_double_pas_le_message() {
+    let banc = banc().await;
+    let parent = banc.compte("PARENT").await;
+    let fournisseurs = Fournisseurs::demarrer().await;
+    let envois = fournisseurs.envois(&banc);
+    let ancien = android(&banc, &parent).await;
+    let en_panne = iphone(&banc, &autre_session(&banc, &parent).await).await;
+    fournisseurs.serveur.prevoir(&en_panne, 503, "", 1);
+    deposer(&banc, &[parent.user_id], "reportcard.published", "Bulletin").await;
+    let evenement = dernier(&banc).await;
+    traiter(&envois, &evenement).await.expect_err("panne");
+    let nouveau = android(&banc, &parent).await;
+    assert_eq!(traiter(&envois, &evenement).await, Ok(Issue::Termine));
+    let recus = [&ancien, &nouveau, &en_panne].map(|jeton| fournisseurs.recus(jeton));
+    assert_eq!(recus, [1, 0, 2]);
+    // Le message suivant lui parvient bien, avec son nouveau jeton.
+    deposer(&banc, &[parent.user_id], "reportcard.published", "Bulletin").await;
+    assert_eq!(
+        traiter(&envois, &dernier(&banc).await).await,
+        Ok(Issue::Termine)
+    );
+    assert_eq!(fournisseurs.recus(&nouveau), 1);
+}
+
 /// « Trop de messages » vise un téléphone, pas le fournisseur : les autres sont
 /// prévenus tout de suite, même si celui-là ne se libère jamais.
 #[tokio::test]
@@ -690,6 +718,10 @@ async fn aucun_jeton_n_apparait_dans_les_journaux_l_audit_ou_les_erreurs() {
         .with_ansi(false)
         .with_writer(move || ecrire.clone())
         .finish();
+    // Avec un seul abonné, `tracing` n'interroge que celui du fil courant : un événement
+    // émis d'abord par un autre test serait ignoré ici aussi. Un second abonné l'oblige à
+    // les consulter tous.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     // Un seul fil par test : tout ce qui suit écrit dans ce journal.
     let _garde = tracing::subscriber::set_default(abonne);
 

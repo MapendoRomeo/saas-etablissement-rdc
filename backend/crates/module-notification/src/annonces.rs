@@ -201,7 +201,11 @@ async fn resoudre(op: &mut Operation<'_>, cible: &Cible) -> Result<Vec<Uuid>, Er
                              JOIN class_subjects cs
                                ON cs.tenant_id = ta.tenant_id AND cs.id = ta.class_subject_id
                             WHERE ta.tenant_id = t.tenant_id AND ta.teacher_id = t.id
-                              AND ta.status = 'active' AND cs.active AND cs.class_id = ANY($2)))
+                              AND ta.status = 'active' AND cs.active AND cs.class_id = ANY($2))
+                 OR EXISTS (SELECT 1 FROM tenant_courant() ecole
+                             CROSS JOIN LATERAL remplacements_en_vigueur(
+                                 $1, (now() AT TIME ZONE ecole.timezone)::date) r
+                            WHERE r.substitute_id = t.id AND r.class_id = ANY($2)))
          ) comptes
          JOIN tenant_memberships m
            ON m.tenant_id = $1 AND m.user_id = comptes.user_id AND m.status = 'active'",

@@ -3,12 +3,14 @@
 
 use std::time::{Duration, Instant};
 
+use axum::Router;
 use axum::http::Version;
+use axum::response::Redirect;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use module_notification::push::{
-    ErreurPush, JetonTelephone, MessagePush, PasserellePush, Plateforme, Telephone, passerelles,
-    plateformes,
+    Apple, ErreurPush, Firebase, JetonTelephone, MessagePush, PasserellePush, Plateforme,
+    Telephone, passerelles, plateformes,
 };
 use ring::signature::{
     ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256, RsaKeyPair, UnparsedPublicKey,
@@ -258,12 +260,13 @@ async fn la_signature_d_apple_est_gardee_puis_refaite_si_elle_est_refusee() {
 /// une panne ne doit pas retirer tous les téléphones d'une école.
 #[tokio::test]
 async fn seul_un_refus_du_jeton_condamne_le_jeton() {
-    use ErreurPush::{Definitive, JetonInvalide, Temporaire};
+    use ErreurPush::{Definitive, JetonInvalide, Sature, Temporaire};
     let serveur = FauxServeur::demarrer().await;
     let google = firebase(&serveur);
     let (cupertino, _) = apple(&serveur, &serveur);
     let genre = |erreur: &ErreurPush| match erreur {
         JetonInvalide => "jeton",
+        Sature(_) => "sature",
         Temporaire(_) => "temporaire",
         Definitive(_) => "definitif",
     };
@@ -289,11 +292,7 @@ async fn seul_un_refus_du_jeton_condamne_le_jeton() {
             "definitif",
         ),
         (403, refus_google(403, "PERMISSION_DENIED"), "temporaire"),
-        (
-            429,
-            refus_firebase(429, "QUOTA_EXCEEDED", None),
-            "temporaire",
-        ),
+        (429, refus_firebase(429, "QUOTA_EXCEEDED", None), "sature"),
         (500, refus_firebase(500, "INTERNAL", None), "temporaire"),
         (503, "panne".to_string(), "temporaire"),
         (302, String::new(), "temporaire"),
@@ -315,7 +314,8 @@ async fn seul_un_refus_du_jeton_condamne_le_jeton() {
         (400, "BadTopic", "definitif"),
         (413, "PayloadTooLarge", "definitif"),
         (403, "InvalidProviderToken", "temporaire"),
-        (429, "TooManyRequests", "temporaire"),
+        (429, "TooManyRequests", "sature"),
+        (429, "TooManyProviderTokenUpdates", "temporaire"),
         (500, "InternalServerError", "temporaire"),
         (503, "Shutdown", "temporaire"),
     ] {
@@ -419,10 +419,9 @@ async fn un_fournisseur_absent_ou_muet_est_abandonne_en_quelques_secondes() {
     });
     for adresse in [absent, adresse_muette] {
         let (cle, _) = cle_apple();
-        let passerelle =
-            module_notification::push::Apple::nouveau(APPLICATION, EQUIPE, CLE_ID, &cle)
-                .expect("passerelle")
-                .vers_un_serveur_d_essai(&adresse, &adresse);
+        let passerelle = Apple::nouveau(APPLICATION, EQUIPE, CLE_ID, &cle)
+            .expect("passerelle")
+            .vers_un_serveur_d_essai(&adresse, &adresse);
         let debut = Instant::now();
         let telephone = telephone(Plateforme::Ios, false);
         let refus = passerelle
@@ -433,6 +432,35 @@ async fn un_fournisseur_absent_ou_muet_est_abandonne_en_quelques_secondes() {
         assert!(!format!("{refus:?} {refus}").contains(telephone.jeton.lire()));
         assert!(debut.elapsed() < Duration::from_secs(15));
     }
+}
+
+/// La suivre porterait le jeton du téléphone et notre accès chez un autre.
+#[tokio::test]
+async fn une_redirection_n_est_jamais_suivie() {
+    let ailleurs = FauxServeur::demarrer().await;
+    let cible = format!("{}/piege", ailleurs.origine);
+    let ecoute = TcpListener::bind("127.0.0.1:0").await.expect("port");
+    let detourne = format!("http://{}", ecoute.local_addr().expect("adresse"));
+    let routes = Router::new().fallback(move || {
+        let reponse = Redirect::temporary(&cible);
+        async move { reponse }
+    });
+    tokio::spawn(async move { axum::serve(ecoute, routes).await });
+    let google = Firebase::nouveau(PROJET, &compte_de_service().to_string())
+        .expect("passerelle")
+        .vers_un_serveur_d_essai(&detourne);
+    let cupertino = Apple::nouveau(APPLICATION, EQUIPE, CLE_ID, &cle_apple().0)
+        .expect("passerelle")
+        .vers_un_serveur_d_essai(&detourne, &detourne);
+    let passerelles: [&dyn PasserellePush; 2] = [&google, &cupertino];
+    for passerelle in passerelles {
+        let refus = passerelle
+            .envoyer(&telephone(passerelle.plateforme(), false), &message())
+            .await
+            .expect_err("redirection");
+        assert!(matches!(refus, ErreurPush::Temporaire(_)), "{refus:?}");
+    }
+    assert!(ailleurs.envois().is_empty());
 }
 
 type Reglages = Vec<(&'static str, String)>;

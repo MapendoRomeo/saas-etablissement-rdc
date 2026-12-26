@@ -62,7 +62,7 @@ Les échecs de readiness émettent `readiness_check_failed` avec `request_id`,
 Les garde-fous réseau (US-04-05) émettent, sans IP ni jeton :
 
 - `rate_limit_exceeded` (`WARN`) : `request_id`, `trace_id`, `route`, `classe`,
-  `dimension` (`ip`, `user`, `tenant`), `retry_after_secondes` ;
+  `dimension` (`ip`, `ip_failures`, `user`, `tenant`), `retry_after_secondes` ;
 - `rate_limit_unavailable` (`WARN`) : `request_id`, `trace_id`, `route`,
   `classe`, `error` (backend Redis indisponible, échec ouvert) ;
 - `request_timeout` (`WARN`) : `request_id`, `trace_id`, `route`, `timeout_ms`.

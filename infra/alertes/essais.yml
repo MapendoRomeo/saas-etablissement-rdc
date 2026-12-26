@@ -14,6 +14,8 @@ tests:
     input_series:
       - series: probe_success{job="sonde-externe",instance="api"}
         values: "1x200"
+      - series: probe_success{job="sonde-dependances",instance="api"}
+        values: "1x200"
       - series: db_up{job="api",instance="a"}
         values: "1x200"
       - series: db_probe_duration_seconds{job="api",instance="a"}
@@ -88,6 +90,8 @@ tests:
   - name: une base en panne se voit en deux minutes, sans fausse alerte de sauvegarde
     interval: 30s
     input_series:
+      - series: probe_success{job="sonde-dependances",instance="api"}
+        values: "1x9 0x60"
       - series: db_up{job="api",instance="a"}
         values: "1x9 0x60"
       - series: db_wal_archive_age_seconds{job="api",instance="a"}
@@ -113,7 +117,69 @@ tests:
               procedure: docs/runbooks/alertes.md#mesuresabsentes
       - { eval_time: 30m, alertname: RepriseEnRetard, exp_alerts: [] }
 
-  # Quatre minutes sans battement. La file se vide : son retard seul ne dirait rien.
+  # Panne de cinq minutes. Le premier relevé d'après précède le battement du worker.
+  - name: une base revenue ne fait pas passer le worker pour arrêté
+    interval: 30s
+    input_series:
+      - series: worker_heartbeat_age_seconds{job="api",instance="a"}
+        values: "10x9 stale _x8 310 10x20"
+    alert_rule_test:
+      - { eval_time: 9m30s, alertname: WorkerArrete, exp_alerts: [] }
+      - { eval_time: 10m, alertname: WorkerArrete, exp_alerts: [] }
+
+  # La base répond, mais une migration manque : rien n'est su de ses sauvegardes.
+  - name: des mesures illisibles ne passent pas pour une base sans archivage
+    interval: 30s
+    input_series:
+      - series: probe_success{job="sonde-dependances",instance="api"}
+        values: "0x60"
+      - series: db_up{job="api",instance="a"}
+        values: "1x60"
+    alert_rule_test:
+      - { eval_time: 25m, alertname: RepriseEnRetard, exp_alerts: [] }
+      - eval_time: 25m
+        alertname: MesuresAbsentes
+        exp_alerts:
+          - exp_labels: { gravite: mineure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "L'API n'expose plus l'état de la file du worker."
+              procedure: docs/runbooks/alertes.md#mesuresabsentes
+
+  # La base répond toujours : seul l'appel de /health/ready voit Redis tomber.
+  - name: une panne de Redis se voit quand la base va bien
+    interval: 30s
+    input_series:
+      - series: db_up{job="api",instance="a"}
+        values: "1x60"
+      - series: http_requests_total{job="api",instance="a",method="GET",route="/health/ready",status="503"}
+        values: "_x9 1+1x50"
+    alert_rule_test:
+      - { eval_time: 5m, alertname: DependanceEnPanne, exp_alerts: [] }
+      - eval_time: 9m
+        alertname: DependanceEnPanne
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "Base, Redis, stockage ou migrations : /health/ready nomme la panne."
+              procedure: docs/runbooks/alertes.md#dependanceenpanne
+
+  # Sans cet appel, l'essai précédent serait muet : son oubli se voit.
+  - name: une sonde des dépendances oubliée se voit
+    interval: 30s
+    input_series:
+      - series: outbox_oldest_due_age_seconds{job="api",instance="a",event_type="notification.created"}
+        values: "0x60"
+    alert_rule_test:
+      - { eval_time: 9m, alertname: MesuresAbsentes, exp_alerts: [] }
+      - eval_time: 11m
+        alertname: MesuresAbsentes
+        exp_alerts:
+          - exp_labels: { gravite: mineure, proprietaire: devops-sre, job: sonde-dependances }
+            exp_annotations:
+              resume: "Plus rien n'appelle /health/ready."
+              procedure: docs/runbooks/alertes.md#mesuresabsentes
+
+  # Cinq minutes sans battement. La file se vide : son retard seul ne dirait rien.
   - name: un worker arrêté se voit même quand la file est vide
     interval: 30s
     input_series:
@@ -122,13 +188,13 @@ tests:
       - series: outbox_oldest_due_age_seconds{job="api",instance="a",event_type="notification.created"}
         values: "0x20"
     alert_rule_test:
-      - { eval_time: 3m, alertname: WorkerArrete, exp_alerts: [] }
-      - eval_time: 4m
+      - { eval_time: 4m, alertname: WorkerArrete, exp_alerts: [] }
+      - eval_time: 5m
         alertname: WorkerArrete
         exp_alerts:
           - exp_labels: { gravite: majeure, proprietaire: devops-sre }
             exp_annotations:
-              resume: "Aucun worker n'a lu la file depuis 4m 0s."
+              resume: "Aucun worker n'a lu la file depuis 5m 0s."
               procedure: docs/runbooks/alertes.md#workerarrete
       - { eval_time: 10m, alertname: FileEnRetard, exp_alerts: [] }
 
@@ -251,8 +317,10 @@ tests:
         values: "20x60"
       - series: db_probe_duration_seconds{job="api",instance="a"}
         values: "0.25x60"
-      - series: db_up{job="api",instance="a"}
-        values: "1x60"
+      - series: db_server_connections{job="api",instance="a"}
+        values: "30x60"
+      - series: db_server_max_connections{job="api",instance="a"}
+        values: "97x60"
     alert_rule_test:
       - eval_time: 10m
         alertname: ConnexionsSaturees
@@ -275,6 +343,27 @@ tests:
             exp_annotations:
               resume: "Une restauration perdrait plus de quinze minutes de travail, ou la base n'archive pas."
               procedure: docs/runbooks/alertes.md#repriseenretard
+
+  # Chaque réserve est à l'aise : la saturation vient d'autres programmes.
+  - name: un serveur PostgreSQL saturé se voit
+    interval: 1m
+    input_series:
+      - series: db_pool_connections{job="api",instance="a",state="used"}
+        values: "2x20"
+      - series: db_pool_max_connections{job="api",instance="a"}
+        values: "20x20"
+      - series: db_server_connections{job="api",instance="a"}
+        values: "85x20"
+      - series: db_server_max_connections{job="api",instance="a"}
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ConnexionsSaturees
+        exp_alerts:
+          - exp_labels: { gravite: majeure, proprietaire: devops-sre }
+            exp_annotations:
+              resume: "85% des connexions à la base sont occupées."
+              procedure: docs/runbooks/alertes.md#connexionssaturees
 
   # Archivage arrêté à la dixième minute : le seuil de 15 minutes, puis 10 de patience.
   - name: un archivage arrêté se voit avant une demi-heure de perte
@@ -339,6 +428,24 @@ tests:
             exp_annotations:
               resume: "15 e-mails d'invitation ou de mot de passe refusés en quinze minutes."
               procedure: docs/runbooks/alertes.md#emailsdecompterefuses
+
+  # L'API tombe à la cinquième minute, le site tient.
+  - name: une API injoignable de l'extérieur se voit en deux minutes
+    interval: 1m
+    input_series:
+      - series: probe_success{job="sonde-externe",instance="api"}
+        values: "1x4 0x20"
+      - series: probe_success{job="sonde-externe",instance="site"}
+        values: "1x24"
+    alert_rule_test:
+      - { eval_time: 6m, alertname: ServiceInjoignable, exp_alerts: [] }
+      - eval_time: 8m
+        alertname: ServiceInjoignable
+        exp_alerts:
+          - exp_labels: { gravite: critique, proprietaire: devops-sre, job: sonde-externe, instance: api }
+            exp_annotations:
+              resume: "api ne répond plus."
+              procedure: docs/runbooks/alertes.md#serviceinjoignable
 
   # Sans sonde externe, plus rien ne dit qu'une école ne peut pas entrer.
   - name: une sonde absente compte comme une panne

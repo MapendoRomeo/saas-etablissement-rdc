@@ -135,6 +135,8 @@ VALUES (pg_temp.ident('ecole'), pg_temp.t(), 'École de démonstration',
         '+243 990 000 001', 'ecole@demo.rdc', 'Savoir, discipline, travail')
 ON CONFLICT DO NOTHING;
 
+-- Une base plus ancienne que la migration 0071 y a reçu un campus « Principal ».
+DELETE FROM campuses WHERE tenant_id = pg_temp.t() AND code = 'PRINCIPAL';
 INSERT INTO campuses (id, tenant_id, code, name, address, phone, is_main)
 VALUES (pg_temp.ident('campus'), pg_temp.t(), 'LEMBA', 'Campus de Lemba',
         'Avenue de la Science 12, quartier Salongo', '+243 990 000 001', true);

@@ -36,7 +36,7 @@ son établissement, jamais l'adresse.** L'adresse n'est comptée que sans sessio
 | Classe | Routes | Adresse / min, sans session | Personne / min | Établissement / min |
 |---|---|---|---|---|
 | `auth` | `/api/v1/auth/*` (sauf `session`, `sessions`, `mfa`) et `/api/v1/invitations/accept` | `API_RATE_LIMIT_AUTH_IP_PER_MINUTE` (600) | `API_RATE_LIMIT_AUTH_PER_MINUTE` (30) | ×20 (600) |
-| `export` | `/api/v1/audit/events/export`, `/api/v1/reports/{report}/export` | ×6 (60) | `API_RATE_LIMIT_EXPORT_PER_MINUTE` (10) | ×3 (30) |
+| `export` | `/api/v1/audit/events/export`, `/api/v1/reports/{report}/export` et `/exports`, `/api/v1/finance/balances/export`, `/api/v1/report-cards/generate` et `/pdf` (une classe), `/api/v1/payroll/runs/{id}/calculate` et `/payslips/pdf` | ×6 (60) | `API_RATE_LIMIT_EXPORT_PER_MINUTE` (10) | ×3 (30) |
 | `api` | toutes les autres routes API, y compris les URL inconnues (`other`) | `API_RATE_LIMIT_API_PER_MINUTE` (300) | ×1 (300) | ×20 (6 000) |
 
 Routes **exemptées** : `/health/live`, `/health/live/db`, `/health/ready`,

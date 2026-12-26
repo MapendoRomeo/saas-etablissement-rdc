@@ -32,7 +32,7 @@ module "saas" {
   }
   redis = { type = "cache.t4g.micro", noeuds = 1 }
 
-  fichiers   = { versions = 7, copies = 35 }
+  fichiers   = { suppression = 30, versions = 7, copies = 35 }
   sauvegarde = { quotidienne = 7, mensuelle = 35 }
 
   journaux_jours = 30

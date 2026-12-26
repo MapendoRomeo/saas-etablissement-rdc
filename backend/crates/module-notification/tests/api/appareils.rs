@@ -113,8 +113,8 @@ async fn un_jeton_reinscrit_est_mis_a_jour_jamais_double() {
     );
 }
 
-/// Refusée par une règle de la base, cette correction recopiait le jeton dans le
-/// journal de PostgreSQL.
+/// La base refusait cette correction (`sandbox` n'existe que pour iPhone), et le
+/// téléphone restait inscrit chez le mauvais fournisseur.
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_jeton_inscrit_sous_la_mauvaise_plateforme_se_corrige() {

@@ -6,7 +6,7 @@ locals {
   secrets = {
     mot-de-passe-proprietaire = "Compte PostgreSQL des migrations"
     mot-de-passe-app-rw       = "Compte PostgreSQL de l'API et du worker"
-    database-url              = "DATABASE_URL : propriétaire, migrations seulement"
+    database-url              = "DATABASE_URL : propriétaire, tâches operations et role-app seulement"
     app-database-url          = "APP_DATABASE_URL : app_rw, API et worker"
     auth-jwt-secret           = "AUTH_JWT_SECRET : signature des sessions"
     auth-mfa-encryption-key   = "AUTH_MFA_ENCRYPTION_KEY : à ne jamais changer, sinon les seconds facteurs sont perdus"

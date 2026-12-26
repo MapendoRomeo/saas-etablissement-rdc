@@ -33,6 +33,9 @@ pub struct TypeNotification {
     pub public: Public,
     pub obligation: Obligation,
     pub email_par_defaut: bool,
+    /// L'e-mail part même quand l'école n'est plus ouverte : c'est alors le seul
+    /// moyen de la prévenir.
+    pub ecole_fermee: bool,
 }
 
 impl TypeNotification {
@@ -54,7 +57,12 @@ impl TypeNotification {
             "evaluation.published" => "Nouvelles notes",
             "reportcard.published" => "Nouveau bulletin",
             "invoice.issued" => "Nouvelle facture",
-            "invoice.overdue" | "invoice.payment_plan" => "Facture à consulter",
+            "invoice.overdue"
+            | "invoice.payment_plan"
+            | "invoice.due_soon"
+            | "invoice.reminder" => "Facture à consulter",
+            "invoice.discount" => "Décision de l'école à consulter",
+            "payroll.payslip_updated" => "Fiche de paie à consulter",
             _ => self.libelle,
         }
     }
@@ -88,11 +96,17 @@ const fn declarer(
         public,
         obligation: Obligation::Aucune,
         email_par_defaut: false,
+        ecole_fermee: false,
     }
 }
 
 const fn par_email(mut type_notification: TypeNotification) -> TypeNotification {
     type_notification.email_par_defaut = true;
+    type_notification
+}
+
+const fn meme_fermee(mut type_notification: TypeNotification) -> TypeNotification {
+    type_notification.ecole_fermee = true;
     type_notification
 }
 
@@ -202,6 +216,16 @@ pub const TYPES: &[TypeNotification] = &[
         "Note corrigée",
         "Une note déjà publiée a été corrigée.",
     ),
+    imposer(
+        declarer(
+            "evaluation.marks_missing",
+            "grades",
+            Personnel,
+            "Notes à compléter",
+            "La direction vous rappelle des notes qui manquent encore dans vos évaluations.",
+        ),
+        Obligation::Boite,
+    ),
     par_email(declarer(
         "reportcard.published",
         "grades",
@@ -224,6 +248,25 @@ pub const TYPES: &[TypeNotification] = &[
         "Une nouvelle facture est disponible.",
     )),
     par_email(declarer(
+        "invoice.due_soon",
+        "finance",
+        Familles,
+        "Échéance qui approche",
+        "Une facture est à régler dans les trois jours.",
+    )),
+    // L'école compte sur ce rappel et lit qui l'a reçu : la boîte ne se coupe pas,
+    // l'e-mail si.
+    imposer(
+        par_email(declarer(
+            "invoice.reminder",
+            "finance",
+            Familles,
+            "Rappel de l'école",
+            "L'école vous rappelle une facture qui n'est pas réglée.",
+        )),
+        Obligation::Boite,
+    ),
+    par_email(declarer(
         "invoice.overdue",
         "finance",
         Familles,
@@ -236,6 +279,13 @@ pub const TYPES: &[TypeNotification] = &[
         Familles,
         "Échéancier de paiement",
         "L'école accorde, change ou retire l'échéancier d'une facture.",
+    )),
+    par_email(declarer(
+        "invoice.discount",
+        "finance",
+        Familles,
+        "Remise sur les frais",
+        "L'école accorde ou refuse une remise demandée pour votre enfant.",
     )),
     par_email(declarer(
         "payment.recorded",
@@ -300,6 +350,13 @@ pub const TYPES: &[TypeNotification] = &[
         "Fiche de paie disponible",
         "Votre fiche de paie peut être consultée.",
     )),
+    par_email(declarer(
+        "payroll.payslip_updated",
+        "staff",
+        Personnel,
+        "Suivi de votre fiche de paie",
+        "Votre salaire reste dû, il est enfin versé, ou votre fiche est annulée.",
+    )),
     declarer(
         "payroll.run_approved",
         "staff",
@@ -313,6 +370,13 @@ pub const TYPES: &[TypeNotification] = &[
         Personnel,
         "Salaire à verser de nouveau",
         "Un virement de salaire n'a pas abouti : la fiche de paie reste due.",
+    )),
+    par_email(declarer(
+        "payroll.paid_by_author",
+        "staff",
+        Personnel,
+        "Paie versée sans troisième personne",
+        "La personne qui a préparé une paie l'a aussi versée, avec un motif.",
     )),
     declarer(
         "payroll.run_reversed",
@@ -363,13 +427,45 @@ pub const TYPES: &[TypeNotification] = &[
         "Export terminé",
         "Un rapport demandé est prêt, ou n'a pas pu être préparé.",
     ),
+    // Toutes les données de l'école : ses propriétaires l'apprennent même s'ils n'ont rien
+    // demandé, et même si l'école est fermée.
+    imposer(
+        meme_fermee(par_email(declarer(
+            "school.data_export",
+            "documents",
+            Personnel,
+            "Copie des données de l'école",
+            "La copie complète des données de l'école est prête, ou n'a pas pu être préparée.",
+        ))),
+        Obligation::Totale,
+    ),
     par_email(declarer(
         "subscription.changed",
         "subscription",
         Personnel,
         "Abonnement de l'établissement",
-        "Échéance, suspension ou changement d'abonnement.",
+        "Échéance, facture ou changement d'abonnement.",
     )),
+    imposer(
+        meme_fermee(par_email(declarer(
+            "subscription.access_changed",
+            "subscription",
+            Personnel,
+            "Accès de l'établissement",
+            "L'accès de votre établissement est ouvert, suspendu, rétabli ou archivé.",
+        ))),
+        Obligation::Totale,
+    ),
+    imposer(
+        meme_fermee(par_email(declarer(
+            "platform.message",
+            "subscription",
+            Personnel,
+            "Message de la plateforme",
+            "Incident, interruption prévue ou nouveauté du service.",
+        ))),
+        Obligation::Boite,
+    ),
     imposer(
         par_email(declarer(
             "support.access_requested",
@@ -464,6 +560,9 @@ mod tests {
         assert!(securite.boite_imposee() && securite.email_impose());
         let annonce = trouver(TYPE_ANNONCE).expect("type déclaré");
         assert!(annonce.boite_imposee() && !annonce.email_impose());
+        // L'école lit « reçu par 2 personnes » : ce rappel ne se perd pas.
+        let rappel = trouver("invoice.reminder").expect("type déclaré");
+        assert!(rappel.boite_imposee() && !rappel.email_impose());
     }
 
     /// Il s'affiche écran verrouillé, sous les yeux de n'importe qui.
@@ -477,6 +576,28 @@ mod tests {
             for indiscret in ["échéancier", "dépassé", "impayé", "solde", "dette"] {
                 assert!(!minuscules.contains(indiscret), "{titre}");
             }
+        }
+    }
+
+    /// Ni un refus, ni un salaire qui manque ne se lit sur un écran verrouillé.
+    #[test]
+    fn une_remise_decidee_et_un_salaire_reste_du_s_annoncent_sans_le_dire() {
+        for (code, public, titre) in [
+            (
+                "invoice.discount",
+                Familles,
+                "Décision de l'école à consulter",
+            ),
+            (
+                "payroll.payslip_updated",
+                Personnel,
+                "Fiche de paie à consulter",
+            ),
+        ] {
+            let type_connu = trouver(code).expect("type déclaré");
+            assert_eq!(type_connu.titre_telephone(), titre);
+            assert_eq!(type_connu.public, public);
+            assert!(!type_connu.boite_imposee(), "{code} se règle");
         }
     }
 

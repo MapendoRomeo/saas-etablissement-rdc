@@ -81,7 +81,7 @@ data "aws_iam_policy_document" "github" {
   statement {
     sid       = "LancerLaMigration"
     actions   = ["ecs:RunTask"]
-    resources = ["${aws_ecs_task_definition.tous["worker"].arn_without_revision}:*"]
+    resources = ["${aws_ecs_task_definition.tous["operations"].arn_without_revision}:*"]
     condition {
       test     = "ArnEquals"
       variable = "ecs:cluster"
@@ -101,7 +101,7 @@ data "aws_iam_policy_document" "github" {
   statement {
     sid       = "ConfierLesRolesAECS"
     actions   = ["iam:PassRole"]
-    resources = [for s in keys(var.services) : aws_iam_role.execution[s].arn]
+    resources = [for t in keys(local.taches) : aws_iam_role.execution[t].arn]
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"

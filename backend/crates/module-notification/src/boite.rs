@@ -203,7 +203,7 @@ pub async fn marquer_lue(
                  SELECT l.id FROM push_deliveries l
                  JOIN device_tokens d ON d.tenant_id = l.tenant_id AND d.id = l.device_id
                  WHERE l.tenant_id = $1 AND l.notification_id = $2 AND l.status = 'sent'
-                 ORDER BY $3::uuid IS NULL, l.sent_at, l.id LIMIT 1)
+                 ORDER BY d.session_id = $3 DESC, l.sent_at, l.id LIMIT 1)
                AND opened_at IS NULL",
         )
         .bind(acteur.tenant_id())

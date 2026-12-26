@@ -11,6 +11,7 @@
 #                   par « e2e » (défaut : e2e)
 #   E2E_BIN         dossier de api, migrate et seed-demo (défaut : target/debug)
 #   E2E_PORT_API, E2E_PORT_SITE   ports (défaut : 8083 et 3100)
+#   E2E_PORT_TLS    le même site en HTTPS, pour Safari (défaut : 3443)
 set -euo pipefail
 
 racine="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,6 +20,7 @@ base="${E2E_BASE:-e2e}"
 bin="${E2E_BIN:-$racine/backend/target/debug}"
 port_api="${E2E_PORT_API:-8083}"
 port_site="${E2E_PORT_SITE:-3100}"
+port_tls="${E2E_PORT_TLS:-3443}"
 psql="${PSQL:-psql}"
 exe=""; [ -f "$bin/api.exe" ] && exe=".exe"
 
@@ -30,10 +32,17 @@ for outil in api migrate seed-demo; do
 done
 [ -f "$racine/web/.next/standalone/server.js" ] || { echo "Site non construit : npm run build dans web/." >&2; exit 2; }
 
+# Un port déjà pris ferait répondre la pile d'un autre à la place de celle-ci.
+for port in "$port_api" "$port_site" "$port_tls"; do
+  ! (exec 3<> "/dev/tcp/127.0.0.1/$port") 2>/dev/null \
+    || { echo "Port $port déjà pris : voir E2E_PORT_API, E2E_PORT_SITE et E2E_PORT_TLS." >&2; exit 2; }
+done
+
 travail="$(mktemp -d)"
-api_pid=""; site_pid=""
+api_pid=""; site_pid=""; tls_pid=""
 arreter() {
   local code=$?
+  [ -z "$tls_pid" ] || kill "$tls_pid" 2>/dev/null || true
   [ -z "$site_pid" ] || kill "$site_pid" 2>/dev/null || true
   [ -z "$api_pid" ] || kill "$api_pid" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -93,8 +102,19 @@ API_URL="http://127.0.0.1:$port_api" PORT="$port_site" HOSTNAME=localhost NODE_E
 site_pid=$!
 attendre "http://localhost:$port_site/connexion" "Le site"
 
-echo "Pile prête : site $port_site, API $port_api."
+# Un certificat jetable, pour localhost seulement. Son fichier de configuration évite
+# celui de la machine, parfois absent.
+printf '%s\n' '[req]' 'distinguished_name=sujet' 'x509_extensions=ext' 'prompt=no' \
+  '[sujet]' 'CN=localhost' '[ext]' 'subjectAltName=DNS:localhost' > "$travail/certificat.cnf"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config "$travail/certificat.cnf" \
+  -keyout "$travail/cle.pem" -out "$travail/certificat.pem" 2> "$travail/certificat.log" \
+  || { cat "$travail/certificat.log" >&2; exit 1; }
+node "$racine/scripts/e2e/tls.mjs" "$port_tls" "$port_site" "$travail/certificat.pem" "$travail/cle.pem" &
+tls_pid=$!
+
+echo "Pile prête : site $port_site ($port_tls en HTTPS), API $port_api."
 export E2E_URL="http://localhost:$port_site" E2E_API_URL="http://127.0.0.1:$port_api"
+export E2E_URL_TLS="https://localhost:$port_tls"
 export E2E_CLES="$travail/cles-second-facteur.json" E2E_COURRIELS="$travail/courriels"
 E2E_MOT_DE_PASSE="$(tr -d '\r\n' < "$mot_de_passe")"; export E2E_MOT_DE_PASSE
 "$@"

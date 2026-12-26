@@ -20,8 +20,8 @@ locals {
       BACKUP_BUCKET          = aws_s3_bucket.tous["copies"].id
     },
     { for s in keys(var.services) : "${upper(s)}_SERVICE" => aws_ecs_service.tous[s].name },
-    { for s in keys(var.services) : "${upper(s)}_TASK_DEFINITION" => aws_ecs_task_definition.tous[s].family },
-    { for s in keys(var.services) : "${upper(s)}_CONTAINER_NAME" => s },
+    { for t in keys(local.taches) : "${upper(t)}_TASK_DEFINITION" => aws_ecs_task_definition.tous[t].family },
+    { for t in keys(local.taches) : "${upper(t)}_CONTAINER_NAME" => t },
   )
 }
 
@@ -64,15 +64,15 @@ output "tache_role_app" {
   value       = "${local.lancer} --task-definition ${aws_ecs_task_definition.role_app.family}"
 }
 
-# Image et secrets du worker, avec une autre commande, comme pour `migrate`. Demande un
-# premier déploiement : avant lui, cette image n'existe pas.
+# Même définition que `migrate`, avec une autre commande. Demande un premier déploiement :
+# avant lui, l'image du worker n'existe pas.
 output "tache_compte_plateforme" {
   description = "Commande qui donne un accès à la plateforme : y remplacer ADRESSE."
   value = join(" ", [
-    "${local.lancer} --task-definition ${aws_ecs_task_definition.tous["worker"].family}",
+    "${local.lancer} --task-definition ${aws_ecs_task_definition.tous["operations"].family}",
     "--overrides '${jsonencode({
       containerOverrides = [{
-        name    = "worker"
+        name    = "operations"
         command = ["/usr/local/bin/compte-plateforme", "ADRESSE", "SUPER_ADMIN"]
       }]
     })}'",

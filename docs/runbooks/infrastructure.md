@@ -23,9 +23,11 @@ l'appellent avec des valeurs différentes. Tout est dans la région `af-south-1`
 | Alertes | 10 alarmes, échec de sauvegarde, budget ; par e-mail | idem |
 | Accès de GitHub | rôle sans clé, réservé à ce dépôt, à l'environnement `staging` et à `main` | idem pour `production`, sans accès aux fichiers |
 
-La tâche `migrate` n'a pas de définition à elle : le pipeline lance celle du `worker`
-avec une autre commande. Une petite tâche en plus, `role-app`, crée le compte
-PostgreSQL `app_rw` et change son mot de passe.
+Deux tâches ne tournent qu'à la demande, sans service. `operations`, avec l'image du
+`worker`, sert au pipeline pour `migrate` et à la main pour `compte-plateforme` (§ 3.4).
+`role-app` crée le compte PostgreSQL `app_rw` et change son mot de passe. Elles sont
+seules à recevoir le compte propriétaire de la base, qui voit toutes les écoles : ni
+`api`, ni `web`, ni `worker` ne l'ont, et le pipeline refuse de déployer s'ils l'ont.
 
 **Aucun secret dans le code ni dans l'état Terraform.** Les mots de passe sont tirés au
 hasard et écrits directement dans Secrets Manager.
@@ -182,7 +184,7 @@ terraform apply creation.tfplan         # une demi-heure environ, surtout la bas
 
    ```bash
    terraform output -raw tache_compte_plateforme
-   aws logs tail /saas/staging/worker        # « Accès donné. »
+   aws logs tail /saas/staging/operations    # « Accès donné. »
    ```
 
    Aucun mot de passe n'est créé ni affiché : la personne ouvre le site, choisit « Mot de
@@ -210,6 +212,39 @@ répartiteur. ECS Service Connect ou CloudFront ajouteraient un mandataire.
 **Redis** est chiffré au repos mais pas en transit : le client de l'API n'accepte que
 `redis://`, et ElastiCache n'offre pas de mot de passe sans TLS. Il ne contient que des
 compteurs, dans un sous-réseau sans Internet, ouvert à l'API et au worker seulement.
+
+**Fichiers** : le navigateur échange directement avec S3, par une adresse signée de quelques
+minutes. La règle CORS du compartiment n'admet que le site : `PUT` pour déposer, `GET` pour
+lire dans la visionneuse. Un stockage autre que S3 doit avoir la même règle. Sans `GET`,
+l'aperçu échoue et il ne reste que le téléchargement ; sans `PUT`, rien ne se dépose depuis
+le site.
+
+### 4.1 Ce que devient un fichier effacé
+
+L'application efface un fichier en l'écrasant par un objet vide : elle ne signe pas
+`DELETE`, et sa clé n'en a pas le droit. Elle efface :
+
+- tout dépôt, dès qu'il est analysé (accepté, une copie nettoyée le remplace) ;
+- un gros export ou la [copie des données d'une école](donnees-d-une-ecole.md), après
+  7 jours ;
+- un document supprimé, après 30 jours (`fichiers.suppression` dans `main.tf`,
+  `DOCUMENTS_CONSERVATION_JOURS` pour le worker).
+
+**Dès cet instant, l'application ne peut plus lire le contenu.** Un administrateur AWS peut
+encore le retrouver, pendant ce temps compté depuis l'effacement, à quelques jours près :
+
+| Où | Staging | Production |
+|---|---|---|
+| Compartiment, ancienne version (`fichiers.versions`) | 7 jours | 30 jours |
+| AWS Backup, qui [emporte toutes les versions][versions] | jusqu'à 42 jours | jusqu'à 395 jours |
+
+Le contenu d'un document supprimé a donc disparu de partout après 72 jours en staging, et
+après **425 jours, soit 14 mois, en production**, où la sauvegarde mensuelle est gardée un an.
+Sa fiche et le journal d'audit restent. Aller plus vite en production demande de lever la
+protection du compartiment et d'effacer des sauvegardes entières. Ces durées attendent
+l'avis juridique (Q29). Aucune réplication n'est en place.
+
+[versions]: https://docs.aws.amazon.com/aws-backup/latest/devguide/s3-backups.html
 
 ## 5. Modifier
 
@@ -300,23 +335,21 @@ promtool check rules regles.yml && promtool test rules essais.yml
 ```
 
 `terraform test` simule AWS et vérifie les points qui comptent : noms attendus par les
-workflows, base et fichiers privés, aucun secret en clair, chemin interne de l'API,
-réglages des téléphones au bon service, accès de GitHub limité.
+workflows, base et fichiers privés, aucun secret en clair, compte propriétaire absent des
+services, droits sur les fichiers, chemin interne de l'API, réglages des téléphones au bon
+service, accès de GitHub limité.
 
 ## 10. Limites et choix à connaître
 
 - **Jamais appliqué.** Restent à voir sur un vrai compte : les droits exacts de chaque
   rôle, la disponibilité de chaque taille au Cap, les délais, les alarmes et une
   restauration.
-- **Le `worker` reçoit aussi `DATABASE_URL`**, le compte propriétaire : `migrate` et
-  `compte-plateforme` se lancent avec sa définition, et le pipeline l'exige. Une
-  définition séparée serait plus sûre.
 - **Clé d'accès durable pour S3** : l'application signe elle-même ses adresses et ne sait
   pas utiliser le jeton d'un rôle ECS. Clé limitée à un compartiment ; à changer chaque année.
-- **Exports** : S3 n'accepte pas de joker au milieu d'un préfixe. La règle vise donc les
-  objets vides sous `tenants/`, ce qui couvre `tenants/*/exports/`. Le contenu effacé
-  reste récupérable 7 jours en staging et 30 en production, et jusqu'à 35 jours dans les
-  copies ; un an dans la sauvegarde mensuelle de production.
+- **Fichiers effacés** : encore dans les sauvegardes de production jusqu'à 14 mois après la
+  suppression d'un document (§ 4.1). La règle qui retire les objets vides vise tout
+  `tenants/`, car S3 n'accepte pas de joker au milieu d'un préfixe ; elle couvre
+  `tenants/*/exports/`.
 - **Certificat de la base non vérifié** : la connexion est chiffrée (`sslmode=require`),
   mais l'image n'a pas l'autorité de RDS pour `verify-full`.
 - **Journaux publics** : le dépôt est public, donc les journaux d'Actions aussi. Ils

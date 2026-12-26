@@ -89,9 +89,17 @@ pub async fn traiter(envois: &Envois, tenant_id: Uuid, id: Uuid) -> Result<(), S
     };
     let telephones = inscrits(&mut tx, envois, id).await.map_err(interne)?;
     let reserves: Vec<Uuid> = telephones.iter().map(|telephone| telephone.id).collect();
+    // Un jeton renouvelé entre deux essais est une autre ligne, mais le même téléphone :
+    // s'il a déjà ce message, on ne le lui renvoie pas.
     let reserves: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO push_deliveries (id, tenant_id, notification_id, device_id, attempts)
-         SELECT gen_random_uuid(), $1, $2, telephone, 1 FROM unnest($3::uuid[]) AS telephone
+         SELECT gen_random_uuid(), $1, $2, d.id, 1 FROM device_tokens d
+          WHERE d.tenant_id = $1 AND d.id = ANY($3) AND NOT EXISTS (
+                SELECT 1 FROM push_deliveries l
+                  JOIN device_tokens ancien
+                    ON ancien.tenant_id = l.tenant_id AND ancien.id = l.device_id
+                 WHERE l.tenant_id = $1 AND l.notification_id = $2 AND l.status = 'sent'
+                   AND ancien.session_id = d.session_id AND ancien.id <> d.id)
          ON CONFLICT (tenant_id, notification_id, device_id)
          DO UPDATE SET attempts = push_deliveries.attempts + 1, updated_at = now()
           WHERE push_deliveries.status = 'pending'
@@ -122,10 +130,7 @@ pub async fn traiter(envois: &Envois, tenant_id: Uuid, id: Uuid) -> Result<(), S
             .map_err(interne)?;
         tx.commit().await.map_err(interne)?;
         match issue {
-            Err(ErreurPush::Sature(motif)) => {
-                en_panne.push(telephone.plateforme);
-                a_reprendre = Err(motif);
-            }
+            Err(ErreurPush::Sature(motif)) => a_reprendre = Err(motif),
             Err(ErreurPush::Temporaire(motif)) => {
                 en_panne.push(telephone.plateforme);
                 a_reprendre = Err(motif);

@@ -412,9 +412,11 @@ name = "edition"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "crc32fast",
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "png",
+ "rust_decimal",
 ]
 
 [[package]]
@@ -1387,11 +1389,15 @@ name = "module-people"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
+ "edition",
  "kernel",
+ "miniz_oxide 0.8.9",
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
  "socle",
  "sqlx",
  "tenant-db",
@@ -1406,6 +1412,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "edition",
+ "iam",
  "kernel",
  "rust_decimal",
  "serde",
@@ -1447,6 +1455,7 @@ dependencies = [
  "chrono",
  "edition",
  "hex",
+ "iam",
  "kernel",
  "module-document",
  "rust_decimal",
@@ -2195,6 +2204,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "edition",
  "hex",
  "iam",
  "kernel",

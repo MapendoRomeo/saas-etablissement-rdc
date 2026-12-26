@@ -203,13 +203,91 @@ jobs:
         working-directory: web
         env:
           E2E_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
-        run: bash ../scripts/e2e/pile.sh npx playwright test
+        run: bash ../scripts/e2e/pile.sh npx playwright test --project=ordinateur --project=telephone
+
+      # Le travail « navigateurs » reprend ces fichiers au lieu de les reconstruire.
+      - name: Garder l'API et le site construits
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pile-e2e
+          path: |
+            backend/target/debug/api
+            backend/target/debug/migrate
+            backend/target/debug/seed-demo
+            web/.next/standalone
+            web/.next/static
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Publier les traces des échecs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-traces
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Firefox, Safari (WebKit) et iPhone, contre la même pile. À part : leurs
+  # bibliothèques système viennent de miroirs parfois lents.
+  navigateurs:
+    name: navigateurs
+    needs: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # Identifiants éphémères du service CI (jamais utilisés hors runner).
+          POSTGRES_USER: saas
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U saas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: API et site déjà construits
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pile-e2e
+
+      # Un artefact perd les droits d'exécution.
+      - name: Navigateurs
+        timeout-minutes: 12
+        working-directory: web
+        run: |
+          chmod +x ../backend/target/debug/{api,migrate,seed-demo}
+          npm ci
+          npx playwright install --with-deps firefox webkit
+
+      - name: Mêmes écrans dans Firefox, Safari et sur iPhone
+        working-directory: web
+        env:
+          E2E_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
+        run: bash ../scripts/e2e/pile.sh npx playwright test --project=firefox --project=safari --project=iphone
+
+      - name: Publier les traces des échecs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: navigateurs-traces
           path: |
             web/playwright-report
             web/test-results
@@ -287,6 +365,9 @@ jobs:
           xcrun simctl list devices available | grep 'iPhone 16 ('
 
       - name: Build et tests (simulateur iOS)
+        env:
+          # Où CapturesTests écrit l'image de chaque écran ; xcodebuild ôte le préfixe TEST_RUNNER_.
+          TEST_RUNNER_CAPTURES_DIR: ${{ runner.temp }}/captures-iphone
         run: |
           xcodebuild \
             -project SaasEtablissement.xcodeproj \
@@ -295,6 +376,16 @@ jobs:
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             build test
+
+      # Même après un échec : c'est alors qu'on a besoin de voir. L'école montrée est inventée.
+      - name: Publier les images des écrans
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: captures-iphone
+          path: ${{ runner.temp }}/captures-iphone
+          if-no-files-found: error
+          retention-days: 7
 
       # Pour un vrai iPhone, sans signature : elle demande un compte Apple.
       - name: Version de production iOS
@@ -307,6 +398,20 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             API_BASE_URL=https://api.exemple.invalid \
             build
+
+      # L'application lancée devant une école d'essai, puis l'audit d'accessibilité du système sur chaque écran.
+      # Le lanceur de ces tests se signe lui-même (« - ») ; sans compte Apple, il n'a aucun droit à présenter.
+      - name: Accessibilité, écran par écran
+        timeout-minutes: 12
+        run: |
+          xcodebuild \
+            -project SaasEtablissement.xcodeproj \
+            -scheme Accessibilite \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -configuration Debug \
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGN_ENTITLEMENTS= \
+            test
 
   secrets:
     name: secrets
@@ -469,6 +574,12 @@ jobs:
 
       - name: Vérifier que la matrice des droits suit le code
         run: node scripts/securite/matrice-permissions.mjs --verifier
+
+      # Le second appel prouve, sur une copie, qu'un écart est bien refusé et nommé.
+      - name: Vérifier que la documentation de l'API suit le code
+        run: |
+          node scripts/api/openapi.mjs --verifier
+          node --test scripts/api/openapi.test.mjs
 
       - name: Toolchain Rust stable
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable

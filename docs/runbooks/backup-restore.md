@@ -249,7 +249,8 @@ psql "$RESTORE_DATABASE_URL" -c "SELECT max(created_at) FROM tenants;"
 
    Comparer les compteurs avec les journaux/métriques applicatifs et vérifier
    les migrations attendues.
-4. **Basculer la configuration** : mettre à jour le secret `DATABASE_URL`
+4. **Basculer la configuration** : mettre à jour les secrets `APP_DATABASE_URL`
+   (lu par `api` et `worker`) et `DATABASE_URL` (lu par `operations`)
    dans AWS Secrets Manager vers la nouvelle instance (ou promouvoir
    l'instance restaurée), puis redémarrer les services ECS `api` et `worker`
    (`aws ecs update-service --cluster ... --service ... --force-new-deployment`).
@@ -519,5 +520,5 @@ Autres limites :
   disponible pour les exercices/exports et testée en CI, mais pas encore
   planifiée en ECS (accès réseau privé RDS) — à ajouter si un export logique
   quotidien est requis.
-- L'export autonome des données d'un tenant (NFR-020) relève des stories
-  d'export/fonctionnalités métier ultérieures.
+- La copie des données d'une seule école (NFR-020), remise à son propriétaire, n'est pas
+  une sauvegarde : voir [les données d'une école](donnees-d-une-ecole.md).

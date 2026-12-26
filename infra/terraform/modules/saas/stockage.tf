@@ -123,9 +123,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
   bucket     = aws_s3_bucket.tous["documents"].id
   depends_on = [aws_s3_bucket_versioning.tous]
 
-  # Le stockage ne signe pas DELETE : l'application efface un export ou un dépôt en
-  # l'écrasant par un objet vide. S3 n'accepte pas de joker dans un préfixe, donc pas
-  # de règle sur tenants/*/exports/ : viser les objets de zéro octet revient au même.
+  # L'application ne signe pas DELETE : elle efface un document supprimé, un export échu
+  # ou un dépôt analysé en l'écrasant par un objet vide. S3 n'accepte pas de joker dans un
+  # préfixe : viser les objets de zéro octet les couvre tous, exports compris.
   rule {
     id     = "objets-vides"
     status = "Enabled"
@@ -141,7 +141,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
     }
   }
 
-  # Le contenu écrasé reste récupérable ce nombre de jours, puis disparaît vraiment.
+  # Le contenu écrasé quitte le compartiment après ce nombre de jours. Les sauvegardes,
+  # qui emportent toutes les versions, le gardent encore (infrastructure.md § 4.1).
   rule {
     id     = "anciennes-versions"
     status = "Enabled"
@@ -180,13 +181,15 @@ resource "aws_s3_bucket_lifecycle_configuration" "copies" {
   }
 }
 
-# Le navigateur dépose un fichier directement dans S3, par une adresse signée.
+# Le navigateur échange directement avec S3, par une adresse signée : il y dépose un
+# fichier (PUT), et la visionneuse du site l'y relit (GET). Elle n'en lit que le statut et
+# le contenu : aucun en-tête à exposer.
 resource "aws_s3_bucket_cors_configuration" "documents" {
   bucket = aws_s3_bucket.tous["documents"].id
 
   cors_rule {
     allowed_origins = ["https://${var.domaine_site}"]
-    allowed_methods = ["PUT"]
+    allowed_methods = ["GET", "PUT"]
     allowed_headers = ["content-type"]
     max_age_seconds = 3600
   }
@@ -204,6 +207,8 @@ resource "aws_iam_user" "stockage" {
 }
 
 data "aws_iam_policy_document" "stockage" {
+  # Effacer, c'est écraser : PutObject suffit. Sans droit Delete ni accès aux anciennes
+  # versions, une clé volée ne peut ni les détruire ni les relire.
   statement {
     sid       = "Fichiers"
     actions   = ["s3:GetObject", "s3:PutObject"]

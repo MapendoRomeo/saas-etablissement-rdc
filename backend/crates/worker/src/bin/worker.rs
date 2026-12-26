@@ -1,7 +1,8 @@
 //! Processus worker : racine de composition des traitements asynchrones.
 //!
 //! Il traite la file `outbox_events` (e-mails et téléphones des notifications,
-//! contrôle et analyse des documents, gros exports) et les tâches horaires, avec le
+//! contrôle et analyse des documents, gros exports, copie d'une école) et les tâches
+//! horaires, avec le
 //! rôle applicatif `app_rw` uniquement. Chaque service externe est facultatif ; une
 //! configuration présente mais invalide empêche le démarrage.
 //!
@@ -11,7 +12,8 @@
 //! | `WEB_PUBLIC_URL` | liens des e-mails |
 //! | `FCM_*`, `APNS_*` | messages aux téléphones Android et iPhone, sinon aucun |
 //! | `S3_*` et `CLAMAV_ADDR` | analyse des documents, sinon reportée |
-//! | `S3_*` | préparation et effacement des gros exports, sinon reportés |
+//! | `S3_*` | préparation et effacement des gros exports et des copies d'école, sinon reportés |
+//! | `DOCUMENTS_CONSERVATION_JOURS` | attente avant d'effacer le fichier d'un document supprimé (30 par défaut, jamais moins) |
 //! | `WORKER_POLL_SECONDS` | attente quand la file est vide (2 par défaut) |
 
 use std::sync::Arc;
@@ -20,8 +22,10 @@ use std::time::Duration;
 use anyhow::Context;
 use module_document::Services;
 use module_document::antivirus::Analyseur;
+use module_document::conservation;
 use module_notification::envoi::Envois;
 use tenant_db::TenantDb;
+use tokio::task::JoinHandle;
 use tracing_subscriber::EnvFilter;
 use worker::boucle::{Taches, entretenir, traiter_evenements};
 
@@ -56,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(adresse) = variable("CLAMAV_ADDR") {
         Analyseur::nouveau(&adresse).context("configuration de l'antivirus invalide")?;
     }
+    conservation::delai_depuis_env().map_err(anyhow::Error::msg)?;
     let documents = Services::depuis_env();
     let envois = Envois::depuis_env(db.clone()).map_err(anyhow::Error::msg)?;
     if envois.courrier.is_none() {
@@ -70,11 +75,11 @@ async fn main() -> anyhow::Result<()> {
         documents,
         etat: worker::etat_applicatif(db.clone())?,
     });
-    let evenements = tokio::spawn(traiter_evenements(taches, attente()?, arret.clone()));
-    let entretien = tokio::spawn(entretenir(db, fichiers, arret));
+    let mut evenements = tokio::spawn(traiter_evenements(taches, attente()?, arret.clone()));
+    let mut entretien = tokio::spawn(entretenir(db, fichiers, arret));
     tracing::info!("worker démarré");
 
-    signal_d_arret().await;
+    surveiller(&mut evenements, &mut entretien, signal_d_arret()).await?;
     tracing::info!("arrêt du worker demandé");
     arreter.send_replace(true);
     evenements
@@ -83,6 +88,23 @@ async fn main() -> anyhow::Result<()> {
     entretien.await.context("tâches périodiques interrompues")?;
     tracing::info!("worker arrêté");
     Ok(())
+}
+
+/// Rend la main quand l'arrêt est demandé. Une boucle ne finit jamais d'elle-même :
+/// si l'une tombe, c'est une erreur. Le processus s'arrête et l'orchestrateur le
+/// relance, plutôt que de rester debout avec la moitié de son travail.
+async fn surveiller(
+    evenements: &mut JoinHandle<()>,
+    entretien: &mut JoinHandle<()>,
+    arret: impl Future<Output = ()>,
+) -> anyhow::Result<()> {
+    let (boucle, fin) = tokio::select! {
+        () = arret => return Ok(()),
+        fin = evenements => ("la boucle des événements", fin),
+        fin = entretien => ("la boucle des tâches horaires", fin),
+    };
+    fin.with_context(|| format!("{boucle} est tombée"))?;
+    anyhow::bail!("{boucle} s'est terminée sans que l'arrêt soit demandé")
 }
 
 fn variable(nom: &str) -> Option<String> {
@@ -118,4 +140,30 @@ async fn signal_d_arret() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn une_boucle_qui_tombe_arrete_le_processus() {
+        let mut vivante = tokio::spawn(std::future::pending::<()>());
+        let mut tombee = tokio::spawn(async { panic!("panne simulée") });
+        let erreur = surveiller(&mut vivante, &mut tombee, std::future::pending())
+            .await
+            .expect_err("une boucle tombée est une erreur");
+        assert!(erreur.to_string().contains("tâches horaires"), "{erreur:#}");
+
+        let mut finie = tokio::spawn(async {});
+        let erreur = surveiller(&mut finie, &mut vivante, std::future::pending())
+            .await
+            .expect_err("une boucle finie aussi");
+        assert!(erreur.to_string().contains("événements"), "{erreur:#}");
+
+        let mut autre = tokio::spawn(std::future::pending::<()>());
+        surveiller(&mut vivante, &mut autre, async {})
+            .await
+            .expect("un arrêt demandé n'est pas une erreur");
+    }
 }

@@ -45,7 +45,7 @@ sont annulées au profit de la plus récente (`concurrency`).
   une PR).
 - Aucun secret réel : PostgreSQL de CI utilise des identifiants **éphémères**
   définis dans le workflow, valables uniquement le temps du runner.
-- Jobs parallèles, sans dépendance croisée : `backend`, `web`, `e2e`, `android`,
+- Jobs parallèles, sans dépendance croisée sauf `navigateurs`, qui attend `e2e` : `backend`, `web`, `e2e`, `android`,
   `ios` (EN-01-02) ; `secrets`, `dependencies`, `images (api|worker|web)`
   (EN-01-05) ; `backup-restore` (EN-01-06).
 
@@ -56,6 +56,7 @@ sont annulées au profit de la plus récente (`concurrency`).
 | `backend` | `ubuntu-latest` | `cargo fmt --all --check` ; `cargo clippy --workspace --all-targets -- -D warnings` ; `cargo test --workspace --all-targets -- --include-ignored` (unitaires + tests d'intégration PostgreSQL des migrations, de la couverture RLS, des clés intra-tenant, du wrapper `TenantDb` et de l'isolation croisée, service `postgres:17-alpine`) ; publication de l'artefact `isolation-report` (rapport d'exécution US-04-03, `ISOLATION_REPORT_DIR`, conservation 14 jours) |
 | `web` | `ubuntu-latest` | `npm ci` ; `npm run lint` ; `npm run typecheck` ; `npm test` (Vitest, dont politique de mot de passe, formulaires `/activation`, `/connexion`, `/verifier-email`, `/mot-de-passe-oublie`, `/reinitialiser-mot-de-passe`, `/connexion/mfa` et `/mfa/configuration`, sélection/bascule `/connexion/etablissement`, espace `/espace`, sessions/appareils `/compte/sessions` et dialogue de step-up, purge des caches locaux, états et relais BFF `POST /api/invitations/accept`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/resend-verification`, `POST /api/auth/request-password-reset`, `POST /api/auth/reset-password`, `POST /api/auth/select-tenant`, `POST /api/auth/refresh`, `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke`, `POST /api/auth/sessions/revoke-others`, `GET /api/auth/mfa`, `POST /api/auth/mfa/enroll`, `POST /api/auth/mfa/confirm`, `POST /api/auth/mfa/verify`, `POST /api/auth/step-up`, `GET /api/roles`, `GET/POST /api/roles/custom`, `GET/PUT/DELETE /api/roles/custom/{id}`, `POST /api/roles/custom/{id}/activate` et `/deactivate`, `GET /api/permissions`, écrans `/roles`, `/roles/personnalises`, `/roles/personnalises/nouveau` et `/roles/personnalises/{id}`) ; `npm run build` (Next.js) |
 | `e2e` | `ubuntu-latest` | PostgreSQL 17 éphémère ; compile `api`, `migrate` et `seed-demo` ; construit le site ; `scripts/e2e/pile.sh` crée une base neuve, la migre, charge l'école de démonstration, lance l'API et le serveur de production du site, puis `npx playwright test` : connexion, périmètre d'un parent et d'un enseignant, appel, notes, encaissement, accessibilité de toutes les pages (axe, WCAG 2.1 AA, clair et sombre), poids des pages et absence de débordement à 360 et 412 px. Les traces des échecs sont conservées 7 jours |
+| `navigateurs` | `ubuntu-latest` | Après `e2e`, dont il reprend l'API et le site construits : les écrans de quatre rôles, un appel complet, un reçu PDF, la recherche et l'apparence, dans Firefox, Safari (WebKit) et sur iPhone (`tests/e2e/90-navigateurs.spec.ts`). Pour Safari, `pile.sh` sert aussi le site en HTTPS avec un certificat jetable : il refuse un cookie `Secure` sur `http://localhost` |
 | `android` | `ubuntu-latest` | JDK 21 Temurin + SDK `platforms;android-37.1`, `build-tools;36.0.0` ; `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` ; puis `:app:assembleRelease`, réduite par R8 et non signée |
 | `ios` | `macos-15` | `xcodegen generate` ; préparation du simulateur (redémarrage du service `CoreSimulator` et création d'un simulateur `iPhone 16` s'il n'apparaît pas dans `xcrun simctl list devices available`) ; `xcodebuild -project SaasEtablissement.xcodeproj -scheme SaasEtablissement -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test` ; puis la version Release pour un vrai iPhone, non signée |
 | `secrets` | `ubuntu-latest` | Gitleaks (`gitleaks/gitleaks-action@v3.0.0`) sur l'historique Git complet (`fetch-depth: 0`) avec `.gitleaks.toml` ; échoue si un secret est détecté |
@@ -270,8 +271,10 @@ npm run lint && npm run typecheck && npm test && npm run build
 # (docker compose up -d, binaires et site déjà construits)
 cd ../backend && cargo build -p api -p worker
 cd ../web && npm run build && npx playwright install chromium
-bash ../scripts/e2e/pile.sh npx playwright test
+bash ../scripts/e2e/pile.sh npx playwright test --project=ordinateur --project=telephone
 # un seul fichier : bash ../scripts/e2e/pile.sh npx playwright test 03-appel
+# autres navigateurs : npx playwright install firefox webkit, puis
+# bash ../scripts/e2e/pile.sh npx playwright test --project=firefox --project=safari --project=iphone
 
 # Android (JAVA_HOME et ANDROID_HOME requis)
 cd ../mobile/android

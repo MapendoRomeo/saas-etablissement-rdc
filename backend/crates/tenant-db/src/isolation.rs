@@ -128,6 +128,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-academic/tests/api.rs",
     },
     ModuleExpose {
+        code: "academic.class_settings",
+        table: "class_settings",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-academic/tests/api.rs",
+    },
+    ModuleExpose {
         code: "academic.subjects",
         table: "subjects",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-academic/tests/api.rs",
@@ -218,6 +223,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-staff/tests/api.rs",
     },
     ModuleExpose {
+        code: "staff.assignment_replacements",
+        table: "assignment_replacements",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-staff/tests/api.rs",
+    },
+    ModuleExpose {
         code: "timetable.rooms",
         table: "rooms",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-timetable/tests/api.rs",
@@ -231,6 +241,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         code: "timetable.timetables",
         table: "timetables",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-timetable/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "timetable.timetable_settings",
+        table: "timetable_settings",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-timetable/tests/api/heures.rs",
     },
     ModuleExpose {
         code: "timetable.timetable_entries",
@@ -265,6 +280,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
     ModuleExpose {
         code: "assessment.category_weights",
         table: "category_weights",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-assessment/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "assessment.category_period_maxima",
+        table: "category_period_maxima",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-assessment/tests/api.rs",
     },
     ModuleExpose {
@@ -463,6 +483,16 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-reporting/tests/api.rs",
     },
     ModuleExpose {
+        code: "reporting.school_exports",
+        table: "school_exports",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-reporting/tests/ecole.rs",
+    },
+    ModuleExpose {
+        code: "reporting.school_export_files",
+        table: "school_export_files",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-reporting/tests/ecole.rs",
+    },
+    ModuleExpose {
         code: "finance.invoice_line_discounts",
         table: "invoice_line_discounts",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api.rs",
@@ -483,9 +513,44 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api/echeanciers.rs",
     },
     ModuleExpose {
+        code: "finance.finance_settings",
+        table: "finance_settings",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api/reglages.rs",
+    },
+    ModuleExpose {
+        code: "finance.invoice_reminders",
+        table: "invoice_reminders",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api/relances.rs",
+    },
+    ModuleExpose {
+        code: "cash.refund_receipts",
+        table: "refund_receipts",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-cash/tests/api/remboursements.rs",
+    },
+    ModuleExpose {
         code: "finance.payment_plan_installments",
         table: "payment_plan_installments",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-finance/tests/api/echeanciers.rs",
+    },
+    ModuleExpose {
+        code: "people.student_imports",
+        table: "student_imports",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-people/tests/api/import.rs",
+    },
+    ModuleExpose {
+        code: "people.student_import_rows",
+        table: "student_import_rows",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-people/tests/api/import.rs",
+    },
+    ModuleExpose {
+        code: "people.student_duplicate_dismissals",
+        table: "student_duplicate_dismissals",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-people/tests/api/doublons.rs",
+    },
+    ModuleExpose {
+        code: "people.student_photos",
+        table: "student_photos",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-people/tests/api.rs",
     },
     ModuleExpose {
         code: "tenant.school_images",
@@ -505,6 +570,11 @@ pub const MODULES_EXPOSES: &[ModuleExpose] = &[
     ModuleExpose {
         code: "payroll.payroll_variables",
         table: "payroll_variables",
+        tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",
+    },
+    ModuleExpose {
+        code: "payroll.payroll_run_inclusions",
+        table: "payroll_run_inclusions",
         tests: "backend/crates/socle/src/isolation_modules_tests.rs ; backend/crates/module-payroll/tests/api.rs",
     },
     ModuleExpose {

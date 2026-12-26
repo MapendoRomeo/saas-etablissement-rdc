@@ -1,12 +1,17 @@
 //! Assemblage du monolithe modulaire : le socle, puis les modules métier derrière
 //! le contrôle de l'abonnement.
 
+use std::sync::Arc;
+
 use axum::{Router, middleware};
+use socle::metrics::TransportCompte;
 use socle::{AppState, composer, exploitation};
 
-/// Application complète, telle que servie en production. Elle relève aussi l'état de
-/// la base et de la file pour `/metrics` : à appeler depuis Tokio.
-pub fn application(etat: AppState) -> Router {
+/// Application complète, telle que servie en production. Pour `/metrics`, elle compte
+/// les e-mails de compte et relève l'état de la base et de la file : à appeler depuis
+/// Tokio.
+pub fn application(mut etat: AppState) -> Router {
+    etat.mailer = Arc::new(TransportCompte::nouveau(etat.mailer, etat.metrics.clone()));
     tokio::spawn(exploitation::surveiller(
         etat.clone(),
         exploitation::PERIODE,
