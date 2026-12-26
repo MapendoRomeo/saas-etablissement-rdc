@@ -25,6 +25,8 @@ import { POST as activerPOST } from "@/app/api/invitations/accept/route";
 import { GET as permissionsGET } from "@/app/api/permissions/route";
 import { GET as plateformeGET } from "@/app/api/platform/tenants/route";
 import { GET as rolesGET } from "@/app/api/roles/route";
+import { POST as inscrirePOST } from "@/app/api/school-applications/route";
+import { POST as renvoiPOST } from "@/app/api/school-applications/resend/route";
 import { GET as utilisateursGET } from "@/app/api/users/route";
 import { GET as metierGET } from "@/app/api/v1/[...chemin]/route";
 
@@ -61,6 +63,8 @@ const RELAIS: ReadonlyArray<[string, Relais, Record<string, string>?]> = [
   ["/api/permissions", permissionsGET],
   ["/api/platform/tenants", plateformeGET],
   ["/api/roles", rolesGET],
+  ["/api/school-applications", inscrirePOST, { school_name: "École" }],
+  ["/api/school-applications/resend", renvoiPOST, { reference: "K7QM-2XRT" }],
   ["/api/users", utilisateursGET],
   ["/api/audit", auditGET],
   ["/api/audit/export", exportGET],

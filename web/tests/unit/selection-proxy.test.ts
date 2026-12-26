@@ -425,8 +425,12 @@ describe("BFF — déconnexion", () => {
     expect(reponse.headers.get("Cache-Control")).toBe("no-store");
     expect(await reponse.json()).toEqual({ deconnecte: true });
     const cookies = reponse.headers.getSetCookie();
-    // Accès, rafraîchissement, et rafraîchissement à son ancien chemin.
-    expect(cookies).toHaveLength(3);
+    // Accès, rafraîchissement, le même à son ancien chemin, et le ticket d'une école
+    // fermée : rien ne reste sur un poste partagé.
+    expect(cookies).toHaveLength(4);
+    expect(cookies.some((cookie) => cookie.startsWith("saas_sortie=;"))).toBe(
+      true,
+    );
     expect(
       cookies.some(
         (cookie) =>
@@ -475,7 +479,7 @@ describe("BFF — déconnexion", () => {
       ["logout", "Bearer acces-prolonge"],
     ]);
     const cookies = reponse.headers.getSetCookie();
-    expect(cookies).toHaveLength(3);
+    expect(cookies).toHaveLength(4);
     for (const cookie of cookies) expect(cookie).toContain("Max-Age=0");
   });
 
@@ -487,7 +491,7 @@ describe("BFF — déconnexion", () => {
       requete(ROUTE, { method: "POST" }),
     );
     expect(reponse.status).toBe(200);
-    expect(reponse.headers.getSetCookie()).toHaveLength(3);
+    expect(reponse.headers.getSetCookie()).toHaveLength(4);
     expect(fetchMock).not.toHaveBeenCalled();
 
     vi.stubEnv("API_URL", "http://backend.test");
@@ -500,6 +504,6 @@ describe("BFF — déconnexion", () => {
     );
     expect(reponse.status).toBe(200);
     expect(await reponse.json()).toEqual({ deconnecte: true });
-    expect(reponse.headers.getSetCookie()).toHaveLength(3);
+    expect(reponse.headers.getSetCookie()).toHaveLength(4);
   });
 });

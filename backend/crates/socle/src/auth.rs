@@ -16,6 +16,10 @@
 //!   que le client échange sur `POST /api/v1/auth/select-tenant` contre une
 //!   session scopée après re-vérification d'appartenance.
 //!
+//! Un compte dont la seule école est suspendue ou archivée est refusé
+//! (`403 TENANT_INACTIVE`). S'il en est le propriétaire, ce refus lui remet de quoi en
+//! reprendre les données ([`crate::sortie`]).
+//!
 //! La rotation des jetons de rafraîchissement, la détection de réutilisation
 //! et la révocation de masse relèvent d'US-02-05.
 
@@ -41,6 +45,7 @@ use crate::observability::RequestContext;
 use crate::session::{
     ErreurSession, agent_depuis_entetes, maintenant_unix, ouvrir_session, payload_session_ouverte,
 };
+use crate::sortie::{EcoleFermee, ecoles_fermees, refus_avec_sortie};
 use crate::state::AppState;
 
 const MESSAGE_IDENTIFIANTS_INVALIDE: &str = "Adresse e-mail ou mot de passe incorrect.";
@@ -96,19 +101,31 @@ pub async fn charger_appartenances(
     .await
 }
 
-/// `true` si le compte a encore le mot de passe dont le ticket porte l'empreinte.
-/// Un ticket de connexion ne survit pas à un changement de mot de passe.
-pub async fn mot_de_passe_inchange(
-    state: &AppState,
-    context: &RequestContext,
+/// Joint à l'empreinte du mot de passe celle du second facteur qui vient de servir.
+pub(crate) fn avec_second_facteur(empreinte: &str, secret_chiffre: &str) -> String {
+    format!("{empreinte}.{}", &hash_token(secret_chiffre)[..16])
+}
+
+/// `true` si le compte a encore ce qui a ouvert cette connexion : le mot de passe et, s'il
+/// a servi, le second facteur. Aucun ticket ne survit à leur changement.
+pub(crate) async fn preuves_inchangees(
+    executeur: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
     empreinte: &str,
-) -> Result<bool, Response> {
-    let actuelle: Option<String> = sqlx::query_scalar("SELECT iam_empreinte_mot_de_passe($1)")
-        .bind(user_id)
-        .fetch_one(state.pool())
-        .await
-        .map_err(|err| erreur_interne(context, &err))?;
+) -> Result<bool, sqlx::Error> {
+    let (mot_de_passe, second_facteur): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT iam_empreinte_mot_de_passe($1),
+                (SELECT secret_chiffre FROM iam_charger_mfa_utilisateur($1) WHERE actif)",
+    )
+    .bind(user_id)
+    .fetch_one(executeur)
+    .await?;
+    let actuelle = match (mot_de_passe, second_facteur) {
+        (Some(empreinte_actuelle), Some(secret)) if empreinte.contains('.') => {
+            Some(avec_second_facteur(&empreinte_actuelle, &secret))
+        }
+        (empreinte_actuelle, _) => empreinte_actuelle,
+    };
     Ok(actuelle.as_deref() == Some(empreinte))
 }
 
@@ -120,6 +137,38 @@ pub fn filtrer_appartenances_actives(
         .into_iter()
         .filter(|(_, _, _, statut_tenant)| statut_tenant == "active")
         .collect()
+}
+
+/// Écoles proposées au choix (UX-AUTH-02) : ce que la personne y est, quand elle l'a
+/// ouverte, et la dernière ouverte d'abord. Celles jamais ouvertes gardent leur ordre.
+pub async fn ecoles_au_choix(
+    state: &AppState,
+    user_id: Uuid,
+    appartenances: &[AppartenanceActive],
+) -> Result<Vec<Value>, sqlx::Error> {
+    type Apercu = (Uuid, bool, Vec<String>, Option<String>);
+    let apercus: Vec<Apercu> = sqlx::query_as(
+        "SELECT tenant_id, proprietaire, roles, derniere_ouverture
+         FROM iam_apercu_appartenances($1)",
+    )
+    .bind(user_id)
+    .fetch_all(state.pool())
+    .await?;
+    let mut ecoles = appartenances_en_json(appartenances);
+    for ecole in &mut ecoles {
+        let apercu = apercus
+            .iter()
+            .find(|(tenant_id, ..)| ecole["tenant_id"] == json!(tenant_id));
+        if let Some((_, proprietaire, roles, ouverture)) = apercu {
+            ecole["is_owner"] = json!(proprietaire);
+            ecole["roles"] = json!(roles);
+            ecole["last_opened_at"] = json!(ouverture);
+        }
+    }
+    ecoles.sort_by_key(|ecole| {
+        std::cmp::Reverse(ecole["last_opened_at"].as_str().map(str::to_string))
+    });
+    Ok(ecoles)
 }
 
 /// Projection JSON publique d'une liste d'appartenances actives.
@@ -368,138 +417,10 @@ async fn tenter_connexion(
         );
     };
 
-    let cle_throttle = login_throttle_key(&email);
-    let email_masked = masquer_email(&email);
-
-    let identifiants = match charger_identifiants(&state, &email).await {
-        Ok(identifiants) => identifiants,
-        Err(err) => return erreur_interne(&context, &err),
+    let (user_id, empreinte) = match authentifier(&state, &context, &email, &mot_de_passe).await {
+        Ok(compte) => compte,
+        Err(reponse) => return reponse,
     };
-
-    // Verrouillage progressif actif : refus immédiat avant toute vérification
-    // Argon2id, avec le même comportement pour un e-mail existant ou inconnu.
-    let secondes_verrou: i32 = match sqlx::query_scalar("SELECT iam_secondes_verrou_connexion($1)")
-        .bind(&cle_throttle)
-        .fetch_one(state.pool())
-        .await
-    {
-        Ok(secondes) => secondes,
-        Err(err) => return erreur_interne(&context, &err),
-    };
-    if secondes_verrou > 0 {
-        if let Some((user_id, _, _)) = &identifiants {
-            let memberships = match charger_appartenances(&state, *user_id).await {
-                Ok(memberships) => memberships,
-                Err(err) => return erreur_interne(&context, &err),
-            };
-            if let Err(err) = auditer_echec_connexion(
-                &state,
-                &context,
-                *user_id,
-                &memberships,
-                &email_masked,
-                "rate_limited",
-            )
-            .await
-            {
-                return erreur_interne(&context, &err);
-            }
-        } else {
-            tracing::warn!(
-                request_id = %context.request_id,
-                reason = "rate_limited",
-                "iam_login_failed"
-            );
-        }
-        return reponse_trop_de_tentatives(&context, secondes_verrou);
-    }
-
-    // Vérification Argon2id ; un hachage factice est vérifié lorsque le compte
-    // est inconnu (temps de réponse équivalent, non-énumération).
-    let mot_de_passe_valide = verify_password_or_dummy(
-        &mot_de_passe,
-        identifiants.as_ref().map(|(_, _, hash)| hash.as_str()),
-    );
-
-    let (user_id, statut, empreinte) = match identifiants.as_ref() {
-        Some((user_id, statut, hache)) => {
-            (*user_id, statut.as_str(), empreinte_mot_de_passe(hache))
-        }
-        None => {
-            return refuser_connexion(
-                &state,
-                &context,
-                &cle_throttle,
-                None,
-                &email_masked,
-                "invalid_credentials",
-                StatusCode::UNAUTHORIZED,
-                "INVALID_CREDENTIALS",
-                MESSAGE_IDENTIFIANTS_INVALIDE,
-            )
-            .await;
-        }
-    };
-
-    if !mot_de_passe_valide {
-        let memberships = match charger_appartenances(&state, user_id).await {
-            Ok(memberships) => memberships,
-            Err(err) => return erreur_interne(&context, &err),
-        };
-        return refuser_connexion(
-            &state,
-            &context,
-            &cle_throttle,
-            Some((user_id, &memberships)),
-            &email_masked,
-            "invalid_credentials",
-            StatusCode::UNAUTHORIZED,
-            "INVALID_CREDENTIALS",
-            MESSAGE_IDENTIFIANTS_INVALIDE,
-        )
-        .await;
-    }
-
-    // Le mot de passe est prouvé : les statuts de compte et d'établissement
-    // peuvent être signalés sans permettre d'énumération par un tiers.
-    if statut != "active" {
-        let memberships = match charger_appartenances(&state, user_id).await {
-            Ok(memberships) => memberships,
-            Err(err) => return erreur_interne(&context, &err),
-        };
-        return refuser_connexion(
-            &state,
-            &context,
-            &cle_throttle,
-            Some((user_id, &memberships)),
-            &email_masked,
-            "account_disabled",
-            StatusCode::FORBIDDEN,
-            "ACCOUNT_DISABLED",
-            "Ce compte est désactivé. Contactez votre administrateur.",
-        )
-        .await;
-    }
-
-    // Appartenances vérifiées avant toute émission : le MFA (US-02-08) n'est
-    // déclenché que pour un compte actif rattaché à au moins un établissement
-    // actif, comme la connexion simple.
-    let memberships = match charger_appartenances(&state, user_id).await {
-        Ok(memberships) => memberships,
-        Err(err) => return erreur_interne(&context, &err),
-    };
-    let actives: Vec<AppartenanceActive> = filtrer_appartenances_actives(memberships.clone());
-    if actives.is_empty() {
-        return refuser_sans_appartenance_active(
-            &state,
-            &context,
-            &cle_throttle,
-            user_id,
-            &memberships,
-            &email_masked,
-        )
-        .await;
-    }
 
     let etat_mfa = match charger_etat_mfa(&state, &context, user_id).await {
         Ok(etat) => etat,
@@ -513,6 +434,7 @@ async fn tenter_connexion(
         let claims = MfaTicketClaims {
             sub: user_id,
             empreinte,
+            remplacement: None,
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + state.auth.mfa_challenge_ttl_seconds,
@@ -554,31 +476,13 @@ async fn tenter_connexion(
     // jeton de session n'est émis avant l'enrôlement confirmé
     // (`POST /api/v1/auth/mfa/enroll` puis `/mfa/confirm`).
     if etat_mfa.as_ref().is_some_and(|etat| etat.mfa_requis) {
-        let maintenant = maintenant_unix();
-        let claims = MfaTicketClaims {
-            sub: user_id,
-            empreinte,
-            jti: Uuid::now_v7(),
-            iat: maintenant,
-            exp: maintenant + state.auth.mfa_enrollment_ttl_seconds,
-        };
-        let mfa_enrollment_ticket = sign_mfa_enrollment_ticket(state.auth.secret(), &claims);
         tracing::info!(
             request_id = %context.request_id,
             user_id = %user_id,
             "iam_mfa_enrollment_required"
         );
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "mfa_enrollment_required": true,
-                "mfa_enrollment_ticket": mfa_enrollment_ticket,
-                "mfa_enrollment_expires_in": state.auth.mfa_enrollment_ttl_seconds,
-                "user_id": user_id,
-                "email": email,
-            })),
-        )
-            .into_response();
+        let corps = corps_enrolement(&state, user_id, &email, empreinte, None);
+        return (StatusCode::OK, Json(corps)).into_response();
     }
 
     match finaliser_connexion(
@@ -589,6 +493,167 @@ async fn tenter_connexion(
         Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
         Err(reponse) => reponse,
     }
+}
+
+/// Réponse d'une identité prouvée par le mot de passe qui doit configurer un second
+/// facteur : l'activer, ou remplacer le sien (`remplacement` autorisé par la
+/// plateforme).
+pub(crate) fn corps_enrolement(
+    state: &AppState,
+    user_id: Uuid,
+    email: &str,
+    empreinte: String,
+    remplacement: Option<Uuid>,
+) -> Value {
+    let maintenant = maintenant_unix();
+    let claims = MfaTicketClaims {
+        sub: user_id,
+        empreinte,
+        remplacement,
+        jti: Uuid::now_v7(),
+        iat: maintenant,
+        exp: maintenant + state.auth.mfa_enrollment_ttl_seconds,
+    };
+    json!({
+        "mfa_enrollment_required": true,
+        "mfa_enrollment_ticket": sign_mfa_enrollment_ticket(state.auth.secret(), &claims),
+        "mfa_enrollment_expires_in": state.auth.mfa_enrollment_ttl_seconds,
+        "user_id": user_id,
+        "email": email,
+    })
+}
+
+/// Vérifie une adresse et son mot de passe comme le fait une connexion : mêmes
+/// limites d'essais, mêmes refus, même trace au journal. Rend le compte et
+/// l'empreinte de ce mot de passe, s'il ouvre au moins une école active.
+pub(crate) async fn authentifier(
+    state: &AppState,
+    context: &RequestContext,
+    email: &str,
+    mot_de_passe: &str,
+) -> Result<(Uuid, String), Response> {
+    let cle_throttle = login_throttle_key(email);
+    let email_masked = masquer_email(email);
+
+    let identifiants = charger_identifiants(state, email)
+        .await
+        .map_err(|err| erreur_interne(context, &err))?;
+
+    // Verrouillage progressif actif : refus immédiat avant toute vérification
+    // Argon2id, avec le même comportement pour un e-mail existant ou inconnu.
+    let secondes_verrou: i32 = sqlx::query_scalar("SELECT iam_secondes_verrou_connexion($1)")
+        .bind(&cle_throttle)
+        .fetch_one(state.pool())
+        .await
+        .map_err(|err| erreur_interne(context, &err))?;
+    if secondes_verrou > 0 {
+        if let Some((user_id, _, _)) = &identifiants {
+            let memberships = charger_appartenances(state, *user_id)
+                .await
+                .map_err(|err| erreur_interne(context, &err))?;
+            auditer_echec_connexion(
+                state,
+                context,
+                *user_id,
+                &memberships,
+                &email_masked,
+                "rate_limited",
+            )
+            .await
+            .map_err(|err| erreur_interne(context, &err))?;
+        } else {
+            tracing::warn!(
+                request_id = %context.request_id,
+                reason = "rate_limited",
+                "iam_login_failed"
+            );
+        }
+        return Err(reponse_trop_de_tentatives(context, secondes_verrou));
+    }
+
+    // Vérification Argon2id ; un hachage factice est vérifié lorsque le compte
+    // est inconnu (temps de réponse équivalent, non-énumération).
+    let mot_de_passe_valide = verify_password_or_dummy(
+        mot_de_passe,
+        identifiants.as_ref().map(|(_, _, hash)| hash.as_str()),
+    );
+
+    let (user_id, statut, empreinte) = match identifiants.as_ref() {
+        Some((user_id, statut, hache)) => {
+            (*user_id, statut.as_str(), empreinte_mot_de_passe(hache))
+        }
+        None => {
+            return Err(refuser_connexion(
+                state,
+                context,
+                &cle_throttle,
+                None,
+                &email_masked,
+                "invalid_credentials",
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+                MESSAGE_IDENTIFIANTS_INVALIDE,
+            )
+            .await);
+        }
+    };
+
+    let memberships = charger_appartenances(state, user_id)
+        .await
+        .map_err(|err| erreur_interne(context, &err))?;
+    if !mot_de_passe_valide {
+        return Err(refuser_connexion(
+            state,
+            context,
+            &cle_throttle,
+            Some((user_id, &memberships)),
+            &email_masked,
+            "invalid_credentials",
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CREDENTIALS",
+            MESSAGE_IDENTIFIANTS_INVALIDE,
+        )
+        .await);
+    }
+
+    // Le mot de passe est prouvé : les statuts de compte et d'établissement
+    // peuvent être signalés sans permettre d'énumération par un tiers.
+    if statut != "active" {
+        return Err(refuser_connexion(
+            state,
+            context,
+            &cle_throttle,
+            Some((user_id, &memberships)),
+            &email_masked,
+            "account_disabled",
+            StatusCode::FORBIDDEN,
+            "ACCOUNT_DISABLED",
+            "Ce compte est désactivé. Contactez votre administrateur.",
+        )
+        .await);
+    }
+
+    // Appartenances vérifiées avant toute émission : le MFA (US-02-08) n'est
+    // déclenché que pour un compte actif rattaché à au moins un établissement
+    // actif, comme la connexion simple, ou propriétaire d'une école fermée dont
+    // il peut encore reprendre les données.
+    if filtrer_appartenances_actives(memberships.clone()).is_empty()
+        && ecoles_fermees(state.pool(), user_id)
+            .await
+            .map_err(|err| erreur_interne(context, &err))?
+            .is_empty()
+    {
+        return Err(refuser_sans_appartenance_active(
+            state,
+            context,
+            &cle_throttle,
+            user_id,
+            &memberships,
+            &email_masked,
+        )
+        .await);
+    }
+    Ok((user_id, empreinte))
 }
 
 /// Refuse une connexion d'un compte actif sans établissement actif :
@@ -630,13 +695,57 @@ async fn refuser_sans_appartenance_active(
     .await
 }
 
+/// Refuse la connexion métier au propriétaire d'une école fermée, et lui remet de quoi en
+/// reprendre les données ([`crate::sortie`]). Son identité est prouvée : ce refus ne compte
+/// pas comme un échec, sinon revenir chercher ses fichiers finirait par le bloquer.
+async fn remettre_la_sortie(
+    state: &AppState,
+    context: &RequestContext,
+    (user_id, email): (Uuid, &str),
+    empreinte: &str,
+    mfa_methode: Option<&'static str>,
+    fermees: &[EcoleFermee],
+) -> Response {
+    for ecole in fermees {
+        let metadata = json!({
+            "user_id": user_id,
+            "membership_id": ecole.membership_id,
+            "email_masked": masquer_email(email),
+            "method": "password",
+            "mfa": mfa_methode,
+            "access": "data_export",
+        });
+        if let Err(err) = auditer_evenement(
+            state,
+            context,
+            user_id,
+            ecole.tenant_id,
+            crate::audit_matrice::ACTION_LOGIN_SUCCEEDED,
+            &metadata.to_string(),
+        )
+        .await
+        {
+            return erreur_interne(context, &err);
+        }
+    }
+    if let Err(err) = sqlx::query("SELECT iam_reinitialiser_throttle_connexion($1)")
+        .bind(login_throttle_key(email))
+        .execute(state.pool())
+        .await
+    {
+        return erreur_interne(context, &err);
+    }
+    refus_avec_sortie(state, user_id, empreinte, fermees)
+}
+
 /// Termine une connexion authentifiée (mot de passe seul ou après MFA
 /// vérifié, US-02-02 / US-02-04 / US-02-08) : marque la connexion, audite
 /// `iam.login_succeeded` (avec la méthode MFA le cas échéant), réinitialise la
 /// limitation des tentatives, puis renvoie soit la proposition de choix
 /// d'établissement (plusieurs appartenances actives, ticket de sélection
 /// court), soit une session scopée avec jetons. `empreinte` est celle du mot de
-/// passe donné au début de la connexion ; le ticket de sélection la porte.
+/// passe donné au début de la connexion et du second facteur, s'il a servi
+/// ([`avec_second_facteur`]) ; le ticket de sélection la porte.
 ///
 /// Retourne `Err(response)` en cas de refus ou de panne ; `Ok(payload)` est le
 /// corps JSON 200 prêt à émettre.
@@ -656,6 +765,20 @@ pub async fn finaliser_connexion(
         .map_err(|err| erreur_interne(context, &err))?;
     let actives: Vec<AppartenanceActive> = filtrer_appartenances_actives(memberships.clone());
     if actives.is_empty() {
+        let fermees = ecoles_fermees(state.pool(), user_id)
+            .await
+            .map_err(|err| erreur_interne(context, &err))?;
+        if !fermees.is_empty() {
+            return Err(remettre_la_sortie(
+                state,
+                context,
+                (user_id, email),
+                empreinte,
+                mfa_methode,
+                &fermees,
+            )
+            .await);
+        }
         return Err(refuser_sans_appartenance_active(
             state,
             context,
@@ -718,7 +841,9 @@ pub async fn finaliser_connexion(
             "selection_expires_in": state.auth.selection_ttl_seconds,
             "user_id": user_id,
             "email": email,
-            "memberships": appartenances_en_json(&actives),
+            "memberships": ecoles_au_choix(state, user_id, &actives)
+                .await
+                .map_err(|err| erreur_interne(context, &err))?,
         }));
     }
 

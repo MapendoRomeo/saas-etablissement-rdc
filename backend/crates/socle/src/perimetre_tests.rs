@@ -4,7 +4,7 @@ use axum::Router;
 use serde_json::Value;
 
 use crate::banc::{Banc, Compte};
-use crate::perimetre::{Perimetre, charger};
+use crate::perimetre::{Perimetre, charger, charger_au};
 
 async fn perimetre(banc: &Banc, compte: &Compte, permission: &str) -> Perimetre {
     let mut tx = banc
@@ -107,6 +107,197 @@ async fn un_lien_termine_ou_un_eleve_archive_ferme_l_acces_immediatement() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn un_remplacant_tient_le_cours_a_ses_dates_et_le_remplace_garde_la_lecture() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let ecole = banc.ecole().await;
+    let (remplacant, remplacant_id) = banc.enseignant("Mwamba", "Joël", "ENS-C").await;
+    let (maths, francais) = (ecole.cours_a[0], ecole.cours_a[1]);
+    let maths_de_a = (ecole.classe_a, Some(maths));
+    let cours = async |compte: &Compte, permission: &str| {
+        trie(perimetre(&banc, compte, permission).await.cours)
+    };
+    assert!(cours(&remplacant, "grade.read").await.is_empty());
+
+    // Avant et après ses dates, rien ne s'ouvre et rien ne se ferme.
+    for dates in [(1, 5), (-5, -1)] {
+        banc.remplacer(maths_de_a, ecole.enseignant_id, remplacant_id, dates)
+            .await;
+    }
+    for permission in [
+        "student.read",
+        "grade.read",
+        "attendance.create",
+        "grade.create",
+    ] {
+        assert!(
+            perimetre(&banc, &remplacant, permission).await.est_vide(),
+            "{permission}"
+        );
+        assert_eq!(
+            cours(&ecole.enseignant, permission).await,
+            trie(vec![maths, francais]),
+            "{permission}"
+        );
+    }
+
+    // Un seul jour, aujourd'hui.
+    banc.remplacer(maths_de_a, ecole.enseignant_id, remplacant_id, (0, 0))
+        .await;
+    for permission in ["grade.read", "grade.create", "attendance.create"] {
+        assert_eq!(
+            cours(&remplacant, permission).await,
+            [maths],
+            "{permission}"
+        );
+    }
+    let eleves = perimetre(&banc, &remplacant, "student.read").await;
+    assert_eq!(eleves.classes_visibles(), [ecole.classe_a]);
+    assert_eq!(
+        cours(&ecole.enseignant, "grade.read").await,
+        trie(vec![maths, francais]),
+        "la personne remplacée garde la lecture"
+    );
+    assert_eq!(cours(&ecole.enseignant, "grade.create").await, [francais]);
+
+    // Un profil désactivé ne remplace plus personne.
+    sqlx::query("UPDATE teachers SET status = 'inactive' WHERE tenant_id = $1 AND id = $2")
+        .bind(banc.tenant)
+        .bind(remplacant_id)
+        .execute(&banc.admin)
+        .await
+        .expect("profil désactivé");
+    assert!(cours(&remplacant, "grade.read").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn remplacer_le_titulaire_ouvre_toute_la_classe_pendant_ces_jours() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let ecole = banc.ecole().await;
+    let (remplacant, remplacant_id) = banc.enseignant("Mwamba", "Joël", "ENS-C").await;
+    banc.remplacer(
+        (ecole.classe_b, None),
+        ecole.enseignant_b_id,
+        remplacant_id,
+        (-1, 1),
+    )
+    .await;
+    let nouveau = perimetre(&banc, &remplacant, "attendance.create").await;
+    assert_eq!(nouveau.classes, [ecole.classe_b]);
+    assert_eq!(trie(nouveau.cours), trie(ecole.cours_b.to_vec()));
+    let titulaire = perimetre(&banc, &ecole.enseignant_b, "attendance.create").await;
+    assert!(titulaire.classes.is_empty(), "{titulaire:?}");
+    assert_eq!(
+        titulaire.cours,
+        [ecole.cours_a[2]],
+        "ses autres cours restent"
+    );
+    assert_eq!(
+        perimetre(&banc, &ecole.enseignant_b, "attendance.read")
+            .await
+            .classes,
+        [ecole.classe_b]
+    );
+
+    // Écrire sur un jour demande d'avoir tenu la classe ce jour-là aussi.
+    let mut tx = banc
+        .etat
+        .tenant_db
+        .begin(kernel::TenantId::from_uuid(banc.tenant), None)
+        .await
+        .expect("transaction");
+    let hier = perimetre_au(&mut tx, &banc, &remplacant, -1).await;
+    assert_eq!(hier.classes, [ecole.classe_b]);
+    assert!(
+        perimetre_au(&mut tx, &banc, &remplacant, -2)
+            .await
+            .est_vide()
+    );
+    assert_eq!(
+        perimetre_au(&mut tx, &banc, &ecole.enseignant_b, -2)
+            .await
+            .classes,
+        [ecole.classe_b]
+    );
+    assert!(
+        perimetre_au(&mut tx, &banc, &ecole.enseignant_b, -1)
+            .await
+            .classes
+            .is_empty()
+    );
+}
+
+async fn perimetre_au(
+    tx: &mut sqlx::PgConnection,
+    banc: &Banc,
+    compte: &Compte,
+    decalage: i64,
+) -> Perimetre {
+    let jour = banc.jour(decalage).await;
+    charger_au(
+        tx,
+        banc.tenant,
+        compte.user_id,
+        "attendance.create",
+        Some(jour),
+    )
+    .await
+    .expect("périmètre d'un jour")
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_acces_suit_les_dates_de_l_affectation() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let ecole = banc.ecole().await;
+    let (nouvelle, nouvelle_id) = banc.enseignant("Mwamba", "Joëlle", "ENS-C").await;
+    let maths = ecole.cours_a[0];
+    let tient = async |compte: &Compte| {
+        perimetre(&banc, compte, "grade.create")
+            .await
+            .couvre_cours(maths)
+    };
+    let prevoir = async |debut: i64, fin: Option<i64>| {
+        sqlx::query("DELETE FROM teaching_assignments WHERE tenant_id = $1 AND teacher_id = $2")
+            .bind(banc.tenant)
+            .bind(nouvelle_id)
+            .execute(&banc.admin)
+            .await
+            .expect("remise à zéro");
+        let fin = match fin {
+            Some(fin) => Some(banc.jour(fin).await),
+            None => None,
+        };
+        sqlx::query(
+            "INSERT INTO teaching_assignments
+                 (id, tenant_id, academic_year_id, class_subject_id, teacher_id, start_date,
+                  end_date, status, created_by)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, 'planned', $7)",
+        )
+        .bind(banc.tenant)
+        .bind(ecole.annee)
+        .bind(maths)
+        .bind(nouvelle_id)
+        .bind(banc.jour(debut).await)
+        .bind(fin)
+        .bind(banc.directeur.user_id)
+        .execute(&banc.admin)
+        .await
+        .expect("affectation prévue");
+    };
+    // Prévue demain : l'enseignant en place garde son cours.
+    prevoir(1, None).await;
+    assert!(!tient(&nouvelle).await && tient(&ecole.enseignant).await);
+    // Son jour est venu : le relais se fait seul, sans attendre le worker.
+    prevoir(0, None).await;
+    assert!(tient(&nouvelle).await && !tient(&ecole.enseignant).await);
+    // Sa fin est passée : plus rien, et l'ancien ne revient pas.
+    prevoir(-5, Some(-1)).await;
+    assert!(!tient(&nouvelle).await && !tient(&ecole.enseignant).await);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn me_decrit_l_acteur_sans_exposer_les_autres() {
     let banc = Banc::nouveau(Router::new()).await;
     let ecole = banc.ecole().await;
@@ -175,7 +366,11 @@ async fn un_role_limite_a_une_classe_ne_voit_ni_les_comptes_ni_le_journal() {
     let banc = Banc::nouveau(Router::new()).await;
     let ecole = banc.ecole().await;
     let limite = banc.compte("DIRECTEUR").await;
-    let chemins = ["/api/v1/users", "/api/v1/audit/events"];
+    let chemins = [
+        "/api/v1/users",
+        "/api/v1/invitations",
+        "/api/v1/audit/events",
+    ];
     for chemin in chemins {
         let (statut, corps) = banc.appeler("GET", chemin, &limite, None).await;
         assert_eq!(statut, 200, "avant limitation : {corps}");
@@ -244,7 +439,10 @@ async fn les_niveaux_de_l_ecole_se_reglent_avec_un_role_d_ecole_entiere() {
     let banc = Banc::nouveau(Router::new()).await;
     let ecole = banc.ecole().await;
     let chemin = "/api/v1/tenant/education-levels";
-    let niveaux = serde_json::json!({ "levels": ["primaire", "secondaire"] });
+    let (_, lus) = banc.appeler("GET", chemin, &banc.directeur, None).await;
+    let niveaux = serde_json::json!({
+        "levels": ["primaire", "secondaire"], "version": lus["version"],
+    });
     let limite = banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
     let (statut, refus) = banc
         .appeler("PUT", chemin, &limite, Some(niveaux.clone()))

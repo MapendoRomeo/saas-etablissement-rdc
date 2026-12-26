@@ -10,12 +10,14 @@ import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { SessionExpiree } from "@/features/compte/etats-acces";
 import { DroitsDuRole } from "@/features/roles/droits-lisibles";
+import { aUnEffet } from "@/features/roles/permissions-lisibles";
 import {
   listerRolesPersonnalises,
   type RolePersonnalise,
 } from "@/lib/api/roles";
 import { naviguerVers } from "@/lib/navigation";
 import { PorteeNommee } from "@/features/roles/cibles";
+import { MarqueSecondFacteur } from "@/features/roles/second-facteur-impose";
 
 /**
  * Rôles personnalisés de l'établissement (US-03-02, US-03-03, FR-IAM-005,
@@ -70,6 +72,7 @@ function LigneRole({ role }: { role: RolePersonnalise }) {
           <Statut>
             {role.used ? `Utilisé (${role.used_count})` : "Non utilisé"}
           </Statut>
+          {role.mfa_required ? <MarqueSecondFacteur /> : null}
         </p>
         <Button
           type="button"
@@ -87,7 +90,7 @@ function LigneRole({ role }: { role: RolePersonnalise }) {
       </div>
       <div className="flex min-w-0 flex-col gap-4">
         <p className="text-small break-words text-texte-2">
-          Permissions sélectionnées ({role.permissions.length}) — portée :{" "}
+          Permissions sélectionnées ({role.permissions.filter(aUnEffet).length}) — portée :{" "}
           <PorteeNommee scopes={role.scopes} />
         </p>
         <DroitsDuRole

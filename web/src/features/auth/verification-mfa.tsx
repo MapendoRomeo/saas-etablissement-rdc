@@ -13,7 +13,9 @@ import {
 } from "@/features/auth/bouton-etape";
 import { EnteteEtape } from "@/features/auth/cadre";
 import { ChampCode } from "@/features/auth/champ-code";
+import { AideCodesPerdus } from "@/features/auth/aide-codes-perdus";
 import { Issue } from "@/features/auth/issue";
+import { PAGE_ECOLE_FERMEE } from "@/features/donnees-ecole/types";
 import { verifierMfa } from "@/lib/api/auth";
 import { purgerCachesLocaux } from "@/lib/auth/cache-local";
 import {
@@ -120,6 +122,14 @@ export function VerificationMfa() {
           naviguerVers("/espace");
         }
         // L'état reste « envoi » pendant la navigation pleine page.
+        return;
+      }
+
+      if (resultat.code === "SCHOOL_CLOSED_OWNER") {
+        setSaisie("");
+        effacerDefiMfa();
+        purgerCachesLocaux();
+        naviguerVers(PAGE_ECOLE_FERMEE);
         return;
       }
 
@@ -312,6 +322,7 @@ export function VerificationMfa() {
             Annuler et revenir à la connexion
           </Button>
         </div>
+        <AideCodesPerdus />
       </form>
     </div>
   );

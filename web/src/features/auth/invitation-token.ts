@@ -26,6 +26,12 @@ export function extraireJetonVerification(
   return typeof brut === "string" ? brut.trim() : "";
 }
 
+/** Jeton du lien de remplacement d'un second facteur (`/mfa/remplacement`). */
+export function extraireJetonRemplacement(params: ParametresRecherche): string {
+  const brut = params.token;
+  return typeof brut === "string" ? brut.trim() : "";
+}
+
 /**
  * Extraction du jeton de réinitialisation de mot de passe depuis les
  * paramètres d'URL de `/reinitialiser-mot-de-passe` (UX-AUTH-05). Le jeton

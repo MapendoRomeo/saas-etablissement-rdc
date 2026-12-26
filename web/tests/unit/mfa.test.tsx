@@ -364,6 +364,22 @@ describe("VerificationMfa", () => {
     expect(window.sessionStorage.getItem(CLE_DEFI_MFA)).toBeNull();
   });
 
+  it("mène le propriétaire d'une école fermée à ses données, pas à l'application", async () => {
+    preparerDefi();
+    installerFetch(erreurApi(403, "SCHOOL_CLOSED_OWNER"));
+    const user = userEvent.setup();
+    render(<VerificationMfa />);
+
+    await user.type(await screen.findByLabelText(/^Code à 6 chiffres/), "123456");
+    await user.click(screen.getByRole("button", { name: "Vérifier" }));
+
+    await waitFor(() =>
+      expect(naviguerMock).toHaveBeenCalledWith("/donnees-ecole"),
+    );
+    expect(naviguerMock).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.getItem(CLE_DEFI_MFA)).toBeNull();
+  });
+
   it("affiche le délai Retry-After en cas de trop nombreuses tentatives", async () => {
     preparerDefi();
     installerFetch(
@@ -661,6 +677,40 @@ describe("ConfigurationMfa", () => {
       }),
     );
     expect(naviguerMock).toHaveBeenCalledWith("/espace");
+  });
+
+  it("renvoie à la connexion le propriétaire d'une école fermée, ses codes de secours lus", async () => {
+    enregistrerEnrolementMfa({
+      mfa_enrollment_ticket: "ticket-enrolement-court",
+      mfa_enrollment_expires_in: 600,
+      user_id: "u-1",
+      email: EMAIL,
+    });
+    // Aucune session ne s'ouvre : la réponse n'a que les codes.
+    installerFetch(
+      reponse(200, ENROLEMENT),
+      reponse(200, { enabled: true, recovery_codes: CODES_SECOURS }),
+    );
+    const user = userEvent.setup();
+    render(<ConfigurationMfa />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Configurer l'authentification multifacteur",
+      }),
+    );
+    await user.type(await screen.findByLabelText(/^Code à 6 chiffres/), "123456");
+    await user.click(
+      screen.getByRole("button", { name: "Activer l'authentification multifacteur" }),
+    );
+    expect(await screen.findByText(CODES_SECOURS[0]!)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: "J'ai enregistré mes codes — continuer",
+      }),
+    );
+    expect(naviguerMock).toHaveBeenCalledTimes(1);
+    expect(naviguerMock).toHaveBeenCalledWith("/connexion");
   });
 
   it("affiche une erreur de champ pour un code invalide et un délai pour une limitation", async () => {

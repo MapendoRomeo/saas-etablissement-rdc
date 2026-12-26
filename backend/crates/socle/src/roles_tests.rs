@@ -364,9 +364,9 @@ async fn les_roles_systeme_et_saas_sont_fournis_avec_la_matrice_attendue() -> an
         ("PREFET_ETUDES", 35),
         ("DIRECTEUR_ETUDES", 21),
         ("DIRECTEUR_DISCIPLINES", 13),
-        ("SURVEILLANT", 7),
-        ("COMPTABLE", 32),
-        ("BIBLIOTHECAIRE", 11),
+        ("SURVEILLANT", 8),
+        ("COMPTABLE", 30),
+        ("BIBLIOTHECAIRE", 10),
         ("ENSEIGNANT", 16),
         ("PARENT", 12),
         ("ELEVE", 10),
@@ -396,6 +396,12 @@ async fn les_roles_systeme_et_saas_sont_fournis_avec_la_matrice_attendue() -> an
     assert!(a("DIRECTEUR", "audit.read"));
     assert!(!a("ENSEIGNANT", "student.medical.read"));
     assert!(!a("BIBLIOTHECAIRE", "fee.read"));
+    // Migration 0079 (PRD § 9.2) : le surveillant traite les justificatifs ; qui prépare la
+    // paie ne crée pas les personnes payées ; la bibliothèque ne lit pas le personnel.
+    assert!(a("SURVEILLANT", "attendance.justify"));
+    assert!(a("COMPTABLE", "employee.read"));
+    assert!(!a("COMPTABLE", "employee.create") && !a("COMPTABLE", "employee.update"));
+    assert!(!a("BIBLIOTHECAIRE", "employee.read") && a("BIBLIOTHECAIRE", "teacher.read"));
 
     let affectations_saas: Vec<(String, String)> = sqlx::query_as(
         "SELECT role_code, permission_code
@@ -416,8 +422,8 @@ async fn les_roles_systeme_et_saas_sont_fournis_avec_la_matrice_attendue() -> an
             .or_default()
             .push(permission.clone());
     }
-    assert_eq!(saas_par_role.get("SUPER_ADMIN").map(Vec::len), Some(11));
-    assert_eq!(saas_par_role.get("SUPER_COMPTABLE").map(Vec::len), Some(5));
+    assert_eq!(saas_par_role.get("SUPER_ADMIN").map(Vec::len), Some(12));
+    assert_eq!(saas_par_role.get("SUPER_COMPTABLE").map(Vec::len), Some(6));
     let mut couvertes_saas: Vec<&String> = saas_par_role.values().flatten().collect();
     couvertes_saas.sort();
     couvertes_saas.dedup();
@@ -431,10 +437,14 @@ async fn les_roles_systeme_et_saas_sont_fournis_avec_la_matrice_attendue() -> an
         .expect("matrice SUPER_COMPTABLE");
     assert!(super_comptable.iter().any(|p| p == "saas.billing.manage"));
     assert!(!super_comptable.iter().any(|p| p == "saas.tenant.approve"));
+    // Le tableau de bord porte les échéances et les impayés (UC-SAS-009).
+    assert!(super_comptable.iter().any(|p| p == "saas.stats.read"));
     let super_admin = saas_par_role
         .get("SUPER_ADMIN")
         .expect("matrice SUPER_ADMIN");
     assert!(super_admin.iter().any(|p| p == "saas.tenant.approve"));
+    // Il lit la facturation sans la modifier.
+    assert!(super_admin.iter().any(|p| p == "saas.billing.read"));
     assert!(!super_admin.iter().any(|p| p == "saas.billing.manage"));
 
     Ok(())
@@ -496,6 +506,8 @@ async fn app_rw_n_a_aucun_privilege_direct_sur_le_catalogue_ni_surface_d_ecritur
         vec![
             "iam_lister_permissions_tenant".to_string(),
             "iam_lister_roles_systeme".to_string(),
+            // La règle du second facteur : elle juge un code, sans rien lire.
+            "iam_permission_d_argent".to_string(),
             "iam_permissions_globales_utilisateur".to_string(),
         ],
         "le catalogue ne doit exposer que les fonctions de lecture attendues"

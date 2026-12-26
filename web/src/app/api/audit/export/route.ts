@@ -1,13 +1,13 @@
 /**
- * BFF — relais same-origin de l'export CSV du journal d'audit (US-03-07,
- * US-18-03, FR-AUD-004, UX-IAM-07).
+ * BFF — relais same-origin de l'export du journal d'audit (US-03-07, US-18-03,
+ * FR-AUD-004, UX-IAM-07).
  *
  * `GET /api/audit/export` relaie les mêmes filtres que la liste à
  * `GET /api/v1/audit/events/export` (permission `audit.read` ; chaque export
- * est journalisé `audit.exported`). Le CSV n'est relayé que s'il porte
- * l'en-tête attendu, en pièce jointe `journal-audit.csv` non mise en cache ;
- * les refus (`403 FORBIDDEN`, `422 EXPORT_TOO_LARGE`,
- * `422 VALIDATION_ERROR`) sont relayés tels quels.
+ * est journalisé `audit.exported`). `format=xlsx` rend un classeur Excel ; sans
+ * lui, un CSV, relayé seulement s'il porte l'en-tête attendu. L'un et l'autre
+ * partent en pièce jointe non mise en cache ; les refus (`403 FORBIDDEN`,
+ * `422 EXPORT_TOO_LARGE`, `422 VALIDATION_ERROR`) sont relayés tels quels.
  */
 
 import {

@@ -19,6 +19,14 @@ export type RoleSysteme = {
   description: string;
   secondary_only: boolean;
   permissions: string[];
+  /** Le rôle agit sur l'argent : il impose le second facteur. */
+  mfa_required?: true;
+  /** Pourquoi cette école ne peut pas donner ce rôle ; absent si elle le peut. */
+  not_applicable?: string;
+  /** Il faut choisir où il vaut (classes affectées). */
+  scope_required?: true;
+  /** Codes des niveaux d'enseignement auxquels il se limite d'ordinaire. */
+  suggested_levels?: string[];
 };
 
 type EchecAppel = {
@@ -67,6 +75,14 @@ function normaliserRole(valeur: unknown): RoleSysteme | null {
     description: role.description,
     secondary_only: role.secondary_only,
     permissions: role.permissions,
+    ...(role.mfa_required === true ? { mfa_required: true } : {}),
+    ...(texteOuIndefini(role.not_applicable)
+      ? { not_applicable: role.not_applicable as string }
+      : {}),
+    ...(role.scope_required === true ? { scope_required: true } : {}),
+    ...(detailsTexte(role.suggested_levels).length > 0
+      ? { suggested_levels: detailsTexte(role.suggested_levels) }
+      : {}),
   };
 }
 
@@ -156,6 +172,8 @@ export type PermissionTenant = {
   code: string;
   domain: string;
   description: string;
+  /** Cette permission suffit à imposer le second facteur à un rôle. */
+  mfa_required?: true;
 };
 
 /**
@@ -172,10 +190,14 @@ export type RolePersonnalise = {
   scope: "tenant" | "restricted";
   scopes: PorteeRole[];
   permissions: string[];
+  /** Le rôle agit sur l'argent : il impose le second facteur. */
+  mfa_required?: true;
   used: boolean;
   used_count: number;
   created_at: string;
   updated_at: string;
+  /** À renvoyer pour modifier le rôle : deux personnes ne s'écrasent pas. */
+  version?: number;
 };
 
 /** Saisie transmise à la création (avec `code`) ou à la modification. */
@@ -185,6 +207,8 @@ export type SaisieRolePersonnalise = {
   description: string;
   permissions: string[];
   scopes: PorteeRole[];
+  /** Version du rôle lue, en modification. */
+  version?: number;
 };
 
 /** Filtre serveur de la liste des rôles par cible de portée. */
@@ -221,6 +245,7 @@ function normaliserPermission(valeur: unknown): PermissionTenant | null {
     code: permission.code,
     domain: permission.domain,
     description: permission.description,
+    ...(permission.mfa_required === true ? { mfa_required: true } : {}),
   };
 }
 
@@ -260,10 +285,14 @@ function normaliserRolePersonnalise(valeur: unknown): RolePersonnalise | null {
     scope: role.scope,
     scopes,
     permissions: role.permissions,
+    ...(role.mfa_required === true ? { mfa_required: true } : {}),
     used: role.used,
     used_count: role.used_count,
     created_at: typeof role.created_at === "string" ? role.created_at : "",
     updated_at: typeof role.updated_at === "string" ? role.updated_at : "",
+    ...(Number.isInteger(role.version)
+      ? { version: role.version as number }
+      : {}),
   };
 }
 
@@ -449,6 +478,7 @@ export async function modifierRolePersonnalise(
       description: saisie.description,
       permissions: saisie.permissions,
       scopes: saisie.scopes,
+      version: saisie.version,
     },
   );
   if (!resultat.ok) return resultat.echec;

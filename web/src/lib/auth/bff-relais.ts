@@ -14,6 +14,7 @@
 import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
+  COOKIE_SORTIE,
   COOKIE_STEP_UP,
   MESSAGE_SESSION_INVALIDE,
   cookiesSession,
@@ -30,6 +31,9 @@ import {
 
 export const PREFIXE_RELAIS = "/api/v1/";
 
+/** Écoles suspendues ou archivées : seul domaine ouvert par un ticket de sortie. */
+const ECOLES_FERMEES = "closed-schools";
+
 /** Domaines relayés. `auth` en est exclu : ses réponses portent des jetons.
  * `users`, `roles`, `invitations`… gardent leurs relais dédiés. */
 export const DOMAINES_RELAYES: ReadonlySet<string> = new Set([
@@ -37,6 +41,7 @@ export const DOMAINES_RELAYES: ReadonlySet<string> = new Set([
   "tenant",
   "platform",
   "school",
+  ECOLES_FERMEES,
   "academics",
   "students",
   "guardians",
@@ -112,7 +117,7 @@ const ENTETES_REPONSE_RELAYES = [
 
 const SEGMENT_AUTORISE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
 const ENTETE_CONDITION = /^[\x20-\x7e]{1,200}$/;
-const CLE_IDEMPOTENCE = /^[A-Za-z0-9_-]{8,128}$/;
+export const CLE_IDEMPOTENCE = /^[A-Za-z0-9_-]{8,128}$/;
 
 function estLecture(methode: string): boolean {
   return METHODES_LECTURE.has(methode);
@@ -320,11 +325,17 @@ export async function relayerVersApi(request: Request): Promise<Response> {
 
   const acces = lireCookie(request, COOKIE_ACCES);
   const jeton = lireJetonRafraichissement(request);
-  if (!acces && !jeton) {
+  const domaine = chemin.slice(PREFIXE_RELAIS.length).split("/")[0] ?? "";
+  // Un ticket efface la session du navigateur en arrivant (bff-session.ts). S'il y en a une,
+  // elle a été ouverte ensuite, peut-être par quelqu'un d'autre : elle seule compte.
+  const sortie =
+    domaine === ECOLES_FERMEES && !acces && !jeton
+      ? lireCookie(request, COOKIE_SORTIE)
+      : undefined;
+  if (!acces && !jeton && !sortie) {
     return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
   }
 
-  const domaine = chemin.slice(PREFIXE_RELAIS.length).split("/")[0] ?? "";
   const delai = DOMAINES_DOCUMENTS.has(domaine) ? DELAI_DOCUMENTS_MS : DELAI_MS;
 
   const appeler = (porteur: string): Promise<Response> =>
@@ -338,6 +349,7 @@ export async function relayerVersApi(request: Request): Promise<Response> {
 
   let cookies: string[] = [];
   try {
+    if (sortie) return relayerReponse(await appeler(sortie), cookies);
     if (acces) {
       const reponse = await appeler(acces);
       if (!(await estRefusDeSession(reponse))) {

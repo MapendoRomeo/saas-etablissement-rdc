@@ -76,6 +76,9 @@ export function enregistrerSelection(donnees: DonneesSelection): void {
       membership_id: appartenance.membership_id,
       tenant_id: appartenance.tenant_id,
       tenant_name: appartenance.tenant_name,
+      roles: appartenance.roles,
+      is_owner: appartenance.is_owner,
+      last_opened_at: appartenance.last_opened_at,
     })),
   };
   try {

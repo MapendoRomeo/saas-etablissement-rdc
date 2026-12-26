@@ -37,7 +37,7 @@ const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
     ton: "erreur",
     titre: "Ce compte est désactivé.",
     description:
-      "Contactez votre établissement pour réactiver votre accès.",
+      "Il est bloqué sur toute la plateforme. Votre établissement peut contacter le support pour vous.",
   },
   MEMBERSHIP_ALREADY_ACTIVE: {
     ton: "info",

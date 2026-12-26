@@ -20,8 +20,9 @@ export function messageErreurAudit(code: string): string {
   }
 }
 
-/** Message français du nombre d'entrées exportées (`0`, `1`, `n`). */
-export function messageExportAudit(entrees: number): string {
+/** Ce qui vient d'être exporté ; un classeur ne dit pas son nombre d'entrées. */
+export function messageExportAudit(entrees: number | null): string {
+  if (entrees === null) return "Classeur Excel généré.";
   if (entrees === 0) return "Export CSV généré (aucune entrée).";
   if (entrees === 1) return "Export CSV généré (1 entrée).";
   return `Export CSV généré (${entrees} entrées).`;

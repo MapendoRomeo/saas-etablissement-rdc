@@ -233,7 +233,9 @@ async fn un_role_attribue_ou_retire_previent_le_membre_et_lui_seul() {
             "POST",
             &roles(&membre),
             &banc.directeur,
-            Some(json!({ "role_code": "SURVEILLANT" })),
+            Some(json!({
+                "role_code": "SURVEILLANT", "scopes": [{ "type": "school", "id": null }],
+            })),
         )
         .await;
     assert_eq!(statut, StatusCode::CREATED, "{corps}");
@@ -294,6 +296,9 @@ async fn un_role_personnalise_modifie_previent_ceux_qui_le_portent() {
     };
     let appeler = async |methode: &str, suite: &str, corps: Option<Value>| {
         let chemin = format!("/api/v1/roles/custom{suite}");
+        let jeton = Some(banc.directeur.jeton.as_str());
+        let corps =
+            crate::test_support::avec_version_lue(&banc.app, methode, &chemin, jeton, corps).await;
         let (statut, corps) = banc.appeler(methode, &chemin, &banc.directeur, corps).await;
         assert!(statut.is_success(), "{methode} {chemin} : {statut} {corps}");
         corps

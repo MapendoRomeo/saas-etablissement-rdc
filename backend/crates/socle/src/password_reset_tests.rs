@@ -911,18 +911,20 @@ async fn une_connexion_en_cours_ne_survit_pas_a_un_changement_de_mot_de_passe() 
     }
     let entree = entrer(&banc, &double, PREMIER).await;
 
-    for (compte, chemin, corps, code) in [
+    for (compte, chemin, corps, code, attente) in [
         (
             &seule,
             "/api/v1/auth/login",
             json!({ "email": seule.email, "password": PREMIER }),
             "INVALID_CREDENTIALS",
+            "iam_marquer_connexion_utilisateur",
         ),
         (
             &double,
             "/api/v1/auth/select-tenant",
             json!({ "selection_ticket": entree["selection_ticket"], "tenant_id": autre }),
             "SELECTION_TICKET_INVALID",
+            "iam_creer_session",
         ),
     ] {
         let deja = banc.emails.messages().len();
@@ -943,7 +945,7 @@ async fn une_connexion_en_cours_ne_survit_pas_a_un_changement_de_mot_de_passe() 
             tokio::spawn(
                 async move { lire_json(app.oneshot(requete).await.expect("réponse")).await },
             );
-        attendre_un_verrou(&banc.admin, "iam_marquer_connexion_utilisateur").await;
+        attendre_un_verrou(&banc.admin, attente).await;
         changement.commit().await.expect("validation");
 
         refuse(connexion.await.expect("connexion"), code);
@@ -1015,4 +1017,451 @@ async fn des_codes_envoyes_ensemble_suivent_la_limite_du_compte() {
     .await
     .expect("codes jugés");
     assert!((1..=5).contains(&juges), "codes jugés : {juges}");
+}
+
+/// Lien reçu par ce compte pour changer son mot de passe.
+async fn lien_de_changement(banc: &Banc, compte: &Compte) -> String {
+    let deja = banc.emails.messages().len();
+    demander(&banc.app, &compte.email).await;
+    let recus = banc.emails.attendre(deja + 1).await;
+    extraire_jeton(&recus[deja].corps_texte)
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_bascule_d_ecole_ne_survit_pas_a_un_changement_de_mot_de_passe() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    let (autre, _) = banc.autre_etablissement().await;
+    creer_appartenance(&banc.admin, TenantId::from_uuid(autre), compte.user_id)
+        .await
+        .expect("seconde école");
+    let jeton = lien_de_changement(&banc, &compte).await;
+
+    // Le changement est écrit, pas encore validé : la session en cours se lit
+    // toujours ouverte.
+    let mut changement = banc.admin.begin().await.expect("transaction");
+    sqlx::query("SELECT iam_consommer_reinitialisation_mot_de_passe($1, $2)")
+        .bind(hash_token(&jeton))
+        .bind(hash_password(SECOND).expect("hachage Argon2id"))
+        .execute(&mut *changement)
+        .await
+        .expect("changement");
+    let requete = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/switch-tenant")
+        .header(header::AUTHORIZATION, &compte.jeton)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "tenant_id": autre }).to_string()))
+        .expect("requête");
+    let app = banc.app.clone();
+    let bascule =
+        tokio::spawn(async move { lire_json(app.oneshot(requete).await.expect("réponse")).await });
+    attendre_un_verrou(&banc.admin, "iam_creer_session").await;
+    changement.commit().await.expect("validation");
+
+    refuse(bascule.await.expect("bascule"), "SESSION_INVALID");
+    let ouvertes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE user_id = $1 AND status = 'active'",
+    )
+    .bind(compte.user_id)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("sessions");
+    assert_eq!(ouvertes, 0);
+}
+
+/// Accepte une invitation pendant qu'un lien du même compte est consommé : chacun
+/// verrouille le compte d'abord, donc l'un suit l'autre. Dans l'autre ordre, chacun
+/// attendrait ce que l'autre tient et PostgreSQL en annulerait un.
+async fn croiser_une_invitation(banc: &Banc, compte: &Compte, chemin: &str, saisie: Value) {
+    let (ecole, proprietaire) = banc.autre_etablissement().await;
+    let invitation = json!({ "email": compte.email, "role_code": "PARENT" });
+    let (statut, corps) = banc
+        .appeler(
+            "POST",
+            "/api/v1/invitations",
+            &proprietaire,
+            Some(invitation),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let invitation = corps["invitation_token"].as_str().expect("invitation");
+
+    let mut acceptation = banc.admin.begin().await.expect("transaction");
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(ecole.to_string())
+        .execute(&mut *acceptation)
+        .await
+        .expect("contexte de l'école");
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(compte.user_id)
+        .execute(&mut *acceptation)
+        .await
+        .expect("compte verrouillé");
+    let (app, requete) = (banc.app.clone(), requete_json(chemin, saisie));
+    let consommation =
+        tokio::spawn(async move { lire_json(app.oneshot(requete).await.expect("réponse")).await });
+    attendre_un_verrou(&banc.admin, "iam_consommer_").await;
+    let premiere: bool = sqlx::query_scalar(
+        "SELECT premiere_preuve FROM iam_prouver_adresse_par_invitation($1, $2)",
+    )
+    .bind(hash_token(invitation))
+    .bind(hash_password(SECOND).expect("hachage Argon2id"))
+    .fetch_one(&mut *acceptation)
+    .await
+    .expect("aucun des deux ne bloque l'autre");
+    assert!(premiere);
+    acceptation.commit().await.expect("validation");
+
+    // L'invitation est passée la première : elle a annulé ce lien.
+    let (statut, corps) = consommation.await.expect("consommation");
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{chemin} : {corps}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_reinitialisation_et_une_invitation_au_meme_instant_se_suivent() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    let jeton = lien_de_changement(&banc, &compte).await;
+    let saisie = json!({ "token": jeton, "password": PREMIER });
+    croiser_une_invitation(&banc, &compte, CHEMIN_REINITIALISATION, saisie).await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_verification_d_adresse_et_une_invitation_au_meme_instant_se_suivent() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    let jeton = "c".repeat(64);
+    let prepare: bool = sqlx::query_scalar("SELECT iam_preparer_verification_email($1, $2, 24)")
+        .bind(compte.user_id)
+        .bind(hash_token(&jeton))
+        .fetch_one(&banc.admin)
+        .await
+        .expect("lien de vérification");
+    assert!(prepare);
+    let saisie = json!({ "token": jeton });
+    croiser_une_invitation(&banc, &compte, "/api/v1/auth/verify-email", saisie).await;
+}
+
+async fn session_ouverte(banc: &Banc, compte: &Compte) -> bool {
+    let (statut, _) = banc.appeler("GET", "/api/v1/me", compte, None).await;
+    statut == StatusCode::OK
+}
+
+fn demande_de_changement(compte: &Compte, actuel: &str, nouveau: &str) -> Request<Body> {
+    let saisie = json!({ "current_password": actuel, "new_password": nouveau });
+    let mut requete = requete_json("/api/v1/auth/change-password", saisie);
+    let jeton = compte.jeton.parse().expect("en-tête");
+    requete.headers_mut().insert(header::AUTHORIZATION, jeton);
+    requete
+}
+
+async fn changer(banc: &Banc, compte: &Compte, actuel: &str, nouveau: &str) -> (StatusCode, Value) {
+    let requete = demande_de_changement(compte, actuel, nouveau);
+    lire_json(banc.app.clone().oneshot(requete).await.expect("réponse")).await
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn changer_son_mot_de_passe_ferme_les_autres_sessions_et_garde_celle_ci() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+    let ouverte = entrer(&banc, &compte, PREMIER).await;
+    let acces = ouverte["access_token"].as_str().expect("jeton d'accès");
+    let ailleurs = Compte {
+        jeton: format!("Bearer {acces}"),
+        ..compte.clone()
+    };
+    let lien = lien_de_changement(&banc, &compte).await;
+
+    // Les règles d'abord : aucun mot de passe n'est encore essayé.
+    for (nouveau, code) in [
+        ("court1", "PASSWORD_POLICY_VIOLATION"),
+        (PREMIER, "PASSWORD_UNCHANGED"),
+    ] {
+        let (statut, corps) = changer(&banc, &compte, PREMIER, nouveau).await;
+        assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{corps}");
+        assert_eq!(corps["code"], code);
+    }
+
+    let (statut, corps) = changer(&banc, &compte, PREMIER, SECOND).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps, json!({ "changed": true, "sessions_revoked": 1 }));
+    assert!(session_ouverte(&banc, &compte).await);
+    assert!(!session_ouverte(&banc, &ailleurs).await);
+
+    // L'ancien ne sert plus, ni un lien parti avant le changement ; le nouveau, si.
+    let identifiants = json!({ "email": compte.email, "password": PREMIER });
+    refuse(
+        poster(&banc, "/api/v1/auth/login", identifiants).await,
+        "INVALID_CREDENTIALS",
+    );
+    let (statut, corps) = reinitialiser(&banc.app, &lien, "TroisiemeFleuve2026").await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
+    entrer(&banc, &compte, SECOND).await;
+
+    let traces = evenements_audit(&banc.admin, banc.tenant, compte.user_id)
+        .await
+        .expect("journal");
+    let lire = |action: &str| -> Vec<&Value> {
+        traces
+            .iter()
+            .filter(|(code, _)| code == action)
+            .map(|(_, trace)| trace)
+            .collect()
+    };
+    let changements = lire("iam.password_changed");
+    assert_eq!(changements.len(), 1, "{traces:?}");
+    assert_eq!(changements[0]["sessions_revoked"], 1);
+    let fermees = lire("iam.session_revoked");
+    assert_eq!(fermees.len(), 1, "{traces:?}");
+    assert_eq!(fermees[0]["reason"], "password_changed");
+    assert!(!format!("{traces:?}").contains(&compte.email));
+    // Ce type de message part toujours aussi par e-mail (module notifications).
+    let recues = banc.notifications(&compte, "account.security").await;
+    assert!(
+        recues
+            .iter()
+            .any(|(_, _, donnees)| donnees["event"] == "password_changed"),
+        "{recues:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_mot_de_passe_actuel_faux_compte_comme_un_essai_manque_de_connexion() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+
+    let mut essais = 0;
+    loop {
+        let (statut, corps) = changer(&banc, &compte, "PasLeBonMotDePasse2026", SECOND).await;
+        if statut == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(corps["code"], "TOO_MANY_ATTEMPTS");
+            break;
+        }
+        assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{corps}");
+        assert_eq!(corps["code"], "CURRENT_PASSWORD_INVALID");
+        essais += 1;
+        assert!(essais <= 10, "aucune limite après {essais} essais");
+    }
+    // Un seul compteur : la connexion attend aussi. La session, elle, reste ouverte.
+    let identifiants = json!({ "email": compte.email, "password": PREMIER });
+    let (statut, corps) = poster(&banc, "/api/v1/auth/login", identifiants).await;
+    assert_eq!(statut, StatusCode::TOO_MANY_REQUESTS, "{corps}");
+    assert!(session_ouverte(&banc, &compte).await);
+    assert!(banc.audits("iam.login_failed").await > essais);
+    assert_eq!(banc.audits("iam.password_changed").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn des_mots_de_passe_actuels_essayes_ensemble_suivent_la_limite_du_compte() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+
+    let essais: Vec<_> = (0..12)
+        .map(|rang| {
+            let requete = demande_de_changement(&compte, &format!("Devine{rang}Fleuve"), SECOND);
+            let app = banc.app.clone();
+            tokio::spawn(async move { app.oneshot(requete).await.expect("réponse").status() })
+        })
+        .collect();
+    for essai in essais {
+        let statut = essai.await.expect("essai");
+        assert!(
+            [
+                StatusCode::UNPROCESSABLE_ENTITY,
+                StatusCode::TOO_MANY_REQUESTS
+            ]
+            .contains(&statut),
+            "{statut}"
+        );
+    }
+    let juges: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.login_failed'
+           AND metadata->>'reason' = 'invalid_credentials'",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("mots de passe jugés");
+    assert!((1..=5).contains(&juges), "mots de passe jugés : {juges}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn deux_changements_au_meme_instant_ne_s_ecrasent_pas() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let compte = banc.compte("ENSEIGNANT").await;
+    poser_mot_de_passe(&banc, &compte, PREMIER).await;
+    let lien = lien_de_changement(&banc, &compte).await;
+
+    // Une réinitialisation est écrite, pas encore validée : l'ancien mot de passe se
+    // lit toujours juste.
+    let mut reinitialisation = banc.admin.begin().await.expect("transaction");
+    sqlx::query("SELECT iam_consommer_reinitialisation_mot_de_passe($1, $2)")
+        .bind(hash_token(&lien))
+        .bind(hash_password(SECOND).expect("hachage Argon2id"))
+        .execute(&mut *reinitialisation)
+        .await
+        .expect("réinitialisation");
+    let requete = demande_de_changement(&compte, PREMIER, "TroisiemeFleuve2026");
+    let app = banc.app.clone();
+    let changement =
+        tokio::spawn(async move { lire_json(app.oneshot(requete).await.expect("réponse")).await });
+    attendre_un_verrou(&banc.admin, "iam_changer_mot_de_passe").await;
+    reinitialisation.commit().await.expect("validation");
+
+    let (statut, corps) = changement.await.expect("changement");
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{corps}");
+    assert_eq!(corps["code"], "CURRENT_PASSWORD_INVALID");
+    entrer(&banc, &compte, SECOND).await;
+}
+
+/// Demande, au nom d'un administrateur dont l'identité est confirmée, l'envoi d'un
+/// lien de réinitialisation à ce membre.
+async fn envoyer_a(banc: &Banc, auteur: &Compte, membre: &Compte) -> (StatusCode, Value) {
+    let chemin = format!("/api/v1/users/{}/password-reset", membre.user_id);
+    let preuve = banc.confirmation(auteur);
+    let entetes = [("X-Step-Up-Token", preuve.as_str())];
+    banc.appeler_avec("POST", &chemin, auteur, None, &entetes)
+        .await
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_administrateur_envoie_a_un_membre_un_lien_qu_il_ne_voit_pas() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let administrateur = banc.compte("DIRECTEUR").await;
+    let membre = banc.compte("ENSEIGNANT").await;
+
+    let (statut, corps) = envoyer_a(&banc, &administrateur, &membre).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    assert_eq!(corps, json!({ "email_sent": true }), "ni lien ni jeton");
+    let messages = banc.emails.messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].destinataire, membre.email);
+    let envoi = "Un administrateur de votre établissement (";
+    assert!(messages[0].corps_texte.contains(envoi));
+    let jeton = extraire_jeton(&messages[0].corps_texte);
+
+    // Les règles du lien que la personne demanderait : haché, une heure, un seul message
+    // en deux minutes, d'où qu'il vienne.
+    let (hache, minutes): (bool, i32) = sqlx::query_as(
+        "SELECT token_hash = $2, (extract(epoch FROM expires_at - created_at) / 60)::int
+         FROM password_reset_tokens WHERE user_id = $1",
+    )
+    .bind(membre.user_id)
+    .bind(hash_token(&jeton))
+    .fetch_one(&banc.admin)
+    .await
+    .expect("un seul lien");
+    assert!(hache);
+    assert_eq!(i64::from(minutes), PASSWORD_RESET_EXPIRATION_MINUTES);
+    let (statut, corps) = envoyer_a(&banc, &administrateur, &membre).await;
+    assert_eq!(statut, StatusCode::CONFLICT, "{corps}");
+    assert_eq!(corps["code"], "PASSWORD_RESET_RECENT");
+    demander(&banc.app, &membre.email).await;
+    assert_eq!(banc.emails.messages().len(), 1);
+
+    // Rien ne change tant que la personne n'a pas choisi son mot de passe.
+    assert!(session_ouverte(&banc, &membre).await);
+    let (statut, corps) = reinitialiser(&banc.app, &jeton, SECOND).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert!(!session_ouverte(&banc, &membre).await);
+    entrer(&banc, &membre, SECOND).await;
+    let (statut, _) = reinitialiser(&banc.app, &jeton, PREMIER).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "une seule fois");
+
+    let traces: Vec<(Option<Uuid>, Option<Uuid>, Value)> = sqlx::query_as(
+        "SELECT actor_user_id, resource_id, metadata FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.password_reset_requested'",
+    )
+    .bind(banc.tenant)
+    .fetch_all(&banc.admin)
+    .await
+    .expect("traces");
+    assert_eq!(traces.len(), 1, "{traces:?}");
+    let (auteur, ressource, trace) = &traces[0];
+    assert_eq!(*auteur, Some(administrateur.user_id));
+    assert_eq!(*ressource, Some(membre.membership_id));
+    assert_eq!(trace["user_id"], membre.user_id.to_string());
+    let trace = trace.to_string();
+    assert!(!trace.contains(&membre.email) && !trace.contains(&jeton));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_administrateur_n_envoie_pas_de_lien_a_plus_puissant_que_lui_ni_a_lui_meme() {
+    let banc = Banc::nouveau(Router::new()).await;
+    let ecole = banc.ecole().await;
+    let administrateur = banc.compte("DIRECTEUR").await;
+    let limite = banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
+    let comptable = banc.compte("COMPTABLE").await;
+    let membre = banc.compte("ENSEIGNANT").await;
+    let (_, d_ailleurs) = banc.autre_etablissement().await;
+    let parti = banc.compte("ENSEIGNANT").await;
+    let desactiver = format!("/api/v1/users/{}/deactivate", parti.user_id);
+    let (statut, corps) = banc
+        .appeler("POST", &desactiver, &banc.directeur, None)
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+
+    let chemin = format!("/api/v1/users/{}/password-reset", membre.user_id);
+    refuse(
+        banc.appeler("POST", &chemin, &administrateur, None).await,
+        "STEP_UP_REQUIRED",
+    );
+    for (auteur, cible, statut, code) in [
+        (&membre, &parti, StatusCode::FORBIDDEN, "FORBIDDEN"),
+        (&limite, &membre, StatusCode::FORBIDDEN, "FORBIDDEN"),
+        (
+            &administrateur,
+            &administrateur,
+            StatusCode::CONFLICT,
+            "OWN_ACCOUNT",
+        ),
+        (
+            &administrateur,
+            &comptable,
+            StatusCode::FORBIDDEN,
+            "PRIVILEGE_ESCALATION",
+        ),
+        (
+            &administrateur,
+            &banc.directeur,
+            StatusCode::FORBIDDEN,
+            "PRIVILEGE_ESCALATION",
+        ),
+        (
+            &administrateur,
+            &d_ailleurs,
+            StatusCode::NOT_FOUND,
+            "USER_NOT_FOUND",
+        ),
+        (
+            &administrateur,
+            &parti,
+            StatusCode::CONFLICT,
+            "USER_STATE_INVALID",
+        ),
+    ] {
+        let (recu, corps) = envoyer_a(&banc, auteur, cible).await;
+        assert_eq!((recu, &corps["code"]), (statut, &json!(code)), "{corps}");
+    }
+    assert!(banc.emails.messages().is_empty());
+    assert_eq!(banc.audits("iam.password_reset_requested").await, 0);
+
+    // Le propriétaire a tous les droits du comptable : il peut l'aider.
+    let (statut, corps) = envoyer_a(&banc, &banc.directeur, &comptable).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    assert_eq!(banc.emails.messages()[0].destinataire, comptable.email);
 }

@@ -38,15 +38,14 @@ use crate::state::{AppState, AuthConfig, ReadinessConfig};
 const MOT_DE_PASSE_APP_RW: &str = "app_rw_test_password";
 static PREPARATION: OnceCell<()> = OnceCell::const_new();
 
-/// Fait passer par [`contrat`] les réponses d'une application de test. Un
-/// binaire ordinaire compilé avec les tests n'a pas préparé de banc : il reste
-/// intact. Une mesure de vitesse ne paie pas ce contrôle.
+/// Fait passer par [`contrat`] les réponses d'une application de test. Un test
+/// tourne dans un fil à son nom ; `main` est un programme : le serveur compilé
+/// avec les tests, ou une mesure de vitesse (`benches/`), que la CI lance aussi.
 pub(crate) fn observer(app: Router) -> Router {
-    if cfg!(debug_assertions) && (cfg!(test) || PREPARATION.initialized()) {
-        app.layer(axum::middleware::from_fn(contrat::observer))
-    } else {
-        app
+    if std::thread::current().name() == Some("main") {
+        return app;
     }
+    app.layer(axum::middleware::from_fn(contrat::observer))
 }
 
 /// Compte de test avec une session ouverte.
@@ -222,6 +221,7 @@ impl Banc {
                 sub: session.sub,
                 sid: session.sid,
                 tenant_id: session.tenant_id,
+                par_code: false,
                 jti: Uuid::now_v7(),
                 iat: maintenant,
                 exp: maintenant + 300,
@@ -389,7 +389,52 @@ impl Banc {
             .unwrap_or_else(|err| panic!("jeu scolaire : {err} — {sql}"));
     }
 
-    async fn enseignant(&self, nom: &str, prenom: &str, code: &str) -> (Compte, Uuid) {
+    /// Date du jour dans le fuseau de l'établissement, décalée de quelques jours.
+    pub async fn jour(&self, decalage: i64) -> chrono::NaiveDate {
+        let jour: chrono::NaiveDate = sqlx::query_scalar(
+            "SELECT (now() AT TIME ZONE timezone)::date FROM tenants WHERE id = $1",
+        )
+        .bind(self.tenant)
+        .fetch_one(&self.admin)
+        .await
+        .expect("date du jour");
+        jour + chrono::TimeDelta::days(decalage)
+    }
+
+    /// Fait remplacer un enseignant dans un cours, ou comme titulaire si `cours` est vide,
+    /// du premier au dernier jour, comptés depuis aujourd'hui.
+    pub async fn remplacer(
+        &self,
+        (classe, cours): (Uuid, Option<Uuid>),
+        remplace: Uuid,
+        remplacant: Uuid,
+        (premier, dernier): (i64, i64),
+    ) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO assignment_replacements
+                 (id, tenant_id, academic_year_id, class_id, class_subject_id, replaced_id,
+                  substitute_id, start_date, end_date, reason, created_by)
+             SELECT $1, $2, c.academic_year_id, c.id, $4, $5, $6, $7, $8, 'Formation', $9
+             FROM classes c WHERE c.tenant_id = $2 AND c.id = $3",
+        )
+        .bind(id)
+        .bind(self.tenant)
+        .bind(classe)
+        .bind(cours)
+        .bind(remplace)
+        .bind(remplacant)
+        .bind(self.jour(premier).await)
+        .bind(self.jour(dernier).await)
+        .bind(self.directeur.user_id)
+        .execute(&self.admin)
+        .await
+        .expect("remplacement");
+        id
+    }
+
+    /// Enseignant employé, avec son compte et son profil.
+    pub async fn enseignant(&self, nom: &str, prenom: &str, code: &str) -> (Compte, Uuid) {
         let compte = self.compte("ENSEIGNANT").await;
         let personne = self.personne(nom, prenom, Some(compte.user_id)).await;
         let (employe, enseignant) = (Uuid::now_v7(), Uuid::now_v7());
@@ -822,4 +867,73 @@ fn texte_affiche(operande: &[u8]) -> String {
     }
     let sans_echappement = contenu.iter().filter(|octet| **octet != b'\\');
     sans_echappement.map(|octet| char::from(*octet)).collect()
+}
+
+/// Feuilles d'un classeur Excel produit par `edition`, dans leur ordre : leur nom,
+/// puis leurs lignes telles qu'elles sont écrites (titre, rappel des filtres,
+/// en-tête, contenu, totaux). Une cellule absente est vide ; une date est son
+/// numéro de jour.
+pub fn feuilles_du_classeur(classeur: &[u8]) -> Vec<(String, Vec<Vec<String>>)> {
+    let fichiers: std::collections::HashMap<String, String> = fichiers_de_l_archive(classeur)
+        .into_iter()
+        .map(|(nom, contenu)| (nom, String::from_utf8(contenu).expect("texte UTF-8")))
+        .collect();
+    let entre = |texte: &str, debut: &str, fin: &str| {
+        let (_, suite) = texte.split_once(debut)?;
+        suite.split_once(fin).map(|(valeur, _)| texte_xml(valeur))
+    };
+    let cellules = |ligne: &str| {
+        let mut cellules: Vec<String> = Vec::new();
+        for cellule in ligne.split("<c r=\"").skip(1) {
+            let lettres = cellule.bytes().take_while(u8::is_ascii_uppercase);
+            let colonne = lettres.fold(0, |rang, l| rang * 26 + usize::from(l - b'A') + 1);
+            cellules.resize(colonne, String::new());
+            cellules[colonne - 1] = entre(cellule, "<v>", "</v>")
+                .or_else(|| entre(cellule, "\"preserve\">", "</t>"))
+                .unwrap_or_default();
+        }
+        cellules
+    };
+    let noms = fichiers["xl/workbook.xml"]
+        .split("<sheet name=\"")
+        .skip(1)
+        .filter_map(|suite| suite.split_once('"'));
+    noms.enumerate()
+        .map(|(rang, (nom, _))| {
+            let feuille = &fichiers[&format!("xl/worksheets/sheet{}.xml", rang + 1)];
+            let lignes = feuille.split("<row ").skip(1).map(cellules).collect();
+            (texte_xml(nom), lignes)
+        })
+        .collect()
+}
+
+/// Fichiers d'une archive ZIP écrite par `edition`, lus l'un après l'autre : compressés,
+/// ou rangés tels quels.
+pub fn fichiers_de_l_archive(archive: &[u8]) -> std::collections::HashMap<String, Vec<u8>> {
+    let nombre = |octets: &[u8]| {
+        let chiffres = octets.iter().rev();
+        chiffres.fold(0, |somme, octet| somme << 8 | usize::from(*octet))
+    };
+    let mut fichiers = std::collections::HashMap::new();
+    let mut reste = archive;
+    while reste.starts_with(b"PK\x03\x04") {
+        let (taille, nom) = (nombre(&reste[18..22]), nombre(&reste[26..28]));
+        let debut = 30 + nom + nombre(&reste[28..30]);
+        let range = &reste[debut..debut + taille];
+        let contenu = match nombre(&reste[8..10]) {
+            0 => range.to_vec(),
+            _ => miniz_oxide::inflate::decompress_to_vec(range).expect("fichier compressé"),
+        };
+        fichiers.insert(
+            String::from_utf8_lossy(&reste[30..30 + nom]).into_owned(),
+            contenu,
+        );
+        reste = &reste[debut + taille..];
+    }
+    fichiers
+}
+
+fn texte_xml(texte: &str) -> String {
+    let texte = texte.replace("&lt;", "<").replace("&gt;", ">");
+    texte.replace("&quot;", "\"").replace("&amp;", "&")
 }

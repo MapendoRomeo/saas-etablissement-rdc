@@ -42,16 +42,19 @@ pub async fn observer(requete: Request, suite: Next) -> Response {
         .get::<MatchedPath>()
         .map(|chemin| (requete.method().to_string(), chemin.as_str().to_string()));
     let reponse = suite.run(requete).await;
-    let Some((methode, chemin)) = route.filter(|_| RELEVE.is_some() || PUBLIE.is_some()) else {
-        return reponse;
-    };
-    let statut = reponse.status().as_u16();
     let type_mime = reponse
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|valeur| valeur.to_str().ok())
         .and_then(|valeur| valeur.split(';').next())
         .map(str::to_string);
+    // L'API ne rend jamais de texte brut : c'est la doublure d'une route.
+    let doublure = type_mime.as_deref() == Some("text/plain");
+    let active = !doublure && (RELEVE.is_some() || PUBLIE.is_some());
+    let Some((methode, chemin)) = route.filter(|_| active) else {
+        return reponse;
+    };
+    let statut = reponse.status().as_u16();
     let (parties, mut corps) = reponse.into_parts();
     let mut valeur = None;
     if type_mime.as_deref() == Some(JSON) {
@@ -227,8 +230,9 @@ fn comparer(document: &Value, schema: &Value, valeur: &Value) -> Option<String> 
         None => vec![schema],
     };
     let types: Vec<&Value> = match &parties[0]["type"] {
+        // Liste toujours vide, champ toujours nul.
         Value::Null if schema["x-non-observe"] == true => {
-            return Some(" : contenu jamais observé".into());
+            return (!valeur.is_null()).then(|| " : contenu jamais observé".into());
         }
         // Contenu libre.
         Value::Null => return None,
@@ -335,6 +339,7 @@ mod tests {
                 "id": { "type": "string", "format": "uuid" },
                 "score": { "type": ["string", "null"], "format": "decimal" },
                 "class": { "anyOf": [{ "$ref": "#/components/schemas/ClassRef" }, { "type": "null" }] },
+                "note": { "x-non-observe": true },
                 "data": {}
               }
             } }
@@ -373,7 +378,7 @@ mod tests {
         for score in [json!(null), json!("16.50"), json!("16")] {
             let corps = json!({ "total": 1, "alerts": [], "items": [
                 { "id": id, "score": score, "class": { "name": "1re A" }, "data": { "x": [1] } },
-                { "id": id, "class": null },
+                { "id": id, "class": null, "note": null },
             ] });
             assert_eq!(ecart(200, &corps), None, "{corps}");
         }
@@ -413,6 +418,11 @@ mod tests {
                 200,
                 json!({ "total": 0, "items": [], "alerts": [1] }),
                 "alerts[] : contenu jamais observé",
+            ),
+            (
+                200,
+                json!({ "total": 1, "items": [{ "id": id, "note": "Vu" }] }),
+                "items[].note : contenu jamais observé",
             ),
             (202, json!({ "total": 0, "items": [] }), "statut inconnu"),
             (422, json!({ "message": "Non" }), "message : champ inconnu"),

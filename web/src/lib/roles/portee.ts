@@ -59,6 +59,11 @@ export function estIdentifiantUuid(valeur: string): boolean {
   return FORMAT_UUID.test(valeur);
 }
 
+/** Une même cible n'est jamais choisie deux fois. */
+export function clePortee({ type, id }: PorteeRole): string {
+  return `${type}:${id ?? ""}`;
+}
+
 /** Trie les portées selon l'ordre canonique des types puis de l'identifiant. */
 export function trierPortees(portees: PorteeRole[]): PorteeRole[] {
   return [...portees].sort((a, b) => {

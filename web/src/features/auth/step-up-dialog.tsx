@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { AideCodesPerdus } from "@/features/auth/aide-codes-perdus";
 import { demanderStepUp, type MoyenStepUp } from "@/lib/api/auth";
 
 /**
@@ -46,6 +47,8 @@ export type StepUpDialogProps = {
   action?: string;
   /** Le compte n'a pas encore de second facteur : aucun code n'est proposé. */
   motDePasseSeul?: boolean;
+  /** Ce geste touche au second facteur : le mot de passe ne suffit pas. */
+  codeSeul?: boolean;
   /** Appelé après une réauthentification acceptée (le dialogue est fermé). */
   onVerified: () => void;
 };
@@ -66,6 +69,7 @@ export function StepUpDialog({
   description = DESCRIPTION_DEFAUT,
   action,
   motDePasseSeul = false,
+  codeSeul = false,
   onVerified,
 }: StepUpDialogProps) {
   const enEnvoiRef = React.useRef(false);
@@ -86,6 +90,7 @@ export function StepUpDialog({
         <FormulaireStepUp
           action={action}
           motDePasseSeul={motDePasseSeul}
+          codeSeul={codeSeul}
           enEnvoiRef={enEnvoiRef}
           onFermer={() => onOpenChange(false)}
           onReussi={() => {
@@ -101,17 +106,19 @@ export function StepUpDialog({
 function FormulaireStepUp({
   action,
   motDePasseSeul,
+  codeSeul,
   enEnvoiRef,
   onFermer,
   onReussi,
 }: {
   action?: string;
   motDePasseSeul: boolean;
+  codeSeul: boolean;
   enEnvoiRef: { current: boolean };
   onFermer: () => void;
   onReussi: () => void;
 }) {
-  const [mode, setMode] = React.useState<Mode>("password");
+  const [mode, setMode] = React.useState<Mode>(codeSeul ? "totp" : "password");
   const [saisie, setSaisie] = React.useState("");
   const [erreurChamp, setErreurChamp] = React.useState<string | null>(null);
   const [banniere, setBanniere] = React.useState<Banniere | null>(null);
@@ -176,6 +183,15 @@ function FormulaireStepUp({
       setBanniere({
         titre: "Réauthentification refusée.",
         description: "Vérifiez les informations saisies et réessayez.",
+      });
+      return;
+    }
+
+    if (codeSeul && resultat.code === "MFA_FIRST_LOGIN_REQUIRED") {
+      setBanniere({
+        titre: "Votre second facteur n'a pas encore servi à vous connecter.",
+        description:
+          "Déconnectez-vous, reconnectez-vous avec lui, puis recommencez.",
       });
       return;
     }
@@ -307,15 +323,28 @@ function FormulaireStepUp({
             </Button>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                onClick={() => changerMode("password")}
-                disabled={enEnvoi}
-              >
-                Utiliser mon mot de passe
-              </Button>
+              {codeSeul ? null : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={() => changerMode("password")}
+                  disabled={enEnvoi}
+                >
+                  Utiliser mon mot de passe
+                </Button>
+              )}
+              {codeSeul && mode === "recovery" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={() => changerMode("totp")}
+                  disabled={enEnvoi}
+                >
+                  Utiliser un code à 6 chiffres
+                </Button>
+              ) : null}
               {mode === "totp" ? (
                 <Button
                   variant="ghost"
@@ -329,6 +358,8 @@ function FormulaireStepUp({
               ) : null}
             </div>
           )}
+
+          {codeSeul ? <AideCodesPerdus /> : null}
 
           <DialogFooter>
             <Button

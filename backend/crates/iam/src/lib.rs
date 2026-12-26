@@ -54,15 +54,17 @@ pub use portee::{
 };
 pub use rbac::{
     PERMISSIONS_PRD, PREFIXE_DOMAINE_SAAS, ROLES_SAAS, ROLES_SYSTEME, est_permission_saas,
-    est_permission_valide, est_role_saas_reserve, est_role_systeme, octroi_sensible,
+    est_permission_valide, est_role_saas_reserve, est_role_systeme, niveaux_proposes,
+    octroi_sensible, role_demande_portee,
 };
 pub use session::{
     ACCESS_TOKEN_TTL_SECONDS, AccessClaims, DOWNLOAD_LINK_TTL_SECONDS, DownloadClaims,
     MFA_CHALLENGE_TTL_SECONDS, MFA_ENROLLMENT_TTL_SECONDS, MfaTicketClaims,
-    REFRESH_TOKEN_TTL_SECONDS, SELECTION_TICKET_TTL_SECONDS, STEP_UP_TTL_SECONDS, SelectionClaims,
-    StepUpClaims, TokenError, est_format_jeton_de_rafraichissement_valide, generate_refresh_token,
+    REFRESH_TOKEN_TTL_SECONDS, SCHOOL_EXIT_TTL_SECONDS, SELECTION_TICKET_TTL_SECONDS,
+    STEP_UP_TTL_SECONDS, SchoolExitClaims, SelectionClaims, StepUpClaims, TokenError,
+    est_format_jeton_de_rafraichissement_valide, generate_refresh_token, hmac_sha256,
     sign_access_token, sign_download_token, sign_mfa_challenge_ticket, sign_mfa_enrollment_ticket,
-    sign_selection_ticket, sign_step_up_token, verify_access_token, verify_download_token,
-    verify_mfa_challenge_ticket, verify_mfa_enrollment_ticket, verify_selection_ticket,
-    verify_step_up_token,
+    sign_school_exit_ticket, sign_selection_ticket, sign_step_up_token, verify_access_token,
+    verify_download_token, verify_mfa_challenge_ticket, verify_mfa_enrollment_ticket,
+    verify_school_exit_ticket, verify_selection_ticket, verify_step_up_token,
 };

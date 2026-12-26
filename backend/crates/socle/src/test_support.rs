@@ -72,3 +72,43 @@ pub async fn attendre_un_verrou(admin: &sqlx::PgPool, extrait: &str) {
     })
     .await;
 }
+
+/// Un test qui ne parle pas de version envoie celle qu'il vient de lire, comme le site.
+/// `autorisation` est la valeur de l'en-tête, `Bearer` compris.
+#[cfg(test)]
+pub async fn avec_version_lue(
+    app: &axum::Router,
+    methode: &str,
+    uri: &str,
+    autorisation: Option<&str>,
+    corps: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, header};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    let mut corps = corps?;
+    let versionnee = uri.contains("/roles/custom/") || uri.ends_with("/education-levels");
+    if methode != "PUT" || !versionnee || !corps.is_object() || corps.get("version").is_some() {
+        return Some(corps);
+    }
+    let mut lecture = Request::builder().uri(uri);
+    if let Some(autorisation) = autorisation {
+        lecture = lecture.header(header::AUTHORIZATION, autorisation);
+    }
+    let reponse = app
+        .clone()
+        .oneshot(lecture.body(Body::empty()).expect("lecture"))
+        .await
+        .expect("réponse");
+    let octets = to_bytes(reponse.into_body(), usize::MAX)
+        .await
+        .expect("corps");
+    let lue: Value = serde_json::from_slice(&octets).unwrap_or_default();
+    let version = lue["role"]["version"]
+        .as_i64()
+        .or_else(|| lue["version"].as_i64());
+    corps["version"] = json!(version.unwrap_or_default());
+    Some(corps)
+}

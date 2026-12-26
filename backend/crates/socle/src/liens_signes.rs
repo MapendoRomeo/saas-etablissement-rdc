@@ -27,12 +27,18 @@ use crate::session::{maintenant_unix, valider_bearer};
 use crate::state::AppState;
 
 /// Documents qu'un lien peut ouvrir, et aucun autre : `<famille>/<uuid>/pdf`.
-const FAMILLES: [&str; 5] = [
+const FAMILLES: [&str; 10] = [
     "/api/v1/report-cards",
     "/api/v1/payroll/payslips",
     "/api/v1/finance/receipts",
     "/api/v1/finance/invoices",
     "/api/v1/finance/credit-notes",
+    "/api/v1/finance/refunds",
+    // Factures et reçus de l'abonnement, vus de l'école puis de la plateforme.
+    "/api/v1/subscriptions/invoices",
+    "/api/v1/subscriptions/receipts",
+    "/api/v1/platform/invoices",
+    "/api/v1/platform/receipts",
 ];
 
 /// L'accès interne est présenté aussitôt signé, et n'est jamais rendu au client.
@@ -154,7 +160,7 @@ mod tests {
     const ID: &str = "0192f0c1-1c1d-7cc0-9a3e-0f3b9f0f4a11";
 
     #[test]
-    fn les_cinq_familles_de_pdf_sont_admises() {
+    fn chaque_famille_de_pdf_est_admise() {
         for famille in FAMILLES {
             assert!(chemin_admis(&format!("{famille}/{ID}/pdf")), "{famille}");
         }

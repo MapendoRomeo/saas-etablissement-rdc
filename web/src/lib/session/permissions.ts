@@ -39,6 +39,7 @@ export const PERMISSIONS_COMMUNES: ReadonlySet<string> = new Set([
   "salary.read",
   "teacher.manage",
   "tenant.settings.update",
+  "user.create",
   "user.disable",
   "user.read",
   "user.session.revoke",

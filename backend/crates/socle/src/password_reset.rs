@@ -1,5 +1,5 @@
-//! Endpoints de réinitialisation de mot de passe oublié (US-02-07,
-//! FR-AUTH-004, UX-AUTH-05, architecture § 7.2).
+//! Mot de passe oublié (US-02-07, FR-AUTH-004, UX-AUTH-05, architecture § 7.2) et
+//! mot de passe changé depuis une session (FR-AUTH-005).
 //!
 //! - `POST /api/v1/auth/request-password-reset` : émet un jeton à usage unique
 //!   (haché SHA-256 en base, expirant au bout de 60 minutes) pour un compte
@@ -14,15 +14,22 @@
 //!   appartenances), lève l'attente due aux essais manqués et audite
 //!   `iam.password_reset_completed` ainsi que `iam.session_revoked` dans les
 //!   établissements concernés.
+//! - `POST /api/v1/auth/change-password` : la personne donne son mot de passe actuel
+//!   et le nouveau, plus un code si elle a un second facteur. Mêmes règles et mêmes
+//!   limites d'essais que la connexion ; seules ses autres sessions se ferment. Audit
+//!   `iam.password_changed`.
 //!
-//! Aucune écriture dans une transaction ouverte côté API : l'émission et la
-//! consommation sont portées par les fonctions `SECURITY DEFINER` des migrations
-//! 0010 et 0054 ; un échec d'envoi ou d'audit après émission est journalisé et ne
-//! révèle rien au client.
+//! Un administrateur envoie le même lien à un membre par
+//! [`crate::utilisateurs::envoyer_reinitialisation`].
+//!
+//! Aucune écriture dans une transaction ouverte côté API : l'émission, la
+//! consommation et le changement sont portés par les fonctions `SECURITY DEFINER` des
+//! migrations 0010, 0054 et 0063 ; un échec d'envoi ou d'audit après émission est
+//! journalisé et ne révèle rien au client.
 
 use axum::Json;
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
     PASSWORD_RESET_EXPIRATION_MINUTES, generate_password_reset_token, hash_password, hash_token,
@@ -30,15 +37,19 @@ use iam::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::types::Json as JsonSql;
 use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
-use crate::alertes_compte::{Alerte, alerter};
-use crate::auth::{auditer_evenement, charger_appartenances};
+use crate::alertes_compte::{Alerte, alerter, consigner};
+use crate::auth::{authentifier, charger_appartenances, reponse_trop_de_tentatives};
 use crate::email_verification::{auditer_dans_tenants_actifs, url_web_publique};
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
 use crate::mail::{DELAI_REPONSE, ENVOIS, MessageEmail, expedier};
+use crate::mfa::{Verification, charger_etat_mfa, exiger_code};
 use crate::observability::RequestContext;
+use crate::requete::{Acteur, Corps, ErreurApi, Resultat};
+use crate::session::{SessionFermee, auditer_sessions_fermees};
 use crate::state::AppState;
 
 const MESSAGE_JETON_INVALIDE: &str =
@@ -48,29 +59,29 @@ const MESSAGE_JETON_EXPIRE: &str =
 const MESSAGE_DEMANDE_GENERIQUE: &str =
     "Si un compte correspond à cette adresse, un e-mail de réinitialisation a été envoyé.";
 const RAISON_REVOCATION_REINITIALISATION: &str = "password_reset";
-
-/// Session révoquée renvoyée par `iam_consommer_reinitialisation_mot_de_passe`
-/// (agrégée en JSON par la fonction SQL) pour l'audit par tenant.
-#[derive(Deserialize)]
-struct SessionRevoquee {
-    session_id: Uuid,
-    tenant_id: Uuid,
-    membership_id: Uuid,
-}
+const RAISON_REVOCATION_CHANGEMENT: &str = "password_changed";
 
 /// Construit le message e-mail de réinitialisation (lien
-/// `/reinitialiser-mot-de-passe`).
-pub fn construire_message_reinitialisation(destinataire: &str, jeton: &str) -> MessageEmail {
+/// `/reinitialiser-mot-de-passe`). `ecole` : l'établissement dont un administrateur
+/// envoie ce lien ; absent quand la personne l'a demandé elle-même.
+pub fn construire_message_reinitialisation(
+    destinataire: &str,
+    jeton: &str,
+    ecole: Option<&str>,
+) -> MessageEmail {
     let lien = format!(
         "{}/reinitialiser-mot-de-passe?token={jeton}",
         url_web_publique()
     );
+    let envoi = ecole.map_or_else(String::new, |nom| {
+        format!("Un administrateur de votre établissement ({nom}) vous envoie ce message.\n")
+    });
     MessageEmail {
         destinataire: destinataire.to_string(),
         sujet: "Réinitialisez votre mot de passe".to_string(),
         corps_texte: format!(
             "Bonjour,\n\n\
-             Pour réinitialiser votre mot de passe, ouvrez ce lien :\n{lien}\n\n\
+             {envoi}Pour réinitialiser votre mot de passe, ouvrez ce lien :\n{lien}\n\n\
              Ce lien est valable {PASSWORD_RESET_EXPIRATION_MINUTES} minutes et ne peut \
              être utilisé qu'une seule fois.\n\
              Si vous n'êtes pas à l'origine de cette demande, ignorez ce message : \
@@ -101,7 +112,7 @@ async fn emettre_reinitialisation(
         return Ok(());
     }
 
-    let message = construire_message_reinitialisation(email, &jeton);
+    let message = construire_message_reinitialisation(email, &jeton, None);
     if let Err(err) = expedier(&state.mailer, message).await {
         tracing::warn!(
             request_id = %context.request_id,
@@ -226,6 +237,19 @@ pub async fn demander_reinitialisation(
     reponse_demande_generique()
 }
 
+/// Refuse un mot de passe qui ne suit pas les règles, les mêmes partout.
+fn exiger_regles(context: &RequestContext, mot_de_passe: &str) -> Result<(), Response> {
+    validate_password(mot_de_passe).map_err(|violations| {
+        reponse_erreur(
+            context,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "PASSWORD_POLICY_VIOLATION",
+            "Le mot de passe ne respecte pas la politique de sécurité.",
+            violations.iter().map(ToString::to_string).collect(),
+        )
+    })
+}
+
 /// `POST /api/v1/auth/reset-password` — réinitialise le mot de passe au moyen
 /// du jeton reçu par e-mail (usage unique, haché, expirant en 60 minutes).
 pub async fn reinitialiser(
@@ -267,14 +291,8 @@ pub async fn reinitialiser(
         );
     };
 
-    if let Err(violations) = validate_password(&mot_de_passe) {
-        return reponse_erreur(
-            &context,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "PASSWORD_POLICY_VIOLATION",
-            "Le mot de passe ne respecte pas la politique de sécurité.",
-            violations.iter().map(ToString::to_string).collect(),
-        );
+    if let Err(reponse) = exiger_regles(&context, &mot_de_passe) {
+        return reponse;
     }
     let mot_de_passe_hache = match hash_password(&mot_de_passe) {
         Ok(hache) => hache,
@@ -282,16 +300,21 @@ pub async fn reinitialiser(
     };
     let jeton_hache = hash_token(&jeton);
 
-    type LigneReinitialisation = (String, Option<Uuid>, Option<String>, Option<String>);
+    type LigneReinitialisation = (
+        String,
+        Option<Uuid>,
+        Option<String>,
+        JsonSql<Vec<SessionFermee>>,
+    );
     let resultat: Result<LigneReinitialisation, sqlx::Error> = sqlx::query_as(
-        "SELECT statut, user_id, email, sessions_revoquees::text
+        "SELECT statut, user_id, email, sessions_revoquees
          FROM iam_consommer_reinitialisation_mot_de_passe($1, $2)",
     )
     .bind(&jeton_hache)
     .bind(&mot_de_passe_hache)
     .fetch_one(state.pool())
     .await;
-    let (statut, user_id, email, sessions_json) = match resultat {
+    let (statut, user_id, email, JsonSql(sessions)) = match resultat {
         Ok(ligne) => ligne,
         Err(err) => return erreur_interne(&context, &err),
     };
@@ -300,14 +323,6 @@ pub async fn reinitialiser(
         "reinitialise" => {
             let (Some(user_id), Some(email)) = (user_id, email) else {
                 return erreur_interne(&context, &"réponse de réinitialisation incomplète");
-            };
-            let sessions: Vec<SessionRevoquee> = match sessions_json
-                .as_deref()
-                .map(serde_json::from_str::<Vec<SessionRevoquee>>)
-            {
-                Some(Ok(sessions)) => sessions,
-                Some(Err(err)) => return erreur_interne(&context, &err),
-                None => Vec::new(),
             };
             // Qui a oublié son mot de passe vient de l'essayer trop de fois : sans
             // cela, le nouveau serait refusé jusqu'à cinq minutes.
@@ -344,41 +359,14 @@ pub async fn reinitialiser(
                 return erreur_interne(&context, &err);
             }
 
-            for session in &sessions {
-                tracing::info!(
-                    request_id = %context.request_id,
-                    user_id = %user_id,
-                    session_id = %session.session_id,
-                    "iam_session_revoked"
-                );
-                let metadata_session = json!({
-                    "user_id": user_id,
-                    "session_id": session.session_id,
-                    "membership_id": session.membership_id,
-                    "reason": RAISON_REVOCATION_REINITIALISATION,
-                    "via": "password_reset",
-                });
-                let metadata_session_json =
-                    serde_json::to_string(&metadata_session).unwrap_or_else(|_| "{}".to_string());
-                if let Err(err) = auditer_evenement(
-                    &state,
-                    &context,
-                    user_id,
-                    session.tenant_id,
-                    crate::audit_matrice::ACTION_SESSION_REVOKED,
-                    &metadata_session_json,
-                )
-                .await
-                {
-                    // Les sessions sont déjà révoquées en base : l'échec
-                    // d'audit est journalisé sans empêcher la réinitialisation.
-                    tracing::error!(
-                        request_id = %context.request_id,
-                        error = %err,
-                        "iam_session_revocation_audit_failed"
-                    );
-                }
-            }
+            auditer_sessions_fermees(
+                &state,
+                &context,
+                user_id,
+                &sessions,
+                RAISON_REVOCATION_REINITIALISATION,
+            )
+            .await;
             alerter(&state, &context, user_id, &memberships, &Alerte::MotDePasse).await;
 
             (StatusCode::OK, Json(json!({ "reset": true }))).into_response()
@@ -398,4 +386,94 @@ pub async fn reinitialiser(
             vec![],
         ),
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Changement {
+    current_password: String,
+    new_password: String,
+}
+
+/// `422` et non `401` : la session n'est pas en cause, et un client la croirait finie.
+fn mot_de_passe_actuel_refuse() -> ErreurApi {
+    ErreurApi::regle(
+        "CURRENT_PASSWORD_INVALID",
+        "Votre mot de passe actuel est incorrect.",
+    )
+}
+
+/// `POST /api/v1/auth/change-password` — change son mot de passe depuis sa session. Le
+/// mot de passe actuel se vérifie comme à la connexion : mêmes limites d'essais, même
+/// trace d'un échec. Les autres sessions du compte se ferment, celle-ci continue.
+pub async fn changer(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    entetes: HeaderMap,
+    Corps(saisie): Corps<Changement>,
+) -> Resultat {
+    let (session, contexte) = (&acteur.session, &acteur.contexte);
+    exiger_regles(contexte, &saisie.new_password)?;
+    if saisie.new_password == saisie.current_password {
+        return Err(ErreurApi::regle(
+            "PASSWORD_UNCHANGED",
+            "Choisissez un mot de passe différent de l'actuel.",
+        ));
+    }
+    let second_facteur = charger_etat_mfa(&etat, contexte, session.user_id).await?;
+    if second_facteur.is_some_and(|mfa| mfa.mfa_active) {
+        exiger_code(&etat, contexte, &entetes, session)?;
+    }
+    let Some(_verification) = Verification::commencer(session.user_id) else {
+        return Err(reponse_trop_de_tentatives(contexte, 1).into());
+    };
+    let (_, empreinte) =
+        match authentifier(&etat, contexte, &session.email, &saisie.current_password).await {
+            Ok(compte) => compte,
+            Err(refus) if refus.status() == StatusCode::UNAUTHORIZED => {
+                return Err(mot_de_passe_actuel_refuse());
+            }
+            Err(refus) => return Err(refus.into()),
+        };
+    // Comme une connexion réussie : le nouveau mot de passe n'hérite pas des essais
+    // manqués avant lui.
+    sqlx::query("SELECT iam_reinitialiser_throttle_connexion($1)")
+        .bind(login_throttle_key(&session.email))
+        .execute(etat.pool())
+        .await?;
+
+    let hache = hash_password(&saisie.new_password).map_err(|err| ErreurApi::interne(&err))?;
+    let fermees: Option<JsonSql<Vec<SessionFermee>>> =
+        sqlx::query_scalar("SELECT iam_changer_mot_de_passe($1, $2, $3, $4)")
+            .bind(session.user_id)
+            .bind(session.session_id)
+            .bind(&empreinte)
+            .bind(&hache)
+            .fetch_one(etat.pool())
+            .await?;
+    // Un autre changement est passé entre-temps : celui qu'on a donné n'est plus l'actuel.
+    let JsonSql(fermees) = fermees.ok_or_else(mot_de_passe_actuel_refuse)?;
+
+    let metadata = json!({
+        "user_id": session.user_id,
+        "email_masked": masquer_email(&session.email),
+        "sessions_revoked": fermees.len(),
+    });
+    consigner(
+        &etat,
+        contexte,
+        session.user_id,
+        crate::audit_matrice::ACTION_PASSWORD_CHANGED,
+        &metadata,
+        &Alerte::MotDePasse,
+    )
+    .await;
+    auditer_sessions_fermees(
+        &etat,
+        contexte,
+        session.user_id,
+        &fermees,
+        RAISON_REVOCATION_CHANGEMENT,
+    )
+    .await;
+    Ok(Json(json!({ "changed": true, "sessions_revoked": fermees.len() })).into_response())
 }

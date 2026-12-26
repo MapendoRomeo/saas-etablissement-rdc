@@ -315,6 +315,18 @@ describe("LoginForm — erreurs métier", () => {
     expect(screen.getByLabelText(/^Adresse e-mail/)).toHaveValue(EMAIL);
   });
 
+  it("mène le propriétaire d'une école fermée à ses données, pas à l'application", async () => {
+    installerFetch(erreurApi(403, "SCHOOL_CLOSED_OWNER"));
+    const user = userEvent.setup();
+    render(<LoginForm />);
+
+    await saisirEtSoumettre(user);
+
+    await waitFor(() => expect(naviguerMock).toHaveBeenCalledWith("/donnees-ecole"));
+    expect(naviguerMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/n'est pas actif/)).not.toBeInTheDocument();
+  });
+
   it("refuse un compte désactivé et permet de revenir au formulaire", async () => {
     installerFetch(erreurApi(403, "ACCOUNT_DISABLED"));
     const user = userEvent.setup();

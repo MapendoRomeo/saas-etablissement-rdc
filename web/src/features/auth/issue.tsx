@@ -55,7 +55,7 @@ export function Issue({
         <h1 className="text-heading font-semibold text-balance text-texte-1">
           {titre}
         </h1>
-        <p className="text-body text-balance text-texte-2">
+        <p className="text-body text-balance break-words text-texte-2">
           {insecable(description)}
         </p>
       </div>

@@ -19,7 +19,8 @@
 //!   liste vide vaut portée « Établissement » ;
 //! - `GET /api/v1/roles/custom/{role_id}` (`role.read`) : détail d'un rôle ;
 //! - `PUT /api/v1/roles/custom/{role_id}` (`role.update`) : modification (nom,
-//!   description, permissions, portée ; code immuable) ;
+//!   description, permissions, portée ; code immuable). `version` est celle qu'a
+//!   rendue la lecture, sinon `409 VERSION_CONFLICT` ;
 //! - `DELETE /api/v1/roles/custom/{role_id}` (`role.delete`) : suppression —
 //!   un rôle utilisé exige la confirmation explicite `?confirmer=<code>`,
 //!   sinon `409 ROLE_IN_USE` (il peut être désactivé) ;
@@ -86,6 +87,7 @@ use crate::attributions_roles::{
 };
 use crate::iam::{erreur_interne, est_violation_unique, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
+use crate::requete::ErreurApi;
 use crate::session::{ContexteSession, valider_bearer};
 use crate::state::AppState;
 
@@ -117,8 +119,8 @@ const ACTION_SUPPRESSION: &str = crate::audit_matrice::ACTION_ROLE_DELETED;
 const ACTION_ESCALADE_REFUSEE: &str = crate::audit_matrice::ACTION_PRIVILEGE_ESCALATION_REFUSED;
 
 /// Ligne de `custom_roles` : `(id, code, name, description, active,
-/// created_at, updated_at)` (dates au format ISO 8601 UTC).
-type LigneRole = (Uuid, String, String, String, bool, String, String);
+/// created_at, updated_at, version)` (dates au format ISO 8601 UTC).
+type LigneRole = (Uuid, String, String, String, bool, String, String, i64);
 
 /// Rôle personnalisé prêt à être exposé.
 struct RolePersonnalise {
@@ -129,9 +131,13 @@ struct RolePersonnalise {
     active: bool,
     scopes: Vec<PorteeCible>,
     permissions: Vec<String>,
+    /// Une de ses permissions agit sur l'argent : qui le porte doit avoir un second
+    /// facteur (`iam_permission_d_argent`).
+    mfa_required: bool,
     used_count: i64,
     created_at: String,
     updated_at: String,
+    version: i64,
 }
 
 fn portee_en_json(portee: &PorteeCible) -> Value {
@@ -161,10 +167,12 @@ impl RolePersonnalise {
             "scope": scope,
             "scopes": portees_en_json(&self.scopes),
             "permissions": self.permissions,
+            "mfa_required": self.mfa_required,
             "used": self.used_count > 0,
             "used_count": self.used_count,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "version": self.version,
         })
     }
 }
@@ -245,18 +253,19 @@ async fn charger_role(
     let ligne: Option<LigneRole> = sqlx::query_as(
         "SELECT id, code, name, description, active,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                version
          FROM custom_roles
          WHERE id = $1",
     )
     .bind(role_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((id, code, name, description, active, created_at, updated_at)) = ligne else {
+    let Some((id, code, name, description, active, created_at, updated_at, version)) = ligne else {
         return Ok(None);
     };
-    let permissions: Vec<String> = sqlx::query_scalar(
-        "SELECT permission_code
+    let permissions: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT permission_code, iam_permission_d_argent(permission_code)
          FROM custom_role_permissions
          WHERE role_id = $1
          ORDER BY permission_code",
@@ -264,6 +273,8 @@ async fn charger_role(
     .bind(role_id)
     .fetch_all(&mut *conn)
     .await?;
+    let mfa_required = permissions.iter().any(|(_, argent)| *argent);
+    let permissions = permissions.into_iter().map(|(code, _)| code).collect();
     let scopes = charger_portees(&mut *conn, role_id).await?;
     let used_count = compter_utilisations(conn, Some(role_id))
         .await?
@@ -277,9 +288,11 @@ async fn charger_role(
         active,
         scopes,
         permissions,
+        mfa_required,
         used_count,
         created_at,
         updated_at,
+        version,
     }))
 }
 
@@ -294,7 +307,9 @@ async fn compter_utilisations(
                 (SELECT count(*) FROM membership_role_assignments a
                   WHERE a.custom_role_id = r.id)
               + (SELECT count(*) FROM tenant_invitations i
-                  WHERE i.role_code = r.code AND i.status = 'pending' AND i.expires_at > now())
+                  WHERE i.status = 'pending' AND i.expires_at > now()
+                    AND (i.role_code = r.code OR i.role_grants
+                         @> jsonb_build_array(jsonb_build_object('role_code', r.code))))
            FROM custom_roles r
           WHERE $1::uuid IS NULL OR r.id = $1",
     )
@@ -309,14 +324,15 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     let lignes: Vec<LigneRole> = sqlx::query_as(
         "SELECT id, code, name, description, active,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                version
          FROM custom_roles
          ORDER BY code",
     )
     .fetch_all(&mut *conn)
     .await?;
-    let permissions: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT role_id, permission_code
+    let permissions: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT role_id, permission_code, iam_permission_d_argent(permission_code)
          FROM custom_role_permissions
          ORDER BY role_id, permission_code",
     )
@@ -331,9 +347,11 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     .await?;
     let utilisations = compter_utilisations(conn, None).await?;
 
-    let mut par_role: HashMap<Uuid, Vec<String>> = HashMap::new();
-    for (role_id, permission_code) in permissions {
-        par_role.entry(role_id).or_default().push(permission_code);
+    let mut par_role: HashMap<Uuid, (Vec<String>, bool)> = HashMap::new();
+    for (role_id, permission_code, argent) in permissions {
+        let (codes, mfa_required) = par_role.entry(role_id).or_default();
+        codes.push(permission_code);
+        *mfa_required |= argent;
     }
     let mut portees_par_role: HashMap<Uuid, Vec<PorteeCible>> = HashMap::new();
     for (role_id, scope_type, scope_id) in portees {
@@ -351,8 +369,8 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
     Ok(lignes
         .into_iter()
         .map(
-            |(id, code, name, description, active, created_at, updated_at)| {
-                let permissions = par_role.remove(&id).unwrap_or_default();
+            |(id, code, name, description, active, created_at, updated_at, version)| {
+                let (permissions, mfa_required) = par_role.remove(&id).unwrap_or_default();
                 let scopes = portees_par_role.remove(&id).unwrap_or_default();
                 let used_count = utilisations.get(&id).copied().unwrap_or(0);
                 RolePersonnalise {
@@ -363,9 +381,11 @@ async fn charger_roles(conn: &mut PgConnection) -> Result<Vec<RolePersonnalise>,
                     active,
                     scopes,
                     permissions,
+                    mfa_required,
                     used_count,
                     created_at,
                     updated_at,
+                    version,
                 }
             },
         )
@@ -1174,7 +1194,13 @@ pub async fn modifier_role_personnalise(
         return reponse_role_introuvable(&context);
     };
 
-    let saisie = match valider_champs_role(&payload) {
+    let version = payload.get("version").and_then(Value::as_i64);
+    let mut saisie = valider_champs_role(&payload);
+    if version.is_none() {
+        let manque = "version : valeur manquante ou invalide.".to_string();
+        saisie = Err(saisie.err().into_iter().flatten().chain([manque]).collect());
+    }
+    let saisie = match saisie {
         Ok(saisie) => saisie,
         Err(details) => return reponse_donnees_invalides(&context, details),
     };
@@ -1203,13 +1229,18 @@ pub async fn modifier_role_personnalise(
         return reponse;
     }
 
-    let verrou: Result<Option<(String, String)>, sqlx::Error> =
-        sqlx::query_as("SELECT code, name FROM custom_roles WHERE id = $1 FOR UPDATE")
+    let verrou: Result<Option<(String, String, i64)>, sqlx::Error> =
+        sqlx::query_as("SELECT code, name, version FROM custom_roles WHERE id = $1 FOR UPDATE")
             .bind(role_id)
             .fetch_optional(&mut *tx)
             .await;
     let (code_actuel, nom_actuel) = match verrou {
-        Ok(Some(ligne)) => ligne,
+        // Une autre personne a changé ce rôle depuis sa lecture : la sienne ne se perd pas.
+        Ok(Some((_, _, actuelle))) if version != Some(actuelle) => {
+            let _ = tx.rollback().await;
+            return ErreurApi::version_perimee().into_response();
+        }
+        Ok(Some((code, nom, _))) => (code, nom),
         Ok(None) => {
             let _ = tx.rollback().await;
             return reponse_role_introuvable(&context);

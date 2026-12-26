@@ -4,12 +4,14 @@ import * as React from "react";
 import { useSearchParams } from "next/navigation";
 import {
   ArrowRight,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   CircleSlash,
   Cog,
-  Download,
+  FileText,
   ListFilter,
+  Sheet as Tableur,
   X,
 } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
@@ -32,6 +34,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -44,6 +52,7 @@ import {
   listerEvenementsAudit,
   type EvenementAudit,
   type FiltresAudit,
+  type FormatExportAudit,
   type PaginationAudit,
   type ResultatAudit,
 } from "@/lib/api/audit";
@@ -81,7 +90,8 @@ import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
  * résultat, cible (`?cible=<userId>` depuis la fiche utilisateur) et élément
  * (`?ressource=<id>`, posé depuis un détail), panneau de détail (résultat,
  * IP, appareil, valeurs avant/après autorisées, métadonnées JSON), pagination
- * serveur et export CSV protégé (`audit.read`) et audité (`audit.exported`).
+ * serveur et export Excel ou CSV, protégé (`audit.read`) et audité
+ * (`audit.exported`).
  * Les filtres ne portent jamais de données sensibles. Une session invalide
  * ramène à la connexion ; un manque de permission et une panne sont expliqués
  * sans message brut serveur. Limites assumées : pas de permission
@@ -177,11 +187,10 @@ function FiltrePose({
   );
 }
 
-function telechargerFichierCsv(contenu: string, nomFichier: string) {
+function enregistrerFichier(fichier: Blob, nomFichier: string) {
   try {
     if (typeof URL.createObjectURL !== "function") return;
-    const blob = new Blob([contenu], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(fichier);
     const lien = document.createElement("a");
     lien.href = url;
     lien.download = nomFichier;
@@ -669,7 +678,7 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
     void charger({ ...filtres, page });
   }
 
-  async function exporter() {
+  async function exporter(format: FormatExportAudit) {
     if (exportEnCours) return;
     setExportEnCours(true);
     setBanniereExport(null);
@@ -683,10 +692,13 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
       from: filtres.from,
       to: filtres.to,
     };
-    const resultat = await exporterEvenementsAudit(filtresSansPagination);
+    const resultat = await exporterEvenementsAudit(
+      filtresSansPagination,
+      format,
+    );
     setExportEnCours(false);
     if (resultat.ok) {
-      telechargerFichierCsv(resultat.csv, resultat.nomFichier);
+      enregistrerFichier(resultat.fichier, resultat.nomFichier);
       setBanniereExport({
         tone: "succes",
         texte: messageExportAudit(resultat.entrees),
@@ -741,20 +753,31 @@ export function JournalAudit({ cibleInitiale }: JournalAuditProps) {
             ? `${new Intl.NumberFormat("fr-FR").format(pagination.total)} ${pagination.total > 1 ? "entrées" : "entrée"}`
             : undefined
         }
-        contexte="Journal en lecture seule : aucune entrée ne peut être modifiée ni supprimée. Chaque export CSV est lui-même enregistré dans le journal."
+        contexte="Journal en lecture seule : aucune entrée ne peut être modifiée ni supprimée. Chaque export est lui-même enregistré dans le journal."
         actions={
-          <Button
-            type="button"
-            variant="secondary"
-            loading={exportEnCours}
-            loadingText="Export en cours…"
-            onClick={() => {
-              void exporter();
-            }}
-          >
-            <Download aria-hidden="true" className="size-4.5" />
-            Exporter en CSV
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                loading={exportEnCours}
+                loadingText="Export en cours…"
+              >
+                Exporter
+                <ChevronDown aria-hidden="true" className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => void exporter("xlsx")}>
+                <Tableur aria-hidden="true" strokeWidth={1.75} />
+                Classeur Excel
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void exporter("csv")}>
+                <FileText aria-hidden="true" strokeWidth={1.75} />
+                Fichier CSV
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         }
       />
 

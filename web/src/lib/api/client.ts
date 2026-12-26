@@ -239,9 +239,13 @@ export type FichierApi = { blob: Blob; nom: string | null };
  * paie, reçu, facture, avoir. La même liste que l'API (`liens_signes.rs`).
  */
 const PDF_PAR_LIEN =
-  /^\/api\/v1\/(report-cards|payroll\/payslips|finance\/(receipts|invoices|credit-notes))\/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\/pdf$/i;
+  /^\/api\/v1\/(report-cards|payroll\/payslips|finance\/(receipts|invoices|credit-notes|refunds)|(platform|subscriptions)\/(invoices|receipts))\/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}\/pdf$/i;
 
-/** Demande un lien puis l'ouvre ; un lien expiré en route est redemandé une fois. */
+/**
+ * Demande un lien puis l'ouvre ; un lien expiré en route est redemandé une fois.
+ * Une API d'avant les liens répond 404 pendant une mise à jour : la route directe
+ * reste ouverte.
+ */
 async function ouvrirParLien(
   path: string,
   signal?: AbortSignal,
@@ -251,7 +255,8 @@ async function ouvrirParLien(
       corps: { path },
       signal,
     });
-    return lien.ok ? requeteApi("GET", lien.donnees.url, { signal }) : lien;
+    if (!lien.ok && lien.statut !== 404) return lien;
+    return requeteApi("GET", lien.ok ? lien.donnees.url : path, { signal });
   };
   const reponse = await ouvrir();
   const expire =

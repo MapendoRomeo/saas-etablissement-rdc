@@ -17,11 +17,14 @@
 export const COOKIE_ACCES = "saas_access";
 export const COOKIE_REFRESH = "saas_refresh";
 export const COOKIE_STEP_UP = "saas_stepup";
+/** Ticket du propriétaire d'une école fermée : il n'ouvre que la copie de ses données. */
+export const COOKIE_SORTIE = "saas_sortie";
 export const CHEMIN_COOKIE_ACCES = "/";
 export const CHEMIN_COOKIE_REFRESH = "/api";
 /** Chemin employé avant le relais `/api/v1` : encore effacé à la déconnexion. */
 export const ANCIEN_CHEMIN_COOKIE_REFRESH = "/api/auth";
 export const CHEMIN_COOKIE_STEP_UP = "/api";
+export const CHEMIN_COOKIE_SORTIE = "/api/v1/closed-schools";
 
 export const MESSAGE_SESSION_INVALIDE =
   "Votre session n'est pas valide. Connectez-vous à nouveau.";
@@ -32,6 +35,11 @@ export type AppartenanceBff = {
   membership_id: string;
   tenant_id: string;
   tenant_name: string;
+  /** Noms des rôles tenus dans cette école. */
+  roles?: string[];
+  is_owner?: true;
+  /** Dernière ouverture de cette école, sur n'importe quel appareil. */
+  last_opened_at?: string;
 };
 
 export type JetonsBff = {
@@ -134,6 +142,7 @@ export function cookiesEffacement(): string[] {
 export function cookiesDeconnexion(): string[] {
   return [
     ...cookiesEffacement(),
+    serialiserCookie(COOKIE_SORTIE, "", 0, CHEMIN_COOKIE_SORTIE),
     serialiserCookie(COOKIE_REFRESH, "", 0, ANCIEN_CHEMIN_COOKIE_REFRESH),
   ];
 }
@@ -228,6 +237,14 @@ export function assainirAppartenance(valeur: unknown): AppartenanceBff | null {
     membership_id: objet.membership_id,
     tenant_id: objet.tenant_id,
     tenant_name: objet.tenant_name,
+    // Ce que montre le choix de l'école (UX-AUTH-02).
+    ...(Array.isArray(objet.roles) && objet.roles.every(estTexteNonVide)
+      ? { roles: objet.roles }
+      : {}),
+    ...(objet.is_owner === true ? { is_owner: true } : {}),
+    ...(estTexteNonVide(objet.last_opened_at)
+      ? { last_opened_at: objet.last_opened_at }
+      : {}),
   };
 }
 
@@ -287,6 +304,51 @@ function analyserReponse(
 }
 
 /**
+ * École suspendue ou archivée : l'API refuse la connexion (`403 TENANT_INACTIVE`), et ce
+ * refus remet à son seul propriétaire un ticket pour en reprendre les données. Le ticket
+ * passe dans un cookie `HttpOnly` limité à ces routes ; le navigateur n'apprend que son
+ * existence, par un code à part. Cette personne n'a aucune session : celle qui resterait
+ * dans le navigateur, d'un autre compte ou d'avant la fermeture, s'efface.
+ */
+function traiterSortie(texteApi: string, statusApi: number): Response | null {
+  if (statusApi !== 403) return null;
+  let corps: ObjetJson;
+  try {
+    corps = JSON.parse(texteApi) as ObjetJson;
+  } catch {
+    return null;
+  }
+  const donnees = corps?.data as ObjetJson | undefined;
+  const sortie = donnees?.school_exit as ObjetJson | undefined;
+  if (
+    !sortie ||
+    !estTexteNonVide(sortie.ticket) ||
+    !estNombrePositif(sortie.expires_in)
+  ) {
+    return null;
+  }
+  return reponseJson(
+    403,
+    {
+      code: "SCHOOL_CLOSED_OWNER",
+      message: corps.message,
+      details: [],
+      request_id: corps.request_id ?? null,
+      trace_id: corps.trace_id ?? null,
+    },
+    [
+      ...cookiesEffacement(),
+      serialiserCookie(
+        COOKIE_SORTIE,
+        sortie.ticket,
+        sortie.expires_in,
+        CHEMIN_COOKIE_SORTIE,
+      ),
+    ],
+  );
+}
+
+/**
  * Traite une réponse de `POST /api/v1/auth/login`,
  * `POST /api/v1/auth/select-tenant`, `POST /api/v1/auth/switch-tenant` ou
  * `POST /api/v1/auth/mfa/verify` :
@@ -297,6 +359,7 @@ function analyserReponse(
  * - `selection_required: true` → relais assaini du ticket de sélection court ;
  * - `selection_required: false` → pose des cookies `HttpOnly` et renvoie un
  *   corps sans aucun jeton ;
+ * - école fermée, compte propriétaire → [`traiterSortie`] ;
  * - erreur API → relais du JSON d'erreur stable ;
  * - réponse inattendue ou non JSON → `502` générique.
  */
@@ -305,6 +368,8 @@ export function traiterReponseAuthentification(
   statusApi: number,
   retryAfter?: string | null,
 ): Response {
+  const sortie = traiterSortie(texteApi, statusApi);
+  if (sortie) return sortie;
   const analyse = analyserReponse(texteApi, statusApi, retryAfter);
   if ("reponse" in analyse) return analyse.reponse;
   const donnees = analyse.donnees;
@@ -505,6 +570,36 @@ function assainirCodesSecours(valeur: unknown): string[] | null {
     codes.push(element);
   }
   return codes;
+}
+
+/**
+ * Traite la réponse de `POST /api/v1/auth/mfa/recovery-codes` : les dix codes,
+ * rien d'autre.
+ */
+export function traiterReponseCodesSecours(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi);
+  if ("reponse" in analyse) return analyse.reponse;
+  const codes = assainirCodesSecours(analyse.donnees.recovery_codes);
+  return codes
+    ? reponseJson(200, { recovery_codes: codes })
+    : reponseIndisponible();
+}
+
+/** Traite `POST /api/v1/auth/change-password` : combien de sessions il a fermées. */
+export function traiterReponseChangementMotDePasse(
+  texteApi: string,
+  statusApi: number,
+  retryAfter?: string | null,
+): Response {
+  const analyse = analyserReponse(texteApi, statusApi, retryAfter);
+  if ("reponse" in analyse) return analyse.reponse;
+  const { changed, sessions_revoked: fermees } = analyse.donnees;
+  return changed === true && typeof fermees === "number"
+    ? reponseJson(200, { changed: true, sessions_revoked: fermees })
+    : reponseIndisponible();
 }
 
 /**

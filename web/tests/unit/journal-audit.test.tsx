@@ -5,7 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JournalAudit } from "@/features/audit/journal-audit";
 import { rendreEcran } from "../aide/ecran";
@@ -146,6 +146,11 @@ function page(
 
 function reponse(status: number, corps: unknown): Response {
   return new Response(JSON.stringify(corps), { status });
+}
+
+async function exporterEn(user: UserEvent, format: string) {
+  await user.click(screen.getByRole("button", { name: "Exporter" }));
+  await user.click(await screen.findByRole("menuitem", { name: format }));
 }
 
 function reponseCsv(texte: string): Response {
@@ -508,7 +513,7 @@ describe("JournalAudit", () => {
     // Un filtre posé par un clic ne s'écrit pas en identifiant.
     expect(screen.queryByText(MEMBERSHIP_ID)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Exporter en CSV" }));
+    await exporterEn(user, "Fichier CSV");
     await waitFor(() => {
       expect(urlsAppelees(fetchMock)).toContain(
         `/api/audit/export?resource_id=${MEMBERSHIP_ID}`,
@@ -607,7 +612,7 @@ describe("JournalAudit", () => {
       (await screen.findAllByText("Retrait de rôle")).length,
     ).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole("button", { name: "Exporter en CSV" }));
+    await exporterEn(user, "Fichier CSV");
 
     expect(
       await screen.findByText("Export CSV généré (2 entrées)."),
@@ -628,6 +633,48 @@ describe("JournalAudit", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("exporte un classeur Excel avec les mêmes filtres, sans en toucher les octets", async () => {
+    const fichiers: Blob[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation((fichier) => {
+      fichiers.push(fichier as Blob);
+      return "blob:classeur";
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const noms: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      function (this: HTMLAnchorElement) {
+        noms.push(this.download);
+      },
+    );
+    // Des octets qui ne sont pas du texte : décodés, ils seraient abîmés.
+    const octets = new Uint8Array([0x50, 0x4b, 3, 4, 0xff, 0xfe, 0]);
+    const fetchMock = installerFetch((url) => {
+      if (url.startsWith("/api/audit/export")) {
+        return new Response(octets, {
+          headers: {
+            "Content-Type":
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition": 'attachment; filename="journal-audit.xlsx"',
+          },
+        });
+      }
+      return url.startsWith("/api/audit")
+        ? page([EVENEMENT_RETRAIT])
+        : undefined;
+    });
+    const user = userEvent.setup();
+    rendreEcran(<JournalAudit />);
+    expect(
+      (await screen.findAllByText("Retrait de rôle")).length,
+    ).toBeGreaterThan(0);
+    await exporterEn(user, "Classeur Excel");
+
+    expect(await screen.findByText("Classeur Excel généré.")).toBeInTheDocument();
+    expect(urlsAppelees(fetchMock)).toContain("/api/audit/export?format=xlsx");
+    expect(noms).toEqual(["journal-audit.xlsx"]);
+    expect(new Uint8Array(await fichiers[0]!.arrayBuffer())).toEqual(octets);
+  });
+
   it("affiche le refus EXPORT_TOO_LARGE sans recharger la liste", async () => {
     const createObjectURL = vi.spyOn(URL, "createObjectURL");
     const fetchMock = installerFetch((url) => {
@@ -644,7 +691,7 @@ describe("JournalAudit", () => {
       (await screen.findAllByText("Attribution de rôle")).length,
     ).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole("button", { name: "Exporter en CSV" }));
+    await exporterEn(user, "Fichier CSV");
 
     expect(
       await screen.findByText(

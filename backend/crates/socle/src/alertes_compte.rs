@@ -7,11 +7,12 @@
 //! Un changement de rôle est notifié dans la transaction qui l'écrit.
 
 use kernel::TenantId;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::auth::AppartenanceActive;
+use crate::auth::{AppartenanceActive, charger_appartenances};
+use crate::email_verification::auditer_dans_tenants_actifs;
 use crate::notifier::{Notification, notifier};
 use crate::observability::RequestContext;
 use crate::state::AppState;
@@ -21,6 +22,8 @@ use crate::state::AppState;
 pub enum Alerte {
     MotDePasse,
     DoubleAuthentification,
+    SecondFacteurRemplace,
+    CodesSecoursRenouveles,
     /// Libellé de l'appareil : « Chrome · Windows ».
     NouvelAppareil(String),
 }
@@ -30,6 +33,8 @@ impl Alerte {
         match self {
             Self::MotDePasse => "password_changed",
             Self::DoubleAuthentification => "mfa_enabled",
+            Self::SecondFacteurRemplace => "mfa_replaced",
+            Self::CodesSecoursRenouveles => "recovery_codes_renewed",
             Self::NouvelAppareil(_) => "new_device",
         }
     }
@@ -38,15 +43,28 @@ impl Alerte {
         match self {
             Self::MotDePasse => (
                 "Mot de passe modifié",
-                "Le mot de passe de votre compte vient d'être changé et toutes vos sessions ont \
-                 été fermées. Si ce n'est pas vous, choisissez « Mot de passe oublié » sur \
-                 l'écran de connexion et prévenez votre établissement."
+                "Le mot de passe de votre compte vient d'être changé et vos sessions ouvertes \
+                 ailleurs ont été fermées. Si ce n'est pas vous, choisissez « Mot de passe \
+                 oublié » sur l'écran de connexion et prévenez votre établissement."
                     .to_string(),
             ),
             Self::DoubleAuthentification => (
                 "Double authentification activée",
                 "Un code à usage unique sera demandé à chaque connexion. Si ce n'est pas vous, \
                  prévenez votre établissement."
+                    .to_string(),
+            ),
+            Self::SecondFacteurRemplace => (
+                "Second facteur remplacé",
+                "Un nouveau second facteur protège votre compte. L'ancien et ses codes de \
+                 secours ne servent plus, et vos autres sessions ont été fermées. Si ce n'est \
+                 pas vous, prévenez tout de suite votre établissement."
+                    .to_string(),
+            ),
+            Self::CodesSecoursRenouveles => (
+                "Nouveaux codes de secours",
+                "Dix nouveaux codes de secours ont été créés pour votre compte. Les anciens ne \
+                 servent plus. Si ce n'est pas vous, prévenez tout de suite votre établissement."
                     .to_string(),
             ),
             Self::NouvelAppareil(appareil) => (
@@ -75,6 +93,33 @@ pub async fn alerter(
             deposer(state, context, *tenant_id, user_id, alerte).await;
         }
     }
+}
+
+/// Inscrit au journal de chaque école du compte un changement déjà fait, puis prévient
+/// la personne. Un échec du journal est signalé : il n'annule pas le changement.
+pub async fn consigner(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    action: &'static str,
+    metadata: &Value,
+    alerte: &Alerte,
+) {
+    let appartenances = match charger_appartenances(state, user_id).await {
+        Ok(appartenances) => appartenances,
+        Err(erreur) => return journaliser(context, &erreur),
+    };
+    if let Err(erreur) =
+        auditer_dans_tenants_actifs(state, context, user_id, &appartenances, action, metadata).await
+    {
+        tracing::error!(
+            request_id = %context.request_id,
+            action,
+            error = %erreur,
+            "changement_compte_non_journalise"
+        );
+    }
+    alerter(state, context, user_id, &appartenances, alerte).await;
 }
 
 async fn deposer(
@@ -237,6 +282,8 @@ mod tests {
         for alerte in [
             Alerte::MotDePasse,
             Alerte::DoubleAuthentification,
+            Alerte::SecondFacteurRemplace,
+            Alerte::CodesSecoursRenouveles,
             Alerte::NouvelAppareil("Client HTTP · Windows".to_string()),
         ] {
             let (titre, corps) = alerte.message();

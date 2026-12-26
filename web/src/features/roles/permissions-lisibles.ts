@@ -3,7 +3,7 @@
  * renvoie que des codes (`student.read`) ; un directeur lit « Consulter les
  * élèves », rangé sous la couleur du cahier où il le fera. Les phrases sont
  * celles du catalogue de l'API (migration 0012). Un code absent d'ici
- * s'affiche tel quel, il n'est jamais masqué.
+ * s'affiche tel quel ; seul un droit sans effet est masqué.
  */
 
 import {
@@ -124,7 +124,6 @@ const LIBELLES: Record<string, string> = {
   "enrollment.transfer": "Transférer une inscription",
   "enrollment.update": "Modifier une inscription",
   "exam.create": "Créer un examen",
-  "exam.publish": "Publier les résultats d'examen",
   "exam.read": "Consulter les examens",
   "exam.update": "Modifier un examen",
   "exchange_rate.manage": "Saisir et valider le taux de change",
@@ -190,6 +189,22 @@ const LIBELLES: Record<string, string> = {
   "user.update": "Modifier un utilisateur",
 };
 
+/**
+ * Droits du catalogue qu'aucun écran ni aucune route ne regarde (PRD § 9.1) : les
+ * proposer promettrait un effet. Publier une évaluation dépend de « Publier les notes » ;
+ * la bibliothèque et les modèles de notification n'ont pas encore d'écran.
+ */
+const SANS_EFFET = new Set([
+  "exam.publish",
+  "library.read",
+  "library.manage",
+  "loan.create",
+  "loan.return",
+  "notification.template.manage",
+]);
+
+export const aUnEffet = (code: string): boolean => !SANS_EFFET.has(code);
+
 /** Phrase d'une permission, ou `null` si le catalogue a changé depuis. */
 export function libellePermission(code: string): string | null {
   return LIBELLES[code] ?? null;
@@ -204,6 +219,7 @@ export function grouperPermissions<T>(
 ): GroupePermissions<T>[] {
   const parDomaine = new Map<CleDomaine, T[]>();
   for (const element of elements) {
+    if (!aUnEffet(codeDe(element))) continue;
     const prefixe = codeDe(element).split(".")[0] ?? "";
     const cle = PREFIXES[prefixe] ?? "autres";
     const groupe = parDomaine.get(cle);

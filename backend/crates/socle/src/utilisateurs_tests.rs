@@ -1035,11 +1035,12 @@ async fn les_utilisateurs_se_lisent_page_par_page_et_se_cherchent_par_nom() {
     banc.parcourir(&format!("{chemin}?status=archived"), directeur, 0)
         .await;
     let croissants = banc
-        .parcourir(&format!("{chemin}?sort=email"), directeur, 101)
+        .parcourir(&format!("{chemin}?sort=name"), directeur, 101)
         .await;
     let mut decroissants = banc
-        .parcourir(&format!("{chemin}?sort=-email"), directeur, 101)
+        .parcourir(&format!("{chemin}?sort=-name"), directeur, 101)
         .await;
+    assert_eq!(decroissants[0]["display_name"], "Ngandu Élodie");
     decroissants.reverse();
     assert_eq!(croissants, decroissants);
     let connexions = banc
@@ -1065,7 +1066,8 @@ async fn les_utilisateurs_se_lisent_page_par_page_et_se_cherchent_par_nom() {
 async fn les_invitations_en_attente_se_lisent_page_par_page_sans_jeton() {
     let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
     let chemin = "/api/v1/invitations";
-    // Cent une en attente ; une expirée et une acceptée ne comptent pas.
+    // Cent une en attente et une expirée sans réponse, qu'on vient renvoyer ; une acceptée
+    // ne compte pas.
     sqlx::query(
         "INSERT INTO tenant_invitations (id, tenant_id, email, role_code, token_hash, status,
                                          invited_by, created_at, expires_at, accepted_at)
@@ -1082,14 +1084,38 @@ async fn les_invitations_en_attente_se_lisent_page_par_page_sans_jeton() {
     .execute(&banc.admin)
     .await
     .expect("invitations");
-    let attente = banc.parcourir(chemin, &banc.directeur, 101).await;
+    let attente = banc.parcourir(chemin, &banc.directeur, 102).await;
     assert_eq!(attente[0]["role_code"], "PARENT");
+    let mut champs: Vec<&str> = attente[0]
+        .as_object()
+        .expect("objet")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    champs.sort_unstable();
     assert_eq!(
-        attente[0].as_object().expect("objet").len(),
-        5,
-        "identifiant, adresse, rôle, échéance et date : {}",
-        attente[0]
+        champs,
+        [
+            "created_at",
+            "email",
+            "expired",
+            "expires_at",
+            "id",
+            "manageable",
+            "person_name",
+            "role_code",
+            "role_name",
+            "roles",
+            "version"
+        ],
+        "jamais de jeton"
     );
+    let expirees: Vec<&serde_json::Value> = attente
+        .iter()
+        .filter(|invitation| invitation["expired"] == true)
+        .collect();
+    assert_eq!(expirees.len(), 1);
+    assert_eq!(expirees[0]["email"], "invite.102@example.rdc");
     let trouvees = banc
         .parcourir(&format!("{chemin}?q=invite.42"), &banc.directeur, 1)
         .await;
@@ -1101,4 +1127,68 @@ async fn les_invitations_en_attente_se_lisent_page_par_page_sans_jeton() {
         .appeler("GET", chemin, &banc.compte("ENSEIGNANT").await, None)
         .await;
     assert_eq!(statut, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_membre_qui_part_emporte_les_invitations_qu_il_a_envoyees() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let (partant, restant) = (banc.compte("DIRECTEUR").await, &banc.directeur);
+    let (autre_ecole, _) = banc.autre_etablissement().await;
+    // Du partant : deux en attente ici, une expirée, une acceptée, une ailleurs.
+    sqlx::query(
+        "INSERT INTO tenant_invitations (id, tenant_id, email, role_code, token_hash, status,
+                                         invited_by, created_at, expires_at, accepted_at)
+         SELECT gen_random_uuid(), CASE n WHEN 5 THEN $4 ELSE $1 END,
+                'depart.' || n || '@example.rdc', 'PARENT',
+                encode(sha256(convert_to($1::text || 'depart' || n, 'UTF8')), 'hex'),
+                CASE n WHEN 4 THEN 'accepted' ELSE 'pending' END,
+                CASE n WHEN 6 THEN $3 ELSE $2 END, now() - interval '2 days',
+                now() + CASE n WHEN 3 THEN interval '-1 day' ELSE interval '1 day' END,
+                CASE n WHEN 4 THEN now() END
+           FROM generate_series(1, 6) n",
+    )
+    .bind(banc.tenant)
+    .bind(partant.user_id)
+    .bind(restant.user_id)
+    .bind(autre_ecole)
+    .execute(&banc.admin)
+    .await
+    .expect("invitations");
+
+    // L'écran de confirmation le dit avant.
+    let fiche = format!("{CHEMIN_UTILISATEURS}/{}", partant.user_id);
+    let (statut, corps) = banc.appeler("GET", &fiche, restant, None).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["user"]["pending_invitations_sent"], 2);
+
+    let (statut, corps) = banc
+        .appeler("POST", &format!("{fiche}/deactivate"), restant, None)
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["invitations_revoked"], 2);
+    assert_eq!(corps["user"]["pending_invitations_sent"], 0);
+    let revoquees: Vec<String> = sqlx::query_scalar(
+        "SELECT email FROM tenant_invitations
+         WHERE tenant_id = ANY($1) AND status = 'revoked' ORDER BY email",
+    )
+    .bind(vec![banc.tenant, autre_ecole])
+    .fetch_all(&banc.admin)
+    .await
+    .expect("invitations révoquées");
+    assert_eq!(revoquees, ["depart.1@example.rdc", "depart.2@example.rdc"]);
+    let trace: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_events WHERE tenant_id = $1 AND action = 'iam.user_deactivated'",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("trace");
+    assert_eq!(trace["invitations_revoked"], 2);
+
+    // Archiver aussi, même un membre déjà désactivé : rien ne reste derrière lui.
+    let archiver = format!("{CHEMIN_UTILISATEURS}/{}/archive", partant.user_id);
+    let (statut, corps) = banc.appeler("POST", &archiver, restant, None).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["invitations_revoked"], 0);
 }

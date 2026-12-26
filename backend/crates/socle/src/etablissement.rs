@@ -12,13 +12,17 @@
 //!   actifs, triés dans l'ordre canonique maternelle, primaire, secondaire ;
 //! - `PUT /api/v1/tenant/education-levels` (`tenant.settings.update`, tenue
 //!   d'un rôle qui vaut pour toute l'école) :
-//!   remplace l'ensemble des niveaux (au moins un, sans doublon). Retirer
+//!   remplace l'ensemble des niveaux (au moins un, sans doublon). `version` est celle
+//!   qu'a rendue la lecture, sinon `409 VERSION_CONFLICT`. Retirer
 //!   `secondaire` alors qu'un rôle secondaire-only est attribué à un membre est
-//!   refusé (`409 EDUCATION_LEVEL_IN_USE`).
+//!   refusé (`409 EDUCATION_LEVEL_IN_USE`) ;
+//! - `GET` et `PUT /api/v1/tenant/ownership` : école privée, conventionnée ou
+//!   publique (FR-IAM-007). Le rôle de promoteur ne se donne que dans une école privée ;
+//!   qui le porte déjà le garde, et une école qui n'a rien dit garde tous ses rôles.
 //!
 //! Toute modification effective est auditée (`tenant.education_levels_updated`,
-//! `resource_type = tenant`, `resource_id = tenant_id`) avec les niveaux avant
-//! et après. Par défaut, aucun niveau n'est activé : les rôles secondaire-only
+//! `tenant.ownership_updated`, `resource_type = tenant`, `resource_id = tenant_id`)
+//! avec les valeurs avant et après. Par défaut, aucun niveau n'est activé : les rôles secondaire-only
 //! sont refusés tant que l'établissement n'a pas activé le secondaire (échec
 //! fermé). Limite : les entités scolaires (`education_levels` par école,
 //! US-06-04) remplaceront cette table d'activation simplifiée ; le niveau
@@ -31,6 +35,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use kernel::{TenantId, UserId};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -38,6 +43,7 @@ use uuid::Uuid;
 use crate::attributions_roles::{charger_catalogue_roles_systeme, exiger_permission_partout};
 use crate::iam::{erreur_interne, reponse_erreur};
 use crate::observability::RequestContext;
+use crate::requete::{Acteur, Corps, ErreurApi, Resultat};
 use crate::session::{ContexteSession, valider_bearer};
 use crate::state::AppState;
 use crate::utilisateurs::acteur_detient;
@@ -172,8 +178,23 @@ async fn ecrire_audit(
     .await
 }
 
+/// Version d'un ensemble de niveaux, tirée de son contenu : un bit par niveau. Deux
+/// lectures qui rendent la même version ont vu les mêmes niveaux.
+fn version_des_niveaux(niveaux: &[String]) -> i64 {
+    NIVEAUX_VALIDES
+        .iter()
+        .enumerate()
+        .filter(|(_, code)| niveaux.iter().any(|niveau| niveau == *code))
+        .map(|(rang, _)| 1 << rang)
+        .sum()
+}
+
 fn reponse_niveaux(niveaux: &[String]) -> Response {
-    (StatusCode::OK, Json(json!({ "levels": niveaux }))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({ "levels": niveaux, "version": version_des_niveaux(niveaux) })),
+    )
+        .into_response()
 }
 
 /// Indique si un rôle système secondaire-only est attribué à un membre de
@@ -244,8 +265,13 @@ pub async fn mettre_a_jour_niveaux_enseignement(
         Ok(session) => session,
         Err(reponse) => return reponse,
     };
-    let niveaux = match extraire_niveaux(&payload) {
-        Ok(niveaux) => niveaux,
+    let version = payload
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| vec!["version : valeur manquante ou invalide.".to_string()]);
+    let saisie = extraire_niveaux(&payload).and_then(|niveaux| Ok((niveaux, version?)));
+    let (niveaux, version) = match saisie {
+        Ok(saisie) => saisie,
         Err(details) => {
             return reponse_erreur(
                 &context,
@@ -279,6 +305,17 @@ pub async fn mettre_a_jour_niveaux_enseignement(
         let _ = tx.rollback().await;
         return reponse;
     }
+    // Un ensemble n'a pas de ligne à verrouiller : deux changements au même instant se
+    // suivent, et le second relit ce que le premier a écrit.
+    if let Err(err) =
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niveaux:' || $1::text, 0))")
+            .bind(session.tenant_id)
+            .execute(&mut *tx)
+            .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
+    }
     let precedent = match charger_niveaux(&mut tx, session.tenant_id).await {
         Ok(niveaux) => niveaux,
         Err(err) => {
@@ -286,6 +323,10 @@ pub async fn mettre_a_jour_niveaux_enseignement(
             return erreur_interne(&context, &err);
         }
     };
+    if version_des_niveaux(&precedent) != version {
+        let _ = tx.rollback().await;
+        return ErreurApi::version_perimee().into_response();
+    }
     if precedent == niveaux {
         if let Err(err) = tx.commit().await {
             return erreur_interne(&context, &err);
@@ -385,4 +426,86 @@ pub async fn mettre_a_jour_niveaux_enseignement(
         return erreur_interne(&context, &err);
     }
     reponse_niveaux(&niveaux)
+}
+
+/// Statuts reconnus d'une école : privée, conventionnée, publique.
+const STATUTS_ECOLE: [&str; 3] = ["private", "subsidized", "public"];
+
+/// `GET /api/v1/tenant/ownership` — ce que l'école a dit de son statut.
+pub async fn lire_statut_ecole(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
+    let mut op = acteur
+        .ouvrir(&etat, PERMISSION_TENANT_SETTINGS_READ)
+        .await?;
+    let statut = charger_statut(&mut op, acteur.tenant_id()).await?;
+    op.valider().await?;
+    Ok(Json(json!({ "ownership": statut })).into_response())
+}
+
+async fn charger_statut(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let statut: Option<Option<String>> =
+        sqlx::query_scalar("SELECT ownership FROM schools WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(statut.flatten())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaisieStatut {
+    ownership: String,
+    /// Statut lu avant de choisir : deux personnes ne s'écrasent pas.
+    previous: Option<String>,
+}
+
+/// `PUT /api/v1/tenant/ownership` — dire si l'école est privée, conventionnée ou publique
+/// (`tenant.settings.update`, pour toute l'école).
+pub async fn enregistrer_statut_ecole(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Corps(saisie): Corps<SaisieStatut>,
+) -> Resultat {
+    let tenant_id = acteur.tenant_id();
+    let mut op = acteur
+        .ouvrir_etablissement(&etat, PERMISSION_TENANT_SETTINGS_UPDATE)
+        .await?;
+    if !STATUTS_ECOLE.contains(&saisie.ownership.as_str()) {
+        return Err(ErreurApi::validation(vec![
+            "ownership : Choisissez école privée, conventionnée ou publique.".to_string(),
+        ]));
+    }
+    // Une école sans identité enregistrée n'a pas encore de ligne : son nom vient alors
+    // du compte ouvert par la plateforme.
+    sqlx::query(
+        "INSERT INTO schools (id, tenant_id, name)
+         SELECT $2, t.id, t.name FROM tenant_courant() t WHERE t.id = $1
+         ON CONFLICT (tenant_id) DO UPDATE SET updated_at = schools.updated_at",
+    )
+    .bind(tenant_id)
+    .bind(Uuid::now_v7())
+    .execute(&mut *op)
+    .await?;
+    let precedent = charger_statut(&mut op, tenant_id).await?;
+    if precedent != saisie.previous {
+        return Err(ErreurApi::version_perimee());
+    }
+    if precedent.as_deref() != Some(saisie.ownership.as_str()) {
+        sqlx::query("UPDATE schools SET ownership = $2, updated_at = now() WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .bind(&saisie.ownership)
+            .execute(&mut *op)
+            .await?;
+        op.auditer(
+            crate::audit_matrice::ACTION_OWNERSHIP_UPDATED,
+            "tenant",
+            Some(tenant_id),
+            Some(&json!({ "ownership": precedent })),
+            Some(&json!({ "ownership": saisie.ownership })),
+        )
+        .await?;
+    }
+    op.valider().await?;
+    Ok(Json(json!({ "ownership": saisie.ownership })).into_response())
 }

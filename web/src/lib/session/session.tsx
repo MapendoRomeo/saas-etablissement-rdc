@@ -13,6 +13,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ErreurSession } from "@/components/shell/erreur-session";
 import { DialogueSessionExpiree } from "@/components/shell/session-expiree";
+import { VerrouInactivite } from "@/features/auth/verrou-inactivite";
 import {
   CODE_SESSION_INVALIDE,
   EVENEMENT_SESSION_EXPIREE,
@@ -49,6 +50,9 @@ export function FournisseurSession({
   );
 }
 
+const identiteDe = (session: Session) =>
+  `${session.user.id} ${session.tenant.id}`;
+
 function SessionDistante({
   children,
   chargement,
@@ -60,6 +64,16 @@ function SessionDistante({
   const lecture = useLecture<Session>("/me", { fraicheur: 60_000 });
   const [expiree, setExpiree] = React.useState(false);
   const session = lecture.data;
+  // La page est à la première personne lue, dans son école. Si une autre s'est connectée
+  // depuis un autre onglet, la page part, et rien de ce qu'elle montrait ne se voit d'ici
+  // là : ne jamais mélanger.
+  const [titulaire, setTitulaire] = React.useState<string>();
+  const identite = session && identiteDe(session);
+  if (identite && !titulaire) setTitulaire(identite);
+  const etrangere = Boolean(identite && titulaire && identite !== titulaire);
+  React.useEffect(() => {
+    if (etrangere) naviguerVers("/espace");
+  }, [etrangere]);
   const sansSession =
     !session && lecture.error?.code === CODE_SESSION_INVALIDE;
 
@@ -78,22 +92,25 @@ function SessionDistante({
       window.removeEventListener(EVENEMENT_SESSION_EXPIREE, signaler);
   }, [session]);
 
-  const verifier = React.useCallback(async () => {
-    const attendue = session?.tenant.id;
+  /** Relit la session ; `true` si c'est toujours la même personne dans la même école. */
+  const memeSession = React.useCallback(async () => {
     const relue = await lecture.refetch();
     if (relue.error || !relue.data) return false;
-    // Reconnecté ailleurs dans un autre établissement : ne jamais mélanger.
-    if (attendue && relue.data.tenant.id !== attendue) {
-      naviguerVers("/espace");
-      return false;
-    }
+    if (identiteDe(relue.data) !== titulaire) return false;
     setExpiree(false);
+    return true;
+  }, [lecture, titulaire]);
+
+  /** Session retrouvée après une coupure : les lectures refusées entre-temps se refont. */
+  const reprendre = React.useCallback(async () => {
+    if (!(await memeSession())) return false;
     await client.invalidateQueries({
       predicate: ({ queryKey }) => queryKey[1] !== cleLecture("/me")[1],
     });
     return true;
-  }, [client, lecture, session?.tenant.id]);
+  }, [client, memeSession]);
 
+  if (etrangere) return chargement;
   if (!session) {
     if (lecture.error && !sansSession) {
       return (
@@ -106,10 +123,21 @@ function SessionDistante({
     return chargement;
   }
 
+  const sessionEteinte = (
+    <DialogueSessionExpiree ouvert={expiree} surVerification={reprendre} />
+  );
   return (
     <ContexteSession.Provider value={session}>
       {children}
-      <DialogueSessionExpiree ouvert={expiree} surVerification={verifier} />
+      {session.idle_lock ? (
+        // Déverrouiller ne relit que la session : un formulaire dont la fiche a changé
+        // repartirait à neuf, et sa saisie serait perdue.
+        <VerrouInactivite session={session} surVerification={memeSession}>
+          {sessionEteinte}
+        </VerrouInactivite>
+      ) : (
+        sessionEteinte
+      )}
     </ContexteSession.Provider>
   );
 }

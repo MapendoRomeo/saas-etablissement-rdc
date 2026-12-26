@@ -248,18 +248,24 @@ pub const ACTION_EMAIL_VERIFICATION_SENT: &str = "iam.email_verification_sent";
 pub const ACTION_EMAIL_VERIFIED: &str = "iam.email_verified";
 pub const ACTION_PASSWORD_RESET_REQUESTED: &str = "iam.password_reset_requested";
 pub const ACTION_PASSWORD_RESET_COMPLETED: &str = "iam.password_reset_completed";
+pub const ACTION_PASSWORD_CHANGED: &str = "iam.password_changed";
 pub const ACTION_MFA_ENROLLMENT_STARTED: &str = "iam.mfa_enrollment_started";
 pub const ACTION_MFA_ENABLED: &str = "iam.mfa_enabled";
 pub const ACTION_MFA_VERIFIED: &str = "iam.mfa_verified";
 pub const ACTION_MFA_FAILED: &str = "iam.mfa_failed";
+pub const ACTION_MFA_REPLACED: &str = "iam.mfa_replaced";
+pub const ACTION_MFA_REPLACEMENT_AUTHORIZED: &str = "iam.mfa_replacement_authorized";
+pub const ACTION_MFA_RECOVERY_CODES_RENEWED: &str = "iam.mfa_recovery_codes_renewed";
 pub const ACTION_STEP_UP_GRANTED: &str = "iam.step_up_granted";
 pub const ACTION_STEP_UP_FAILED: &str = "iam.step_up_failed";
 pub const ACTION_USER_SESSIONS_REVOKED: &str = "iam.user_sessions_revoked";
 pub const ACTION_INVITATION_CREATED: &str = "iam.invitation_created";
 pub const ACTION_INVITATION_ACCEPTED: &str = "iam.invitation_accepted";
+pub const ACTION_INVITATION_REVOKED: &str = "iam.invitation_revoked";
 pub const ACTION_PRIVILEGE_ESCALATION_REFUSED: &str = "iam.privilege_escalation_refused";
 pub const ACTION_ROLE_ASSIGNED: &str = "iam.role_assigned";
 pub const ACTION_ROLE_REMOVED: &str = "iam.role_removed";
+pub const ACTION_ASSIGNMENT_SCOPE_UPDATED: &str = "iam.assignment_scope_updated";
 pub const ACTION_ROLE_CREATED: &str = "iam.role_created";
 pub const ACTION_ROLE_UPDATED: &str = "iam.role_updated";
 pub const ACTION_ROLE_SCOPE_UPDATED: &str = "iam.role_scope_updated";
@@ -270,12 +276,17 @@ pub const ACTION_PLATFORM_ACCESS_GRANTED: &str = "iam.platform_access_granted";
 pub const ACTION_PLATFORM_ACCESS_REVOKED: &str = "iam.platform_access_revoked";
 pub const ACTION_USER_DEACTIVATED: &str = "iam.user_deactivated";
 pub const ACTION_USER_ARCHIVED: &str = "iam.user_archived";
+pub const ACTION_USER_REACTIVATED: &str = "iam.user_reactivated";
 pub const ACTION_EDUCATION_LEVELS_UPDATED: &str = "tenant.education_levels_updated";
+pub const ACTION_OWNERSHIP_UPDATED: &str = "tenant.ownership_updated";
 pub const ACTION_TENANT_PROVISIONED: &str = "tenant.provisioned";
 pub const ACTION_TENANT_ACTIVATED: &str = "tenant.activated";
 pub const ACTION_TENANT_SUSPENDED: &str = "tenant.suspended";
 pub const ACTION_TENANT_REACTIVATED: &str = "tenant.reactivated";
 pub const ACTION_TENANT_ARCHIVED: &str = "tenant.archived";
+pub const ACTION_APPLICATION_ACCEPTED: &str = "tenant.application_accepted";
+pub const ACTION_APPLICATION_REFUSED: &str = "tenant.application_refused";
+pub const ACTION_APPLICATION_HELD: &str = "tenant.application_held";
 pub const ACTION_AUDIT_EXPORTED: &str = "audit.exported";
 
 /// Description d'une action d'audit répertoriée : code écrit dans
@@ -356,6 +367,13 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         test: "demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation_auditee",
     },
     ActionAudit {
+        code: ACTION_PASSWORD_CHANGED,
+        categorie: CategorieAudit::Authentification,
+        libelle: "Mot de passe changé",
+        fichier_test: "backend/crates/socle/src/password_reset_tests.rs",
+        test: "changer_son_mot_de_passe_ferme_les_autres_sessions_et_garde_celle_ci",
+    },
+    ActionAudit {
         code: ACTION_MFA_ENROLLMENT_STARTED,
         categorie: CategorieAudit::Authentification,
         libelle: "Enrôlement MFA démarré",
@@ -382,6 +400,27 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         libelle: "Défi MFA refusé",
         fichier_test: "backend/crates/socle/src/mfa_tests.rs",
         test: "connexion_mfa_verifie_code_totp_ou_code_de_secours_et_consomme_le_defi",
+    },
+    ActionAudit {
+        code: ACTION_MFA_REPLACED,
+        categorie: CategorieAudit::Authentification,
+        libelle: "Second facteur remplacé",
+        fichier_test: "backend/crates/socle/src/remplacement_mfa_tests.rs",
+        test: "un_second_facteur_se_remplace_depuis_une_session_avec_un_code",
+    },
+    ActionAudit {
+        code: ACTION_MFA_REPLACEMENT_AUTHORIZED,
+        categorie: CategorieAudit::Authentification,
+        libelle: "Remplacement du second facteur autorisé par la plateforme",
+        fichier_test: "backend/crates/socle/src/remplacement_mfa_tests.rs",
+        test: "le_support_autorise_un_remplacement_sans_rien_retirer",
+    },
+    ActionAudit {
+        code: ACTION_MFA_RECOVERY_CODES_RENEWED,
+        categorie: CategorieAudit::Authentification,
+        libelle: "Codes de secours renouvelés",
+        fichier_test: "backend/crates/socle/src/remplacement_mfa_tests.rs",
+        test: "dix_nouveaux_codes_de_secours_demandent_un_code_et_annulent_les_anciens",
     },
     ActionAudit {
         code: ACTION_STEP_UP_GRANTED,
@@ -419,6 +458,13 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         test: "niveaux_d_enseignement_et_acceptation_d_invitation",
     },
     ActionAudit {
+        code: ACTION_INVITATION_REVOKED,
+        categorie: CategorieAudit::Invitations,
+        libelle: "Invitation annulée ou remplacée",
+        fichier_test: "backend/crates/socle/src/invitations_tests.rs",
+        test: "une_invitation_partie_a_une_mauvaise_adresse_s_annule",
+    },
+    ActionAudit {
         code: ACTION_PRIVILEGE_ESCALATION_REFUSED,
         categorie: CategorieAudit::RolesPermissions,
         libelle: "Tentative d'escalade de privilèges refusée",
@@ -438,6 +484,13 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         libelle: "Rôle retiré à un membre",
         fichier_test: "backend/crates/socle/src/attributions_roles_tests.rs",
         test: "attribution_et_retrait_de_role_effectifs_immediatement_et_audites",
+    },
+    ActionAudit {
+        code: ACTION_ASSIGNMENT_SCOPE_UPDATED,
+        categorie: CategorieAudit::RolesPermissions,
+        libelle: "Portée d'un rôle attribué changée",
+        fichier_test: "backend/crates/socle/src/attributions_portees_tests.rs",
+        test: "la_portee_d_un_role_attribue_change_sans_le_retirer",
     },
     ActionAudit {
         code: ACTION_ROLE_CREATED,
@@ -496,6 +549,20 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         test: "cycle_de_vie_utilisateur_desactive_archive_et_audite",
     },
     ActionAudit {
+        code: ACTION_USER_REACTIVATED,
+        categorie: CategorieAudit::SuppressionArchivage,
+        libelle: "Compte réactivé",
+        fichier_test: "backend/crates/socle/src/reactivation_tests.rs",
+        test: "un_compte_archive_se_rouvre_avec_les_seuls_roles_choisis",
+    },
+    ActionAudit {
+        code: ACTION_OWNERSHIP_UPDATED,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Statut de l'école modifié (privée, conventionnée, publique)",
+        fichier_test: "backend/crates/socle/src/attributions_portees_tests.rs",
+        test: "le_promoteur_ne_se_donne_que_dans_une_ecole_privee",
+    },
+    ActionAudit {
         code: ACTION_EDUCATION_LEVELS_UPDATED,
         categorie: CategorieAudit::ConfigurationSensible,
         libelle: "Niveaux d'enseignement de l'établissement modifiés",
@@ -552,9 +619,30 @@ pub const ACTIONS_AUDIT: &[ActionAudit] = &[
         test: "cycle_de_vie_tenant_suspend_reactivation_archivage_audites",
     },
     ActionAudit {
+        code: ACTION_APPLICATION_ACCEPTED,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Demande d'inscription d'une école acceptée",
+        fichier_test: "backend/crates/socle/src/demandes_tests.rs",
+        test: "accepter_cree_l_ecole_et_invite_son_responsable_en_une_fois",
+    },
+    ActionAudit {
+        code: ACTION_APPLICATION_REFUSED,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Demande d'inscription d'une école refusée",
+        fichier_test: "backend/crates/socle/src/demandes_tests.rs",
+        test: "refuser_ou_mettre_en_attente_se_motive_se_confirme_et_se_dit",
+    },
+    ActionAudit {
+        code: ACTION_APPLICATION_HELD,
+        categorie: CategorieAudit::ConfigurationSensible,
+        libelle: "Demande d'inscription d'une école mise en attente",
+        fichier_test: "backend/crates/socle/src/demandes_tests.rs",
+        test: "refuser_ou_mettre_en_attente_se_motive_se_confirme_et_se_dit",
+    },
+    ActionAudit {
         code: ACTION_AUDIT_EXPORTED,
         categorie: CategorieAudit::JournalAudit,
-        libelle: "Export CSV du journal d'audit",
+        libelle: "Export du journal d'audit",
         fichier_test: "backend/crates/socle/src/audit_tests.rs",
         test: "journal_d_audit_filtre_par_tenant_et_permission_et_export_audite",
     },

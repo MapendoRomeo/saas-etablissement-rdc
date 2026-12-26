@@ -39,7 +39,7 @@ use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use iam::{hash_token, verify_access_token};
+use iam::{hash_token, verify_access_token, verify_download_token};
 use tenant_db::rate_limit::{
     DecisionDebit, LimiteurRedis, RateLimitError, cle_de_debit_valide, parametres_debit_valides,
 };
@@ -489,7 +489,14 @@ impl ClasseDebit {
         }
         if matches!(
             route,
-            "/api/v1/audit/events/export" | "/api/v1/reports/{report}/export"
+            "/api/v1/audit/events/export"
+                | "/api/v1/finance/balances/export"
+                | "/api/v1/payroll/runs/{id}/calculate"
+                | "/api/v1/payroll/runs/{id}/payslips/pdf"
+                | "/api/v1/report-cards/generate"
+                | "/api/v1/report-cards/pdf"
+                | "/api/v1/reports/{report}/export"
+                | "/api/v1/reports/{report}/exports"
         ) {
             return Some(Self::Export);
         }
@@ -551,23 +558,31 @@ fn cle_tenant(tenant_id: Uuid, classe: ClasseDebit) -> String {
     format!("rl:tenant:{tenant_id}:{}", classe.libelle())
 }
 
-/// Personne et établissement du jeton d'accès, s'il est signé et en cours de
-/// validité.
-fn session_presentee(state: &AppState, headers: &HeaderMap) -> Option<(Uuid, Uuid)> {
-    let entete = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let jeton = entete.strip_prefix("Bearer ")?.trim();
-    let claims = verify_access_token(state.auth.secret(), jeton, maintenant_unix()).ok()?;
+/// Personne et établissement que nomme la requête : ceux de son jeton d'accès ou,
+/// sans en-tête d'autorisation, du lien signé qu'elle ouvre. Le jeton doit être
+/// signé et en cours de validité.
+fn session_presentee(state: &AppState, headers: &HeaderMap, chemin: &str) -> Option<(Uuid, Uuid)> {
+    let (secret, maintenant) = (state.auth.secret(), maintenant_unix());
+    let Some(entete) = headers.get(header::AUTHORIZATION) else {
+        let lien = chemin.strip_prefix("/api/v1/downloads/")?;
+        let claims = verify_download_token(secret, lien, maintenant).ok()?;
+        return Some((claims.sub, claims.tenant_id.as_uuid()));
+    };
+    let jeton = entete.to_str().ok()?.strip_prefix("Bearer ")?.trim();
+    let claims = verify_access_token(secret, jeton, maintenant).ok()?;
     Some((claims.sub, claims.tenant_id.as_uuid()))
 }
 
-/// Statut par lequel une route refuse un secret faux : mot de passe, second
-/// facteur, jeton de réinitialisation ou d'invitation. `None` : la route n'en
-/// essaie aucun.
-fn refus_du_secret(route: &str) -> Option<StatusCode> {
+/// Statuts par lesquels une route refuse un secret faux : mot de passe, second
+/// facteur, jeton de réinitialisation, d'invitation ou de remplacement. Aucun : la
+/// route n'en essaie pas.
+fn refus_du_secret(route: &str) -> &'static [StatusCode] {
     match route {
-        "/api/v1/auth/login" | "/api/v1/auth/mfa/verify" => Some(StatusCode::UNAUTHORIZED),
-        "/api/v1/auth/reset-password" | "/api/v1/invitations/accept" => Some(StatusCode::NOT_FOUND),
-        _ => None,
+        "/api/v1/auth/login" | "/api/v1/auth/mfa/verify" => &[StatusCode::UNAUTHORIZED],
+        "/api/v1/auth/reset-password" | "/api/v1/invitations/accept" => &[StatusCode::NOT_FOUND],
+        // Le lien, puis le mot de passe du compte.
+        "/api/v1/auth/mfa/replacement" => &[StatusCode::NOT_FOUND, StatusCode::UNAUTHORIZED],
+        _ => &[],
     }
 }
 
@@ -735,7 +750,7 @@ impl Controle<'_> {
                 .await;
             self.juger(dimension, decision)?;
         }
-        if session.is_some() || refus_du_secret(self.route).is_none() {
+        if session.is_some() || refus_du_secret(self.route).is_empty() {
             return ControlFlow::Continue(None);
         }
         let cle = cle_echecs(ip);
@@ -752,7 +767,8 @@ impl Controle<'_> {
     /// refus remplace la réponse.
     async fn conclure(&self, essai: &Essai, reponse: Response) -> Response {
         let statut = reponse.status();
-        if Some(statut) != refus_du_secret(self.route) && statut != StatusCode::TOO_MANY_REQUESTS {
+        if !refus_du_secret(self.route).contains(&statut) && statut != StatusCode::TOO_MANY_REQUESTS
+        {
             return reponse;
         }
         let garde_fous = &self.state.garde_fous;
@@ -799,7 +815,7 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
     });
     let mut essai = None;
     if let Some(controle) = &controle {
-        let session = session_presentee(&state, request.headers());
+        let session = session_presentee(&state, request.headers(), &path);
         match controle.admettre(session).await {
             ControlFlow::Continue(en_cours) => essai = en_cours,
             ControlFlow::Break(None) => {}
@@ -871,6 +887,36 @@ mod tests {
             Some(ClasseDebit::Api)
         );
         assert_eq!(ClasseDebit::depuis_route("other"), Some(ClasseDebit::Api));
+    }
+
+    /// FR-API-006 : ce qui occupe le serveur suit la limite stricte des exports.
+    #[test]
+    fn les_calculs_et_les_pdf_de_classe_suivent_la_limite_stricte() {
+        for route in [
+            "/api/v1/report-cards/pdf",
+            "/api/v1/report-cards/generate",
+            "/api/v1/payroll/runs/{id}/calculate",
+            "/api/v1/payroll/runs/{id}/payslips/pdf",
+            "/api/v1/finance/balances/export",
+            "/api/v1/reports/{report}/exports",
+        ] {
+            assert_eq!(
+                ClasseDebit::depuis_route(route),
+                Some(ClasseDebit::Export),
+                "{route}"
+            );
+        }
+        // Un seul bulletin, une seule fiche : la limite ordinaire.
+        for route in [
+            "/api/v1/report-cards/{id}/pdf",
+            "/api/v1/payroll/payslips/{id}/pdf",
+        ] {
+            assert_eq!(
+                ClasseDebit::depuis_route(route),
+                Some(ClasseDebit::Api),
+                "{route}"
+            );
+        }
     }
 
     #[test]

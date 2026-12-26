@@ -59,7 +59,7 @@ pub async fn avec_contexte<F: Future>(contexte: RequestContext, futur: F) -> F::
     CONTEXTE.scope(contexte, futur).await
 }
 
-fn contexte_courant() -> RequestContext {
+pub(crate) fn contexte_courant() -> RequestContext {
     CONTEXTE
         .try_with(Clone::clone)
         .unwrap_or_else(|_| RequestContext {

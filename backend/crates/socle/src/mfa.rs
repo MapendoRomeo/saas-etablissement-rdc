@@ -14,6 +14,11 @@
 //!   codes de secours hachés SHA-256 et affiche les codes en clair **une seule
 //!   fois**. Depuis un ticket d'enrôlement, la connexion se poursuit dans la
 //!   même réponse (session scopée ou sélection d'établissement).
+//! - Remplacer un second facteur actif passe par les deux mêmes routes, avec
+//!   `replace: true` depuis une session où un **code** vient de confirmer
+//!   l'identité, ou avec le ticket d'un lien autorisé par la plateforme
+//!   ([`crate::remplacement_mfa`]). L'ancien sert jusqu'à la confirmation du
+//!   nouveau, qui donne dix codes neufs et ferme les autres sessions.
 //! - `POST /api/v1/auth/mfa/verify` : vérifie le second facteur d'une
 //!   connexion (code TOTP ou code de secours à usage unique) contre le défi
 //!   serveur à usage unique (`mfa_challenges`), puis ouvre la session ou la
@@ -44,18 +49,22 @@ use iam::{
 };
 use kernel::TenantId;
 use serde_json::{Value, json};
+use sqlx::types::Json as JsonSql;
 use uuid::Uuid;
 
 use crate::alertes_compte::{Alerte, alerter};
 use crate::auth::{
-    auditer_evenement, charger_appartenances, charger_identifiants, finaliser_connexion,
-    mot_de_passe_inchange, reponse_trop_de_tentatives,
+    auditer_evenement, avec_second_facteur, charger_appartenances, charger_identifiants,
+    filtrer_appartenances_actives, finaliser_connexion, preuves_inchangees,
+    reponse_trop_de_tentatives,
 };
 use crate::email_verification::auditer_dans_tenants_actifs;
 use crate::iam::{erreur_interne, masquer_email, reponse_erreur, texte_obligatoire};
 use crate::observability::RequestContext;
 use crate::requete::{ErreurApi, Operation};
-use crate::session::{ContexteSession, maintenant_unix, valider_bearer};
+use crate::session::{
+    ContexteSession, SessionFermee, auditer_sessions_fermees, maintenant_unix, valider_bearer,
+};
 use crate::state::AppState;
 
 const MESSAGE_CODE_MFA_INVALIDE: &str = "Code de vérification invalide ou expiré.";
@@ -64,11 +73,14 @@ const MESSAGE_TICKET_ENROLEMENT_INVALIDE: &str =
     "Votre session d'enrôlement a expiré. Recommencez la connexion.";
 const MESSAGE_MFA_DEJA_ACTIF: &str =
     "L'authentification multifacteur est déjà active sur ce compte.";
+const MESSAGE_RIEN_A_REMPLACER: &str =
+    "Aucun second facteur n'est actif sur ce compte : il n'y a rien à remplacer.";
 const MESSAGE_MFA_INDISPONIBLE: &str =
     "Le service d'authentification multifacteur est momentanément indisponible.";
 const MESSAGE_STEP_UP_REFUSE: &str = "Réauthentification refusée.";
 const MESSAGE_STEP_UP_REQUIS: &str =
     "Une réauthentification récente est requise pour cette action.";
+const MESSAGE_CODE_REQUIS: &str = "Confirmez votre identité avec un code de votre application ou un code de secours. Le mot de passe ne suffit pas ici.";
 const MESSAGE_MFA_NON_ACTIF: &str = "L'authentification multifacteur n'est pas active sur ce compte. Confirmez avec votre mot de passe.";
 const MESSAGE_MFA_PREMIERE_CONNEXION: &str = "Votre second facteur servira ici après votre prochaine connexion. Confirmez avec votre mot de passe.";
 const HEADER_STEP_UP: &str = "x-step-up-token";
@@ -79,6 +91,8 @@ const METHODE_MOT_DE_PASSE: &str = "password";
 const CONTEXTE_CONNEXION: &str = "login";
 const CONTEXTE_SESSION: &str = "session";
 const CONTEXTE_ENROLEMENT: &str = "enrollment";
+const CONTEXTE_LIEN: &str = "platform_link";
+const RAISON_REMPLACEMENT: &str = "mfa_replaced";
 
 /// État MFA d'un compte actif (`iam_etat_mfa_utilisateur`).
 pub struct EtatMfa {
@@ -106,7 +120,7 @@ fn reponse_ticket_mfa_invalide(context: &RequestContext) -> Response {
     )
 }
 
-fn reponse_ticket_enrolement_invalide(context: &RequestContext) -> Response {
+pub(crate) fn reponse_ticket_enrolement_invalide(context: &RequestContext) -> Response {
     reponse_erreur(
         context,
         StatusCode::UNAUTHORIZED,
@@ -240,12 +254,12 @@ fn verifications() -> MutexGuard<'static, BTreeSet<Uuid>> {
     VERIFICATIONS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Une vérification à la fois par compte : envoyés ensemble, des codes seraient
-/// sinon tous jugés avant que le premier échec ne compte.
-struct Verification(Uuid);
+/// Une vérification à la fois par compte : envoyés ensemble, des codes ou des mots de
+/// passe seraient sinon tous jugés avant que le premier échec ne compte.
+pub(crate) struct Verification(Uuid);
 
 impl Verification {
-    fn commencer(user_id: Uuid) -> Option<Self> {
+    pub(crate) fn commencer(user_id: Uuid) -> Option<Self> {
         verifications().insert(user_id).then(|| Self(user_id))
     }
 }
@@ -329,15 +343,43 @@ async fn refuser_code_mfa(
     reponse_erreur(context, status, code, message, vec![])
 }
 
+/// Ce qui autorise à remplacer un second facteur déjà actif.
+#[derive(Clone, Copy)]
+enum Remplacement {
+    /// Session où un code vient de confirmer l'identité.
+    Session(Uuid),
+    /// Lien autorisé par la plateforme, ouvert avec le mot de passe.
+    Lien(Uuid),
+}
+
+impl Remplacement {
+    /// `(p_session_id, p_remplacement_id)` des fonctions de la migration 0063.
+    fn en_sql(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self {
+            Self::Session(id) => (Some(id), None),
+            Self::Lien(id) => (None, Some(id)),
+        }
+    }
+}
+
 /// Identité résolue pour l'enrôlement / la confirmation : session dont l'identité
-/// vient d'être confirmée (`origine = "session"`) ou ticket d'enrôlement remis
-/// après mot de passe (`origine = "login"`).
+/// vient d'être confirmée (`origine = "session"`), ticket d'enrôlement remis après
+/// mot de passe (`origine = "login"`) ou après un lien de la plateforme
+/// (`origine = "platform_link"`).
 struct IdentiteEnrolement {
     user_id: Uuid,
     email: String,
     origine: &'static str,
     /// Connexion à poursuivre : empreinte du mot de passe portée par le ticket.
     connexion: Option<String>,
+    /// Absent d'une première activation.
+    remplacement: Option<Remplacement>,
+}
+
+#[derive(PartialEq)]
+enum Etape {
+    Preparation,
+    Confirmation,
 }
 
 async fn resoudre_identite_enrolement(
@@ -345,6 +387,7 @@ async fn resoudre_identite_enrolement(
     context: &RequestContext,
     headers: &HeaderMap,
     payload: &Value,
+    etape: Etape,
 ) -> Result<IdentiteEnrolement, Response> {
     let entete_auth = headers
         .get(header::AUTHORIZATION)
@@ -352,13 +395,22 @@ async fn resoudre_identite_enrolement(
         .unwrap_or("");
     if !entete_auth.trim().is_empty() {
         let session = valider_bearer(state, context, headers).await?;
-        // Un second facteur engage le compte bien après cette session.
-        valider_jeton_step_up(state, context, headers, &session)?;
+        let remplace = payload.get("replace").and_then(Value::as_bool) == Some(true);
+        if !remplace {
+            // Un second facteur engage le compte bien après cette session.
+            valider_jeton_step_up(state, context, headers, &session)?;
+        } else if etape == Etape::Preparation {
+            // La confirmation ne redemande rien : le secret en attente n'a été remis
+            // qu'à cette session, après un code. En exiger un second priverait de son
+            // dernier code de secours une personne qui a perdu son téléphone.
+            exiger_code(state, context, headers, &session)?;
+        }
         return Ok(IdentiteEnrolement {
             user_id: session.user_id,
             email: session.email,
             origine: CONTEXTE_SESSION,
             connexion: None,
+            remplacement: remplace.then_some(Remplacement::Session(session.session_id)),
         });
     }
 
@@ -383,7 +435,10 @@ async fn resoudre_identite_enrolement(
         Ok(claims) => claims,
         Err(_) => return Err(reponse_ticket_enrolement_invalide(context)),
     };
-    if !mot_de_passe_inchange(state, context, claims.sub, &claims.empreinte).await? {
+    let inchangees = preuves_inchangees(state.pool(), claims.sub, &claims.empreinte)
+        .await
+        .map_err(|err| erreur_interne(context, &err))?;
+    if !inchangees {
         return Err(reponse_ticket_enrolement_invalide(context));
     }
     let etat = match charger_etat_mfa(state, context, claims.sub).await {
@@ -394,8 +449,13 @@ async fn resoudre_identite_enrolement(
     Ok(IdentiteEnrolement {
         user_id: claims.sub,
         email: etat.email,
-        origine: CONTEXTE_CONNEXION,
+        origine: if claims.remplacement.is_some() {
+            CONTEXTE_LIEN
+        } else {
+            CONTEXTE_CONNEXION
+        },
         connexion: Some(claims.empreinte),
+        remplacement: claims.remplacement.map(Remplacement::Lien),
     })
 }
 
@@ -435,14 +495,23 @@ pub async fn etat_mfa(
 
 /// `POST /api/v1/auth/mfa/enroll` — démarre l'enrôlement TOTP : clé manuelle
 /// Base32 et URI `otpauth://` (QR code côté client). Le secret n'est activé
-/// qu'après confirmation par un code valide.
+/// qu'après confirmation par un code valide ; d'ici là, un second facteur que l'on
+/// remplace reste en service.
 pub async fn demarrer_enrolement(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    let identite = match resoudre_identite_enrolement(&state, &context, &headers, &payload).await {
+    let identite = match resoudre_identite_enrolement(
+        &state,
+        &context,
+        &headers,
+        &payload,
+        Etape::Preparation,
+    )
+    .await
+    {
         Ok(identite) => identite,
         Err(reponse) => return reponse,
     };
@@ -451,14 +520,13 @@ pub async fn demarrer_enrolement(
         Ok(None) => return reponse_ticket_enrolement_invalide(&context),
         Err(reponse) => return reponse,
     };
-    if etat.mfa_active {
-        return reponse_erreur(
-            &context,
-            StatusCode::CONFLICT,
-            "MFA_ALREADY_ENABLED",
-            MESSAGE_MFA_DEJA_ACTIF,
-            vec![],
-        );
+    if etat.mfa_active != identite.remplacement.is_some() {
+        let (code, message) = if etat.mfa_active {
+            ("MFA_ALREADY_ENABLED", MESSAGE_MFA_DEJA_ACTIF)
+        } else {
+            ("MFA_NOT_ENABLED", MESSAGE_RIEN_A_REMPLACER)
+        };
+        return reponse_erreur(&context, StatusCode::CONFLICT, code, message, vec![]);
     }
 
     let cle = match cle_mfa_presente(&state, &context) {
@@ -470,15 +538,33 @@ pub async fn demarrer_enrolement(
         Ok(chiffre) => chiffre,
         Err(err) => return erreur_interne(&context, &err),
     };
-    let prepare: bool = match sqlx::query_scalar("SELECT iam_preparer_enrolement_mfa($1, $2)")
-        .bind(identite.user_id)
-        .bind(&secret_chiffre)
-        .fetch_one(state.pool())
-        .await
-    {
+    let preparation: Result<bool, sqlx::Error> = match identite.remplacement {
+        None => {
+            sqlx::query_scalar("SELECT iam_preparer_enrolement_mfa($1, $2)")
+                .bind(identite.user_id)
+                .bind(&secret_chiffre)
+                .fetch_one(state.pool())
+                .await
+        }
+        Some(remplacement) => {
+            let (session, lien) = remplacement.en_sql();
+            sqlx::query_scalar("SELECT iam_preparer_remplacement_mfa($1, $2, $3, $4)")
+                .bind(identite.user_id)
+                .bind(session)
+                .bind(lien)
+                .bind(&secret_chiffre)
+                .fetch_one(state.pool())
+                .await
+        }
+    };
+    let prepare = match preparation {
         Ok(prepare) => prepare,
         Err(err) => return erreur_interne(&context, &err),
     };
+    if !prepare && identite.remplacement.is_some() {
+        // Le lien a été annulé, ou la session fermée, depuis sa dernière lecture.
+        return reponse_ticket_enrolement_invalide(&context);
+    }
     if !prepare {
         return reponse_erreur(
             &context,
@@ -497,6 +583,7 @@ pub async fn demarrer_enrolement(
         "user_id": identite.user_id,
         "email_masked": masquer_email(&identite.email),
         "context": identite.origine,
+        "replacement": identite.remplacement.is_some(),
     });
     if let Err(err) = auditer_dans_tenants_actifs(
         &state,
@@ -537,14 +624,24 @@ pub async fn demarrer_enrolement(
 /// `POST /api/v1/auth/mfa/confirm` — confirme l'enrôlement avec un code TOTP
 /// valide, active le MFA et renvoie les codes de secours en clair une seule
 /// fois. Depuis un ticket d'enrôlement, la connexion se poursuit dans la
-/// réponse (session scopée ou sélection d'établissement).
+/// réponse (session scopée ou sélection d'établissement). Un remplacement rend
+/// inutilisables l'ancien second facteur et ses codes, et ferme les autres
+/// sessions du compte.
 pub async fn confirmer_enrolement(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
     headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> Response {
-    let identite = match resoudre_identite_enrolement(&state, &context, &headers, &payload).await {
+    let identite = match resoudre_identite_enrolement(
+        &state,
+        &context,
+        &headers,
+        &payload,
+        Etape::Confirmation,
+    )
+    .await
+    {
         Ok(identite) => identite,
         Err(reponse) => return reponse,
     };
@@ -583,11 +680,27 @@ pub async fn confirmer_enrolement(
         return reponse_trop_de_tentatives(&context, secondes);
     }
 
-    let identifiants = match charger_identifiants_mfa(&state, &context, identite.user_id).await {
-        Ok(identifiants) => identifiants,
-        Err(reponse) => return reponse,
+    let en_attente: Option<(String, bool)> = match identite.remplacement {
+        None => match charger_identifiants_mfa(&state, &context, identite.user_id).await {
+            Ok(identifiants) => identifiants.map(|(secret, actif, _, _)| (secret, actif)),
+            Err(reponse) => return reponse,
+        },
+        Some(remplacement) => {
+            let (session, lien) = remplacement.en_sql();
+            let secret: Result<Option<String>, sqlx::Error> =
+                sqlx::query_scalar("SELECT iam_secret_remplacement_mfa($1, $2, $3)")
+                    .bind(identite.user_id)
+                    .bind(session)
+                    .bind(lien)
+                    .fetch_one(state.pool())
+                    .await;
+            match secret {
+                Ok(secret) => secret.map(|secret| (secret, false)),
+                Err(err) => return erreur_interne(&context, &err),
+            }
+        }
     };
-    let Some((secret_chiffre, actif, _dernier_step, _codes)) = identifiants else {
+    let Some((secret_chiffre, actif)) = en_attente else {
         return reponse_erreur(
             &context,
             StatusCode::NOT_FOUND,
@@ -641,25 +754,38 @@ pub async fn confirmer_enrolement(
         }
     };
 
-    let codes_secours = generer_codes_secours();
-    let hashes: Vec<String> = codes_secours
-        .iter()
-        .filter_map(|code_secours| hacher_code_secours(code_secours))
-        .collect();
-    if hashes.len() != codes_secours.len() {
-        return erreur_interne(&context, &"génération des codes de secours");
-    }
-    let confirme: bool = match sqlx::query_scalar("SELECT iam_confirmer_enrolement_mfa($1, $2, $3)")
-        .bind(identite.user_id)
-        .bind(step)
-        .bind(&hashes)
-        .fetch_one(state.pool())
-        .await
-    {
-        Ok(confirme) => confirme,
+    let (codes_secours, hashes) = match nouveaux_codes_secours(&context) {
+        Ok(codes) => codes,
+        Err(reponse) => return reponse,
+    };
+    // Les sessions que ferme un remplacement ; `None` si rien n'a été activé.
+    let activation: Result<Option<Vec<SessionFermee>>, sqlx::Error> = match identite.remplacement {
+        None => sqlx::query_scalar("SELECT iam_confirmer_enrolement_mfa($1, $2, $3)")
+            .bind(identite.user_id)
+            .bind(step)
+            .bind(&hashes)
+            .fetch_one(state.pool())
+            .await
+            .map(|confirme: bool| confirme.then(Vec::new)),
+        Some(remplacement) => {
+            let (session, lien) = remplacement.en_sql();
+            sqlx::query_scalar("SELECT iam_confirmer_remplacement_mfa($1, $2, $3, $4, $5, $6)")
+                .bind(identite.user_id)
+                .bind(session)
+                .bind(lien)
+                .bind(&secret_chiffre)
+                .bind(step)
+                .bind(&hashes)
+                .fetch_one(state.pool())
+                .await
+                .map(|fermees: Option<JsonSql<Vec<SessionFermee>>>| fermees.map(|liste| liste.0))
+        }
+    };
+    let activation = match activation {
+        Ok(activation) => activation,
         Err(err) => return erreur_interne(&context, &err),
     };
-    if !confirme {
+    let Some(fermees) = activation else {
         return reponse_erreur(
             &context,
             StatusCode::CONFLICT,
@@ -667,7 +793,7 @@ pub async fn confirmer_enrolement(
             "La confirmation de l'authentification multifacteur a échoué. Réessayez.",
             vec![],
         );
-    }
+    };
 
     if let Err(reponse) = reinitialiser_throttle(&state, &context, &cle_throttle).await {
         return reponse;
@@ -685,12 +811,23 @@ pub async fn confirmer_enrolement(
             Vec::new()
         }
     };
+    let (action, alerte) = match identite.remplacement {
+        None => (
+            crate::audit_matrice::ACTION_MFA_ENABLED,
+            Alerte::DoubleAuthentification,
+        ),
+        Some(_) => (
+            crate::audit_matrice::ACTION_MFA_REPLACED,
+            Alerte::SecondFacteurRemplace,
+        ),
+    };
     let metadata = json!({
         "user_id": identite.user_id,
         "email_masked": masquer_email(&identite.email),
         "method": METHODE_TOTP,
         "recovery_codes_generated": codes_secours.len(),
         "context": identite.origine,
+        "sessions_revoked": fermees.len(),
     });
     if !memberships.is_empty()
         && let Err(err) = auditer_dans_tenants_actifs(
@@ -698,7 +835,7 @@ pub async fn confirmer_enrolement(
             &context,
             identite.user_id,
             &memberships,
-            crate::audit_matrice::ACTION_MFA_ENABLED,
+            action,
             &metadata,
         )
         .await
@@ -709,18 +846,20 @@ pub async fn confirmer_enrolement(
             "iam_mfa_enabled_audit_failed"
         );
     }
-    alerter(
+    auditer_sessions_fermees(
         &state,
         &context,
         identite.user_id,
-        &memberships,
-        &Alerte::DoubleAuthentification,
+        &fermees,
+        RAISON_REMPLACEMENT,
     )
     .await;
+    alerter(&state, &context, identite.user_id, &memberships, &alerte).await;
     tracing::info!(
         request_id = %context.request_id,
         user_id = %identite.user_id,
         context = identite.origine,
+        replacement = identite.remplacement.is_some(),
         "iam_mfa_enabled"
     );
 
@@ -728,14 +867,19 @@ pub async fn confirmer_enrolement(
         "enabled": true,
         "recovery_codes": codes_secours,
     });
-    if let Some(empreinte) = &identite.connexion {
+    // Le propriétaire d'une école fermée n'a pas de session à ouvrir : il reçoit ses codes
+    // de secours, affichés une seule fois, puis se reconnecte.
+    let peut_entrer = !filtrer_appartenances_actives(memberships).is_empty();
+    if let Some(empreinte) = &identite.connexion
+        && peut_entrer
+    {
         match finaliser_connexion(
             &state,
             &context,
             &headers,
             identite.user_id,
             &identite.email,
-            empreinte,
+            &avec_second_facteur(empreinte, &secret_chiffre),
             Some(METHODE_TOTP),
         )
         .await
@@ -753,6 +897,21 @@ pub async fn confirmer_enrolement(
         }
     }
     (StatusCode::OK, Json(reponse)).into_response()
+}
+
+/// Dix codes de secours neufs et leurs hachages, seuls gardés en base.
+pub(crate) fn nouveaux_codes_secours(
+    context: &RequestContext,
+) -> Result<(Vec<String>, Vec<String>), Response> {
+    let codes = generer_codes_secours();
+    let hashes: Vec<String> = codes
+        .iter()
+        .filter_map(|code| hacher_code_secours(code))
+        .collect();
+    if hashes.len() != codes.len() {
+        return Err(erreur_interne(context, &"génération des codes de secours"));
+    }
+    Ok((codes, hashes))
 }
 
 /// `POST /api/v1/auth/mfa/verify` — vérifie le second facteur d'une connexion
@@ -814,14 +973,20 @@ pub async fn verifier_mfa(
     if !defi_valide {
         return reponse_ticket_mfa_invalide(&context);
     }
-    match mot_de_passe_inchange(&state, &context, user_id, &claims.empreinte).await {
+    match preuves_inchangees(state.pool(), user_id, &claims.empreinte).await {
         Ok(true) => {}
         Ok(false) => return reponse_ticket_mfa_invalide(&context),
-        Err(reponse) => return reponse,
+        Err(err) => return erreur_interne(&context, &err),
     }
 
     let etat = match charger_etat_mfa(&state, &context, user_id).await {
         Ok(Some(etat)) if etat.mfa_active => etat,
+        Ok(_) => return reponse_ticket_mfa_invalide(&context),
+        Err(reponse) => return reponse,
+    };
+    // Lu avant de juger le code : remplacé pendant ce temps, il n'ouvrira aucune session.
+    let secret_chiffre = match charger_identifiants_mfa(&state, &context, user_id).await {
+        Ok(Some((secret, true, _, _))) => secret,
         Ok(_) => return reponse_ticket_mfa_invalide(&context),
         Err(reponse) => return reponse,
     };
@@ -878,39 +1043,31 @@ pub async fn verifier_mfa(
         if !est_format_code_totp(&saisie) {
             Err("invalid_code")
         } else {
-            match charger_identifiants_mfa(&state, &context, user_id).await {
+            let cle = match cle_mfa_presente(&state, &context) {
+                Ok(cle) => cle,
                 Err(reponse) => return reponse,
-                Ok(None) | Ok(Some((_, false, _, _))) => {
-                    return reponse_ticket_mfa_invalide(&context);
-                }
-                Ok(Some((secret_chiffre, true, _, _))) => {
-                    let cle = match cle_mfa_presente(&state, &context) {
-                        Ok(cle) => cle,
-                        Err(reponse) => return reponse,
-                    };
-                    let secret = match dechiffrer_secret(cle, &secret_chiffre) {
-                        Ok(secret) => secret,
-                        Err(err) => return erreur_interne(&context, &err),
-                    };
-                    match verifier_code_totp(&secret, &saisie, maintenant_unix()) {
-                        None => Err("invalid_code"),
-                        Some(step) => {
-                            let consomme: bool =
-                                match sqlx::query_scalar("SELECT iam_consommer_step_mfa($1, $2)")
-                                    .bind(user_id)
-                                    .bind(step)
-                                    .fetch_one(state.pool())
-                                    .await
-                                {
-                                    Ok(consomme) => consomme,
-                                    Err(err) => return erreur_interne(&context, &err),
-                                };
-                            if consomme {
-                                Ok(METHODE_TOTP)
-                            } else {
-                                Err("replay")
-                            }
-                        }
+            };
+            let secret = match dechiffrer_secret(cle, &secret_chiffre) {
+                Ok(secret) => secret,
+                Err(err) => return erreur_interne(&context, &err),
+            };
+            match verifier_code_totp(&secret, &saisie, maintenant_unix()) {
+                None => Err("invalid_code"),
+                Some(step) => {
+                    let consomme: bool =
+                        match sqlx::query_scalar("SELECT iam_consommer_step_mfa($1, $2)")
+                            .bind(user_id)
+                            .bind(step)
+                            .fetch_one(state.pool())
+                            .await
+                        {
+                            Ok(consomme) => consomme,
+                            Err(err) => return erreur_interne(&context, &err),
+                        };
+                    if consomme {
+                        Ok(METHODE_TOTP)
+                    } else {
+                        Err("replay")
                     }
                 }
             }
@@ -989,7 +1146,7 @@ pub async fn verifier_mfa(
         &headers,
         user_id,
         &etat.email,
-        &claims.empreinte,
+        &avec_second_facteur(&claims.empreinte, &secret_chiffre),
         Some(methode),
     )
     .await
@@ -1060,6 +1217,9 @@ pub async fn step_up(
         METHODE_TOTP
     } else {
         METHODE_CODE_SECOURS
+    };
+    let Some(_verification) = Verification::commencer(session.user_id) else {
+        return reponse_trop_de_tentatives(&context, 1);
     };
     let cle_throttle = cle_throttle_mfa(session.user_id);
     let secondes = match lire_verrou(&state, &context, &cle_throttle).await {
@@ -1231,6 +1391,7 @@ pub async fn step_up(
         sub: session.user_id,
         sid: session.session_id,
         tenant_id: TenantId::from_uuid(session.tenant_id),
+        par_code: methode != METHODE_MOT_DE_PASSE,
         jti: Uuid::now_v7(),
         iat: maintenant,
         exp: maintenant + state.auth.step_up_ttl_seconds,
@@ -1285,6 +1446,27 @@ pub fn exiger_confirmation(
 ) -> Result<(), ErreurApi> {
     valider_jeton_step_up(etat, &op.acteur.contexte, entetes, &op.acteur.session)?;
     Ok(())
+}
+
+/// Comme [`valider_jeton_step_up`], pour ce qui touche au second facteur lui-même :
+/// il faut un code de l'application ou un code de secours. Qui n'a que le mot de
+/// passe ne doit pas pouvoir remplacer ce qui protège justement contre lui.
+pub(crate) fn exiger_code(
+    state: &AppState,
+    context: &RequestContext,
+    headers: &HeaderMap,
+    session: &ContexteSession,
+) -> Result<(), Response> {
+    if valider_jeton_step_up(state, context, headers, session)?.par_code {
+        return Ok(());
+    }
+    Err(reponse_erreur(
+        context,
+        StatusCode::UNAUTHORIZED,
+        "STEP_UP_REQUIRED",
+        MESSAGE_CODE_REQUIS,
+        vec![],
+    ))
 }
 
 /// Valide le jeton de step-up transmis dans l'en-tête `X-Step-Up-Token` pour

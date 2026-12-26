@@ -9,6 +9,8 @@ import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { SessionExpiree } from "@/features/compte/etats-acces";
 import { DomainesDuRole, DroitsDuRole } from "@/features/roles/droits-lisibles";
+import { aUnEffet } from "@/features/roles/permissions-lisibles";
+import { MarqueSecondFacteur } from "@/features/roles/second-facteur-impose";
 import { listerRolesSysteme, type RoleSysteme } from "@/lib/api/roles";
 import { naviguerVers } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -31,7 +33,7 @@ type Etat =
 function LigneRole({ role }: { role: RoleSysteme }) {
   const [ouvert, setOuvert] = React.useState(false);
   const idDetail = React.useId();
-  const nombre = role.permissions.length;
+  const nombre = role.permissions.filter(aUnEffet).length;
 
   return (
     <article className="flex flex-col">
@@ -50,6 +52,9 @@ function LigneRole({ role }: { role: RoleSysteme }) {
             <Statut ton="info" icone={School} className="mt-1 text-caption">
               Secondaire uniquement
             </Statut>
+          ) : null}
+          {role.mfa_required ? (
+            <MarqueSecondFacteur className="mt-1 text-caption" />
           ) : null}
         </div>
         <div className="flex min-w-0 flex-col gap-3">

@@ -9,6 +9,8 @@
 //!   après une connexion multi-établissement avant le choix du tenant ;
 //! * liens de téléchargement (5 minutes, type `download`) vers un seul document,
 //!   émis pour la session qui les demande ;
+//! * tickets de sortie (30 minutes, type `school_exit`) remis au propriétaire d'une
+//!   école fermée : ils n'ouvrent que la copie de ses données, jamais une session ;
 //! * jetons de rafraîchissement opaques (256 bits, 64 caractères hexadécimaux
 //!   issus de deux UUIDv4) dont seul le hachage SHA-256 est stocké en base ;
 //!   ils tournent à chaque rafraîchissement et la réutilisation d'un ancien
@@ -50,6 +52,10 @@ pub const STEP_UP_TTL_SECONDS: i64 = 5 * 60;
 /// Durée de vie d'un lien de téléchargement (US-12-06, US-14-06) : 5 minutes,
 /// comme les adresses signées des fichiers déposés.
 pub const DOWNLOAD_LINK_TTL_SECONDS: i64 = 5 * 60;
+
+/// Durée de vie d'un ticket de sortie : préparer la copie d'une école prend quelques
+/// minutes, et ses fichiers se téléchargent un par un.
+pub const SCHOOL_EXIT_TTL_SECONDS: i64 = 30 * 60;
 
 const TAILLE_MINIMALE_SECRET: usize = 32;
 
@@ -97,6 +103,9 @@ pub struct MfaTicketClaims {
     pub sub: Uuid,
     /// Empreinte du mot de passe qui a obtenu le ticket (`cred`).
     pub empreinte: String,
+    /// Remplacement autorisé par la plateforme que ce ticket mène à bien (`rpl`) ;
+    /// absent d'une activation.
+    pub remplacement: Option<Uuid>,
     /// Identifiant unique du ticket (`jti`).
     pub jti: Uuid,
     /// Émission (secondes Unix).
@@ -117,6 +126,9 @@ pub struct StepUpClaims {
     pub sid: Uuid,
     /// Établissement actif de la session (`tenant_id`).
     pub tenant_id: TenantId,
+    /// Identité confirmée par un code du second facteur ou un code de secours, non
+    /// par le mot de passe (`mfa`).
+    pub par_code: bool,
     /// Identifiant unique du jeton (`jti`).
     pub jti: Uuid,
     /// Émission (secondes Unix).
@@ -140,6 +152,21 @@ pub struct DownloadClaims {
     pub ver: i64,
     /// Chemin d'API du document (`path`).
     pub path: String,
+    /// Émission (secondes Unix).
+    pub iat: i64,
+    /// Expiration (secondes Unix).
+    pub exp: i64,
+}
+
+/// Claims d'un ticket de sortie (`typ = school_exit`) : le propriétaire d'une école
+/// suspendue ou archivée vient de prouver son identité. L'API revérifie à chaque usage
+/// que le compte possède encore une école fermée.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchoolExitClaims {
+    /// Identifiant de l'utilisateur (`sub`).
+    pub sub: Uuid,
+    /// Empreinte du mot de passe, et du second facteur s'il a servi (`cred`).
+    pub empreinte: String,
     /// Émission (secondes Unix).
     pub iat: i64,
     /// Expiration (secondes Unix).
@@ -178,7 +205,8 @@ impl std::fmt::Display for TokenError {
 
 impl std::error::Error for TokenError {}
 
-fn hmac_sha256(cle: &[u8], message: &[u8]) -> [u8; 32] {
+/// HMAC-SHA-256 (RFC 2104).
+pub fn hmac_sha256(cle: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOC: usize = 64;
     let mut cle_bloc = [0u8; BLOC];
     if cle.len() > BLOC {
@@ -402,11 +430,45 @@ pub fn verify_selection_ticket(
     })
 }
 
+/// Signe un ticket de sortie (`typ = school_exit`).
+pub fn sign_school_exit_ticket(secret: &[u8], claims: &SchoolExitClaims) -> String {
+    let payload = json!({
+        "typ": "school_exit",
+        "sub": claims.sub.to_string(),
+        "cred": claims.empreinte,
+        "iat": claims.iat,
+        "exp": claims.exp,
+    });
+    signer(secret, &payload)
+}
+
+/// Vérifie la signature, le type et l'expiration d'un ticket de sortie.
+pub fn verify_school_exit_ticket(
+    secret: &[u8],
+    ticket: &str,
+    now: i64,
+) -> Result<SchoolExitClaims, TokenError> {
+    let charge = verifier(secret, ticket, "school_exit", now)?;
+    let entier = |cle| {
+        charge
+            .get(cle)
+            .and_then(Value::as_i64)
+            .ok_or(TokenError::Format)
+    };
+    Ok(SchoolExitClaims {
+        sub: uuid_champ(&charge, "sub")?,
+        empreinte: empreinte_champ(&charge)?,
+        iat: entier("iat")?,
+        exp: entier("exp")?,
+    })
+}
+
 fn sign_mfa_ticket(secret: &[u8], type_ticket: &str, claims: &MfaTicketClaims) -> String {
     let payload = json!({
         "typ": type_ticket,
         "sub": claims.sub.to_string(),
         "cred": claims.empreinte,
+        "rpl": claims.remplacement,
         "jti": claims.jti.to_string(),
         "iat": claims.iat,
         "exp": claims.exp,
@@ -422,6 +484,10 @@ fn verify_mfa_ticket(
 ) -> Result<MfaTicketClaims, TokenError> {
     let charge = verifier(secret, ticket, type_attendu, now)?;
     let sub = uuid_champ(&charge, "sub")?;
+    let remplacement = match charge.get("rpl") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(uuid_champ(&charge, "rpl")?),
+    };
     let jti = uuid_champ(&charge, "jti")?;
     let iat = charge
         .get("iat")
@@ -434,6 +500,7 @@ fn verify_mfa_ticket(
     Ok(MfaTicketClaims {
         sub,
         empreinte: empreinte_champ(&charge)?,
+        remplacement,
         jti,
         iat,
         exp,
@@ -478,6 +545,7 @@ pub fn sign_step_up_token(secret: &[u8], claims: &StepUpClaims) -> String {
         "sub": claims.sub.to_string(),
         "sid": claims.sid.to_string(),
         "tenant_id": claims.tenant_id.as_uuid().to_string(),
+        "mfa": claims.par_code,
         "jti": claims.jti.to_string(),
         "iat": claims.iat,
         "exp": claims.exp,
@@ -508,6 +576,7 @@ pub fn verify_step_up_token(
         sub,
         sid,
         tenant_id: TenantId::from_uuid(tenant_uuid),
+        par_code: charge.get("mfa").and_then(Value::as_bool).unwrap_or(false),
         jti,
         iat,
         exp,
@@ -719,10 +788,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn un_ticket_de_sortie_n_est_ni_un_acces_ni_un_choix_d_ecole() {
+        let claims = SchoolExitClaims {
+            sub: Uuid::from_u128(1),
+            empreinte: "0123456789abcdef".to_string(),
+            iat: 1_800_000_000,
+            exp: 1_800_000_000 + SCHOOL_EXIT_TTL_SECONDS,
+        };
+        let ticket = sign_school_exit_ticket(SECRET, &claims);
+        assert_eq!(
+            verify_school_exit_ticket(SECRET, &ticket, claims.iat + 1),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            verify_school_exit_ticket(SECRET, &ticket, claims.exp),
+            Err(TokenError::Expired)
+        );
+        assert_eq!(
+            verify_access_token(SECRET, &ticket, claims.iat + 1),
+            Err(TokenError::Type)
+        );
+        assert_eq!(
+            verify_selection_ticket(SECRET, &ticket, claims.iat + 1),
+            Err(TokenError::Type)
+        );
+        let acces = sign_access_token(SECRET, &claims_acces());
+        assert_eq!(
+            verify_school_exit_ticket(SECRET, &acces, claims.iat + 1),
+            Err(TokenError::Type)
+        );
+    }
+
     fn claims_mfa() -> MfaTicketClaims {
         MfaTicketClaims {
             sub: Uuid::from_u128(1),
             empreinte: "0123456789abcdef".to_string(),
+            remplacement: Some(Uuid::from_u128(8)),
             jti: Uuid::from_u128(6),
             iat: 1_800_000_000,
             exp: 1_800_000_300,
@@ -734,10 +836,26 @@ mod tests {
             sub: Uuid::from_u128(1),
             sid: Uuid::from_u128(2),
             tenant_id: TenantId::from_uuid(Uuid::from_u128(3)),
+            par_code: true,
             jti: Uuid::from_u128(7),
             iat: 1_800_000_000,
             exp: 1_800_000_300,
         }
+    }
+
+    #[test]
+    fn un_jeton_qui_ne_dit_pas_comment_l_identite_est_confirmee_vaut_un_mot_de_passe() {
+        let charge = json!({
+            "typ": "step_up",
+            "sub": Uuid::from_u128(1).to_string(),
+            "sid": Uuid::from_u128(2).to_string(),
+            "tenant_id": Uuid::from_u128(3).to_string(),
+            "jti": Uuid::from_u128(7).to_string(),
+            "iat": 1_800_000_000,
+            "exp": 1_800_000_300,
+        });
+        let lu = verify_step_up_token(SECRET, &signer(SECRET, &charge), 1_800_000_100);
+        assert_eq!(lu.map(|claims| claims.par_code), Ok(false));
     }
 
     #[test]

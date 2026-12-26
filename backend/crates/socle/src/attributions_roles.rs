@@ -10,6 +10,9 @@
 //! - `POST /api/v1/users/{user_id}/roles` (`role.assign`) : attribue un rôle
 //!   système (`role_code`) ou un rôle personnalisé actif (`custom_role_id`)
 //!   dans une portée facultative (absent ou vide = portée Établissement) ;
+//! - `PUT /api/v1/users/{user_id}/roles/{assignment_id}` (`role.assign`) :
+//!   change la portée d'un rôle attribué sans le retirer (`version`, sinon `409
+//!   VERSION_CONFLICT`) ;
 //! - `DELETE /api/v1/users/{user_id}/roles/{assignment_id}` (`role.assign`) :
 //!   retire une attribution, effective immédiatement — le jeton de session ne
 //!   porte jamais de permissions, les droits sont relus en base à chaque
@@ -24,7 +27,10 @@
 //!   désactivé, `409 ROLE_ALREADY_ASSIGNED` si le rôle est déjà attribué) ;
 //! - applicabilité : un rôle système `secondary_only` est refusé (`422
 //!   ROLE_NOT_APPLICABLE`) si l'établissement n'a pas le niveau `secondaire`
-//!   activé (FR-IAM-007, BR-IAM-04) ;
+//!   activé, et `PROMOTEUR` si l'école s'est dite conventionnée ou publique
+//!   (FR-IAM-007, BR-IAM-04) ; qui le porte déjà le garde ;
+//! - portée choisie : le surveillant est affecté à des classes (PRD § 9.2). Sans
+//!   portée, `422 SCOPE_REQUIRED` ; « toute l'école » se dit par la cible `school` ;
 //! - cohérence de portée : la portée de l'attribution ne dépasse pas celle du
 //!   rôle personnalisé (`422 VALIDATION_ERROR`) ;
 //! - anti-escalade (FR-IAM-006, BR-IAM-07) : l'acteur ne peut attribuer que
@@ -36,9 +42,10 @@
 //! - identité confirmée à l'instant pour un rôle sensible (`401
 //!   STEP_UP_REQUIRED`, architecture § 7.4, `confirmer_octroi`).
 //!
-//! Chaque attribution (`iam.role_assigned`) et chaque retrait
-//! (`iam.role_removed`) est audité (`resource_type = tenant_membership`) avec
-//! rôle, portée, cible (e-mail masqué), auteur et date (FR-IAM-009).
+//! Chaque attribution (`iam.role_assigned`), chaque changement de portée
+//! (`iam.assignment_scope_updated`) et chaque retrait (`iam.role_removed`) est
+//! audité (`resource_type = tenant_membership`) avec rôle, portée, cible (e-mail
+//! masqué), auteur et date (FR-IAM-009).
 //!
 //! `charger_droits_acteur` (FR-IAM-003) résout les droits effectifs d'un
 //! membre actif : propriétaire = les 91 permissions de tenant en portée
@@ -64,8 +71,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use iam::{
     DroitsActeur, EcartEscalade, PorteeCible, RoleDetenu, est_role_saas_reserve, est_role_systeme,
-    octroi_sensible, portee_acteur_couvre_cible, portee_couvre_attribution, validate_role_code,
-    verifier_attribution,
+    octroi_sensible, portee_acteur_couvre_cible, portee_couvre_attribution, role_demande_portee,
+    validate_role_code, verifier_attribution,
 };
 use kernel::{TenantId, UserId};
 use serde_json::{Value, json};
@@ -77,12 +84,13 @@ use crate::alertes_compte::droits_modifies;
 use crate::iam::{erreur_interne, est_violation_unique, masquer_email, reponse_erreur};
 use crate::mfa::valider_jeton_step_up;
 use crate::observability::RequestContext;
+use crate::requete::{Acteur, Corps, ErreurApi, Operation, Resultat};
 use crate::roles_personnalises::{
     PORTEE_ETABLISSEMENT, PORTEE_RESTREINTE, decoder_type_portee, portees_en_json, valider_portees,
 };
 use crate::session::{ContexteSession, valider_bearer};
 use crate::state::AppState;
-use crate::utilisateurs::{PERMISSION_USER_READ, acteur_detient};
+use crate::utilisateurs::{PERMISSION_USER_READ, acteur_detient, nom_du_membre};
 
 /// Permission requise pour consulter les rôles système et personnalisés.
 pub const PERMISSION_ROLE_READ: &str = "role.read";
@@ -106,6 +114,11 @@ const MESSAGE_ROLE_INACTIF: &str =
     "Ce rôle personnalisé est désactivé et ne peut pas être attribué.";
 const MESSAGE_ROLE_NON_APPLICABLE: &str =
     "Ce rôle est réservé au secondaire, or l'établissement n'a pas de niveau secondaire activé.";
+const MESSAGE_ROLE_PRIVE: &str =
+    "Le rôle de promoteur n'existe que dans une école privée, et celle-ci ne l'est pas.";
+const MESSAGE_PORTEE_REQUISE: &str =
+    "Dites où vaut ce rôle : les classes suivies, un niveau, un campus, ou toute l'école.";
+const MESSAGE_PORTEE_DEPASSEE: &str = "La portée demandée dépasse celle du rôle personnalisé.";
 const MESSAGE_ROLE_DEJA_ATTRIBUE: &str = "Ce rôle est déjà attribué à ce membre.";
 const MESSAGE_ATTRIBUTION_INTROUVABLE: &str =
     "Cette attribution de rôle est introuvable dans cet établissement.";
@@ -117,11 +130,21 @@ const MESSAGE_ESCALADE: &str =
 
 const ACTION_ATTRIBUTION: &str = crate::audit_matrice::ACTION_ROLE_ASSIGNED;
 const ACTION_RETRAIT: &str = crate::audit_matrice::ACTION_ROLE_REMOVED;
+const ACTION_PORTEE_CHANGEE: &str = crate::audit_matrice::ACTION_ASSIGNMENT_SCOPE_UPDATED;
 const ACTION_ESCALADE_REFUSEE: &str = crate::audit_matrice::ACTION_PRIVILEGE_ESCALATION_REFUSED;
 
 /// Ligne d'attribution listée pour un membre : `(id, role_kind, role_code,
-/// custom_role_id, assigned_at, assigned_by)`.
-type LigneAttribution = (Uuid, String, Option<String>, Option<Uuid>, String, Uuid);
+/// custom_role_id, assigned_at, assigned_by, nom de l'auteur, version)`.
+type LigneAttribution = (
+    Uuid,
+    String,
+    Option<String>,
+    Option<Uuid>,
+    String,
+    Uuid,
+    Option<String>,
+    i64,
+);
 
 /// Ligne d'attribution verrouillée avant retrait : `(role_kind, role_code,
 /// custom_role_id, assigned_by, assigned_at)`.
@@ -431,6 +454,93 @@ pub async fn resoudre_role_par_id(
     }
 }
 
+/// Ce qui décide des rôles fournis qu'une école peut donner (FR-IAM-007).
+pub struct RegimeEcole {
+    /// Niveau `secondaire` activé.
+    pub secondaire: bool,
+    /// `private`, `subsidized` ou `public` ; absent tant que l'école ne l'a pas dit.
+    pub statut: Option<String>,
+}
+
+impl RegimeEcole {
+    pub async fn charger(conn: &mut PgConnection, tenant_id: Uuid) -> Result<Self, sqlx::Error> {
+        let (secondaire, statut) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM tenant_education_levels
+                             WHERE tenant_id = $1 AND level_code = 'secondaire'),
+                    (SELECT ownership FROM schools WHERE tenant_id = $1)",
+        )
+        .bind(tenant_id)
+        .fetch_one(conn)
+        .await?;
+        Ok(Self { secondaire, statut })
+    }
+
+    /// Pourquoi ce rôle fourni ne se donne pas ici ; `None` s'il s'y donne. Une école qui
+    /// n'a pas dit son statut garde tous ses rôles.
+    pub fn refus(&self, code: &str, secondaire_only: bool) -> Option<&'static str> {
+        if secondaire_only && !self.secondaire {
+            return Some(MESSAGE_ROLE_NON_APPLICABLE);
+        }
+        let privee = self
+            .statut
+            .as_deref()
+            .is_none_or(|statut| statut == "private");
+        (code == "PROMOTEUR" && !privee).then_some(MESSAGE_ROLE_PRIVE)
+    }
+}
+
+/// Règle d'un rôle qui ne dépend pas de qui le donne.
+pub struct RefusRole {
+    pub statut: StatusCode,
+    pub code: &'static str,
+    /// Champ de la saisie à corriger.
+    pub champ: &'static str,
+    pub message: &'static str,
+}
+
+/// Rôle désactivé, ou qui n'existe pas dans une école comme celle-ci.
+pub fn refus_du_role(role: &RoleResolu, regime: &RegimeEcole) -> Option<RefusRole> {
+    if !role.est_actif() {
+        return Some(RefusRole {
+            statut: StatusCode::CONFLICT,
+            code: "ROLE_INACTIVE",
+            champ: "role_code",
+            message: MESSAGE_ROLE_INACTIF,
+        });
+    }
+    let message = regime.refus(role.code_systeme()?, role.secondaire_only())?;
+    Some(RefusRole {
+        statut: StatusCode::UNPROCESSABLE_ENTITY,
+        code: "ROLE_NOT_APPLICABLE",
+        champ: "role_code",
+        message,
+    })
+}
+
+/// Portée oubliée, ou plus large que celle du rôle.
+pub fn refus_de_portee(role: &RoleResolu, portees: &[PorteeCible]) -> Option<RefusRole> {
+    let refus = |code, message| {
+        Some(RefusRole {
+            statut: StatusCode::UNPROCESSABLE_ENTITY,
+            code,
+            champ: "scopes",
+            message,
+        })
+    };
+    if portees.is_empty() {
+        return if role.code_systeme().is_some_and(role_demande_portee) {
+            refus("SCOPE_REQUIRED", MESSAGE_PORTEE_REQUISE)
+        } else {
+            None
+        };
+    }
+    if portee_couvre_attribution(role.portees_role(), portees) {
+        None
+    } else {
+        refus("VALIDATION_ERROR", MESSAGE_PORTEE_DEPASSEE)
+    }
+}
+
 /// Indique si l'établissement a le niveau `secondaire` activé (FR-IAM-007,
 /// BR-IAM-04). Sans ligne, les rôles `secondary_only` sont refusés.
 pub async fn tenant_a_secondaire(
@@ -451,7 +561,7 @@ pub async fn tenant_a_secondaire(
 /// Portée effective d'une attribution : la portée choisie à l'attribution,
 /// restreinte par celle déclarée sur le rôle personnalisé. `None` lorsque
 /// l'intersection est vide (l'attribution ne couvre alors aucune cible).
-fn portees_effectives(
+pub fn portees_effectives(
     portees_role: &[PorteeCible],
     portees_attribution: &[PorteeCible],
 ) -> Option<Vec<PorteeCible>> {
@@ -719,6 +829,14 @@ fn reponse_role_introuvable(context: &RequestContext) -> Response {
     )
 }
 
+fn reponse_refus_role(context: &RequestContext, refus: &RefusRole) -> Response {
+    let details = match refus.champ {
+        "scopes" => vec![format!("scopes : {}", refus.message)],
+        _ => vec![],
+    };
+    reponse_erreur(context, refus.statut, refus.code, refus.message, details)
+}
+
 fn reponse_attribution_introuvable(context: &RequestContext) -> Response {
     reponse_erreur(
         context,
@@ -898,33 +1016,17 @@ async fn refuser_escalade(
     ecart: &EcartEscalade,
     retrait: bool,
 ) -> Response {
-    let (role_kind, _role_code_colonne, custom_role_id) = descripteur_role(role);
-    let metadata = json!({
-        "operation": if retrait { "remove" } else { "assign" },
-        "user_id": cible_user_id,
-        "email_masked": masquer_email(&membre.email),
-        "role_kind": role_kind,
-        "role_code": role.code(),
-        "role_name": role.name(),
-        "custom_role_id": custom_role_id,
-        "permissions": role.permissions(),
-        "permissions_not_held": ecart.permissions_manquantes,
-        "scopes": portees_en_json(portees),
-        "scope_exceeded": ecart.portee_depassee,
-    });
-    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
-        session.tenant_id,
-        Some(session.user_id),
-        context,
-    );
-    if let Err(err) = ecrire_audit(
+    let operation = if retrait { "remove" } else { "assign" };
+    if let Err(err) = auditer_escalade(
         &mut tx,
-        &contexte_audit,
-        ACTION_ESCALADE_REFUSEE,
-        membre.membership_id,
-        None,
-        None,
-        &metadata,
+        context,
+        session,
+        membre,
+        cible_user_id,
+        role,
+        portees,
+        ecart,
+        operation,
     )
     .await
     {
@@ -943,6 +1045,17 @@ async fn refuser_escalade(
             vec![],
         );
     }
+    reponse_erreur(
+        context,
+        StatusCode::FORBIDDEN,
+        "PRIVILEGE_ESCALATION",
+        MESSAGE_ESCALADE,
+        details_escalade(ecart),
+    )
+}
+
+/// Champs en cause d'un refus d'escalade, sans détailler les droits détenus.
+fn details_escalade(ecart: &EcartEscalade) -> Vec<String> {
     let mut details = Vec::new();
     if !ecart.permissions_manquantes.is_empty() {
         details.push(
@@ -956,13 +1069,50 @@ async fn refuser_escalade(
                 .to_string(),
         );
     }
-    reponse_erreur(
+    details
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn auditer_escalade(
+    conn: &mut PgConnection,
+    context: &RequestContext,
+    session: &ContexteSession,
+    membre: &MembreCible,
+    cible_user_id: Uuid,
+    role: &RoleResolu,
+    portees: &[PorteeCible],
+    ecart: &EcartEscalade,
+    operation: &str,
+) -> Result<(), sqlx::Error> {
+    let (role_kind, _role_code_colonne, custom_role_id) = descripteur_role(role);
+    let metadata = json!({
+        "operation": operation,
+        "user_id": cible_user_id,
+        "email_masked": masquer_email(&membre.email),
+        "role_kind": role_kind,
+        "role_code": role.code(),
+        "role_name": role.name(),
+        "custom_role_id": custom_role_id,
+        "permissions": role.permissions(),
+        "permissions_not_held": ecart.permissions_manquantes,
+        "scopes": portees_en_json(portees),
+        "scope_exceeded": ecart.portee_depassee,
+    });
+    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
+        session.tenant_id,
+        Some(session.user_id),
         context,
-        StatusCode::FORBIDDEN,
-        "PRIVILEGE_ESCALATION",
-        MESSAGE_ESCALADE,
-        details,
+    );
+    ecrire_audit(
+        conn,
+        &contexte_audit,
+        ACTION_ESCALADE_REFUSEE,
+        membre.membership_id,
+        None,
+        None,
+        &metadata,
     )
+    .await
 }
 
 /// `GET /api/v1/users/{user_id}/roles` — rôles attribués au membre.
@@ -1013,66 +1163,7 @@ pub async fn lister_roles_membre(
             return erreur_interne(&context, &err);
         }
     };
-    let attributions: Vec<LigneAttribution> = match sqlx::query_as(
-        "SELECT id, role_kind, role_code, custom_role_id,
-                to_char(assigned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                assigned_by
-         FROM membership_role_assignments
-         WHERE tenant_id = $1 AND membership_id = $2
-         ORDER BY assigned_at, id",
-    )
-    .bind(session.tenant_id)
-    .bind(membre.membership_id)
-    .fetch_all(&mut *tx)
-    .await
-    {
-        Ok(lignes) => lignes,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    };
-    let portees_lignes: Vec<(Uuid, String, Option<Uuid>)> = match sqlx::query_as(
-        "SELECT assignment_id, scope_type, scope_id
-         FROM membership_role_scopes
-         WHERE tenant_id = $1
-         ORDER BY assignment_id, scope_type, scope_id NULLS FIRST",
-    )
-    .bind(session.tenant_id)
-    .fetch_all(&mut *tx)
-    .await
-    {
-        Ok(lignes) => lignes,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    };
-    let mut portees_par_attribution: HashMap<Uuid, Vec<PorteeCible>> = HashMap::new();
-    for (assignment_id, scope_type, scope_id) in portees_lignes {
-        let scope_type = match decoder_type_portee(&scope_type) {
-            Ok(scope_type) => scope_type,
-            Err(err) => {
-                let _ = tx.rollback().await;
-                return erreur_interne(&context, &err);
-            }
-        };
-        portees_par_attribution
-            .entry(assignment_id)
-            .or_default()
-            .push(PorteeCible {
-                scope_type,
-                scope_id,
-            });
-    }
-    let catalogue = match charger_catalogue_roles_systeme(&mut tx).await {
-        Ok(catalogue) => catalogue,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
-    };
-    let roles_perso = match charger_roles_personnalises_resumes(&mut tx).await {
+    let roles = match attributions_en_json(&mut tx, session.tenant_id, membre.membership_id).await {
         Ok(roles) => roles,
         Err(err) => {
             let _ = tx.rollback().await;
@@ -1083,85 +1174,150 @@ pub async fn lister_roles_membre(
         return erreur_interne(&context, &err);
     }
 
-    let mut roles_json = Vec::with_capacity(attributions.len());
-    for (assignment_id, role_kind, role_code, custom_role_id, assigned_at, assigned_by) in
-        attributions
-    {
-        let portees_attribution = portees_par_attribution
-            .get(&assignment_id)
-            .cloned()
-            .unwrap_or_default();
-        let (kind_label, code, name, secondary_only, active, permissions, portees_role, custom_id) =
-            match role_kind.as_str() {
-                "system" => {
-                    let Some(code) = role_code else {
-                        continue;
-                    };
-                    let Some(role) = catalogue.get(&code) else {
-                        continue;
-                    };
-                    (
-                        "system",
-                        code,
-                        role.name.clone(),
-                        role.secondary_only,
-                        true,
-                        role.permissions.clone(),
-                        Vec::new(),
-                        None,
-                    )
-                }
-                "custom" => {
-                    let Some(role_id) = custom_role_id else {
-                        continue;
-                    };
-                    let Some(role) = roles_perso.get(&role_id) else {
-                        continue;
-                    };
-                    (
-                        "custom",
-                        role.code.clone(),
-                        role.name.clone(),
-                        false,
-                        role.active,
-                        role.permissions.clone(),
-                        role.portees.clone(),
-                        Some(role_id),
-                    )
-                }
-                _ => continue,
-            };
-        let effectives = portees_effectives(&portees_role, &portees_attribution);
-        let scope = match &effectives {
-            Some(portees) if portees.is_empty() => PORTEE_ETABLISSEMENT,
-            _ => PORTEE_RESTREINTE,
-        };
-        roles_json.push(json!({
-            "id": assignment_id,
-            "kind": kind_label,
-            "role_code": code,
-            "role_name": name,
-            "custom_role_id": custom_id,
-            "secondary_only": secondary_only,
-            "active": active,
-            "scope": scope,
-            "scopes": portees_en_json(&effectives.unwrap_or_default()),
-            "permissions": permissions,
-            "assigned_by": assigned_by,
-            "assigned_at": assigned_at,
-        }));
-    }
-
     (
         StatusCode::OK,
         Json(json!({
             "user_id": cible_user_id,
             "membership_id": membre.membership_id,
             "is_owner": membre.est_proprietaire,
-            "roles": roles_json,
+            "roles": roles,
         })),
     )
         .into_response()
+}
+
+/// Rôles attribués à une appartenance, dans l'ordre où ils l'ont été : portée
+/// effective, auteur par son nom et version de l'attribution.
+pub async fn attributions_en_json(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let attributions: Vec<LigneAttribution> = sqlx::query_as(concat!(
+        "SELECT a.id, a.role_kind, a.role_code, a.custom_role_id,
+                to_char(a.assigned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                a.assigned_by,
+                (SELECT coalesce(",
+        nom_du_membre!(),
+        ", m.email)
+                   FROM iam_lire_membre($1, a.assigned_by) m
+                   LEFT JOIN persons p ON p.tenant_id = $1 AND p.user_id = m.user_id),
+                a.version
+         FROM membership_role_assignments a
+         WHERE a.tenant_id = $1 AND a.membership_id = $2
+         ORDER BY a.assigned_at, a.id"
+    ))
+    .bind(tenant_id)
+    .bind(membership_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let portees_lignes: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT s.assignment_id, s.scope_type, s.scope_id
+         FROM membership_role_scopes s
+         JOIN membership_role_assignments a
+           ON a.tenant_id = s.tenant_id AND a.id = s.assignment_id
+         WHERE s.tenant_id = $1 AND a.membership_id = $2
+         ORDER BY s.assignment_id, s.scope_type, s.scope_id NULLS FIRST",
+    )
+    .bind(tenant_id)
+    .bind(membership_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut portees_par_attribution: HashMap<Uuid, Vec<PorteeCible>> = HashMap::new();
+    for (assignment_id, scope_type, scope_id) in portees_lignes {
+        portees_par_attribution
+            .entry(assignment_id)
+            .or_default()
+            .push(PorteeCible {
+                scope_type: decoder_type_portee(&scope_type)?,
+                scope_id,
+            });
+    }
+    let catalogue = charger_catalogue_roles_systeme(&mut *conn).await?;
+    let roles_perso = charger_roles_personnalises_resumes(&mut *conn).await?;
+
+    let mut roles_json = Vec::with_capacity(attributions.len());
+    for (
+        assignment_id,
+        role_kind,
+        role_code,
+        custom_role_id,
+        assigned_at,
+        assigned_by,
+        assigned_by_name,
+        version,
+    ) in attributions
+    {
+        let portees_attribution = portees_par_attribution
+            .remove(&assignment_id)
+            .unwrap_or_default();
+        let (code, name, secondary_only, active, permissions, portees_role) =
+            match (role_code, custom_role_id) {
+                (Some(code), _) => {
+                    let Some(role) = catalogue.get(&code) else {
+                        continue;
+                    };
+                    (
+                        code,
+                        role.name.as_str(),
+                        role.secondary_only,
+                        true,
+                        &role.permissions,
+                        &[][..],
+                    )
+                }
+                (None, Some(role_id)) => {
+                    let Some(role) = roles_perso.get(&role_id) else {
+                        continue;
+                    };
+                    (
+                        role.code.clone(),
+                        role.name.as_str(),
+                        false,
+                        role.active,
+                        &role.permissions,
+                        role.portees.as_slice(),
+                    )
+                }
+                (None, None) => continue,
+            };
+        let effectives = portees_effectives(portees_role, &portees_attribution);
+        let scope = match &effectives {
+            Some(portees) if portees.is_empty() => PORTEE_ETABLISSEMENT,
+            _ => PORTEE_RESTREINTE,
+        };
+        roles_json.push(json!({
+            "id": assignment_id,
+            "kind": role_kind,
+            "role_code": code,
+            "role_name": name,
+            "custom_role_id": custom_role_id,
+            "secondary_only": secondary_only,
+            "active": active,
+            "scope": scope,
+            "scopes": portees_en_json(&effectives.unwrap_or_default()),
+            "permissions": permissions,
+            "assigned_by": assigned_by,
+            "assigned_by_name": assigned_by_name,
+            "assigned_at": assigned_at,
+            "version": version,
+        }));
+    }
+    Ok(roles_json)
+}
+
+/// Une attribution parmi celles d'un membre.
+async fn attribution_en_json(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+    assignment_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    attributions_en_json(conn, tenant_id, membership_id)
+        .await?
+        .into_iter()
+        .find(|attribution| attribution["id"] == json!(assignment_id))
+        .ok_or(sqlx::Error::RowNotFound)
 }
 
 /// `POST /api/v1/users/{user_id}/roles` — attribuer un rôle à un membre.
@@ -1249,41 +1405,25 @@ pub async fn attribuer_role_membre(
         let _ = tx.rollback().await;
         return reponse_role_introuvable(&context);
     };
-    if !role.est_actif() {
-        let _ = tx.rollback().await;
-        return reponse_erreur(
-            &context,
-            StatusCode::CONFLICT,
-            "ROLE_INACTIVE",
-            MESSAGE_ROLE_INACTIF,
-            vec![],
-        );
-    }
-    if role.secondaire_only() {
-        match tenant_a_secondaire(&mut tx, session.tenant_id).await {
-            Ok(true) => {}
-            Ok(false) => {
-                let _ = tx.rollback().await;
-                return reponse_erreur(
-                    &context,
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "ROLE_NOT_APPLICABLE",
-                    MESSAGE_ROLE_NON_APPLICABLE,
-                    vec![],
-                );
-            }
-            Err(err) => {
-                let _ = tx.rollback().await;
-                return erreur_interne(&context, &err);
-            }
+    let regime = match RegimeEcole::charger(&mut tx, session.tenant_id).await {
+        Ok(regime) => regime,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
         }
+    };
+    if let Some(refus) =
+        refus_du_role(&role, &regime).or_else(|| refus_de_portee(&role, &saisie.scopes))
+    {
+        let _ = tx.rollback().await;
+        return reponse_refus_role(&context, &refus);
     }
     let portees_role = role.portees_role().to_vec();
     if !portee_couvre_attribution(&portees_role, &saisie.scopes) {
         let _ = tx.rollback().await;
         return reponse_donnees_invalides(
             &context,
-            vec!["scopes : La portée demandée dépasse celle du rôle personnalisé.".to_string()],
+            vec![format!("scopes : {MESSAGE_PORTEE_DEPASSEE}")],
         );
     }
     let Some(portees_retenues) = portees_effectives(&portees_role, &saisie.scopes) else {
@@ -1328,11 +1468,10 @@ pub async fn attribuer_role_membre(
 
     let assignment_id = Uuid::now_v7();
     let (role_kind, role_code_col, custom_role_id_col) = descripteur_role(&role);
-    let insertion = sqlx::query_scalar::<_, String>(
+    let insertion = sqlx::query(
         "INSERT INTO membership_role_assignments
              (id, tenant_id, membership_id, role_kind, role_code, custom_role_id, assigned_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING to_char(assigned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(assignment_id)
     .bind(session.tenant_id)
@@ -1341,10 +1480,10 @@ pub async fn attribuer_role_membre(
     .bind(role_code_col.as_deref())
     .bind(custom_role_id_col)
     .bind(session.user_id)
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await;
-    let assigned_at = match insertion {
-        Ok(assigned_at) => assigned_at,
+    match insertion {
+        Ok(_) => {}
         Err(err) if est_violation_unique(&err) => {
             let _ = tx.rollback().await;
             return reponse_erreur(
@@ -1359,24 +1498,13 @@ pub async fn attribuer_role_membre(
             let _ = tx.rollback().await;
             return erreur_interne(&context, &err);
         }
-    };
-    for portee in &saisie.scopes {
-        if let Err(err) = sqlx::query(
-            "INSERT INTO membership_role_scopes
-                 (id, tenant_id, assignment_id, scope_type, scope_id)
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(session.tenant_id)
-        .bind(assignment_id)
-        .bind(portee.scope_type.as_str())
-        .bind(portee.scope_id)
-        .execute(&mut *tx)
-        .await
-        {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
+    }
+    if let Err(err) =
+        enregistrer_portees_attribution(&mut tx, session.tenant_id, assignment_id, &saisie.scopes)
+            .await
+    {
+        let _ = tx.rollback().await;
+        return erreur_interne(&context, &err);
     }
 
     let scope_label = if saisie.scopes.is_empty() {
@@ -1439,30 +1567,262 @@ pub async fn attribuer_role_membre(
         let _ = tx.rollback().await;
         return erreur_interne(&context, &err);
     }
+    let attribution = match attribution_en_json(
+        &mut tx,
+        session.tenant_id,
+        membre.membership_id,
+        assignment_id,
+    )
+    .await
+    {
+        Ok(attribution) => attribution,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return erreur_interne(&context, &err);
+        }
+    };
     if let Err(err) = tx.commit().await {
         return erreur_interne(&context, &err);
     }
 
     (
         StatusCode::CREATED,
-        Json(json!({
-            "assignment": {
-                "id": assignment_id,
-                "kind": role_kind,
-                "role_code": role.code(),
-                "role_name": role.name(),
-                "custom_role_id": role.custom_role_id(),
-                "secondary_only": role.secondaire_only(),
-                "active": role.est_actif(),
-                "scope": scope_label,
-                "scopes": portees_en_json(&portees_retenues),
-                "permissions": role.permissions(),
-                "assigned_by": session.user_id,
-                "assigned_at": assigned_at,
-            }
-        })),
+        Json(json!({ "assignment": attribution })),
     )
         .into_response()
+}
+
+/// Cibles d'une attribution ; aucune ligne : toute l'école.
+pub async fn enregistrer_portees_attribution(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    assignment_id: Uuid,
+    portees: &[PorteeCible],
+) -> Result<(), sqlx::Error> {
+    for portee in portees {
+        sqlx::query(
+            "INSERT INTO membership_role_scopes
+                 (id, tenant_id, assignment_id, scope_type, scope_id)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(assignment_id)
+        .bind(portee.scope_type.as_str())
+        .bind(portee.scope_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn portees_d_attribution(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    assignment_id: Uuid,
+) -> Result<Vec<PorteeCible>, sqlx::Error> {
+    let lignes: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT scope_type, scope_id FROM membership_role_scopes
+         WHERE tenant_id = $1 AND assignment_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(assignment_id)
+    .fetch_all(conn)
+    .await?;
+    let mut portees = lignes
+        .into_iter()
+        .map(|(scope_type, scope_id)| {
+            Ok(PorteeCible {
+                scope_type: decoder_type_portee(&scope_type)?,
+                scope_id,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    portees.sort();
+    Ok(portees)
+}
+
+/// Attribution verrouillée : `(role_code, custom_role_id, version)`.
+type AttributionVerrouillee = (Option<String>, Option<Uuid>, i64);
+
+/// `PUT /api/v1/users/{user_id}/roles/{assignment_id}` — changer où vaut un rôle
+/// attribué, sans le retirer. Il faut pouvoir retirer l'ancienne portée et donner la
+/// nouvelle ; l'effet est immédiat, comme pour une attribution.
+pub async fn changer_portee_role_membre(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    entetes: HeaderMap,
+    Path((user_id, assignment_id)): Path<(String, String)>,
+    Corps(payload): Corps<Value>,
+) -> Resultat {
+    let (contexte, session, tenant_id) = (&acteur.contexte, &acteur.session, acteur.tenant_id());
+    let mut op = acteur.ouvrir(&etat, PERMISSION_ROLE_ASSIGN).await?;
+    let membre = match parser_identifiant(&user_id) {
+        Some(user_id) => charger_membre(&mut op, tenant_id, user_id)
+            .await?
+            .map(|membre| (user_id, membre)),
+        None => None,
+    };
+    let Some((cible_user_id, membre)) = membre else {
+        return Err(reponse_utilisateur_introuvable(contexte).into());
+    };
+    let Some(assignment_id) = parser_identifiant(&assignment_id) else {
+        return Err(reponse_attribution_introuvable(contexte).into());
+    };
+    let mut details = Vec::new();
+    let portees = valider_portees(&payload, &mut details);
+    let version = payload.get("version").and_then(Value::as_i64);
+    if version.is_none() {
+        details.push("version : valeur manquante ou invalide.".to_string());
+    }
+    if !details.is_empty() {
+        return Err(reponse_donnees_invalides(contexte, details).into());
+    }
+    if membre.statut != "active" {
+        return Err(ErreurApi::conflit(
+            "USER_STATE_INVALID",
+            MESSAGE_UTILISATEUR_NON_ACTIF,
+        ));
+    }
+
+    let ligne: Option<AttributionVerrouillee> = sqlx::query_as(
+        "SELECT role_code, custom_role_id, version FROM membership_role_assignments
+         WHERE tenant_id = $1 AND id = $2 AND membership_id = $3
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(assignment_id)
+    .bind(membre.membership_id)
+    .fetch_optional(&mut *op)
+    .await?;
+    let Some((role_code, custom_role_id, version_actuelle)) = ligne else {
+        return Err(reponse_attribution_introuvable(contexte).into());
+    };
+    if version != Some(version_actuelle) {
+        return Err(ErreurApi::version_perimee());
+    }
+    let role = match (&role_code, custom_role_id) {
+        (Some(code), _) => resoudre_role_par_code(&mut op, code).await?,
+        (None, Some(id)) => resoudre_role_par_id(&mut op, id).await?,
+        (None, None) => None,
+    };
+    let Some(role) = role else {
+        return Err(reponse_role_introuvable(contexte).into());
+    };
+    let regime = RegimeEcole::charger(&mut op, tenant_id).await?;
+    if let Some(refus) = refus_du_role(&role, &regime).or_else(|| refus_de_portee(&role, &portees))
+    {
+        return Err(reponse_refus_role(contexte, &refus).into());
+    }
+    let anciennes = portees_d_attribution(&mut op, tenant_id, assignment_id).await?;
+    if portees != anciennes {
+        for (operation, cibles) in [("remove", &anciennes), ("assign", &portees)] {
+            let effectives =
+                portees_effectives(role.portees_role(), cibles).unwrap_or_else(|| cibles.to_vec());
+            let droits = op.droits();
+            let Err(ecart) =
+                verifier_attribution(droits, role.code_systeme(), role.permissions(), &effectives)
+            else {
+                continue;
+            };
+            auditer_escalade(
+                &mut op,
+                contexte,
+                session,
+                &membre,
+                cible_user_id,
+                &role,
+                cibles,
+                &ecart,
+                operation,
+            )
+            .await?;
+            op.valider().await?;
+            return Err(ErreurApi::nouvelle(
+                StatusCode::FORBIDDEN,
+                "PRIVILEGE_ESCALATION",
+                MESSAGE_ESCALADE,
+            )
+            .avec_details(details_escalade(&ecart)));
+        }
+        confirmer_octroi(&etat, contexte, &entetes, session, role.permissions())?;
+        appliquer_portee(
+            &mut op,
+            &membre,
+            cible_user_id,
+            assignment_id,
+            &role,
+            &anciennes,
+            &portees,
+        )
+        .await?;
+    }
+    let attribution =
+        attribution_en_json(&mut op, tenant_id, membre.membership_id, assignment_id).await?;
+    op.valider().await?;
+    Ok(Json(json!({ "assignment": attribution })).into_response())
+}
+
+async fn appliquer_portee(
+    op: &mut Operation<'_>,
+    membre: &MembreCible,
+    cible_user_id: Uuid,
+    assignment_id: Uuid,
+    role: &RoleResolu,
+    anciennes: &[PorteeCible],
+    portees: &[PorteeCible],
+) -> Result<(), ErreurApi> {
+    let acteur = op.acteur;
+    let tenant_id = acteur.tenant_id();
+    sqlx::query("DELETE FROM membership_role_scopes WHERE tenant_id = $1 AND assignment_id = $2")
+        .bind(tenant_id)
+        .bind(assignment_id)
+        .execute(&mut **op)
+        .await?;
+    enregistrer_portees_attribution(op, tenant_id, assignment_id, portees).await?;
+    sqlx::query(
+        "UPDATE membership_role_assignments SET version = version + 1
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(assignment_id)
+    .execute(&mut **op)
+    .await?;
+    let (role_kind, _, custom_role_id) = descripteur_role(role);
+    ecrire_audit(
+        op,
+        &crate::journal_audit::ContexteAudit::depuis_requete(
+            tenant_id,
+            Some(acteur.user_id()),
+            &acteur.contexte,
+        ),
+        ACTION_PORTEE_CHANGEE,
+        membre.membership_id,
+        Some(&json!({ "scopes": portees_en_json(anciennes) })),
+        Some(&json!({ "scopes": portees_en_json(portees) })),
+        &json!({
+            "assignment_id": assignment_id,
+            "user_id": cible_user_id,
+            "email_masked": masquer_email(&membre.email),
+            "role_kind": role_kind,
+            "role_code": role.code(),
+            "role_name": role.name(),
+            "custom_role_id": custom_role_id,
+            "scopes": portees_en_json(portees),
+            "previous_scopes": portees_en_json(anciennes),
+            "self": cible_user_id == acteur.user_id(),
+        }),
+    )
+    .await?;
+    droits_modifies(
+        op,
+        tenant_id,
+        acteur.user_id(),
+        &[cible_user_id],
+        &format!("L'endroit où vaut votre rôle « {} » a changé.", role.name()),
+    )
+    .await?;
+    Ok(())
 }
 
 /// `DELETE /api/v1/users/{user_id}/roles/{assignment_id}` — retirer un rôle

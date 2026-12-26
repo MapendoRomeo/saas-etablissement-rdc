@@ -1,42 +1,40 @@
 "use client";
 
-import * as React from "react";
 import { ShieldCheck, UserPlus } from "lucide-react";
-import { EtatLecture } from "@/components/patterns/etat-lecture";
 import {
   TableauListe,
   useListe,
   type FiltreListe,
 } from "@/components/patterns/liste";
 import { EntetePage } from "@/components/patterns/page";
-import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
-import type { Colonne } from "@/components/patterns/tableau";
+import { SOUS_LE_NOM, type Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
-import { useLecture, type PageApi } from "@/lib/api/requetes";
+import { useLecture } from "@/lib/api/requetes";
 import {
-  ROUTE_BFF_INVITATIONS,
+  ROUTE_BFF_ROLES,
+  ROUTE_BFF_ROLES_PERSONNALISES,
+} from "@/lib/api/roles";
+import {
   ROUTE_BFF_UTILISATEURS,
-  type InvitationEnAttente,
   type Utilisateur,
 } from "@/lib/api/utilisateurs";
 import { naviguerVers } from "@/lib/navigation";
-import { SiPermission } from "@/lib/session/session";
+import { SiPermission, usePermissions } from "@/lib/session/session";
 import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
-import { momentEnPhrase, momentLisible } from "@/features/compte/moments";
-import { Pagination } from "@/features/compte/pagination";
+import { momentLisible } from "@/features/compte/moments";
 import { StatutUtilisateurListe } from "@/features/utilisateurs/badge-statut-utilisateur";
 import { IdentiteUtilisateur } from "@/features/utilisateurs/identite-utilisateur";
+import { Invitations } from "@/features/utilisateurs/invitations";
 
 /**
  * Liste des utilisateurs de l'établissement (US-03-05, FR-IAM-001, FR-IAM-011,
  * UX-IAM-01).
  *
- * Les membres (nom, adresse, propriétaire ou membre, statut, dernière connexion)
- * se cherchent, se filtrent et se trient sur le serveur, page par page ; toute
- * la ligne mène à la fiche, où rôles et portées se gèrent avec effet immédiat
- * (US-03-06). Les invitations en attente tiennent à côté, avec leurs propres
- * pages, sans jamais montrer de jeton. Une session invalide ramène à la
+ * Les membres (nom, adresse, rôles, statut, dernière connexion) se cherchent, se
+ * filtrent et se trient sur le serveur, page par page ; toute la ligne mène à la
+ * fiche, où rôles et portées se gèrent avec effet immédiat (US-03-06). Les
+ * invitations sans réponse tiennent à côté. Une session invalide ramène à la
  * connexion ; un manque de permission est expliqué.
  */
 
@@ -51,37 +49,64 @@ const FILTRE_STATUT: FiltreListe = {
   ],
 };
 
-const FILTRE_ROLE: FiltreListe = {
-  cle: "role",
-  libelle: "Filtrer par rôle",
-  options: [
-    { libelle: "Propriétaire", valeur: "owner" },
-    { libelle: "Membre", valeur: "member" },
-  ],
-};
+type RolesNommes = { roles: { code: string; name: string }[] };
 
-const INVITATIONS_PAR_PAGE = 20;
+/** Les rôles de l'école, système et personnalisés, tels qu'ils s'y nomment. */
+function useFiltreRole(): FiltreListe {
+  const { peut } = usePermissions();
+  const lisible = peut("role.read");
+  const options = { fraicheur: 5 * 60_000 };
+  const systeme = useLecture<RolesNommes>(
+    lisible ? ROUTE_BFF_ROLES : null,
+    options,
+  );
+  const personnalises = useLecture<RolesNommes>(
+    lisible ? ROUTE_BFF_ROLES_PERSONNALISES : null,
+    options,
+  );
+  const roles = [
+    ...(systeme.data?.roles ?? []),
+    ...(personnalises.data?.roles ?? []),
+  ];
+  return {
+    cle: "role",
+    libelle: "Filtrer par rôle",
+    options: [
+      { libelle: "Propriétaire", valeur: "owner" },
+      ...roles.map(({ code, name }) => ({ libelle: name, valeur: code })),
+      { libelle: "Sans rôle", valeur: "none" },
+    ],
+  };
+}
 
-/** L'API ne donne que le code du rôle ; ceux-ci ont un accent ou un article. */
-const NOMS_ROLES: Record<string, string> = {
-  BIBLIOTHECAIRE: "Bibliothécaire",
-  DIRECTEUR_DISCIPLINES: "Directeur des disciplines",
-  DIRECTEUR_ETUDES: "Directeur des études",
-  ELEVE: "Élève",
-  PREFET_ETUDES: "Préfet des études",
-};
-
-function RoleInvite({ code }: { code: string }) {
+function RolesDuMembre({ is_owner, roles = [] }: Utilisateur) {
+  if (!is_owner && roles.length === 0) {
+    return <span className="text-texte-3">Aucun rôle</span>;
+  }
   return (
-    <span className="font-medium text-texte-1 lowercase first-letter:uppercase">
-      {NOMS_ROLES[code] ?? code.replaceAll("_", " ")}
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {is_owner ? (
+        <Statut ton="info" icone={ShieldCheck} className="align-bottom">
+          Propriétaire
+        </Statut>
+      ) : null}
+      {roles.map(({ code, name, active, restricted }) => (
+        <span key={code}>
+          {name}
+          {active && !restricted ? null : (
+            <span className="text-texte-3">
+              {active ? " (portée limitée)" : " (désactivé)"}
+            </span>
+          )}
+        </span>
+      ))}
     </span>
   );
 }
 
 const COLONNES: readonly Colonne<Utilisateur>[] = [
   {
-    cle: "email",
+    cle: "name",
     titre: "Utilisateur",
     triable: true,
     rendu: ({ email, display_name }) => (
@@ -91,14 +116,7 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
   {
     cle: "role",
     titre: "Rôle",
-    rendu: ({ is_owner }) =>
-      is_owner ? (
-        <Statut ton="info" icone={ShieldCheck} className="align-bottom">
-          Propriétaire
-        </Statut>
-      ) : (
-        <Statut>Membre</Statut>
-      ),
+    rendu: (utilisateur) => <RolesDuMembre {...utilisateur} />,
   },
   {
     cle: "status",
@@ -120,78 +138,11 @@ const COLONNES: readonly Colonne<Utilisateur>[] = [
   },
 ];
 
-function Invitations() {
-  const [page, setPage] = React.useState(1);
-  const lecture = useLecture<PageApi<InvitationEnAttente>>(
-    ROUTE_BFF_INVITATIONS,
-    {
-      parametres: { page, page_size: INVITATIONS_PAR_PAGE },
-      garderPrecedent: true,
-    },
-  );
-  return (
-    <section
-      aria-labelledby="invitations-en-attente-titre"
-      className="flex flex-col gap-3"
-    >
-      <h2
-        id="invitations-en-attente-titre"
-        className="text-title font-semibold"
-      >
-        Invitations en attente{lecture.data ? ` (${lecture.data.total})` : ""}
-      </h2>
-      <EtatLecture
-        lecture={lecture}
-        titreErreur="Les invitations n'ont pas pu être chargées."
-        chargement={<SkeletonTable rows={3} columns={1} />}
-        estVide={({ total }) => total === 0}
-        vide={
-          <div className="flex flex-col gap-1 text-small">
-            <p className="font-semibold">Aucune invitation en attente</p>
-            <p className="text-texte-2">
-              Toutes les invitations émises ont été acceptées, révoquées ou ont
-              expiré.
-            </p>
-          </div>
-        }
-      >
-        {({ items, total }) => (
-          <>
-            <ul className="flex flex-col gap-4">
-              {items.map((invitation) => (
-                <li key={invitation.id} className="text-small">
-                  <IdentiteUtilisateur email={invitation.email} attendue>
-                    <span className="flex flex-wrap gap-x-1.5 text-caption font-normal text-texte-2">
-                      <RoleInvite code={invitation.role_code} />
-                      <span>
-                        · expire {momentEnPhrase(invitation.expires_at)}
-                      </span>
-                    </span>
-                  </IdentiteUtilisateur>
-                </li>
-              ))}
-            </ul>
-            <Pagination
-              libelle="Pagination des invitations"
-              page={page}
-              pages={Math.ceil(total / INVITATIONS_PAR_PAGE)}
-              surPage={setPage}
-            />
-          </>
-        )}
-      </EtatLecture>
-      <p className="text-caption text-texte-2">
-        Le lien d&apos;activation est transmis uniquement par e-mail : aucun
-        jeton n&apos;est affiché ici.
-      </p>
-    </section>
-  );
-}
-
 export function ListeUtilisateurs() {
   const liste = useListe<Utilisateur>(ROUTE_BFF_UTILISATEURS, {
     filtres: ["status", "role"],
   });
+  const filtreRole = useFiltreRole();
   const refus = liste.lecture.error?.code;
 
   if (refus === "FORBIDDEN") {
@@ -249,7 +200,8 @@ export function ListeUtilisateurs() {
           legende="Utilisateurs de l'établissement"
           entite={{ singulier: "membre", pluriel: "membres" }}
           recherche="Rechercher par nom ou e-mail…"
-          filtres={[FILTRE_STATUT, FILTRE_ROLE]}
+          className={SOUS_LE_NOM}
+          filtres={[FILTRE_STATUT, filtreRole]}
           colonnes={COLONNES}
           cle={({ id }) => id}
           href={({ id }) => `/administration/utilisateurs/${id}`}

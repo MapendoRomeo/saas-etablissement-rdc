@@ -92,7 +92,10 @@
    `422 ROLE_NOT_APPLICABLE`, la création d'invitation `422 VALIDATION_ERROR`
    et la désactivation du secondaire `409 EDUCATION_LEVEL_IN_USE` tant qu'un
    rôle secondaire-only est attribué ; un rôle secondaire-only est ignoré par
-   `charger_droits_acteur` si le secondaire n'est pas activé.
+   `charger_droits_acteur` si le secondaire n'est pas activé. `PROMOTEUR` ne se
+   donne que dans une école privée (`GET/PUT /api/v1/tenant/ownership`,
+   migration 0079) : une école qui n'a rien dit garde ses rôles, et qui le porte
+   déjà le garde.
 7. **Portée contextuelle** : la matrice ne remplace pas le contrôle
    `autoriser(acteur, permission, ressource)` (architecture § 7.3) qui
    restreindra par exemple `ENSEIGNANT` aux classes/matières affectées, `PARENT`
@@ -381,14 +384,14 @@ non modifiables par un établissement.
 | `PROMOTEUR` | Promoteur | Non | 91 (toutes les permissions de tenant) |
 | `DIRECTEUR` | Directeur | Non | 74 |
 | `PREFET_ETUDES` | Préfet des études | **Oui** | 35 |
-| `COMPTABLE` | Comptable | Non | 32 |
+| `COMPTABLE` | Comptable | Non | 30 |
 | `DIRECTEUR_ETUDES` | Directeur des études | **Oui** | 21 |
 | `ENSEIGNANT` | Enseignant | Non | 16 |
 | `DIRECTEUR_DISCIPLINES` | Directeur des disciplines | **Oui** | 13 |
 | `PARENT` | Parent / Tuteur | Non | 12 |
-| `BIBLIOTHECAIRE` | Bibliothécaire | Non | 11 |
+| `BIBLIOTHECAIRE` | Bibliothécaire | Non | 10 |
 | `ELEVE` | Élève | Non | 10 |
-| `SURVEILLANT` | Surveillant | **Oui** | 7 |
+| `SURVEILLANT` | Surveillant | **Oui** | 8 |
 | `PERSONNEL` | Personnel | Non | 0 (aucun accès implicite) |
 
 ### 3.1 `PROMOTEUR` — Promoteur (91)
@@ -449,15 +452,18 @@ WHERE NOT p.is_global` (les 91 codes de la section 2.2).
 `attendance.justify`, `notification.send`, `document.read`,
 `document.upload`, `report.read`, `report.export`.
 
-### 3.6 `SURVEILLANT` — Surveillant (7, secondaire uniquement)
+### 3.6 `SURVEILLANT` — Surveillant (8, secondaire uniquement)
 
 `academic.class.read`, `timetable.read`, `student.read`, `attendance.read`,
-`attendance.create`, `attendance.update`, `document.read`.
+`attendance.create`, `attendance.update`, `attendance.justify` (migration
+0079), `document.read`. Ce rôle demande une portée (PRD § 9.2, « classes
+affectées ») : sans elle, `422 SCOPE_REQUIRED` ; toute l'école s'écrit
+`[{ "type": "school", "id": null }]`.
 
-### 3.7 `COMPTABLE` — Comptable (32)
+### 3.7 `COMPTABLE` — Comptable (30)
 
 `tenant.settings.read`, `tenant.subscription.read`, `academic.class.read`,
-`employee.read`, `employee.create`, `employee.update`, `contract.read`,
+`employee.read`, `contract.read`,
 `student.read`, `enrollment.read`, `parent.read`, `fee.read`, `fee.manage`,
 `invoice.read`, `invoice.create`, `invoice.update`, `invoice.void`,
 `payment.read`, `payment.create`, `payment.update`, `payment.refund`,
@@ -465,9 +471,9 @@ WHERE NOT p.is_global` (les 91 codes de la section 2.2).
 `payroll.create`, `payroll.pay`, `salary.read`, `salary.manage`,
 `document.read`, `document.upload`, `report.read`, `report.export`.
 
-### 3.8 `BIBLIOTHECAIRE` — Bibliothécaire (11)
+### 3.8 `BIBLIOTHECAIRE` — Bibliothécaire (10)
 
-`academic.class.read`, `employee.read`, `student.read`, `teacher.read`,
+`academic.class.read`, `student.read`, `teacher.read`,
 `library.read`, `library.manage`, `loan.create`, `loan.return`,
 `document.read`, `document.upload`, `report.read`.
 

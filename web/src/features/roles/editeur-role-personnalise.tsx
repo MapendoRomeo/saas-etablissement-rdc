@@ -32,13 +32,16 @@ import {
   ChoixCible,
   LIBELLES_CIBLE,
   PorteeNommee,
+  PucesCibles,
 } from "@/features/roles/cibles";
 import { useConfirmationRole } from "@/features/roles/confirmation";
 import { Droit, PuceDomaine } from "@/features/roles/droits-lisibles";
 import {
+  aUnEffet,
   grouperPermissions,
   libellePermission,
 } from "@/features/roles/permissions-lisibles";
+import { AvisSecondFacteur } from "@/features/roles/second-facteur-impose";
 import { naviguerVers } from "@/lib/navigation";
 import {
   LIBELLES_TYPE_PORTEE,
@@ -58,9 +61,8 @@ import {
  * permissions que l'acteur détient (`attribuable`, US-03-04) sont
  * sélectionnables ; les autres sont désactivées et signalées. La portée du
  * rôle est « Établissement » par défaut ; l'éditeur permet de la restreindre à
- * une ou plusieurs cibles parmi école, campus, niveau, grade, section et
- * classe, avec une entité choisie par son nom (sans choix = tout le type) — sans
- * jamais dépasser la portée détenue par l'acteur (contrôle serveur
+ * des campus, niveaux, grades, sections et classes, autant qu'il en faut, choisis
+ * par leur nom (sans choix = tout le type) — sans jamais dépasser la portée détenue par l'acteur (contrôle serveur
  * `403 PRIVILEGE_ESCALATION`). Modifier ou réactiver un rôle sensible demande de
  * confirmer son identité. Le récapitulatif affiche à tout moment les
  * permissions sélectionnées et la portée courante. Un rôle utilisé peut être
@@ -352,6 +354,13 @@ export function EditeurRolePersonnalise({
       });
       return;
     }
+    if (codeErreur === "VERSION_CONFLICT") {
+      signalerErreurs({
+        general:
+          "Quelqu'un d'autre vient de modifier ce rôle : rien n'a été enregistré. Rechargez la page pour voir sa version, puis refaites votre changement.",
+      });
+      return;
+    }
     if (codeErreur === "ROLE_CODE_TAKEN") {
       signalerErreurs({
         code: "Ce code est déjà utilisé par un autre rôle personnalisé de l'établissement.",
@@ -443,11 +452,15 @@ export function EditeurRolePersonnalise({
     setSucces(null);
   }
 
-  function viserEntite(type: TypePortee, id: string | null) {
+  /** Remplace les entités visées d'un type ; sans entité, tout le type est couvert. */
+  function viserEntites(type: TypePortee, ids: string[]) {
     setPortees((precedentes) =>
-      precedentes.map((portee) =>
-        portee.type === type ? { ...portee, id } : portee,
-      ),
+      trierPortees([
+        ...precedentes.filter((portee) => portee.type !== type),
+        ...(ids.length > 0
+          ? ids.map((id) => ({ type, id }))
+          : [{ type, id: null }]),
+      ]),
     );
     effacerErreur("scopes");
     setSucces(null);
@@ -477,7 +490,7 @@ export function EditeurRolePersonnalise({
     };
     const resultat = await confirmer(() =>
       roleId !== undefined
-        ? modifierRolePersonnalise(roleId, saisie)
+        ? modifierRolePersonnalise(roleId, { ...saisie, version: role?.version })
         : creerRolePersonnalise({ ...saisie, code: code.trim() }),
     );
     setEnregistrement(false);
@@ -913,8 +926,8 @@ export function EditeurRolePersonnalise({
               </h2>
               <p className="text-small text-texte-2">
                 Par défaut, le rôle vaut dans tout l&apos;établissement. Pour le
-                limiter, cochez un type de cible, puis choisissez l&apos;entité
-                visée ; sans choix, il vaut pour toutes. Vous ne pouvez pas
+                limiter, cochez un type de cible, puis choisissez une ou
+                plusieurs entités ; sans choix, il vaut pour toutes. Vous ne pouvez pas
                 accorder une portée plus large que la vôtre.
               </p>
             </div>
@@ -932,16 +945,17 @@ export function EditeurRolePersonnalise({
               </legend>
               <ul className="grid items-start gap-x-8 gap-y-3 md:grid-cols-3">
                 {TYPES_PORTEE.map((type) => {
-                  const portee = portees.find(
+                  const visees = portees.filter(
                     (element) => element.type === type,
                   );
+                  const ids = visees.flatMap(({ id }) => id ?? []);
                   const libelle = LIBELLES_TYPE_PORTEE[type];
                   return (
                     <li key={type} className="flex flex-col gap-3">
                       <div className="flex min-h-8 items-center gap-3">
                         <Checkbox
                           id={`portee-${type}`}
-                          checked={portee !== undefined}
+                          checked={visees.length > 0}
                           onCheckedChange={(valeur) =>
                             basculerPortee(type, valeur === true)
                           }
@@ -954,20 +968,35 @@ export function EditeurRolePersonnalise({
                         </label>
                       </div>
                       {/* Un compte ne gère qu'un établissement : rien à choisir. */}
-                      {portee && type !== "school" ? (
-                        <FormField
-                          id={`portee-${type}-cible`}
-                          label={LIBELLES_CIBLE[type]}
-                        >
-                          {(controlProps) => (
-                            <ChoixCible
-                              {...controlProps}
-                              type={type}
-                              valeur={portee.id}
-                              surChangement={(id) => viserEntite(type, id)}
-                            />
-                          )}
-                        </FormField>
+                      {visees.length > 0 && type !== "school" ? (
+                        <>
+                          <PucesCibles
+                            cibles={visees.filter(({ id }) => id !== null)}
+                            surRetrait={(retiree) =>
+                              viserEntites(
+                                type,
+                                ids.filter((id) => id !== retiree.id),
+                              )
+                            }
+                          />
+                          <FormField
+                            id={`portee-${type}-cible`}
+                            label={LIBELLES_CIBLE[type]}
+                          >
+                            {(controlProps) => (
+                              <ChoixCible
+                                {...controlProps}
+                                type={type}
+                                valeur={null}
+                                invite={ids.length > 0 ? "En ajouter…" : undefined}
+                                exclues={visees}
+                                surChangement={(id) => {
+                                  if (id) viserEntites(type, [...ids, id]);
+                                }}
+                              />
+                            )}
+                          </FormField>
+                        </>
                       ) : null}
                     </li>
                   );
@@ -999,12 +1028,19 @@ export function EditeurRolePersonnalise({
         >
           <div className="flex flex-col gap-0.5">
             <h2 id="role-selection-titre" className="text-headline font-semibold">
-              Permissions sélectionnées ({selectionTriee.length})
+              Permissions sélectionnées (
+              {selectionTriee.filter(aUnEffet).length})
             </h2>
             <p className="text-small break-words text-texte-2">
               Portée : <PorteeNommee scopes={portees} />
             </p>
           </div>
+          {catalogue.some(
+            (permission) =>
+              permission.mfa_required && choisies.has(permission.code),
+          ) ? (
+            <AvisSecondFacteur />
+          ) : null}
           {selectionTriee.length === 0 ? (
             <p className="text-small text-texte-2">
               Aucune permission sélectionnée pour l&apos;instant.

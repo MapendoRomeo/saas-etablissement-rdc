@@ -148,6 +148,7 @@ pub(crate) fn confirmation(jeton: &str) -> Option<String> {
             sub: session.sub,
             sid: session.sid,
             tenant_id: session.tenant_id,
+            par_code: false,
             jti: Uuid::now_v7(),
             iat: maintenant,
             exp: maintenant + 300,
@@ -164,6 +165,7 @@ async fn envoyer(
     jeton: Option<&str>,
     corps: Option<Value>,
 ) -> (StatusCode, Option<Value>) {
+    let corps = crate::test_support::avec_version_lue(app, methode, uri, jeton, corps).await;
     let mut builder = Request::builder().method(methode).uri(uri);
     if let Some(jeton) = jeton {
         // Le porteur est déjà préfixé `Bearer ` (voir `porteur`).

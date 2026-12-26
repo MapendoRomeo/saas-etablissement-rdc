@@ -12,6 +12,8 @@
  * n'est jamais affiché. Aucune fonction ne lève d'exception.
  */
 
+import { appelApi } from "@/lib/api/client";
+
 /** Route BFF same-origin de provisionnement d'un établissement. */
 export const ROUTE_BFF_PROVISIONNEMENT = "/api/platform/tenants";
 
@@ -237,6 +239,40 @@ export type TransitionTenant =
   | "reactivate"
   | "archive";
 
+/** Où en est l'invitation du premier administrateur d'un établissement. */
+export type PremiereInvitation = {
+  status: "pending" | "expired" | "accepted" | "revoked" | null;
+  /** Rendue tant qu'elle peut encore être corrigée. */
+  email: string | null;
+  expires_at: string | null;
+  owner_active: boolean;
+};
+
+export type ResultatRenvoiInvitation =
+  | { ok: true; invitation: InvitationAdminInitial; emailSent: boolean }
+  | EchecAppel;
+
+/** Renvoie l'invitation du premier administrateur ; l'ancienne est révoquée. */
+export async function renvoyerInvitation(
+  tenantId: string,
+  email: string,
+): Promise<ResultatRenvoiInvitation> {
+  const resultat = await appelApi<Record<string, unknown>>(
+    "POST",
+    `/platform/tenants/${tenantId}/invitation`,
+    { corps: { email } },
+  );
+  if (!resultat.ok) return resultat;
+  const invitation = normaliserInvitationAdmin(resultat.donnees.invitation);
+  return invitation
+    ? {
+        ok: true,
+        invitation,
+        emailSent: resultat.donnees.invitation_email_sent === true,
+      }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
+}
+
 export type EtablissementPlateforme = {
   id: string;
   code: string;
@@ -250,6 +286,8 @@ export type EtablissementPlateforme = {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Lue avec la liste ; absente de la réponse d'une transition. */
+  first_invitation?: PremiereInvitation;
 };
 
 const STATUTS_TENANT = new Set<StatutTenant>([

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { ChoixSegmente } from "@/components/patterns/choix-segmente";
 import { Initiales } from "@/components/patterns/initiales";
 import {
@@ -8,9 +9,15 @@ import {
   ListeDefinitions,
   SectionPage,
 } from "@/components/patterns/page";
+import { Button } from "@/components/ui/button";
 import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
 import { DomainesDuRole } from "@/features/roles/droits-lisibles";
+import { AdresseAVerifier } from "@/features/compte/adresse-a-verifier";
+import { MesCoordonnees } from "@/features/compte/mes-coordonnees";
+import { MotDePasse } from "@/features/compte/mot-de-passe";
+import { SecondFacteur } from "@/features/compte/second-facteur";
 import { SessionsAppareils } from "@/features/compte/sessions-appareils";
+import { MesEcolesFermees } from "@/features/donnees-ecole/mes-ecoles-fermees";
 import {
   choisirApparence,
   lireApparence,
@@ -51,12 +58,15 @@ function ChoixApparence() {
 }
 
 /**
- * Mon compte : qui je suis pour l'application, ce que mes rôles m'ouvrent, et
- * les appareils où mon compte est ouvert. Tout vient de la session, sauf les
- * appareils.
+ * Mon compte : qui je suis pour l'application, ce que mes rôles m'ouvrent, mon mot
+ * de passe, mon second facteur, et les appareils où mon compte est ouvert. Tout vient
+ * de la session, sauf ces deux derniers.
  */
 export function MonCompte() {
   const session = useSession();
+  // Un nouveau mot de passe déconnecte les autres appareils, et a pu coûter un code de
+  // secours : les deux se relisent.
+  const [lecture, setLecture] = React.useState(0);
   const nom = nomAffiche(session);
   const roles = [
     session.is_owner ? "Propriétaire" : null,
@@ -75,7 +85,15 @@ export function MonCompte() {
           />
         }
         contexte={session.user.email}
+        actions={
+          session.profiles.teacher_id ? (
+            <Button asChild variant="secondary">
+              <Link href="/compte/service">Mon service</Link>
+            </Button>
+          ) : null
+        }
       />
+      <AdresseAVerifier />
 
       <div className="grid gap-x-16 gap-y-10 lg:grid-cols-2">
         <SectionPage titre="Profil">
@@ -113,7 +131,13 @@ export function MonCompte() {
         ) : null}
       </div>
 
-      <SessionsAppareils integre />
+      {session.profiles.employee_id || session.profiles.teacher_id ? (
+        <MesCoordonnees />
+      ) : null}
+      <MotDePasse surChangement={() => setLecture((rang) => rang + 1)} />
+      <SecondFacteur key={`facteur-${lecture}`} compte={session.user.email} />
+      <SessionsAppareils key={lecture} integre />
+      <MesEcolesFermees />
     </>
   );
 }

@@ -129,6 +129,10 @@ async fn envoyer(
     jeton: Option<&str>,
     corps: Option<Value>,
 ) -> (StatusCode, Option<Value>) {
+    let autorisation = jeton.map(|jeton| format!("Bearer {jeton}"));
+    let corps =
+        crate::test_support::avec_version_lue(app, methode, uri, autorisation.as_deref(), corps)
+            .await;
     let mut builder = Request::builder().method(methode).uri(uri);
     if let Some(jeton) = jeton {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {jeton}"));
@@ -2354,6 +2358,9 @@ async fn modifier_ou_reactiver_un_role_sensible_demande_de_confirmer_son_identit
         let corps = permissions
             .map(|codes| corps_role("ACCUEIL_CAISSE", "Accueil", "Accueil des familles.", codes));
         let chemin = format!("{CHEMIN_ROLES_PERSONNALISES}{suite}");
+        let jeton = Some(banc.directeur.jeton.as_str());
+        let corps =
+            crate::test_support::avec_version_lue(&banc.app, methode, &chemin, jeton, corps).await;
         banc.appeler_avec(methode, &chemin, &banc.directeur, corps, entetes)
             .await
     };
@@ -2448,7 +2455,11 @@ async fn un_role_existant_ne_change_que_par_qui_pourrait_l_accorder() {
     assert_eq!(statut, StatusCode::CREATED, "{corps}");
 
     let chemin = format!("{CHEMIN_ROLES_PERSONNALISES}/{caisse}");
-    let reduit = || Some(corps_role("CAISSE", "Caisse", "Réduit.", &["student.read"]));
+    let reduit = || {
+        let mut corps = corps_role("CAISSE", "Caisse", "Réduit.", &["student.read"]);
+        corps["version"] = json!(1);
+        Some(corps)
+    };
     let appels = [
         ("PUT", chemin.clone(), reduit()),
         ("POST", format!("{chemin}/deactivate"), None),
@@ -2474,4 +2485,131 @@ async fn un_role_existant_ne_change_que_par_qui_pourrait_l_accorder() {
         let (statut, reponse) = banc.appeler(methode, &chemin, &banc.directeur, corps).await;
         assert!(statut.is_success(), "{methode} {reponse}");
     }
+}
+
+/// Le compte doit-il avoir un second facteur, d'après l'API ?
+async fn second_facteur_impose(banc: &Banc, compte: &crate::banc::Compte) -> bool {
+    let (statut, corps) = banc.appeler("GET", "/api/v1/auth/mfa", compte, None).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    corps["mfa_required"].as_bool().expect("mfa_required")
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_role_personnalise_qui_agit_sur_l_argent_impose_le_second_facteur() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let confirmee = banc.confirmation(&banc.directeur);
+    let entetes = [("X-Step-Up-Token", confirmee.as_str())];
+    for (rang, (permission, impose)) in [
+        ("payment.create", true),
+        ("expense.manage", true),
+        ("fee.manage", true),
+        ("exchange_rate.manage", true),
+        ("salary.manage", true),
+        ("payroll.create", true),
+        ("payroll.pay", true),
+        ("payment.read", false),
+        ("payroll.approve", false),
+        ("grade.publish", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let code = format!("ARGENT_{rang}");
+        let saisie = corps_role(&code, &code, "Rôle de test.", &["student.read", permission]);
+        let (statut, corps) = banc
+            .appeler_avec(
+                "POST",
+                CHEMIN_ROLES_PERSONNALISES,
+                &banc.directeur,
+                Some(saisie),
+                &entetes,
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{permission} : {corps}");
+        assert_eq!(corps["role"]["mfa_required"], impose, "{permission}");
+        let role = corps["role"]["id"].as_str().expect("rôle").to_string();
+
+        let porteur = banc.compte("ENSEIGNANT").await;
+        assert!(!second_facteur_impose(&banc, &porteur).await);
+        let (statut, corps) = banc
+            .appeler_avec(
+                "POST",
+                &format!("/api/v1/users/{}/roles", porteur.user_id),
+                &banc.directeur,
+                Some(json!({ "custom_role_id": role })),
+                &entetes,
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{permission} : {corps}");
+        assert_eq!(
+            second_facteur_impose(&banc, &porteur).await,
+            impose,
+            "{permission}"
+        );
+        // Un rôle désactivé n'ouvre plus rien : il n'impose plus rien.
+        let desactiver = format!("{CHEMIN_ROLES_PERSONNALISES}/{role}/deactivate");
+        let (statut, corps) = banc
+            .appeler("POST", &desactiver, &banc.directeur, None)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        assert!(!second_facteur_impose(&banc, &porteur).await);
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_regle_d_argent_designe_le_comptable_et_le_promoteur_parmi_les_roles_systeme() {
+    let banc = Banc::nouveau(axum::Router::new()).await;
+    let (_, corps) = banc
+        .appeler("GET", "/api/v1/roles", &banc.directeur, None)
+        .await;
+    let imposes: Vec<&str> = corps["roles"]
+        .as_array()
+        .expect("rôles")
+        .iter()
+        .filter(|role| role["mfa_required"] == true)
+        .map(|role| role["code"].as_str().expect("code"))
+        .collect();
+    assert_eq!(imposes, ["COMPTABLE", "PROMOTEUR"]);
+    for (role, impose) in [
+        ("COMPTABLE", true),
+        ("PROMOTEUR", true),
+        ("DIRECTEUR", false),
+        ("ENSEIGNANT", false),
+        ("PARENT", false),
+    ] {
+        let porteur = banc.compte(role).await;
+        assert_eq!(
+            second_facteur_impose(&banc, &porteur).await,
+            impose,
+            "{role}"
+        );
+    }
+
+    // La même règle, permission par permission, pour l'éditeur de rôles.
+    let (_, corps) = banc
+        .appeler("GET", "/api/v1/permissions", &banc.directeur, None)
+        .await;
+    let marquees: Vec<&str> = corps["permissions"]
+        .as_array()
+        .expect("permissions")
+        .iter()
+        .filter(|permission| permission["mfa_required"] == true)
+        .map(|permission| permission["code"].as_str().expect("code"))
+        .collect();
+    assert_eq!(
+        marquees,
+        [
+            "exchange_rate.manage",
+            "expense.manage",
+            "fee.manage",
+            "payment.create",
+            "payment.refund",
+            "payment.update",
+            "payroll.create",
+            "payroll.pay",
+            "salary.manage",
+        ]
+    );
 }

@@ -238,12 +238,13 @@ async fn l_adresse_la_plus_longue_passe_par_le_relais_du_site() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
-async fn demander_un_lien_compte_la_personne_et_l_ouvrir_compte_l_adresse() {
+async fn demander_puis_ouvrir_un_lien_compte_la_personne_et_jamais_son_adresse() {
     let mut banc = Banc::nouveau(modules()).await;
     banc.etat.garde_fous = Arc::new(GardeFous::nouveau(
         ConfigGardeFous {
             limites: LimitesDebit {
-                api_ip: 2,
+                api_ip: 1,
+                api_utilisateur: 5,
                 ..LimitesDebit::default()
             },
             mandataires_de_confiance: 1,
@@ -260,7 +261,8 @@ async fn demander_un_lien_compte_la_personne_et_l_ouvrir_compte_l_adresse() {
         (statut, entetes)
     };
 
-    // Trois demandes : la personne est identifiée, son adresse n'est pas comptée.
+    // Trois demandes et deux ouvertures sans session, d'une même adresse : la limite
+    // de l'adresse serait dépassée dès la deuxième, celle de la personne ne l'est pas.
     let mut liens = Vec::new();
     for _ in 0..3 {
         let lien = demander(&banc, &banc.directeur, Uuid::now_v7()).await;
@@ -272,5 +274,13 @@ async fn demander_un_lien_compte_la_personne_et_l_ouvrir_compte_l_adresse() {
     let (statut, entetes) = visiter(&liens[2], ici).await;
     assert_eq!(statut, StatusCode::TOO_MANY_REQUESTS);
     assert!(entetes.contains_key(header::RETRY_AFTER));
-    assert_eq!(visiter(&liens[2], ailleurs).await.0, StatusCode::OK);
+    // Changer d'adresse n'y fait rien ; un voisin de la même adresse n'attend pas.
+    assert_eq!(
+        visiter(&liens[2], ailleurs).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let voisin = banc.compte("PARENT").await;
+    let voisin = demander(&banc, &voisin, Uuid::now_v7()).await;
+    let voisin = voisin["url"].as_str().expect("adresse");
+    assert_eq!(visiter(voisin, ici).await.0, StatusCode::OK);
 }

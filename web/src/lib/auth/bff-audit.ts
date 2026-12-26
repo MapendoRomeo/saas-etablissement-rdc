@@ -19,7 +19,8 @@
  * (`403 FORBIDDEN`, `422 VALIDATION_ERROR`, `422 EXPORT_TOO_LARGE`) sont
  * relayées telles quelles. L'export CSV n'est relayé que s'il porte l'en-tête
  * attendu (BOM UTF-8 + colonnes du journal), avec `Content-Type: text/csv`,
- * `Content-Disposition: attachment` et `Cache-Control: no-store`.
+ * `Content-Disposition: attachment` et `Cache-Control: no-store`. Un classeur
+ * Excel se reconnaît à son type et passe en octets, sans être décodé.
  */
 
 import { appelerApi } from "@/lib/auth/appel-api";
@@ -41,6 +42,9 @@ export const MESSAGE_EXPORT_AUDIT_INDISPONIBLE =
 export const ENTETE_CSV_AUDIT =
   "﻿date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees";
 export const NOM_FICHIER_EXPORT_AUDIT = "journal-audit.csv";
+export const NOM_CLASSEUR_AUDIT = "journal-audit.xlsx";
+export const TYPE_CLASSEUR =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const PARAMS_AUDIT_AUTORISES = new Set([
   "action",
@@ -51,6 +55,7 @@ const PARAMS_AUDIT_AUTORISES = new Set([
   "target_user_id",
   "from",
   "to",
+  "format",
   "page",
   "page_size",
 ]);
@@ -233,6 +238,19 @@ export async function relayerVersApiAudit(
       });
     } catch {
       return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
+    }
+    if (
+      reponseApi.status === 200 &&
+      reponseApi.headers.get("content-type") === TYPE_CLASSEUR
+    ) {
+      return new Response(reponseApi.body, {
+        status: 200,
+        headers: {
+          "Content-Type": TYPE_CLASSEUR,
+          "Content-Disposition": `attachment; filename="${NOM_CLASSEUR_AUDIT}"`,
+          "Cache-Control": "no-store",
+        },
+      });
     }
     let texte: string;
     try {

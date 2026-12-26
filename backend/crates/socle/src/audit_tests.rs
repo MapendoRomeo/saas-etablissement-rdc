@@ -1439,6 +1439,64 @@ async fn filtres_resultat_detail_avant_apres_et_export_enrichi() -> anyhow::Resu
     assert_eq!(metadata_export["filters"]["result"], "success");
     assert_eq!(metadata_export["rows"], 1);
 
+    // Le même export en classeur : mêmes lignes, mêmes filtres, vraie date.
+    let classeur = |uri: String| {
+        let requete = Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, &bearer_a)
+            .body(Body::empty())
+            .expect("requête de test valide");
+        async { app.clone().oneshot(requete).await.expect("réponse") }
+    };
+    let reponse = classeur(format!(
+        "{CHEMIN_EXPORT}?result=success&format=xlsx&action=iam.role_assigned&from=2026-01-31"
+    ))
+    .await;
+    assert_eq!(reponse.status(), StatusCode::OK);
+    assert_eq!(
+        reponse.headers()[header::CONTENT_TYPE],
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    assert_eq!(
+        reponse.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"journal-audit.xlsx\""
+    );
+    let octets = axum::body::to_bytes(reponse.into_body(), usize::MAX).await?;
+    let feuilles = crate::banc::feuilles_du_classeur(&octets);
+    let (nom, lignes) = &feuilles[0];
+    assert_eq!(nom, "Journal d'audit");
+    assert!(lignes[0][0].ends_with("· Journal d'audit"), "{lignes:?}");
+    // Des mots et des dates d'ici : le classeur se lit sans connaître les codes.
+    assert!(
+        lignes[1][0].ends_with(
+            " · Du : 31/01/2026 · Action : Rôle attribué à un membre · Résultat : Succès"
+        ),
+        "{lignes:?}"
+    );
+    assert_eq!(
+        lignes[2][..4],
+        ["Date et heure", "Acteur", "Action", "Résultat"]
+    );
+    assert_eq!(lignes.len(), 4, "une seule entrée : {lignes:?}");
+    assert_eq!(lignes[3][2..4], ["Rôle attribué à un membre", "Succès"]);
+    assert_eq!(lignes[3][9..11], ["203.0.113.10", "Chrome · Windows"]);
+    assert!(
+        lignes[3][0]
+            .parse::<f64>()
+            .is_ok_and(|jour| jour > 46_000.0),
+        "une vraie date : {lignes:?}"
+    );
+    let formats: Vec<String> = sqlx::query_scalar(
+        "SELECT metadata ->> 'format' FROM audit_events
+         WHERE tenant_id = $1 AND action = 'audit.exported' ORDER BY created_at",
+    )
+    .bind(tenant_a.as_uuid())
+    .fetch_all(&admin)
+    .await?;
+    assert_eq!(formats, ["csv", "xlsx"]);
+    let reponse = classeur(format!("{CHEMIN_EXPORT}?format=ods")).await;
+    assert_eq!(reponse.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
     // L'export filtré sur un autre résultat ne fuit pas l'échec du tenant B.
     let (status, _headers, csv_echec) = get_texte(
         &app,
@@ -1454,4 +1512,52 @@ async fn filtres_resultat_detail_avant_apres_et_export_enrichi() -> anyhow::Resu
     );
 
     Ok(())
+}
+
+/// Minuit et demie à Kinshasa, c'est encore la veille à Greenwich : le filtre suit la date
+/// que l'écran affiche, pas celle de la base.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_filtres_de_date_du_journal_suivent_le_fuseau_de_l_ecole() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    sqlx::query("UPDATE tenants SET timezone = 'Africa/Kinshasa' WHERE id = $1")
+        .bind(banc.tenant)
+        .execute(&banc.admin)
+        .await
+        .expect("fuseau");
+    for (requete, instant) in [
+        ("req_minuit_passe", "2026-03-09T23:30:00Z"),
+        ("req_dernier_soir", "2026-03-10T22:30:00Z"),
+        ("req_lendemain", "2026-03-10T23:30:00Z"),
+    ] {
+        sqlx::query(
+            "INSERT INTO audit_events
+                 (id, tenant_id, action, resource_type, request_id, created_at)
+             VALUES ($1, $2, 'iam.role_assigned', 'tenant_membership', $3, $4::timestamptz)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(banc.tenant)
+        .bind(requete)
+        .bind(instant)
+        .execute(&banc.admin)
+        .await
+        .expect("événement");
+    }
+    let (statut, corps) = banc
+        .appeler(
+            "GET",
+            &format!("{CHEMIN_AUDIT}?from=2026-03-10&to=2026-03-10"),
+            &banc.directeur,
+            None,
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    let vus: Vec<&str> = corps["events"]
+        .as_array()
+        .expect("événements")
+        .iter()
+        .filter_map(|evenement| evenement["request_id"].as_str())
+        .collect();
+    assert_eq!(vus, ["req_dernier_soir", "req_minuit_passe"]);
+    assert_eq!(corps["pagination"]["total"], 2);
 }

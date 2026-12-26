@@ -48,7 +48,7 @@ const ROLES = [
     active: false,
     scope: "tenant",
     scopes: [],
-    permissions: ["library.read"],
+    permissions: ["teacher.read"],
     used: false,
     used_count: 0,
     created_at: "2026-12-19T08:00:00Z",
@@ -144,7 +144,7 @@ describe("RolesPersonnalises", () => {
     );
     expect(cartes[1]?.textContent).toContain("Désactivé");
     expect(cartes[1]?.textContent).toContain("Non utilisé");
-    expect(cartes[1]?.textContent).toContain("library.read");
+    expect(cartes[1]?.textContent).toContain("teacher.read");
 
     await user.click(screen.getByRole("button", { name: "Créer un rôle" }));
     expect(naviguerMock).toHaveBeenCalledWith("/roles/personnalises/nouveau");

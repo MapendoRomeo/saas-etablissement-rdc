@@ -204,6 +204,45 @@ describe("EtablissementSelector — sélection initiale (plusieurs appartenances
   });
 });
 
+describe("EtablissementSelector — ce que chaque école dit d'elle (UX-AUTH-02)", () => {
+  it("montre le rôle et la dernière ouverture, et propose la dernière école ouverte", async () => {
+    installerSelection();
+    const brut = JSON.parse(
+      window.sessionStorage.getItem("saas.selection") ?? "{}",
+    ) as { memberships: unknown[] };
+    brut.memberships = [
+      {
+        ...BETA,
+        roles: ["Directeur", "Enseignant"],
+        last_opened_at: "2026-12-18T09:00:00Z",
+      },
+      { ...ALPHA, roles: [], is_owner: true },
+    ];
+    window.sessionStorage.setItem("saas.selection", JSON.stringify(brut));
+    render(<EtablissementSelector />);
+    const [premiere, seconde] = await screen.findAllByRole("button", {
+      name: /École/,
+    });
+    expect(premiere).toHaveTextContent("École Bêta");
+    expect(premiere).toHaveTextContent("Directeur, Enseignant");
+    expect(premiere).toHaveTextContent(
+      "Votre dernière école, ouverte le 18/12/2026",
+    );
+    // Entrée suffit pour y revenir.
+    expect(premiere).toHaveFocus();
+    expect(seconde).toHaveTextContent("Propriétaire");
+    expect(seconde).toHaveTextContent("Choisir cet établissement");
+  });
+
+  it("ne propose aucune école à qui n'en a encore ouvert aucune", async () => {
+    installerSelection();
+    render(<EtablissementSelector />);
+    const cartes = await screen.findAllByRole("button", { name: /École/ });
+    for (const carte of cartes) expect(carte).not.toHaveFocus();
+    expect(screen.queryByText(/Votre dernière école/)).not.toBeInTheDocument();
+  });
+});
+
 describe("EtablissementSelector — bascule depuis une session ouverte", () => {
   it("exige une confirmation explicite puis bascule et purge les caches locaux", async () => {
     // La sélection expirée est ignorée : l'écran retombe sur la session.

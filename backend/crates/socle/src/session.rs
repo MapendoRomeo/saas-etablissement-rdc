@@ -49,6 +49,7 @@ use iam::{
     verify_access_token, verify_selection_ticket,
 };
 use kernel::TenantId;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -56,7 +57,7 @@ use uuid::Uuid;
 use crate::alertes_compte::signaler_appareil;
 use crate::auth::{
     AppartenanceActive, appartenances_en_json, auditer_evenement, charger_appartenances,
-    filtrer_appartenances_actives, mot_de_passe_inchange,
+    ecoles_au_choix, filtrer_appartenances_actives, preuves_inchangees,
 };
 use crate::iam::{erreur_interne, reponse_erreur, texte_obligatoire};
 use crate::mfa::charger_etat_mfa;
@@ -181,6 +182,56 @@ fn reponse_tenant_non_autorise(context: &RequestContext) -> Response {
     )
 }
 
+/// Session qu'une fonction SQL vient de fermer avec toutes celles d'un compte.
+#[derive(Deserialize)]
+pub(crate) struct SessionFermee {
+    session_id: Uuid,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+}
+
+/// Inscrit chaque session fermée au journal de son école. Elles le sont déjà en
+/// base : un échec du journal est signalé sans rien annuler.
+pub(crate) async fn auditer_sessions_fermees(
+    state: &AppState,
+    context: &RequestContext,
+    user_id: Uuid,
+    sessions: &[SessionFermee],
+    raison: &'static str,
+) {
+    for session in sessions {
+        tracing::info!(
+            request_id = %context.request_id,
+            user_id = %user_id,
+            session_id = %session.session_id,
+            "iam_session_revoked"
+        );
+        let metadata = json!({
+            "user_id": user_id,
+            "session_id": session.session_id,
+            "membership_id": session.membership_id,
+            "reason": raison,
+            "via": raison,
+        });
+        if let Err(err) = auditer_evenement(
+            state,
+            context,
+            user_id,
+            session.tenant_id,
+            crate::audit_matrice::ACTION_SESSION_REVOKED,
+            &metadata.to_string(),
+        )
+        .await
+        {
+            tracing::error!(
+                request_id = %context.request_id,
+                error = %err,
+                "iam_session_revocation_audit_failed"
+            );
+        }
+    }
+}
+
 /// Crée une session scopée tenant si l'appartenance est active et le tenant
 /// actif (contrôle doublé côté base par `iam_creer_session`), puis émet un
 /// jeton d'accès JWT et un jeton de rafraîchissement opaque.
@@ -206,10 +257,10 @@ pub async fn creer_session(
 }
 
 /// Comme [`creer_session`], au bout d'une connexion par mot de passe : `empreinte`
-/// est celle du mot de passe donné. Le compte reste verrouillé de la relecture du
-/// mot de passe à la création de la session. Un changement simultané passe donc
-/// avant, et aucune session ne s'ouvre (`None`), ou après, et il la ferme avec les
-/// autres.
+/// est celle du mot de passe donné, et du second facteur s'il a servi.
+/// `iam_creer_session` verrouille le compte, et l'empreinte se relit sous ce verrou. Un
+/// changement simultané passe donc avant, et aucune session ne s'ouvre (`None`), ou
+/// après, et il la ferme avec les autres.
 pub async fn ouvrir_session(
     state: &AppState,
     user_id: Uuid,
@@ -220,19 +271,6 @@ pub async fn ouvrir_session(
     agent: Option<&str>,
 ) -> Result<Option<JetonsSession>, ErreurSession> {
     let mut tx = state.pool().begin().await?;
-    // Noter la connexion est la seule écriture du compte ouverte à l'application
-    // qui le verrouille sans rien changer d'autre.
-    sqlx::query("SELECT iam_marquer_connexion_utilisateur($1)")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    let actuelle: Option<String> = sqlx::query_scalar("SELECT iam_empreinte_mot_de_passe($1)")
-        .bind(user_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if actuelle.as_deref() != Some(empreinte) {
-        return Ok(None);
-    }
     let jetons = inserer_session(
         state,
         &mut tx,
@@ -243,6 +281,47 @@ pub async fn ouvrir_session(
         agent,
     )
     .await?;
+    if !preuves_inchangees(&mut *tx, user_id, empreinte).await? {
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some(jetons))
+}
+
+/// Remplace la session `ancienne` par une autre, dans une autre école. Les deux
+/// gestes tiennent dans une transaction qui verrouille d'abord le compte : un
+/// changement de mot de passe au même instant a déjà fermé l'ancienne, et rien ne
+/// s'ouvre (`None`), ou ferme la nouvelle.
+async fn changer_d_ecole(
+    state: &AppState,
+    ancienne: &ContexteSession,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+    adresse_ip: Option<&str>,
+    agent: Option<&str>,
+) -> Result<Option<JetonsSession>, ErreurSession> {
+    let mut tx = state.pool().begin().await?;
+    let jetons = inserer_session(
+        state,
+        &mut tx,
+        ancienne.user_id,
+        tenant_id,
+        membership_id,
+        adresse_ip,
+        agent,
+    )
+    .await?;
+    let fermee: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT tenant_id, membership_id
+         FROM iam_revoquer_session($1, $2, 'tenant_switch')",
+    )
+    .bind(ancienne.session_id)
+    .bind(ancienne.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if fermee.is_none() {
+        return Ok(None);
+    }
     tx.commit().await?;
     Ok(Some(jetons))
 }
@@ -499,10 +578,10 @@ pub async fn selectionner_etablissement(
         Ok(claims) => claims,
         Err(_) => return reponse_ticket_invalide(&context),
     };
-    match mot_de_passe_inchange(&state, &context, sub, &empreinte).await {
+    match preuves_inchangees(state.pool(), sub, &empreinte).await {
         Ok(true) => {}
         Ok(false) => return reponse_ticket_invalide(&context),
-        Err(reponse) => return reponse,
+        Err(err) => return erreur_interne(&context, &err),
     }
 
     let autorisation = match autoriser_acces_tenant(&state, &context, sub, tenant_id).await {
@@ -657,10 +736,10 @@ pub async fn basculer_etablissement(
             current_tenant_id = %session.tenant_id,
             "iam_tenant_access_denied"
         );
+        // Le journal d'une école ne dit pas dans quelle autre la personne travaille.
         let metadata = json!({
             "user_id": session.user_id,
             "session_id": session.session_id,
-            "target_tenant_id": tenant_id,
             "reason": "tenant_not_authorized",
         });
         if let Err(reponse) = auditer_session(
@@ -686,24 +765,21 @@ pub async fn basculer_etablissement(
         Err(reponse) => return reponse,
     }
 
-    // Révocation de l'ancienne session avant création de la nouvelle : en cas
-    // d'échec ultérieur, l'utilisateur se reconnecte (aucune session
-    // transitoire dans deux établissements).
-    let revoque: Option<(Uuid, Uuid)> = match sqlx::query_as(
-        "SELECT tenant_id, membership_id
-         FROM iam_revoquer_session($1, $2, 'tenant_switch')",
+    let jetons = match changer_d_ecole(
+        &state,
+        &session,
+        tenant_id,
+        membership_id,
+        adresse_ip.as_deref(),
+        agent.as_deref(),
     )
-    .bind(session.session_id)
-    .bind(session.user_id)
-    .fetch_optional(state.pool())
     .await
     {
-        Ok(ligne) => ligne,
-        Err(err) => return erreur_interne(&context, &err),
+        Ok(Some(jetons)) => jetons,
+        Ok(None) => return reponse_session_invalide(&context),
+        Err(ErreurSession::NonAutorise) => return reponse_tenant_non_autorise(&context),
+        Err(ErreurSession::Interne(err)) => return erreur_interne(&context, &err),
     };
-    if revoque.is_none() {
-        return reponse_session_invalide(&context);
-    }
 
     let metadata_revocation = json!({
         "user_id": session.user_id,
@@ -730,21 +806,6 @@ pub async fn basculer_etablissement(
         return reponse;
     }
 
-    let jetons = match creer_session(
-        &state,
-        session.user_id,
-        tenant_id,
-        membership_id,
-        adresse_ip.as_deref(),
-        agent.as_deref(),
-    )
-    .await
-    {
-        Ok(jetons) => jetons,
-        Err(ErreurSession::NonAutorise) => return reponse_tenant_non_autorise(&context),
-        Err(ErreurSession::Interne(err)) => return erreur_interne(&context, &err),
-    };
-
     let memberships = match charger_membres_actifs(&state, &context, session.user_id).await {
         Ok(memberships) => memberships,
         Err(reponse) => return reponse,
@@ -757,8 +818,6 @@ pub async fn basculer_etablissement(
         "membership_id": membership_id,
         "session_id": jetons.session_id,
         "method": "tenant_switch",
-        "previous_tenant_id": session.tenant_id,
-        "previous_session_id": session.session_id,
         "ip_address": adresse_ip,
         "device": libelle_appareil(agent.as_deref()),
     });
@@ -804,6 +863,10 @@ pub async fn session_courante(
         Ok(memberships) => memberships,
         Err(reponse) => return reponse,
     };
+    let memberships = match ecoles_au_choix(&state, session.user_id, &memberships).await {
+        Ok(memberships) => memberships,
+        Err(err) => return erreur_interne(&context, &err),
+    };
 
     (
         StatusCode::OK,
@@ -815,7 +878,7 @@ pub async fn session_courante(
                 "tenant_id": session.tenant_id,
                 "tenant_name": session.tenant_name,
             },
-            "memberships": appartenances_en_json(&memberships),
+            "memberships": memberships,
         })),
     )
         .into_response()

@@ -884,7 +884,13 @@ async fn bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenant
         .find(|(action, _)| action == "iam.tenant_switch_refused")
         .unwrap_or_else(|| panic!("audit tenant_switch_refused : {evenements_a:?}"));
     assert_eq!(refus_audit.1["session_id"], session_id_a.to_string());
-    assert_eq!(refus_audit.1["target_tenant_id"], tenant_c.to_string());
+    let nomme = |evenements: &[(String, Value)], ecole: TenantId| {
+        format!("{evenements:?}").contains(&ecole.to_string())
+    };
+    assert!(
+        !nomme(&evenements_a, tenant_c),
+        "le journal d'une école ne nomme pas l'autre : {evenements_a:?}"
+    );
 
     // Bascule valide A → B : 200 avec nouveaux jetons scopés B.
     let (status, session_b) = post_json(
@@ -930,9 +936,10 @@ async fn bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenant
         .unwrap_or_else(|| panic!("audit session_revoked A : {evenements_a:?}"));
     assert_eq!(revocation.1["session_id"], session_id_a.to_string());
     assert_eq!(revocation.1["reason"], "tenant_switch");
+    assert!(!nomme(&evenements_a, tenant_b), "{evenements_a:?}");
 
-    // Nouvelle session active dans B, liée à l'appartenance B, auditée avec
-    // la session précédente.
+    // Nouvelle session active dans B, liée à l'appartenance B, auditée sans dire
+    // d'où la personne vient.
     let sessions_b: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
         "SELECT id, membership_id, refresh_token_hash, status
          FROM sessions WHERE user_id = $1 AND tenant_id = $2",
@@ -954,10 +961,10 @@ async fn bascule_d_etablissement_revoque_l_ancienne_session_et_refuse_les_tenant
     assert_eq!(creation_b.1["session_id"], session_id_b.to_string());
     assert_eq!(creation_b.1["membership_id"], membership_b.to_string());
     assert_eq!(creation_b.1["method"], "tenant_switch");
-    assert_eq!(creation_b.1["previous_tenant_id"], tenant_a.to_string());
-    assert_eq!(
-        creation_b.1["previous_session_id"],
-        session_id_a.to_string()
+    assert!(!nomme(&evenements_b, tenant_a), "{evenements_b:?}");
+    assert!(
+        !format!("{evenements_b:?}").contains(&session_id_a.to_string()),
+        "{evenements_b:?}"
     );
 
     // L'ancien jeton est refusé immédiatement ; le nouveau ouvre B.
@@ -1028,4 +1035,87 @@ async fn une_bascule_ne_dispense_pas_du_second_facteur_impose() {
         .appeler("POST", CHEMIN_BASCULE, &compte, Some(cible))
         .await;
     assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+/// UX-AUTH-02 : chaque école dit ce que la personne y est et quand elle l'a ouverte ; la
+/// dernière ouverte vient d'abord, quel que soit l'appareil.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_choix_d_ecole_dit_le_role_et_propose_la_derniere_ouverte() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let compte = banc.compte("COMPTABLE").await;
+    let (autre, _) = banc.autre_etablissement().await;
+    let membership = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, joined_at)
+         VALUES ($1, $2, $3, 'active', true, now())",
+    )
+    .bind(membership)
+    .bind(autre)
+    .bind(compte.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("seconde école");
+    let ecoles = async || {
+        let (statut, corps) = banc
+            .appeler("GET", "/api/v1/auth/session", &compte, None)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps["memberships"].as_array().expect("écoles").clone()
+    };
+
+    let avant = ecoles().await;
+    assert_eq!(avant.len(), 2);
+    assert_eq!(avant[0]["tenant_id"], banc.tenant.to_string());
+    assert_eq!(avant[0]["roles"], json!(["Comptable"]));
+    assert_eq!(avant[0]["is_owner"], false);
+    assert!(avant[0]["last_opened_at"].is_string());
+    assert_eq!(avant[1]["roles"], json!([]));
+    assert_eq!(avant[1]["is_owner"], true);
+    assert_eq!(avant[1]["last_opened_at"], Value::Null);
+
+    // L'autre école, ouverte plus récemment sur n'importe quel appareil, passe devant.
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, tenant_id, membership_id, refresh_token_hash,
+                               refresh_expires_at, expires_at, last_activity_at)
+         SELECT $1, user_id, $2, $3, encode(sha256($1::text::bytea), 'hex'),
+                refresh_expires_at, expires_at, now() + interval '1 minute'
+         FROM sessions WHERE user_id = $4",
+    )
+    .bind(Uuid::now_v7())
+    .bind(autre)
+    .bind(membership)
+    .bind(compte.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("session ailleurs");
+    let apres = ecoles().await;
+    assert_eq!(apres[0]["tenant_id"], autre.to_string());
+}
+
+/// Ce que `/me` dit pour protéger un compte : l'adresse à prouver, l'écran à couvrir.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn moi_dit_si_l_adresse_est_verifiee_et_si_l_ecran_se_verrouille() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let moi = async |compte: &crate::banc::Compte| {
+        banc.appeler("GET", "/api/v1/me", compte, None).await.1
+    };
+    let comptable = banc.compte("COMPTABLE").await;
+    let enseignant = banc.compte("ENSEIGNANT").await;
+    assert_eq!(moi(&comptable).await["idle_lock"], true);
+    assert_eq!(moi(&banc.directeur).await["idle_lock"], true);
+    assert_eq!(moi(&enseignant).await["idle_lock"], false);
+
+    for verifiee in [false, true] {
+        sqlx::query(
+            "UPDATE users SET email_verified_at = CASE WHEN $2 THEN now() END WHERE id = $1",
+        )
+        .bind(enseignant.user_id)
+        .bind(verifiee)
+        .execute(&banc.admin)
+        .await
+        .expect("adresse");
+        assert_eq!(moi(&enseignant).await["user"]["email_verified"], verifiee);
+    }
 }

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
+use iam::octroi_sensible;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -95,6 +96,11 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
             .fetch_all(&mut *op)
             .await?;
 
+    let adresse_verifiee: bool = sqlx::query_scalar("SELECT iam_adresse_verifiee($1)")
+        .bind(user_id)
+        .fetch_one(&mut *op)
+        .await?;
+
     let modules: Value = sqlx::query_scalar("SELECT saas_modules_etablissement() -> 'modules'")
         .fetch_one(&mut *op)
         .await?;
@@ -106,6 +112,10 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     };
 
     let permissions: Vec<&String> = op.droits().permissions.iter().collect();
+    // Un écran laissé ouvert se couvre chez qui touche à l'argent, aux comptes, aux droits
+    // ou à la plateforme (UX § 15.2).
+    let codes: Vec<String> = permissions.iter().map(|code| (*code).clone()).collect();
+    let sensible = octroi_sensible(&codes) || !globales.is_empty();
     let (personne, profils) = match &profils {
         Some((id, nom, enseignant, eleve, tuteur, employe)) => (
             json!({ "id": id, "display_name": nom }),
@@ -122,7 +132,10 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
         ),
     };
     let corps = json!({
-        "user": { "id": user_id, "email": acteur.session.email },
+        "user": {
+            "id": user_id, "email": acteur.session.email, "email_verified": adresse_verifiee,
+        },
+        "idle_lock": sensible,
         "tenant": {
             "id": tenant_id, "name": nom, "status": statut,
             "base_currency": devise, "timezone": fuseau,

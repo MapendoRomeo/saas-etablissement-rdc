@@ -19,6 +19,7 @@ import {
 import { EnteteEtape } from "@/features/auth/cadre";
 import { ChampMotDePasse } from "@/features/auth/champ-mot-de-passe";
 import { Issue } from "@/features/auth/issue";
+import { PAGE_ECOLE_FERMEE } from "@/features/donnees-ecole/types";
 import { connecter } from "@/lib/api/auth";
 import { purgerCachesLocaux } from "@/lib/auth/cache-local";
 import {
@@ -62,7 +63,8 @@ type IssueFinale = {
 const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   ACCOUNT_DISABLED: {
     titre: "Ce compte est désactivé.",
-    description: "Contactez votre établissement pour réactiver votre accès.",
+    description:
+      "Il est bloqué sur toute la plateforme. Votre établissement peut contacter le support pour vous.",
   },
   TENANT_INACTIVE: {
     titre: "Cet établissement n'est pas actif.",
@@ -71,7 +73,8 @@ const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   },
   NO_ACTIVE_MEMBERSHIP: {
     titre: "Aucun établissement actif n'est associé à ce compte.",
-    description: "Contactez votre établissement pour vérifier votre accès.",
+    description:
+      "Votre accès a pu être fermé. Votre établissement peut le rouvrir depuis la liste de ses utilisateurs.",
   },
 };
 
@@ -198,6 +201,14 @@ export function LoginForm() {
         }
         // L'état reste « entree » pendant la navigation pleine page : aucun
         // second appel ne peut être déclenché.
+        return;
+      }
+
+      if (resultat.code === "SCHOOL_CLOSED_OWNER") {
+        // École fermée : son propriétaire n'y entre plus, mais en reprend les données.
+        setMotDePasse("");
+        purgerCachesLocaux();
+        naviguerVers(PAGE_ECOLE_FERMEE);
         return;
       }
 
@@ -376,9 +387,18 @@ export function LoginForm() {
         </Link>
       </form>
 
-      <p className="border-t border-separateur pt-5 text-small text-texte-2">
-        Accès parent : demandez votre invitation à l&apos;école.
-      </p>
+      <div className="flex flex-col gap-1 border-t border-separateur pt-5 text-small text-texte-2">
+        <p>Accès parent : demandez votre invitation à l&apos;école.</p>
+        <p>
+          Votre école n&apos;est pas encore inscrite ?{" "}
+          <Link
+            href="/inscription-ecole"
+            className="inline-flex min-h-11 items-center font-semibold text-action underline-offset-4 hover:underline"
+          >
+            Inscrire mon école
+          </Link>
+        </p>
+      </div>
     </div>
   );
 }

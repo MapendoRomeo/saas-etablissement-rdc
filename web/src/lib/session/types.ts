@@ -22,7 +22,14 @@ export type RoleSession = {
 };
 
 export type Session = {
-  user: { id: string; email: string };
+  user: {
+    id: string;
+    email: string;
+    /** L'adresse n'a jamais été prouvée : ce compte ne reçoit aucun message. */
+    email_verified?: boolean;
+  };
+  /** Rôle sensible : l'écran se couvre après une longue absence (UX § 15.2). */
+  idle_lock?: boolean;
   tenant: {
     id: string;
     name: string;

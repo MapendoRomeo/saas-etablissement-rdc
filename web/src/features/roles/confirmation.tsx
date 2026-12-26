@@ -14,11 +14,11 @@ type Echec = { ok: false; code: string; details: string[]; requestId?: string };
  * L'appel reprend tout seul une fois l'identité confirmée ; abandonné, il rend
  * `STEP_UP_REQUIRED` et rien n'a été enregistré.
  */
-export function useConfirmationRole(action: string) {
-  const { executer, dialogue } = useConfirmationIdentite(
-    action,
-    "Ce rôle ouvre l'argent, les comptes ou les droits de l'établissement. Confirmez que c'est bien vous.",
-  );
+export function useConfirmationRole(
+  action: string,
+  description = "Ce rôle ouvre l'argent, les comptes ou les droits de l'établissement. Confirmez que c'est bien vous.",
+) {
+  const { executer, dialogue } = useConfirmationIdentite(action, description);
 
   const confirmer = React.useCallback(
     async <T extends { ok: boolean }>(

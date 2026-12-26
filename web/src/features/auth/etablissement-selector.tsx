@@ -19,6 +19,7 @@ import {
   type AppartenanceActive,
   type SessionCourante,
 } from "@/lib/api/auth";
+import { momentEnPhrase } from "@/features/compte/moments";
 import { purgerCachesLocaux } from "@/lib/auth/cache-local";
 import {
   effacerSelection,
@@ -38,6 +39,9 @@ import { cn } from "@/lib/utils";
  * - bascule (session déjà ouverte) : la session courante est lue côté serveur,
  *   le changement exige une confirmation explicite, l'ancienne session est
  *   révoquée par l'API puis la nouvelle est ouverte.
+ *
+ * Chaque école dit ce que la personne y est et quand elle l'a ouverte ; l'API met la
+ * dernière ouverte en tête, quel que soit l'appareil : c'est elle qui est proposée.
  *
  * Avant chaque navigation pleine page, les caches locaux sont purgés : aucune
  * donnée de l'ancien établissement ne subsiste en mémoire. Un tenant non
@@ -97,27 +101,40 @@ type CarteEtablissementProps = {
   appartenance: AppartenanceActive;
   teinte: Aplat;
   courant?: boolean;
+  /** La dernière école ouverte : Entrée la rouvre. */
+  proposee?: boolean;
   enCours?: boolean;
   desactive: boolean;
   libelleAction: string;
   onChoisir: () => void;
 };
 
+/** « Directeur, Enseignant » ; `null` si l'API n'en dit rien. */
+function fonctionDans({ is_owner, roles }: AppartenanceActive): string | null {
+  const noms = [...(is_owner ? ["Propriétaire"] : []), ...(roles ?? [])];
+  if (noms.length > 0) return noms.join(", ");
+  return roles ? "Aucun rôle" : null;
+}
+
 function CarteEtablissement({
   appartenance,
   teinte,
   courant = false,
+  proposee = false,
   enCours = false,
   desactive,
   libelleAction,
   onChoisir,
 }: CarteEtablissementProps) {
   const Signe = enCours ? Loader2 : courant ? Check : ArrowRight;
+  const fonction = fonctionDans(appartenance);
+  const { last_opened_at: ouverture } = appartenance;
   return (
     <li>
       <button
         type="button"
         data-slot="carte-etablissement"
+        autoFocus={proposee}
         aria-current={courant ? "true" : undefined}
         aria-busy={enCours || undefined}
         disabled={courant || desactive || enCours}
@@ -139,8 +156,18 @@ function CarteEtablissement({
               Établissement actuel
             </span>
           ) : null}
+          {fonction ? (
+            <span className="text-small break-words text-texte-2">
+              {fonction}
+            </span>
+          ) : null}
+          {/* La même information pour qui voit et pour qui écoute l'écran. */}
           <span className="text-small text-texte-2">
-            {enCours ? "Ouverture en cours…" : libelleAction}
+            {enCours
+              ? "Ouverture en cours…"
+              : ouverture && !courant
+                ? `${proposee ? "Votre dernière école, ouverte" : "Ouverte"} ${momentEnPhrase(ouverture)}`
+                : libelleAction}
           </span>
         </span>
         <span
@@ -321,6 +348,9 @@ export function EtablissementSelector() {
     etat.phase === "selection" ? etat.selection.selection_ticket : undefined;
   const courantId =
     etat.phase === "bascule" ? etat.session.tenant.tenant_id : null;
+  const ouvertes = appartenances.filter(({ last_opened_at }) => last_opened_at);
+  const derniere =
+    etat.phase === "selection" ? (ouvertes[0]?.tenant_id ?? null) : null;
   const teintes = teintesDistinctes(
     appartenances.map((appartenance) => appartenance.tenant_name),
   );
@@ -367,6 +397,7 @@ export function EtablissementSelector() {
               appartenance={appartenance}
               teinte={teintes[rang]!}
               courant={courant}
+              proposee={appartenance.tenant_id === derniere}
               enCours={enCours}
               desactive={occupe}
               libelleAction={libelleAction}

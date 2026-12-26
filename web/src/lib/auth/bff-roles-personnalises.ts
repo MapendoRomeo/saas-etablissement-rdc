@@ -124,6 +124,7 @@ export type PermissionTenantBff = {
   code: string;
   domain: string;
   description: string;
+  mfa_required?: true;
 };
 
 export type RolePersonnaliseBff = {
@@ -135,10 +136,13 @@ export type RolePersonnaliseBff = {
   scope: "tenant" | "restricted";
   scopes: PorteeRole[];
   permissions: string[];
+  mfa_required?: true;
   used: boolean;
   used_count: number;
   created_at: string;
   updated_at: string;
+  /** À renvoyer pour modifier le rôle : deux personnes ne s'écrasent pas. */
+  version?: number;
 };
 
 const FORMAT_UUID =
@@ -201,10 +205,14 @@ export function assainirRolePersonnalise(
     scope: objet.scope,
     scopes,
     permissions,
+    ...(objet.mfa_required === true ? { mfa_required: true } : {}),
     used: objet.used,
     used_count: objet.used_count,
     created_at: objet.created_at,
     updated_at: objet.updated_at,
+    ...(Number.isInteger(objet.version)
+      ? { version: objet.version as number }
+      : {}),
   };
 }
 
@@ -223,6 +231,7 @@ function assainirPermissionTenant(valeur: unknown): PermissionTenantBff | null {
     code: objet.code,
     domain: objet.domain,
     description: objet.description,
+    ...(objet.mfa_required === true ? { mfa_required: true } : {}),
   };
 }
 
@@ -360,8 +369,9 @@ export function traiterReponseRolePersonnalise(
 
 /**
  * Extrait et normalise la saisie d'un rôle transmise par l'écran : seuls
- * `code` (facultatif en modification), `name`, `description`, `permissions`
- * et `scopes` (cibles de portée, vide = Établissement) sont relayés à l'API.
+ * `code` (facultatif en modification), `version` (en modification), `name`,
+ * `description`, `permissions` et `scopes` (cibles de portée, vide =
+ * Établissement) sont relayés à l'API.
  * Toute autre clé est ignorée. `scopes` est toujours relayé (liste vide par
  * défaut) pour que la modification remplace intégralement la portée.
  */
@@ -423,6 +433,10 @@ export function extraireSaisieRole(
   if (source.code !== undefined) {
     if (typeof source.code !== "string") return invalide();
     saisie.code = source.code;
+  }
+  if (source.version !== undefined) {
+    if (!Number.isInteger(source.version)) return invalide();
+    saisie.version = source.version;
   }
   if (source.scopes !== undefined) {
     if (!Array.isArray(source.scopes)) return invalide();

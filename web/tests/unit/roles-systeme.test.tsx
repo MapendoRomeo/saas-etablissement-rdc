@@ -124,6 +124,32 @@ describe("RolesSysteme", () => {
     expect(naviguerMock).toHaveBeenCalledWith("/roles/personnalises");
   });
 
+  it("ne montre pas un droit que rien ne regarde", async () => {
+    installerFetch(
+      reponse(200, {
+        roles: [{ ...ROLES[0]!, permissions: ["exam.publish", "grade.publish"] }],
+      }),
+    );
+    const user = userEvent.setup();
+    render(<RolesSysteme />);
+    await user.click(await screen.findByText("Permissions (1)"));
+    expect(screen.getByText("Publier les notes")).toBeInTheDocument();
+    expect(screen.queryByText("exam.publish")).not.toBeInTheDocument();
+  });
+
+  it("dit quels rôles imposent le second facteur, d'après le serveur", async () => {
+    installerFetch(
+      reponse(200, {
+        roles: ROLES.map((role, rang) => ({ ...role, mfa_required: rang === 0 })),
+      }),
+    );
+    render(<RolesSysteme />);
+    await screen.findByText(ROLES[0]!.name);
+    const marques = screen.getAllByText("Second facteur obligatoire");
+    expect(marques).toHaveLength(1);
+    expect(marques[0]?.closest("article")?.textContent).toContain(ROLES[0]!.name);
+  });
+
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup();

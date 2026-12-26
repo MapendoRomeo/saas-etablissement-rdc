@@ -20,6 +20,7 @@ const FAMILLES = [
   "/finance/receipts",
   "/finance/invoices",
   "/finance/credit-notes",
+  "/finance/refunds",
 ];
 
 const pdf = () =>
@@ -125,14 +126,29 @@ describe("PDF par lien signé", () => {
     window.removeEventListener(EVENEMENT_SESSION_EXPIREE, reconnexion);
   });
 
+  it("passe par la route directe devant une API d'avant les liens", async () => {
+    const appels = simulerApi({
+      "POST /downloads": { statut: 404 },
+      [`GET /finance/receipts/${ID}/pdf`]: pdf,
+    });
+    expect(await chargerFichier(`/finance/receipts/${ID}/pdf`)).toMatchObject({
+      ok: true,
+      donnees: { nom: "recu-REC-7.pdf" },
+    });
+    expect(lus(appels)).toEqual([
+      "POST /downloads",
+      `GET /finance/receipts/${ID}/pdf`,
+    ]);
+  });
+
   it.each([
-    ["le lien est refusé", "POST /downloads"],
-    ["le document est refusé", "GET /downloads/jeton-1"],
-  ])("affiche la raison du serveur quand %s", async (_cas, refuse) => {
+    ["le lien est refusé", "POST /downloads", 403],
+    ["le document est refusé", "GET /downloads/jeton-1", 404],
+  ])("affiche la raison du serveur quand %s", async (_cas, refuse, statut) => {
     const appels = simulerApi({
       "POST /downloads": lien("jeton-1"),
       [refuse]: {
-        statut: 404,
+        statut,
         corps: { code: "NOT_FOUND", message: "Reçu introuvable." },
       },
     });

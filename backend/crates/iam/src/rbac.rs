@@ -147,6 +147,22 @@ pub const ROLES_SYSTEME: &[&str] = &[
     "SURVEILLANT",
 ];
 
+/// Rôle fourni pour une partie de l'école (PRD § 9.2, « classes affectées ») : le donner
+/// demande de dire où il vaut. « Toute l'école » est alors la cible `school`, jamais un
+/// oubli.
+pub fn role_demande_portee(code: &str) -> bool {
+    code == "SURVEILLANT"
+}
+
+/// Niveaux d'enseignement auxquels un rôle fourni se limite d'ordinaire (PRD § 9.2,
+/// « Rôle limité aux niveaux fondamentaux ») : proposés à qui l'attribue, jamais imposés.
+pub fn niveaux_proposes(code: &str) -> &'static [&'static str] {
+    match code {
+        "DIRECTEUR" => &["maternelle", "primaire"],
+        _ => &[],
+    }
+}
+
 /// Domaines où tout ce qui n'est pas une lecture engage l'argent, les comptes ou
 /// les droits d'autrui.
 const DOMAINES_SENSIBLES: &[&str] = &[

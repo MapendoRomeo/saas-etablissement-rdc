@@ -19,6 +19,23 @@ export const ROUTE_BFF_UTILISATEURS = "/api/users";
 /** Route BFF same-origin de création d'une invitation. */
 export const ROUTE_BFF_INVITATIONS = "/api/invitations";
 
+/** Rôle porté par un membre, tel que la liste le montre. */
+export type RoleMembre = {
+  kind: "system" | "custom";
+  code: string;
+  name: string;
+  active: boolean;
+  /** Le rôle ne vaut que pour une partie de l'école. */
+  restricted: boolean;
+};
+
+/** Rôle promis par une invitation ; `scopes` vide = toute l'école. */
+export type RolePromis = {
+  role_code: string;
+  role_name?: string;
+  scopes: PorteeRole[];
+};
+
 /** Statut d'un membre dans l'établissement courant. */
 export type StatutUtilisateur = "invited" | "active" | "suspended" | "archived";
 
@@ -34,15 +51,27 @@ export type Utilisateur = {
   last_login_at: string | null;
   joined_at: string | null;
   invited_by: string | null;
+  /** Invitations en attente envoyées par ce membre ; absent s'il n'y en a pas. */
+  pending_invitations_sent?: number;
+  /** Rôles attribués, dans la liste des membres. */
+  roles?: RoleMembre[];
+  /** Fiche d'employé de la personne, sur la fiche du membre. */
+  employee?: { id: string; status: string };
   created_at: string;
   updated_at: string;
 };
 
-/** Invitation en attente d'acceptation (jamais de jeton exposé). */
+/** Invitation sans réponse, expirée comprise (jamais de jeton exposé). */
 export type InvitationEnAttente = {
   id: string;
   email: string;
+  person_name?: string;
   role_code: string;
+  role_name?: string;
+  roles?: RolePromis[];
+  expired?: boolean;
+  /** Absent : elle ne s'annule ni ne se renvoie d'ici. */
+  manageable?: true;
   expires_at: string;
   created_at: string;
 };
@@ -63,15 +92,17 @@ export type SessionMembre = {
 export type InvitationCreee = {
   id: string;
   email: string;
+  person_name?: string;
   role_code: string;
   expires_at: string;
   status: "pending";
 };
 
-/** Saisie d'invitation transmise au BFF. */
+/** Saisie d'invitation transmise au BFF : un rôle au moins, chacun avec sa portée. */
 export type SaisieInvitation = {
   email: string;
-  role_code: string;
+  person_name?: string;
+  roles: Pick<RolePromis, "role_code" | "scopes">[];
   expires_in_hours?: number;
 };
 
@@ -93,7 +124,11 @@ export type RoleAttribution = {
   scopes: PorteeRole[];
   permissions: string[];
   assigned_by: string;
+  /** Nom ou adresse de qui l'a attribué. */
+  assigned_by_name?: string;
   assigned_at: string;
+  /** À renvoyer pour changer la portée : deux personnes ne s'écrasent pas. */
+  version?: number;
 };
 
 /** Rôles attribués à un membre (le propriétaire détient en plus tous les droits). */
@@ -130,6 +165,14 @@ export type ResultatTransitionUtilisateur =
   | { ok: true; utilisateur: Utilisateur; sessionsRevoked: number }
   | EchecAppel;
 
+/** Résultat normalisé d'une réactivation : les noms des rôles qui n'ont pas été rendus. */
+export type ResultatReactivation =
+  | { ok: true; utilisateur: Utilisateur; rolesRetires: string[] }
+  | EchecAppel;
+
+/** Résultat d'un geste qui ne rend rien. */
+export type ResultatGeste = { ok: true } | EchecAppel;
+
 /** Résultat normalisé des sessions actives d'un membre. */
 export type ResultatSessionsMembre =
   | { ok: true; sessions: SessionMembre[] }
@@ -139,6 +182,9 @@ export type ResultatSessionsMembre =
 export type ResultatRevocationSessionsMembre =
   | { ok: true; sessionsRevoked: number }
   | EchecAppel;
+
+/** Résultat normalisé de l'envoi d'un lien de réinitialisation à un membre. */
+export type ResultatEnvoiLien = { ok: true; emailSent: boolean } | EchecAppel;
 
 /** Résultat normalisé de la création d'une invitation. */
 export type ResultatCreationInvitation =
@@ -156,7 +202,7 @@ export type ResultatAttributionRole =
   | EchecAppel;
 
 /** Résultat normalisé du retrait d'un rôle à un membre. */
-export type ResultatRetraitRole = { ok: true } | EchecAppel;
+export type ResultatRetraitRole = ResultatGeste;
 
 function texteOuIndefini(valeur: unknown): string | undefined {
   return typeof valeur === "string" && valeur.trim() !== ""
@@ -179,6 +225,25 @@ function estOptionTexte(valeur: unknown): valeur is string | null {
 
 function estEntierPositifOuNul(valeur: unknown): valeur is number {
   return typeof valeur === "number" && Number.isInteger(valeur) && valeur >= 0;
+}
+
+function normaliserRolesMembre(valeur: unknown): RoleMembre[] | null {
+  if (!Array.isArray(valeur)) return null;
+  const roles: RoleMembre[] = [];
+  for (const element of valeur) {
+    const role = (element ?? {}) as Record<string, unknown>;
+    const code = texteOuIndefini(role.code);
+    const name = texteOuIndefini(role.name);
+    if (!code || !name) return null;
+    roles.push({
+      kind: role.kind === "custom" ? "custom" : "system",
+      code,
+      name,
+      active: role.active !== false,
+      restricted: role.restricted === true,
+    });
+  }
+  return roles;
 }
 
 function normaliserUtilisateur(valeur: unknown): Utilisateur | null {
@@ -204,6 +269,8 @@ function normaliserUtilisateur(valeur: unknown): Utilisateur | null {
   ) {
     return null;
   }
+  const roles = normaliserRolesMembre(utilisateur.roles);
+  const employe = (utilisateur.employee ?? {}) as Record<string, unknown>;
   return {
     id: utilisateur.id,
     membership_id: utilisateur.membership_id,
@@ -214,6 +281,14 @@ function normaliserUtilisateur(valeur: unknown): Utilisateur | null {
     last_login_at: utilisateur.last_login_at,
     joined_at: utilisateur.joined_at,
     invited_by: utilisateur.invited_by,
+    ...(estEntierPositifOuNul(utilisateur.pending_invitations_sent) &&
+    utilisateur.pending_invitations_sent > 0
+      ? { pending_invitations_sent: utilisateur.pending_invitations_sent }
+      : {}),
+    ...(roles ? { roles } : {}),
+    ...(typeof employe.id === "string" && typeof employe.status === "string"
+      ? { employee: { id: employe.id, status: employe.status } }
+      : {}),
     created_at: utilisateur.created_at,
     updated_at: utilisateur.updated_at,
   };
@@ -263,9 +338,11 @@ function normaliserInvitationCreee(valeur: unknown): InvitationCreee | null {
   ) {
     return null;
   }
+  const nom = texteOuIndefini(invitation.person_name);
   return {
     id: invitation.id,
     email: invitation.email,
+    ...(nom ? { person_name: nom } : {}),
     role_code: invitation.role_code,
     expires_at: invitation.expires_at,
     status: "pending",
@@ -303,6 +380,7 @@ function normaliserRoleAttribution(valeur: unknown): RoleAttribution | null {
   if ((role.scope === "tenant") !== (scopes.length === 0)) return null;
   if (role.kind === "system" && role.custom_role_id !== null) return null;
   if (role.kind === "custom" && role.custom_role_id === null) return null;
+  const auteur = texteOuIndefini(role.assigned_by_name);
   return {
     id: role.id,
     kind: role.kind,
@@ -315,7 +393,9 @@ function normaliserRoleAttribution(valeur: unknown): RoleAttribution | null {
     scopes,
     permissions: role.permissions as string[],
     assigned_by: role.assigned_by,
+    ...(auteur ? { assigned_by_name: auteur } : {}),
     assigned_at: role.assigned_at,
+    ...(estEntierPositifOuNul(role.version) ? { version: role.version } : {}),
   };
 }
 
@@ -443,6 +523,42 @@ export async function archiverUtilisateur(
   return transitionUtilisateur(id, "archive");
 }
 
+/**
+ * Rouvre l'accès d'un compte désactivé ou archivé (`user.disable`) avec les seules
+ * attributions gardées ; la propriété de l'école ne revient que si on la choisit.
+ */
+export async function reactiverUtilisateur(
+  id: string,
+  saisie: { assignment_ids: string[]; owner: boolean },
+): Promise<ResultatReactivation> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/reactivate`,
+    "POST",
+    saisie,
+  );
+  if (!resultat.ok) return resultat.echec;
+  const enveloppe = (resultat.corps ?? {}) as Record<string, unknown>;
+  const utilisateur = normaliserUtilisateur(enveloppe.user);
+  if (!utilisateur) return { ok: false, code: "INTERNAL_ERROR", details: [] };
+  return {
+    ok: true,
+    utilisateur,
+    rolesRetires: detailsTexte(enveloppe.roles_removed),
+  };
+}
+
+/** Ferme une seule session d'un membre (`user.session.revoke`). */
+export async function fermerSessionUtilisateur(
+  id: string,
+  sessionId: string,
+): Promise<ResultatGeste> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/sessions/${encodeURIComponent(sessionId)}`,
+    "DELETE",
+  );
+  return resultat.ok ? { ok: true } : resultat.echec;
+}
+
 /** Charge les sessions actives d'un membre (`user.read`). */
 export async function listerSessionsUtilisateur(
   id: string,
@@ -489,18 +605,59 @@ export async function revoquerSessionsUtilisateur(
   return { ok: true, sessionsRevoked: compte };
 }
 
+/**
+ * Envoie à un membre actif le lien qui lui fait choisir un nouveau mot de passe
+ * (`user.disable`, identité confirmée). Ni le lien ni le mot de passe ne reviennent.
+ */
+export async function envoyerLienReinitialisation(
+  id: string,
+): Promise<ResultatEnvoiLien> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/password-reset`,
+    "POST",
+  );
+  if (!resultat.ok) return resultat.echec;
+  const envoye = (resultat.corps as { email_sent?: unknown } | null)?.email_sent;
+  return typeof envoye === "boolean"
+    ? { ok: true, emailSent: envoye }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
+}
+
 /** Crée une invitation pour l'établissement courant (`user.create`). */
 export async function creerInvitation(
   saisie: SaisieInvitation,
 ): Promise<ResultatCreationInvitation> {
-  const corps: Record<string, unknown> = {
-    email: saisie.email,
-    role_code: saisie.role_code,
-  };
-  if (saisie.expires_in_hours !== undefined) {
-    corps.expires_in_hours = saisie.expires_in_hours;
-  }
-  const resultat = await requeteJson(ROUTE_BFF_INVITATIONS, "POST", corps);
+  return envoyerInvitation(ROUTE_BFF_INVITATIONS, saisie);
+}
+
+/**
+ * Renvoie une invitation, à la même adresse ou à l'adresse corrigée : le lien d'avant ne
+ * vaut plus rien.
+ */
+export async function renvoyerInvitation(
+  id: string,
+  saisie: { email?: string },
+): Promise<ResultatCreationInvitation> {
+  return envoyerInvitation(
+    `${ROUTE_BFF_INVITATIONS}/${encodeURIComponent(id)}/resend`,
+    saisie,
+  );
+}
+
+/** Annule une invitation sans réponse : son lien n'ouvre plus rien. */
+export async function annulerInvitation(id: string): Promise<ResultatGeste> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_INVITATIONS}/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
+  return resultat.ok ? { ok: true } : resultat.echec;
+}
+
+async function envoyerInvitation(
+  url: string,
+  corps: unknown,
+): Promise<ResultatCreationInvitation> {
+  const resultat = await requeteJson(url, "POST", corps);
   if (!resultat.ok) return resultat.echec;
   if (typeof resultat.corps !== "object" || resultat.corps === null) {
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
@@ -595,6 +752,29 @@ export async function attribuerRoleUtilisateur(
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
   }
   return { ok: true, attribution };
+}
+
+/**
+ * Change où vaut un rôle déjà attribué, sans le retirer (`role.assign`). `version` est
+ * celle de l'attribution lue ; `VERSION_CONFLICT` si quelqu'un l'a changée entre-temps.
+ */
+export async function changerPorteeRole(
+  id: string,
+  assignmentId: string,
+  saisie: { scopes: PorteeRole[]; version: number },
+): Promise<ResultatAttributionRole> {
+  const resultat = await requeteJson(
+    `${ROUTE_BFF_UTILISATEURS}/${encodeURIComponent(id)}/roles/${encodeURIComponent(assignmentId)}`,
+    "PUT",
+    saisie,
+  );
+  if (!resultat.ok) return resultat.echec;
+  const attribution = normaliserRoleAttribution(
+    ((resultat.corps ?? {}) as Record<string, unknown>).assignment,
+  );
+  return attribution
+    ? { ok: true, attribution }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
 }
 
 /**

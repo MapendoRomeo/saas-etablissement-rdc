@@ -285,6 +285,21 @@ export type TransitionTenantBff =
   | "reactivate"
   | "archive";
 
+const STATUTS_INVITATION = new Set([
+  "pending",
+  "expired",
+  "accepted",
+  "revoked",
+]);
+
+/** Où en est l'invitation du premier administrateur. */
+export type PremiereInvitationBff = {
+  status: string | null;
+  email: string | null;
+  expires_at: string | null;
+  owner_active: boolean;
+};
+
 export type EtablissementPlateformeBff = {
   id: string;
   code: string;
@@ -298,6 +313,7 @@ export type EtablissementPlateformeBff = {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  first_invitation?: PremiereInvitationBff;
 };
 
 /** Un identifiant d'établissement est un UUID ; tout autre chemin est refusé. */
@@ -316,6 +332,29 @@ function estStatutTenant(valeur: unknown): valeur is StatutTenantBff {
 
 function estHorodatageOuNul(valeur: unknown): valeur is string | null {
   return valeur === null || estTexteNonVide(valeur);
+}
+
+function assainirPremiereInvitation(
+  valeur: unknown,
+): PremiereInvitationBff | null {
+  if (
+    !estObjetJson(valeur) ||
+    !(
+      valeur.status === null ||
+      (typeof valeur.status === "string" && STATUTS_INVITATION.has(valeur.status))
+    ) ||
+    !(valeur.email === null || estTexteNonVide(valeur.email)) ||
+    !estHorodatageOuNul(valeur.expires_at) ||
+    typeof valeur.owner_active !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    status: valeur.status,
+    email: valeur.email,
+    expires_at: valeur.expires_at,
+    owner_active: valeur.owner_active,
+  };
 }
 
 function assainirEtablissementPlateforme(
@@ -342,7 +381,9 @@ function assainirEtablissementPlateforme(
   ) {
     return null;
   }
+  const invitation = assainirPremiereInvitation(valeur.first_invitation);
   return {
+    ...(invitation ? { first_invitation: invitation } : {}),
     id: valeur.id,
     code: valeur.code,
     name: valeur.name,

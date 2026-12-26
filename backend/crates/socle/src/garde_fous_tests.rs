@@ -19,7 +19,7 @@ use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use iam::{AccessClaims, sign_access_token};
+use iam::{AccessClaims, DownloadClaims, sign_access_token, sign_download_token};
 use kernel::TenantId;
 use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
@@ -116,6 +116,7 @@ fn app_de_test(state: AppState) -> Router {
         .route("/api/v1/test/cache/{politique}", get(politique_de_cache))
         .route("/api/v1/audit/events/export", get(ok))
         .route("/api/v1/users", get(ok))
+        .route("/api/v1/downloads/{token}", get(ok))
         .route("/api/v1/test/corps", post(accepter_corps))
         .route("/api/v1/test/lent", get(lent))
         .layer(DefaultBodyLimit::max(taille_max_corps))
@@ -790,6 +791,49 @@ async fn avec_une_session_on_compte_par_personne_et_jamais_par_adresse() {
     }
 }
 
+/// Un téléphone ouvre un lien signé sans en-tête d'autorisation : les familles qui
+/// partagent une adresse ne partagent pas leur limite.
+#[tokio::test]
+async fn un_lien_signe_compte_pour_la_personne_qu_il_nomme() {
+    let app = app_de_test(etat_memoire(LimitesDebit {
+        api_ip: 1,
+        api_utilisateur: 2,
+        ..TOUTES_LIMITES_ELEVEES
+    }));
+    let maintenant = chrono::Utc::now().timestamp();
+    let ouvrir = async |personne: Uuid, exp: i64| {
+        let lien = sign_download_token(
+            AuthConfig::pour_tests().secret(),
+            &DownloadClaims {
+                sub: personne,
+                sid: Uuid::now_v7(),
+                tenant_id: TenantId::new(),
+                ver: 0,
+                path: format!("/api/v1/report-cards/{}/pdf", Uuid::now_v7()),
+                iat: exp - 300,
+                exp,
+            },
+        );
+        let chemin = format!("/api/v1/downloads/{lien}");
+        statut(&app, requete("GET", &chemin, "203.0.113.91", None, None)).await
+    };
+    for _ in 0..3 {
+        let parent = Uuid::now_v7();
+        assert_eq!(ouvrir(parent, maintenant + 200).await, StatusCode::OK);
+        assert_eq!(ouvrir(parent, maintenant + 200).await, StatusCode::OK);
+        assert_eq!(
+            ouvrir(parent, maintenant + 200).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    // Un lien périmé ne nomme personne : il compte pour l'adresse.
+    assert_eq!(ouvrir(Uuid::now_v7(), maintenant - 1).await, StatusCode::OK);
+    assert_eq!(
+        ouvrir(Uuid::now_v7(), maintenant - 1).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
 fn connecter(adresse: &str, mot_de_passe: &'static str) -> Request<Body> {
     requete(
         "POST",
@@ -920,6 +964,11 @@ async fn chaque_route_qui_essaie_un_secret_compte_ses_refus() {
         ),
         (
             "/api/v1/invitations/accept",
+            json!({ "token": inconnu, "password": mot_de_passe }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/v1/auth/mfa/replacement",
             json!({ "token": inconnu, "password": mot_de_passe }),
             StatusCode::NOT_FOUND,
         ),

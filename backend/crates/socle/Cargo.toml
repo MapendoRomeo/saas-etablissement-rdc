@@ -13,6 +13,7 @@ banc-essai = ["dep:miniz_oxide"]
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
+edition.workspace = true
 hex.workspace = true
 iam.workspace = true
 kernel.workspace = true

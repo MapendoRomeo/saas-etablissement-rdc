@@ -1,13 +1,18 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import {
   Archive,
   CircleSlash,
+  KeyRound,
+  LogOut,
+  MapPin,
   Plus,
   Shield,
   ShieldCheck,
+  UserCheck,
   UserMinus,
 } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
@@ -23,6 +28,8 @@ import { Button } from "@/components/ui/button";
 import {
   archiverUtilisateur,
   desactiverUtilisateur,
+  envoyerLienReinitialisation,
+  fermerSessionUtilisateur,
   lireUtilisateur,
   listerRolesUtilisateur,
   listerSessionsUtilisateur,
@@ -37,13 +44,18 @@ import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
 import { momentLisible } from "@/features/compte/moments";
 import { TableauAppareils } from "@/features/compte/tableau-appareils";
 import { PorteeNommee } from "@/features/roles/cibles";
+import { useConfirmationRole } from "@/features/roles/confirmation";
 import { DomainesDuRole } from "@/features/roles/droits-lisibles";
+import { aUnEffet } from "@/features/roles/permissions-lisibles";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { SiPermission, usePermissions } from "@/lib/session/session";
 import { BadgeStatutUtilisateur } from "@/features/utilisateurs/badge-statut-utilisateur";
 import { DialogueAttributionRole } from "@/features/utilisateurs/dialogue-attribution-role";
+import { DialogueReactivation } from "@/features/utilisateurs/dialogue-reactivation";
 import { nomDepuisEmail } from "@/features/utilisateurs/identite-utilisateur";
 import {
+  messageErreurEnvoiLien,
   messageErreurRetraitRole,
   messageErreurUtilisateur,
   messageSessionsRevoquees,
@@ -53,18 +65,19 @@ import {
  * Fiche d'un utilisateur de l'établissement (US-03-05, US-03-06, FR-IAM-003,
  * FR-IAM-007, FR-IAM-009, FR-IAM-011, FR-IAM-013, FR-IAM-015, UX-IAM-03/06).
  *
- * En-tête : identité, statut et indicateur propriétaire. Onglet Rôles :
+ * En-tête : nom, adresse, statut et indicateur propriétaire. Onglet Rôles :
  * liste des rôles attribués (rôle, portée, auteur, date), attribution d'un
  * rôle système ou personnalisé dans une portée (dialogue, `?role=…`
- * présélectionne le rôle) et retrait avec confirmation — effet immédiat sans
- * attendre l'expiration du jeton, opérations auditées. Onglet Sessions :
- * sessions actives avec révocation immédiate. Onglet Audit : lien vers le
+ * présélectionne le rôle), changement de portée et retrait avec confirmation —
+ * effet immédiat sans attendre l'expiration du jeton, opérations auditées.
+ * Onglet Sessions : sessions actives, fermées une à une ou toutes ensemble. Onglet Audit : lien vers le
  * journal d'audit filtré sur ce membre (`/administration/audit?cible=<id>`,
  * US-03-07). Actions de cycle de vie : désactivation avec
  * confirmation simple, archivage logique avec saisie exacte de l'adresse
  * e-mail (l'historique et l'audit sont conservés, aucune suppression
- * physique). Les refus métier sont traduits en français sans afficher le
- * message brut du serveur.
+ * physique), réouverture avec les rôles choisis. Mot de passe perdu : un lien part à l'adresse du membre, l'identité
+ * de l'administrateur confirmée (FR-IAM-011). Les refus métier sont traduits en
+ * français sans afficher le message brut du serveur.
  */
 
 type Etat =
@@ -80,7 +93,13 @@ type Etat =
   | { phase: "panne"; requestId?: string };
 
 type Onglet = "roles" | "sessions" | "audit";
-type Dialogue = "aucun" | "desactiver" | "archiver" | "sessions";
+type Dialogue =
+  | "aucun"
+  | "desactiver"
+  | "archiver"
+  | "rouvrir"
+  | "sessions"
+  | "lien";
 
 type EtatRoles =
   | { phase: "inactif" }
@@ -139,15 +158,31 @@ function messageSuccesTransition(
   return `Compte archivé. L'historique et l'audit sont conservés.${suffixe}`;
 }
 
+/** Une invitation ne survit pas au départ de qui l'a envoyée : dit avant. */
+function InvitationsAnnulees({ nombre = 0 }: { nombre?: number }) {
+  if (nombre === 0) return null;
+  return (
+    <p>
+      {nombre > 1
+        ? `Les ${nombre} invitations en attente envoyées par ce membre seront annulées.`
+        : "L'invitation en attente envoyée par ce membre sera annulée."}
+    </p>
+  );
+}
+
 /** Un rôle attribué : ce qu'il ouvre, où il vaut, qui l'a donné et quand. */
 function LigneRoleAttribue({
   role,
   desactive,
+  surPortee,
   surRetrait,
 }: {
   role: RoleAttribution;
   desactive: boolean;
-  surRetrait: () => void;
+  /** Absent si la portée ne peut pas changer. */
+  surPortee?: () => void;
+  /** Absent de qui ne peut pas retirer de rôle. */
+  surRetrait?: () => void;
 }) {
   return (
     <article
@@ -177,7 +212,7 @@ function LigneRoleAttribue({
             </Statut>
           )}
         </p>
-        {role.permissions.length > 0 ? (
+        {role.permissions.some(aUnEffet) ? (
           <DomainesDuRole
             permissions={role.permissions}
             libelle={`Domaines ouverts par le rôle ${role.role_name}`}
@@ -188,26 +223,37 @@ function LigneRoleAttribue({
             Attribué le {formatDate(role.assigned_at)} à{" "}
             {formatTime(role.assigned_at)}
           </span>{" "}
-          par{" "}
-          <code
-            title={role.assigned_by}
-            className="inline-block max-w-24 truncate align-bottom font-mono text-micro text-texte-3"
-          >
-            {role.assigned_by}
-          </code>
+          par {role.assigned_by_name ?? "une personne qui n'est plus là"}
         </p>
       </div>
-      <Button
-        type="button"
-        variant="danger"
-        size="sm"
-        disabled={desactive}
-        aria-label={`Retirer le rôle ${role.role_name}`}
-        onClick={surRetrait}
-      >
-        <UserMinus aria-hidden="true" className="size-4" />
-        Retirer le rôle
-      </Button>
+      <div className="flex flex-wrap items-center gap-1 max-sm:-ml-3">
+        {surPortee ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={desactive}
+            aria-label={`Changer la portée du rôle ${role.role_name}`}
+            onClick={surPortee}
+          >
+            <MapPin aria-hidden="true" className="size-4" />
+            Changer la portée
+          </Button>
+        ) : null}
+        {surRetrait ? (
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            disabled={desactive}
+            aria-label={`Retirer le rôle ${role.role_name}`}
+            onClick={surRetrait}
+          >
+            <UserMinus aria-hidden="true" className="size-4" />
+            Retirer le rôle
+          </Button>
+        ) : null}
+      </div>
     </article>
   );
 }
@@ -220,6 +266,7 @@ export function FicheUtilisateur({
   /** Code de rôle présélectionné depuis `?role=…` (UX-IAM-06). */
   roleInitial?: string;
 }) {
+  const { peut } = usePermissions();
   const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
   const [onglet, setOnglet] = React.useState<Onglet>(() =>
     roleInitial && roleInitial.trim() !== "" ? "roles" : "sessions",
@@ -231,13 +278,21 @@ export function FicheUtilisateur({
   const [dialogueAttribution, setDialogueAttribution] = React.useState(
     () => Boolean(roleInitial && roleInitial.trim() !== ""),
   );
+  const [roleADeplacer, setRoleADeplacer] =
+    React.useState<RoleAttribution | null>(null);
   const [roleARetirer, setRoleARetirer] =
     React.useState<RoleAttribution | null>(null);
+  const [sessionAFermer, setSessionAFermer] =
+    React.useState<SessionMembre | null>(null);
   const [enAction, setEnAction] = React.useState(false);
   const [erreurDialogue, setErreurDialogue] = React.useState<string | null>(
     null,
   );
   const [succes, setSucces] = React.useState<string | null>(null);
+  const { confirmer, dialogue: dialogueIdentite } = useConfirmationRole(
+    "user.password_reset",
+    "Ce lien ouvre le compte d'une autre personne. Confirmez que c'est bien vous.",
+  );
   const lanceRef = React.useRef(false);
   const rolesLancesRef = React.useRef(false);
 
@@ -316,17 +371,41 @@ export function FicheUtilisateur({
     void chargerRoles();
   }, [onglet, etat, chargerRoles]);
 
-  function surAttribution(attribution: RoleAttribution) {
+  function fermerAttribution() {
     setDialogueAttribution(false);
+    // La portée a pu changer sous nos yeux : la liste montre l'actuelle.
+    if (roleADeplacer) void rafraichirRoles();
+    setRoleADeplacer(null);
+  }
+
+  function surAttribution(attribution: RoleAttribution) {
     setSucces(
-      `Rôle « ${attribution.role_name} » attribué. L'attribution prend effet immédiatement.`,
+      roleADeplacer
+        ? `Portée du rôle « ${attribution.role_name} » changée. Elle vaut dès maintenant.`
+        : `Rôle « ${attribution.role_name} » attribué. L'attribution prend effet immédiatement.`,
     );
+    setDialogueAttribution(false);
+    setRoleADeplacer(null);
     void rafraichirRoles();
   }
 
-  function surSessionExpireeAttribution() {
+  const surSessionExpiree = React.useCallback(() => {
     setDialogueAttribution(false);
+    setRoleADeplacer(null);
+    setDialogue("aucun");
     setEtat({ phase: "expiree" });
+  }, []);
+
+  function surReouverture(utilisateur: Utilisateur, rolesRetires: string[]) {
+    setDialogue("aucun");
+    setSucces(
+      rolesRetires.length > 0
+        ? `Compte rouvert. Retiré : ${rolesRetires.join(", ")}.`
+        : "Compte rouvert.",
+    );
+    setEtat({ phase: "pret", utilisateur, sessions: [] });
+    rolesLancesRef.current = true;
+    void rafraichirRoles();
   }
 
   function demanderRetraitRole(role: RoleAttribution) {
@@ -415,6 +494,43 @@ export function FicheUtilisateur({
     }
   }
 
+  async function relireSessions() {
+    const sessions = await listerSessionsUtilisateur(userId);
+    if (sessions.ok) {
+      setEtat((precedent) =>
+        precedent.phase === "pret"
+          ? { ...precedent, sessions: sessions.sessions }
+          : precedent,
+      );
+    } else if (sessions.code === "SESSION_INVALID") {
+      setEtat({ phase: "expiree" });
+    }
+  }
+
+  async function fermerSession(session: SessionMembre) {
+    if (enAction) return;
+    setEnAction(true);
+    setErreurDialogue(null);
+    try {
+      const resultat = await fermerSessionUtilisateur(userId, session.id);
+      // Déjà fermée : c'est ce qu'on voulait, la liste le montrera.
+      if (resultat.ok || resultat.code === "SESSION_NOT_FOUND") {
+        setSessionAFermer(null);
+        setSucces(`Session fermée : ${session.device}.`);
+        await relireSessions();
+        return;
+      }
+      if (resultat.code === "SESSION_INVALID") {
+        setSessionAFermer(null);
+        setEtat({ phase: "expiree" });
+        return;
+      }
+      setErreurDialogue(messageErreurUtilisateur(resultat.code));
+    } finally {
+      setEnAction(false);
+    }
+  }
+
   async function confirmerRevocationSessions() {
     if (enAction) return;
     setEnAction(true);
@@ -424,16 +540,7 @@ export function FicheUtilisateur({
       if (resultat.ok) {
         setDialogue("aucun");
         setSucces(`Sessions révoquées. ${messageSessionsRevoquees(resultat.sessionsRevoked)}`);
-        const sessions = await listerSessionsUtilisateur(userId);
-        if (sessions.ok) {
-          setEtat((precedent) =>
-            precedent.phase === "pret"
-              ? { ...precedent, sessions: sessions.sessions }
-              : precedent,
-          );
-        } else if (sessions.code === "SESSION_INVALID") {
-          setEtat({ phase: "expiree" });
-        }
+        await relireSessions();
         return;
       }
       if (resultat.code === "SESSION_INVALID") {
@@ -442,6 +549,32 @@ export function FicheUtilisateur({
         return;
       }
       setErreurDialogue(messageErreurUtilisateur(resultat.code));
+    } finally {
+      setEnAction(false);
+    }
+  }
+
+  async function envoyerLien(email: string) {
+    if (enAction) return;
+    setEnAction(true);
+    setErreurDialogue(null);
+    try {
+      const resultat = await confirmer(() => envoyerLienReinitialisation(userId));
+      if (resultat.ok && resultat.emailSent) {
+        setDialogue("aucun");
+        setSucces(`Lien envoyé à ${email}. Il est valable une heure.`);
+        return;
+      }
+      if (!resultat.ok && resultat.code === "SESSION_INVALID") {
+        setDialogue("aucun");
+        setEtat({ phase: "expiree" });
+        return;
+      }
+      setErreurDialogue(
+        resultat.ok
+          ? "Le message n'a pas pu partir. Réessayez dans deux minutes."
+          : messageErreurEnvoiLien(resultat.code),
+      );
     } finally {
       setEnAction(false);
     }
@@ -508,19 +641,37 @@ export function FicheUtilisateur({
   }
 
   const { utilisateur, sessions } = etat;
+  const nom = utilisateur.display_name ?? utilisateur.email;
+  const ferme =
+    utilisateur.status === "suspended" || utilisateur.status === "archived";
+  // Un employé suspendu se reprend dans le personnel : son accès suit.
+  const suspendu =
+    ferme && utilisateur.employee?.status === "suspended"
+      ? utilisateur.employee
+      : null;
   const desactivationPossible =
     utilisateur.status !== "suspended" && utilisateur.status !== "archived";
   const archivagePossible = utilisateur.status !== "archived";
+  // Pour soi, le mot de passe se change dans « Mon compte ».
+  const lienPossible =
+    utilisateur.status === "active" &&
+    !sessions.some((session) => session.current);
 
   return (
     <>
       <EntetePage
-        titre={utilisateur.email}
+        titre={nom}
         avant={
-          <Initiales nom={nomDepuisEmail(utilisateur.email)} taille="lg" />
+          <Initiales
+            nom={utilisateur.display_name ?? nomDepuisEmail(utilisateur.email)}
+            taille="lg"
+          />
         }
         contexte={
           <span className="flex flex-wrap items-center gap-2">
+            {utilisateur.display_name ? (
+              <span className="break-words">{utilisateur.email}</span>
+            ) : null}
             <BadgeStatutUtilisateur statut={utilisateur.status} />
             {utilisateur.is_owner ? (
               <StatusBadge tone="info" icon={ShieldCheck}>
@@ -604,25 +755,27 @@ export function FicheUtilisateur({
 
             {etatRoles.phase === "pret" ? (
               <>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <Button
-                    type="button"
-                    disabled={enAction || utilisateur.status !== "active"}
-                    onClick={() => {
-                      setSucces(null);
-                      setDialogueAttribution(true);
-                    }}
-                  >
-                    <Plus aria-hidden="true" className="size-4.5" />
-                    Attribuer un rôle
-                  </Button>
-                  {utilisateur.status !== "active" ? (
-                    <p className="text-small text-texte-2">
-                      Un rôle ne peut être attribué qu&apos;à un membre actif de
-                      l&apos;établissement.
-                    </p>
-                  ) : null}
-                </div>
+                <SiPermission code="role.assign">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <Button
+                      type="button"
+                      disabled={enAction || utilisateur.status !== "active"}
+                      onClick={() => {
+                        setSucces(null);
+                        setDialogueAttribution(true);
+                      }}
+                    >
+                      <Plus aria-hidden="true" className="size-4.5" />
+                      Attribuer un rôle
+                    </Button>
+                    {utilisateur.status !== "active" ? (
+                      <p className="text-small text-texte-2">
+                        Un rôle ne peut être attribué qu&apos;à un membre actif de
+                        l&apos;établissement.
+                      </p>
+                    ) : null}
+                  </div>
+                </SiPermission>
                 {etatRoles.donnees.is_owner ? (
                   <p className="max-w-texte text-small text-texte-2">
                     Ce membre est{" "}
@@ -653,7 +806,22 @@ export function FicheUtilisateur({
                         <LigneRoleAttribue
                           role={role}
                           desactive={enAction}
-                          surRetrait={() => demanderRetraitRole(role)}
+                          surPortee={
+                            peut("role.assign") &&
+                            role.active &&
+                            role.version !== undefined &&
+                            utilisateur.status === "active"
+                              ? () => {
+                                  setSucces(null);
+                                  setRoleADeplacer(role);
+                                }
+                              : undefined
+                          }
+                          surRetrait={
+                            peut("role.assign")
+                              ? () => demanderRetraitRole(role)
+                              : undefined
+                          }
                         />
                       </li>
                     ))}
@@ -683,18 +851,43 @@ export function FicheUtilisateur({
                 legende="Sessions actives du membre"
                 appareils={sessions}
                 expiration
+                actions={
+                  peut("user.session.revoke")
+                    ? (session) =>
+                        // La sienne se ferme en se déconnectant.
+                        session.current ? null : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={enAction}
+                            aria-label={`Fermer la session ${session.device}`}
+                            onClick={() => {
+                              setSucces(null);
+                              setErreurDialogue(null);
+                              setSessionAFermer(session);
+                            }}
+                          >
+                            <LogOut aria-hidden="true" className="size-4" />
+                            Fermer
+                          </Button>
+                        )
+                    : undefined
+                }
               />
             )}
-            <div>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={enAction || sessions.length === 0}
-                onClick={() => ouvrirDialogue("sessions")}
-              >
-                Révoquer toutes les sessions
-              </Button>
-            </div>
+            <SiPermission code="user.session.revoke">
+              <div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={enAction || sessions.length === 0}
+                  onClick={() => ouvrirDialogue("sessions")}
+                >
+                  Révoquer toutes les sessions
+                </Button>
+              </div>
+            </SiPermission>
           </TabsPrimitive.Content>
 
           <TabsPrimitive.Content
@@ -750,28 +943,98 @@ export function FicheUtilisateur({
               },
             ]}
           />
-          <div className="-ml-4.5 flex flex-col items-start gap-1">
-            <Button
-              type="button"
-              variant="danger"
-              disabled={enAction || !desactivationPossible}
-              onClick={() => ouvrirDialogue("desactiver")}
-            >
-              <CircleSlash aria-hidden="true" className="size-4.5" />
-              Désactiver le compte
-            </Button>
-            <Button
-              type="button"
-              variant="danger"
-              disabled={enAction || !archivagePossible}
-              onClick={() => ouvrirDialogue("archiver")}
-            >
-              <Archive aria-hidden="true" className="size-4.5" />
-              Archiver le compte
-            </Button>
-          </div>
+          <SiPermission code="user.disable">
+            <div className="-ml-4.5 flex flex-col items-start gap-1">
+              {lienPossible ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={enAction}
+                  onClick={() => ouvrirDialogue("lien")}
+                >
+                  <KeyRound aria-hidden="true" className="size-4.5" />
+                  Envoyer un lien de réinitialisation
+                </Button>
+              ) : null}
+              {suspendu ? (
+                <p className="pl-4.5 text-small text-texte-2">
+                  Cette personne est suspendue dans le personnel.{" "}
+                  {peut("employee.read") ? (
+                    <Link
+                      href={`/personnel/${suspendu.id}`}
+                      className="font-semibold text-action underline-offset-4 hover:underline"
+                    >
+                      Reprenez-la depuis sa fiche d&apos;employé
+                    </Link>
+                  ) : (
+                    "Son accès se rouvre depuis sa fiche d'employé"
+                  )}
+                  .
+                </p>
+              ) : ferme ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={enAction}
+                  onClick={() => ouvrirDialogue("rouvrir")}
+                >
+                  <UserCheck aria-hidden="true" className="size-4.5" />
+                  Rouvrir le compte
+                </Button>
+              ) : null}
+              {desactivationPossible ? (
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={enAction}
+                  onClick={() => ouvrirDialogue("desactiver")}
+                >
+                  <CircleSlash aria-hidden="true" className="size-4.5" />
+                  Désactiver le compte
+                </Button>
+              ) : null}
+              {archivagePossible ? (
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={enAction}
+                  onClick={() => ouvrirDialogue("archiver")}
+                >
+                  <Archive aria-hidden="true" className="size-4.5" />
+                  Archiver le compte
+                </Button>
+              ) : null}
+            </div>
+          </SiPermission>
         </aside>
       </div>
+
+      <ConfirmDialog
+        open={dialogue === "lien"}
+        onOpenChange={fermerDialogue}
+        title="Envoyer un lien de réinitialisation"
+        description={
+          <>
+            <p>
+              Un message part à{" "}
+              <span className="font-medium">{utilisateur.email}</span>. Son lien,
+              valable une heure et une seule fois, permet de choisir un nouveau
+              mot de passe.
+            </p>
+            <p>
+              Vous ne verrez ni le lien ni le mot de passe. L&apos;actuel sert
+              tant que cette personne n&apos;en a pas choisi un autre.
+            </p>
+          </>
+        }
+        confirmLabel="Envoyer le lien"
+        loadingLabel="Envoi…"
+        loading={enAction}
+        error={erreurDialogue ?? undefined}
+        onConfirm={() => {
+          void envoyerLien(utilisateur.email);
+        }}
+      />
 
       <ConfirmDialog
         open={dialogue === "desactiver"}
@@ -784,8 +1047,10 @@ export function FicheUtilisateur({
               sera désactivé immédiatement : toutes ses sessions actives seront
               révoquées et il ne pourra plus accéder à l&apos;établissement.
             </p>
+            <InvitationsAnnulees nombre={utilisateur.pending_invitations_sent} />
             <p>
-              Son historique et le journal d&apos;audit sont conservés.
+              Son historique et le journal d&apos;audit sont conservés. Vous
+              pourrez rouvrir ce compte depuis cette fiche.
             </p>
           </>
         }
@@ -810,10 +1075,10 @@ export function FicheUtilisateur({
               sera archivé immédiatement : son accès est retiré et ses sessions
               actives sont révoquées.
             </p>
+            <InvitationsAnnulees nombre={utilisateur.pending_invitations_sent} />
             <p>
               Sa fiche, son historique et le journal d&apos;audit sont
-              conservés (aucune suppression physique). Un compte archivé ne
-              peut plus être réactivé.
+              conservés. Vous pourrez rouvrir ce compte depuis cette fiche.
             </p>
           </>
         }
@@ -886,16 +1151,53 @@ export function FicheUtilisateur({
         }}
       />
 
-      <DialogueAttributionRole
-        open={dialogueAttribution}
+      <ConfirmDialog
+        open={sessionAFermer !== null}
         onOpenChange={(ouvert) => {
-          if (!ouvert) setDialogueAttribution(false);
+          if (!ouvert) {
+            setSessionAFermer(null);
+            setErreurDialogue(null);
+          }
+        }}
+        title="Fermer cette session"
+        description={
+          <p>
+            <span className="font-medium">{sessionAFermer?.device}</span> sera
+            déconnecté immédiatement. Les autres appareils de cette personne
+            restent connectés.
+          </p>
+        }
+        confirmLabel="Fermer la session"
+        loadingLabel="Fermeture…"
+        variant="destructive"
+        loading={enAction}
+        error={erreurDialogue ?? undefined}
+        onConfirm={() => {
+          if (sessionAFermer) void fermerSession(sessionAFermer);
+        }}
+      />
+
+      {dialogue === "rouvrir" ? (
+        <DialogueReactivation
+          utilisateur={utilisateur}
+          surFermeture={() => setDialogue("aucun")}
+          surReouverture={surReouverture}
+          surSessionExpiree={surSessionExpiree}
+        />
+      ) : null}
+
+      <DialogueAttributionRole
+        open={dialogueAttribution || roleADeplacer !== null}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) fermerAttribution();
         }}
         utilisateur={utilisateur}
+        attribution={roleADeplacer}
         roleInitial={roleInitial}
         onAttribution={surAttribution}
-        onSessionExpiree={surSessionExpireeAttribution}
+        onSessionExpiree={surSessionExpiree}
       />
+      {dialogueIdentite}
     </>
   );
 }

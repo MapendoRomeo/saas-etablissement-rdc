@@ -12,14 +12,15 @@ export function Pagination({
   pages: number;
   surPage: (page: number) => void;
 }) {
-  if (pages <= 1) return null;
+  // Une liste qui raccourcit peut laisser sur une page vide : il faut en revenir.
+  if (pages <= 1 && page <= 1) return null;
   return (
     <nav
       aria-label={libelle}
       className="flex items-center justify-between gap-3 pt-1 md:justify-end"
     >
       <span className="text-small text-texte-2 tabular">
-        Page {page} sur {pages}
+        Page {page} sur {Math.max(page, pages)}
       </span>
       <div className="flex gap-2">
         <Button

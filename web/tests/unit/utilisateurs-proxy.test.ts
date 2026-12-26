@@ -750,7 +750,7 @@ describe("BFF — création d'invitation", () => {
         corps: JSON.stringify({
           email: "invite@example.rdc",
           role_code: "ENSEIGNANT",
-          bourrage: "x".repeat(8_500),
+          bourrage: "x".repeat(33_000),
         }),
       }),
     );

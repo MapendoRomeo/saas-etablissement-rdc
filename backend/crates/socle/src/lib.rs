@@ -10,7 +10,7 @@
 use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::http::header;
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Router, middleware};
 
 pub mod alertes_compte;
@@ -21,6 +21,7 @@ pub mod audit_modules;
 pub mod auth;
 #[cfg(any(test, feature = "banc-essai"))]
 pub mod banc;
+pub mod demandes;
 pub mod echeances;
 pub mod email_verification;
 pub mod etablissement;
@@ -40,10 +41,12 @@ pub mod observability;
 pub mod password_reset;
 pub mod perimetre;
 pub mod plateforme;
+pub mod remplacement_mfa;
 pub mod requete;
 pub mod roles;
 pub mod roles_personnalises;
 pub mod session;
+pub mod sortie;
 pub mod state;
 pub mod synchro;
 pub mod utilisateurs;
@@ -60,6 +63,8 @@ pub use state::AppState;
 #[cfg(test)]
 mod alertes_compte_tests;
 #[cfg(test)]
+mod attributions_portees_tests;
+#[cfg(test)]
 mod attributions_roles_tests;
 #[cfg(test)]
 mod audit_tests;
@@ -72,6 +77,8 @@ mod auth_sessions_tests;
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
+mod demandes_tests;
+#[cfg(test)]
 mod email_verification_tests;
 #[cfg(test)]
 mod exploitation_tests;
@@ -79,6 +86,8 @@ mod exploitation_tests;
 mod garde_fous_tests;
 #[cfg(test)]
 mod iam_tests;
+#[cfg(test)]
+mod invitations_tests;
 #[cfg(test)]
 mod isolation_modules_tests;
 #[cfg(test)]
@@ -96,11 +105,17 @@ mod perimetre_tests;
 #[cfg(test)]
 mod plateforme_tests;
 #[cfg(test)]
+mod reactivation_tests;
+#[cfg(test)]
+mod remplacement_mfa_tests;
+#[cfg(test)]
 mod roles_personnalises_tests;
 #[cfg(test)]
 mod roles_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sortie_tests;
 #[cfg(any(test, feature = "banc-essai"))]
 pub mod test_support;
 #[cfg(test)]
@@ -191,12 +206,32 @@ fn routes() -> Router<AppState> {
         .route("/api/v1/auth/mfa/enroll", post(mfa::demarrer_enrolement))
         .route("/api/v1/auth/mfa/confirm", post(mfa::confirmer_enrolement))
         .route("/api/v1/auth/mfa/verify", post(mfa::verifier_mfa))
+        .route(
+            "/api/v1/auth/mfa/recovery-codes",
+            post(remplacement_mfa::renouveler_codes),
+        )
+        .route(
+            "/api/v1/auth/mfa/replacement",
+            post(remplacement_mfa::ouvrir),
+        )
+        .route(
+            "/api/v1/auth/change-password",
+            post(password_reset::changer),
+        )
         .route("/api/v1/auth/step-up", post(mfa::step_up))
         .route(
             "/api/v1/invitations",
             get(utilisateurs::lister_invitations).post(iam::creer_invitation),
         )
         .route("/api/v1/invitations/accept", post(iam::accepter_invitation))
+        .route(
+            "/api/v1/invitations/{invitation_id}",
+            delete(iam::annuler_invitation),
+        )
+        .route(
+            "/api/v1/invitations/{invitation_id}/resend",
+            post(iam::renvoyer_invitation),
+        )
         .route("/api/v1/users", get(utilisateurs::lister_utilisateurs))
         .route(
             "/api/v1/users/{user_id}",
@@ -211,6 +246,14 @@ fn routes() -> Router<AppState> {
             post(utilisateurs::archiver_utilisateur),
         )
         .route(
+            "/api/v1/users/{user_id}/reactivate",
+            post(utilisateurs::reactiver_utilisateur),
+        )
+        .route(
+            "/api/v1/users/{user_id}/password-reset",
+            post(utilisateurs::envoyer_reinitialisation),
+        )
+        .route(
             "/api/v1/users/{user_id}/sessions",
             get(utilisateurs::lister_sessions_membre),
         )
@@ -219,18 +262,27 @@ fn routes() -> Router<AppState> {
             post(utilisateurs::revoquer_sessions_membre),
         )
         .route(
+            "/api/v1/users/{user_id}/sessions/{session_id}",
+            delete(utilisateurs::revoquer_session_membre),
+        )
+        .route(
             "/api/v1/users/{user_id}/roles",
             get(attributions_roles::lister_roles_membre)
                 .post(attributions_roles::attribuer_role_membre),
         )
         .route(
             "/api/v1/users/{user_id}/roles/{assignment_id}",
-            delete(attributions_roles::retirer_role_membre),
+            put(attributions_roles::changer_portee_role_membre)
+                .delete(attributions_roles::retirer_role_membre),
         )
         .route(
             "/api/v1/tenant/education-levels",
             get(etablissement::lire_niveaux_enseignement)
                 .put(etablissement::mettre_a_jour_niveaux_enseignement),
+        )
+        .route(
+            "/api/v1/tenant/ownership",
+            get(etablissement::lire_statut_ecole).put(etablissement::enregistrer_statut_ecole),
         )
         .route("/api/v1/roles", get(roles::lister_roles_systeme))
         .route("/api/v1/permissions", get(roles::lister_permissions_tenant))
@@ -258,6 +310,14 @@ fn routes() -> Router<AppState> {
             get(plateforme::lister_tenants).post(plateforme::creer_tenant),
         )
         .route(
+            "/api/v1/platform/accounts/mfa-replacement",
+            post(remplacement_mfa::autoriser),
+        )
+        .route(
+            "/api/v1/platform/tenants/{tenant_id}/invitation",
+            post(plateforme::renvoyer_premiere_invitation),
+        )
+        .route(
             "/api/v1/platform/tenants/{tenant_id}/activate",
             post(plateforme::activer_tenant),
         )
@@ -272,6 +332,33 @@ fn routes() -> Router<AppState> {
         .route(
             "/api/v1/platform/tenants/{tenant_id}/archive",
             post(plateforme::archiver_tenant),
+        )
+        .route("/api/v1/school-applications", post(demandes::deposer))
+        .route(
+            "/api/v1/school-applications/resend",
+            post(demandes::renvoyer_lien),
+        )
+        .route("/api/v1/school-applications/{token}", get(demandes::suivre))
+        .route(
+            "/api/v1/school-applications/{token}/reply",
+            post(demandes::repondre),
+        )
+        .route("/api/v1/platform/applications", get(demandes::lister))
+        .route(
+            "/api/v1/platform/applications/{application_id}",
+            get(demandes::lire),
+        )
+        .route(
+            "/api/v1/platform/applications/{application_id}/accept",
+            post(demandes::accepter),
+        )
+        .route(
+            "/api/v1/platform/applications/{application_id}/refuse",
+            post(demandes::refuser),
+        )
+        .route(
+            "/api/v1/platform/applications/{application_id}/hold",
+            post(demandes::mettre_en_attente),
         )
         .route("/api/v1/audit/events", get(audit::lister_evenements))
         .route(

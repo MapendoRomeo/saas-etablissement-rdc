@@ -26,8 +26,8 @@
  * `custom_role_id` (UUID), plus `scopes` facultatif ; les refus métier
  * (`403 PRIVILEGE_ESCALATION`, `409 ROLE_INACTIVE`,
  * `409 ROLE_ALREADY_ASSIGNED`, `409 USER_STATE_INVALID`, `404 ROLE_NOT_FOUND`,
- * `404 ASSIGNMENT_NOT_FOUND`, `422 ROLE_NOT_APPLICABLE`,
- * `422 VALIDATION_ERROR`) sont relayés tels quels.
+ * `404 ASSIGNMENT_NOT_FOUND`, `422 ROLE_NOT_APPLICABLE`, `422 SCOPE_REQUIRED`,
+ * `409 VERSION_CONFLICT`, `422 VALIDATION_ERROR`) sont relayés tels quels.
  */
 
 import {
@@ -59,6 +59,8 @@ export const MESSAGE_UTILISATEUR_INTROUVABLE =
   "Cet utilisateur est introuvable dans cet établissement.";
 export const MESSAGE_ROLES_MEMBRE_INDISPONIBLE =
   "La gestion des rôles du membre est momentanément indisponible.";
+export const MESSAGE_INVITATION_INTROUVABLE =
+  "Cette invitation a déjà été acceptée, annulée ou remplacée.";
 export const MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE =
   "L'attribution de rôle demandée est introuvable.";
 
@@ -82,6 +84,15 @@ export function reponseUtilisateurIntrouvable(): Response {
   return reponseErreurBff(404, "USER_NOT_FOUND", MESSAGE_UTILISATEUR_INTROUVABLE);
 }
 
+/** Réponse `404 INVITATION_NOT_FOUND` générique. */
+export function reponseInvitationIntrouvable(): Response {
+  return reponseErreurBff(
+    404,
+    "INVITATION_NOT_FOUND",
+    MESSAGE_INVITATION_INTROUVABLE,
+  );
+}
+
 /**
  * Réponse `404 ASSIGNMENT_NOT_FOUND` générique (identifiant d'attribution
  * invalide ou inconnu).
@@ -93,6 +104,23 @@ export function reponseAttributionRoleIntrouvable(): Response {
     MESSAGE_ATTRIBUTION_ROLE_INTROUVABLE,
   );
 }
+
+/** Rôle porté par un membre, tel que la liste le montre. */
+export type RoleMembreBff = {
+  kind: "system" | "custom";
+  code: string;
+  name: string;
+  active: boolean;
+  /** Le rôle ne vaut que pour une partie de l'école. */
+  restricted: boolean;
+};
+
+/** Rôle promis par une invitation, et où il vaudra. */
+export type RolePromisBff = {
+  role_code: string;
+  role_name?: string;
+  scopes: PorteeRole[];
+};
 
 export type StatutUtilisateurBff =
   | "invited"
@@ -111,6 +139,12 @@ export type UtilisateurBff = {
   last_login_at: string | null;
   joined_at: string | null;
   invited_by: string | null;
+  /** Invitations en attente envoyées par ce membre ; absent s'il n'y en a pas. */
+  pending_invitations_sent?: number;
+  /** Rôles attribués, dans la liste des membres. */
+  roles?: RoleMembreBff[];
+  /** Fiche d'employé de la personne, sur la fiche du membre. */
+  employee?: { id: string; status: string };
   created_at: string;
   updated_at: string;
 };
@@ -118,7 +152,13 @@ export type UtilisateurBff = {
 export type InvitationEnAttenteBff = {
   id: string;
   email: string;
+  person_name?: string;
   role_code: string;
+  role_name?: string;
+  roles?: RolePromisBff[];
+  expired?: boolean;
+  /** Absent : elle ne s'annule ni ne se renvoie d'ici. */
+  manageable?: true;
   expires_at: string;
   created_at: string;
 };
@@ -137,7 +177,9 @@ export type SessionMembreBff = {
 export type InvitationCreeeBff = {
   id: string;
   email: string;
+  person_name?: string;
   role_code: string;
+  roles?: RolePromisBff[];
   expires_at: string;
   status: "pending";
 };
@@ -154,7 +196,10 @@ export type RoleAttributionBff = {
   scopes: PorteeRole[];
   permissions: string[];
   assigned_by: string;
+  /** Nom ou adresse de qui l'a attribué ; absent si cette personne n'est plus là. */
+  assigned_by_name?: string;
   assigned_at: string;
+  version?: number;
 };
 
 function estTexteNonVide(valeur: unknown): valeur is string {
@@ -167,6 +212,53 @@ function estOptionTexte(valeur: unknown): valeur is string | null {
 
 function estStatutUtilisateur(valeur: unknown): valeur is StatutUtilisateurBff {
   return typeof valeur === "string" && STATUTS_UTILISATEUR.has(valeur);
+}
+
+function assainirRolesMembre(valeur: unknown): RoleMembreBff[] | null {
+  if (!Array.isArray(valeur)) return null;
+  const roles: RoleMembreBff[] = [];
+  for (const element of valeur) {
+    const role = (element ?? {}) as Record<string, unknown>;
+    if (
+      (role.kind !== "system" && role.kind !== "custom") ||
+      !estTexteNonVide(role.code) ||
+      ROLES_SAAS_RESERVES.has(role.code) ||
+      !estTexteNonVide(role.name)
+    ) {
+      return null;
+    }
+    roles.push({
+      kind: role.kind,
+      code: role.code,
+      name: role.name,
+      active: role.active !== false,
+      restricted: role.restricted === true,
+    });
+  }
+  return roles;
+}
+
+function assainirRolesPromis(valeur: unknown): RolePromisBff[] | null {
+  if (!Array.isArray(valeur)) return null;
+  const roles: RolePromisBff[] = [];
+  for (const element of valeur) {
+    const role = (element ?? {}) as Record<string, unknown>;
+    const scopes = normaliserPortees(role.scopes ?? []);
+    if (!estTexteNonVide(role.role_code) || !scopes) return null;
+    roles.push({
+      role_code: role.role_code,
+      ...(estTexteNonVide(role.role_name) ? { role_name: role.role_name } : {}),
+      scopes,
+    });
+  }
+  return roles;
+}
+
+function assainirEmploye(valeur: unknown): { id: string; status: string } | null {
+  const employe = (valeur ?? {}) as Record<string, unknown>;
+  return estTexteNonVide(employe.id) && estTexteNonVide(employe.status)
+    ? { id: employe.id, status: employe.status }
+    : null;
 }
 
 export function assainirUtilisateur(valeur: unknown): UtilisateurBff | null {
@@ -186,6 +278,8 @@ export function assainirUtilisateur(valeur: unknown): UtilisateurBff | null {
   ) {
     return null;
   }
+  const roles = assainirRolesMembre(objet.roles);
+  const employe = assainirEmploye(objet.employee);
   return {
     id: objet.id,
     membership_id: objet.membership_id,
@@ -198,6 +292,12 @@ export function assainirUtilisateur(valeur: unknown): UtilisateurBff | null {
     last_login_at: objet.last_login_at,
     joined_at: objet.joined_at,
     invited_by: objet.invited_by,
+    ...(estEntierPositifOuNul(objet.pending_invitations_sent) &&
+    objet.pending_invitations_sent > 0
+      ? { pending_invitations_sent: objet.pending_invitations_sent }
+      : {}),
+    ...(roles ? { roles } : {}),
+    ...(employe ? { employee: employe } : {}),
     created_at: objet.created_at,
     updated_at: objet.updated_at,
   };
@@ -217,10 +317,18 @@ function assainirInvitationEnAttente(
   ) {
     return null;
   }
+  const roles = assainirRolesPromis(objet.roles);
   return {
     id: objet.id,
     email: objet.email,
+    ...(estTexteNonVide(objet.person_name)
+      ? { person_name: objet.person_name }
+      : {}),
     role_code: objet.role_code,
+    ...(estTexteNonVide(objet.role_name) ? { role_name: objet.role_name } : {}),
+    ...(roles ? { roles } : {}),
+    ...(typeof objet.expired === "boolean" ? { expired: objet.expired } : {}),
+    ...(objet.manageable === true ? { manageable: true } : {}),
     expires_at: objet.expires_at,
     created_at: objet.created_at,
   };
@@ -265,10 +373,15 @@ function assainirInvitationCreee(valeur: unknown): InvitationCreeeBff | null {
   ) {
     return null;
   }
+  const roles = assainirRolesPromis(objet.roles);
   return {
     id: objet.id,
     email: objet.email,
+    ...(estTexteNonVide(objet.person_name)
+      ? { person_name: objet.person_name }
+      : {}),
     role_code: objet.role_code,
+    ...(roles ? { roles } : {}),
     expires_at: objet.expires_at,
     status: "pending",
   };
@@ -331,7 +444,11 @@ export function assainirRoleAttribution(
     scopes,
     permissions,
     assigned_by: objet.assigned_by,
+    ...(estTexteNonVide(objet.assigned_by_name)
+      ? { assigned_by_name: objet.assigned_by_name }
+      : {}),
     assigned_at: objet.assigned_at,
+    ...(estEntierPositifOuNul(objet.version) ? { version: objet.version } : {}),
   };
 }
 
@@ -536,6 +653,47 @@ export function traiterReponseTransitionUtilisateur(
   });
 }
 
+/**
+ * Traite `POST /api/v1/users/{id}/reactivate` : `{ user, roles_removed }`, les noms
+ * des rôles qui n'ont pas été rendus.
+ */
+export function traiterReponseReactivation(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi !== 200) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const donnees = lireObjetJson(texteApi);
+  const user = assainirUtilisateur(donnees?.user);
+  const retires = donnees?.roles_removed;
+  if (!user || !Array.isArray(retires) || !retires.every(estTexteNonVide)) {
+    return reponseIndisponible();
+  }
+  return reponseJson(200, { user, roles_removed: retires });
+}
+
+/** Traite une réponse `204` : aucune donnée, seulement le succès. */
+export function traiterReponseVide(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  return statusApi === 204
+    ? new Response(null, {
+        status: 204,
+        headers: { "Cache-Control": "no-store" },
+      })
+    : traiterErreurAmont(
+        texteApi,
+        statusApi,
+        MESSAGE_UTILISATEURS_INDISPONIBLE,
+      );
+}
+
 /** Traite `GET /api/v1/users/{id}/sessions` : ne relaie que `{ sessions }`. */
 export function traiterReponseSessionsMembre(
   texteApi: string,
@@ -586,6 +744,27 @@ export function traiterReponseRevocationSessionsMembre(
 }
 
 /**
+ * Traite `POST /api/v1/users/{id}/password-reset` : seulement si le message est
+ * parti, jamais le lien.
+ */
+export function traiterReponseEnvoiLien(
+  texteApi: string,
+  statusApi: number,
+): Response {
+  if (statusApi !== 201) {
+    return traiterErreurAmont(
+      texteApi,
+      statusApi,
+      MESSAGE_UTILISATEURS_INDISPONIBLE,
+    );
+  }
+  const envoye = lireObjetJson(texteApi)?.email_sent;
+  return typeof envoye === "boolean"
+    ? reponseJson(201, { email_sent: envoye })
+    : reponseIndisponible();
+}
+
+/**
  * Traite `GET /api/v1/users/{id}/roles` : ne relaie que
  * `{ user_id, membership_id, is_owner, roles }` assainis.
  */
@@ -626,15 +805,16 @@ export function traiterReponseRolesMembre(
 }
 
 /**
- * Traite `POST /api/v1/users/{id}/roles` (`201`) : ne relaie que
- * `{ assignment }` assaini (rôle, portée retenue, permissions, auteur, date).
+ * Traite `POST /api/v1/users/{id}/roles` (`201`) et `PUT …/roles/{assignmentId}`
+ * (`200`) : ne relaie que `{ assignment }` assaini (rôle, portée retenue,
+ * permissions, auteur, date).
  */
 export function traiterReponseAttributionRole(
   texteApi: string,
   statusApi: number,
 ): Response {
   if (statusApi === 401) return reponseSessionInvalideAvecPurge();
-  if (statusApi !== 201) {
+  if (statusApi !== 201 && statusApi !== 200) {
     return traiterErreurAmont(
       texteApi,
       statusApi,
@@ -645,7 +825,7 @@ export function traiterReponseAttributionRole(
   if (!donnees) return reponseIndisponible();
   const assignment = assainirRoleAttribution(donnees.assignment);
   if (!assignment) return reponseIndisponible();
-  return reponseJson(201, { assignment });
+  return reponseJson(statusApi, { assignment });
 }
 
 /**
@@ -699,16 +879,88 @@ export function traiterReponseInvitationCreee(
   });
 }
 
+function requeteInvalide(): { reponse: Response } {
+  return {
+    reponse: reponseErreurBff(
+      400,
+      "VALIDATION_ERROR",
+      "La requête est invalide.",
+    ),
+  };
+}
+
+/** Objet JSON d'une saisie courte, ou la réponse qui la refuse. */
+function lireSaisie(
+  texteBrut: string,
+): { source: Record<string, unknown> } | { reponse: Response } {
+  const source = texteBrut.length > 16_384 ? null : lireObjetJson(texteBrut);
+  return source ? { source } : requeteInvalide();
+}
+
+/**
+ * Nouvelle portée d'un rôle attribué : `scopes` et la `version` lue. Toute autre clé
+ * est ignorée ; l'API reste seule juge de ce que l'acteur peut donner.
+ */
+export function extraireSaisiePortee(
+  texteBrut: string,
+): { corps: Record<string, unknown> } | { reponse: Response } {
+  const lue = lireSaisie(texteBrut);
+  if ("reponse" in lue) return lue;
+  const scopes = normaliserPortees(lue.source.scopes);
+  if (!scopes || !estEntierPositifOuNul(lue.source.version)) {
+    return requeteInvalide();
+  }
+  return { corps: { scopes, version: lue.source.version } };
+}
+
+/** Ce qu'on rend à un compte rouvert : des attributions, et la propriété si on la choisit. */
+export function extraireSaisieReactivation(
+  texteBrut: string,
+): { corps: Record<string, unknown> } | { reponse: Response } {
+  const lue = lireSaisie(texteBrut);
+  if ("reponse" in lue) return lue;
+  const { assignment_ids: gardees, owner } = lue.source;
+  if (
+    !Array.isArray(gardees) ||
+    !gardees.every((id) => typeof id === "string" && estIdentifiantUuid(id))
+  ) {
+    return requeteInvalide();
+  }
+  return { corps: { assignment_ids: gardees, owner: owner === true } };
+}
+
+/** Renvoi d'une invitation : l'adresse corrigée et la durée, toutes deux facultatives. */
+export function extraireSaisieRenvoi(
+  texteBrut: string,
+): { corps: Record<string, unknown> } | { reponse: Response } {
+  const lue = lireSaisie(texteBrut);
+  if ("reponse" in lue) return lue;
+  const { email, expires_in_hours: heures } = lue.source;
+  if (
+    (email !== undefined && typeof email !== "string") ||
+    (heures !== undefined && typeof heures !== "number")
+  ) {
+    return requeteInvalide();
+  }
+  return {
+    corps: {
+      ...(email === undefined ? {} : { email: email.trim() }),
+      ...(heures === undefined ? {} : { expires_in_hours: heures }),
+    },
+  };
+}
+
 /**
  * Extrait et normalise la saisie d'invitation transmise par l'écran : seuls
- * `email`, `role_code` et `expires_in_hours` (facultatif) sont relayés à
- * l'API. Toute autre clé est ignorée ; la validation métier (format de
- * l'e-mail, rôle autorisé, bornes de durée) reste celle de l'API.
+ * `email`, `person_name`, `expires_in_hours` et les rôles promis (`roles`, ou
+ * `role_code` pour un seul) sont relayés à l'API. Toute autre clé est ignorée ; la
+ * validation métier (format de l'e-mail, rôle autorisé, portée, bornes de durée)
+ * reste celle de l'API.
  */
 export function extraireSaisieInvitation(
   texteBrut: string,
 ): { corps: Record<string, unknown> } | { reponse: Response } {
-  if (texteBrut.length > 8_192) {
+  if (texteBrut.length > 32_768) {
     return {
       reponse: reponseErreurBff(
         413,
@@ -739,19 +991,19 @@ export function extraireSaisieInvitation(
     };
   }
   const source = corps as Record<string, unknown>;
-  if (typeof source.email !== "string" || typeof source.role_code !== "string") {
-    return {
-      reponse: reponseErreurBff(
-        400,
-        "VALIDATION_ERROR",
-        "La requête est invalide.",
-      ),
-    };
+  if (typeof source.email !== "string") return requeteInvalide();
+  const saisie: Record<string, unknown> = { email: source.email.trim() };
+  if (source.roles === undefined) {
+    if (typeof source.role_code !== "string") return requeteInvalide();
+    saisie.role_code = source.role_code.trim();
+  } else {
+    const roles = assainirRolesPromis(source.roles);
+    if (!roles) return requeteInvalide();
+    saisie.roles = roles.map(({ role_code, scopes }) => ({ role_code, scopes }));
   }
-  const saisie: Record<string, unknown> = {
-    email: source.email.trim(),
-    role_code: source.role_code.trim(),
-  };
+  if (typeof source.person_name === "string" && source.person_name.trim()) {
+    saisie.person_name = source.person_name.trim();
+  }
   if (source.expires_in_hours !== undefined && source.expires_in_hours !== null) {
     if (typeof source.expires_in_hours !== "number") {
       return {

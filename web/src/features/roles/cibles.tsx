@@ -7,12 +7,14 @@
  */
 
 import * as React from "react";
+import { X } from "lucide-react";
 import { SelecteurRecherche } from "@/components/patterns/selecteur-recherche";
 import type { Classe, Structure } from "@/features/academic/types";
 import { useLecture } from "@/lib/api/requetes";
 import {
   LIBELLES_TOUT_TYPE,
   LIBELLES_TYPE_PORTEE,
+  clePortee,
   trierPortees,
   type PorteeRole,
   type TypePortee,
@@ -147,11 +149,50 @@ export function PorteeNommee({ scopes }: { scopes: PorteeRole[] }) {
   if (scopes.length === 0) return "Établissement";
   return trierPortees(scopes).map((portee, index) => (
     <NomCible
-      key={`${portee.type}:${portee.id ?? ""}`}
+      key={clePortee(portee)}
       portee={portee}
       suite={index > 0}
     />
   ));
+}
+
+/** Cibles déjà choisies, chacune avec sa croix. */
+export function PucesCibles({
+  cibles,
+  surRetrait,
+}: {
+  cibles: PorteeRole[];
+  surRetrait: (cible: PorteeRole) => void;
+}) {
+  const id = React.useId();
+  if (cibles.length === 0) return null;
+  return (
+    <ul aria-label="Cibles choisies" className="flex flex-wrap gap-2">
+      {cibles.map((cible) => {
+        const nom = `${id}-${clePortee(cible)}`;
+        return (
+          <li
+            key={clePortee(cible)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-full bg-selection pl-3.5 text-small font-medium text-sur-selection"
+          >
+            <span id={nom} className="break-words">
+              <PorteeNommee scopes={[cible]} />
+            </span>
+            <button
+              type="button"
+              id={`${nom}-retirer`}
+              aria-label="Retirer"
+              aria-labelledby={`${nom}-retirer ${nom}`}
+              onClick={() => surRetrait(cible)}
+              className="relative inline-flex size-9 shrink-0 items-center justify-center rounded-full after:absolute after:-inset-1 hover:bg-survol"
+            >
+              <X aria-hidden="true" className="size-4" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 export type ChoixCibleProps = {
@@ -159,7 +200,12 @@ export type ChoixCibleProps = {
   /** `null` couvre tout le type. */
   valeur: string | null;
   surChangement: (id: string | null) => void;
+  /** Texte du champ vide, quand il sert à ajouter une cible à d'autres. */
+  invite?: string;
+  /** Cibles déjà choisies : elles ne se proposent plus. */
+  exclues?: PorteeRole[];
   id?: string;
+  "aria-label"?: string;
   "aria-invalid"?: true;
   "aria-describedby"?: string;
   "aria-required"?: true;
@@ -170,6 +216,8 @@ export function ChoixCible({
   type,
   valeur,
   surChangement,
+  invite = LIBELLES_TOUT_TYPE[type],
+  exclues = [],
   ...champ
 }: ChoixCibleProps) {
   const { annee } = useAnnee();
@@ -205,13 +253,16 @@ export function ChoixCible({
   return (
     <SelecteurRecherche<Cible>
       {...champ}
-      options={cibles.filter((cible) => cible.actif)}
+      options={cibles.filter(
+        ({ id, actif }) =>
+          actif && !exclues.some((autre) => autre.type === type && autre.id === id),
+      )}
       cleDe={(cible) => cible.id}
       libelleDe={(cible) => cible.nom}
       detailDe={(cible) => cible.precision}
       valeur={choisie}
       surChangement={(cible) => surChangement(cible?.id ?? null)}
-      invite={LIBELLES_TOUT_TYPE[type]}
+      invite={invite}
       aucun={aucun}
     />
   );
