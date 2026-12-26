@@ -1,5 +1,6 @@
-//! Contrats arrivant à leur terme (US-16-02) : le worker prévient ceux qui
-//! gèrent les contrats, une seule fois par terme.
+//! Ce que le worker fait chaque heure pour le personnel : prévenir ceux qui gèrent les
+//! contrats arrivant à leur terme (US-16-02), une seule fois par terme, et mettre les
+//! statuts d'affectation d'accord avec leurs dates (FR-TCH-003).
 
 use std::collections::BTreeSet;
 
@@ -41,6 +42,27 @@ pub async fn signaler_contrats(base: &TenantDb) -> Result<usize, sqlx::Error> {
         }
     }
     Ok(signales)
+}
+
+/// Close les affectations arrivées à leur fin et ouvre celles dont le jour est venu.
+/// L'accès n'attend pas ce passage, il lit les dates ; les listes, si.
+pub async fn accorder_affectations(base: &TenantDb) -> Result<(), sqlx::Error> {
+    for etablissement in echeances::etablissements(base, "staff").await? {
+        let mut tx = base.begin(TenantId::from_uuid(etablissement), None).await?;
+        let aujourdhui = echeances::aujourdhui(&mut tx).await?;
+        let accord = sqlx::query("SELECT accorder_affectations($1, $2)")
+            .bind(etablissement)
+            .bind(aujourdhui)
+            .execute(&mut *tx)
+            .await;
+        match accord {
+            Ok(_) => tx.commit().await?,
+            Err(erreur) => {
+                tracing::error!(tenant_id = %etablissement, %erreur, "affectations_non_accordees");
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn signaler(base: &TenantDb, tenant_id: Uuid) -> Result<usize, sqlx::Error> {

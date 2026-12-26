@@ -20,6 +20,7 @@ use crate::commun::{
     Controle, Filtres, Identifiant, aujourd_hui, exiger_partout, exiger_version, jour, partout,
 };
 use crate::employes::fiche;
+use crate::remplacements::{self, Ligne};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Statut {
@@ -148,6 +149,9 @@ struct Effets {
     affectations: Retrait,
     contrats: Vec<ContratTouche>,
     compte: Option<Compte>,
+    /// Remplacements qui s'arrêtent : ceux qu'il assure s'il s'en va, ceux où on le
+    /// remplace s'il reprend son service.
+    remplacements: Vec<Ligne>,
 }
 
 impl Effets {
@@ -155,17 +159,32 @@ impl Effets {
         op: &mut Operation<'_>,
         dossier: &Dossier,
         vers: Statut,
+        aujourd_hui: NaiveDate,
     ) -> Result<Self, ErreurApi> {
         let de = dossier.statut()?;
         let tenant_id = op.acteur.tenant_id();
         let mut affectations = affectations::en_cours(op, dossier.id).await?;
+        let concernes = remplacements::de_l_employe(op, dossier.id, aujourd_hui).await?;
+        let remplacements = match vers {
+            // Un cours qu'il ne tient plus ne lui revient pas : les élèves gardent alors leur
+            // remplaçant jusqu'au bout.
+            Statut::Actif => concernes
+                .subis
+                .into_iter()
+                .filter(|ligne| affectations.contient(ligne.class_id, ligne.subject_id))
+                .collect(),
+            Statut::Suspendu | Statut::Termine => concernes.assures,
+            Statut::Conge | Statut::Archive => Vec::new(),
+        };
         if matches!((de, vers), (Statut::Suspendu, Statut::Actif)) {
             affectations
                 .cours
                 .retain(|cours| cours.status == "suspended");
             affectations.titulariats.clear();
         } else if vers == Statut::Suspendu {
-            affectations.cours.retain(|cours| cours.status == "active");
+            affectations
+                .cours
+                .retain(|cours| cours.status != "suspended");
         } else if vers != Statut::Termine {
             affectations = Retrait::default();
         }
@@ -195,6 +214,7 @@ impl Effets {
             affectations,
             contrats,
             compte,
+            remplacements,
         })
     }
 
@@ -210,13 +230,20 @@ impl Effets {
 
     fn effet_cours(&self, cours: &Touchee) -> &'static str {
         match self.vers {
-            Statut::Suspendu => "suspended",
+            // Prévu, il n'a rien à suspendre : le changement est annulé, sinon il prendrait
+            // le cours à sa date sans pouvoir l'ouvrir.
+            Statut::Suspendu if cours.status == "active" => "suspended",
             Statut::Actif if cours.restorable => "restored",
             _ => "ended",
         }
     }
 
-    fn en_json(&self, contrats_visibles: bool, compte_visible: bool) -> Value {
+    fn en_json(
+        &self,
+        contrats_visibles: bool,
+        compte_visible: bool,
+        aujourd_hui: NaiveDate,
+    ) -> Value {
         let cours: Vec<Value> = self
             .affectations
             .cours
@@ -242,6 +269,11 @@ impl Effets {
             "to": self.vers.code(),
             "courses": cours,
             "homerooms": titulariats,
+            "replacements": self
+                .remplacements
+                .iter()
+                .map(|ligne| ligne.en_json(aujourd_hui))
+                .collect::<Vec<_>>(),
             "contract_count": self.contrats.len(),
             "account": self.compte.as_ref().map(|compte| {
                 let effet = if self.coupe_l_acces() && compte.est_actif() {
@@ -254,6 +286,7 @@ impl Effets {
                 let mut valeur = json!({
                     "effect": effet,
                     "active_sessions": compte.sessions,
+                    "pending_invitations_sent": compte.invitations,
                     "is_family": compte.famille,
                     "can_keep_family_access": compte.est_familial(),
                 });
@@ -340,9 +373,10 @@ pub async fn prevoir(
     let vers = statut_demande(vise.status.as_deref())?;
     let dossier = dossier(&mut op, id).await?;
     exiger_partout(&mut op, transition(dossier.statut()?, vers)?).await?;
-    let effets = Effets::calculer(&mut op, &dossier, vers).await?;
+    let jour = aujourd_hui(&mut op).await?;
+    let effets = Effets::calculer(&mut op, &dossier, vers, jour).await?;
     let contrats = partout(&mut op, "contract.read").await?;
-    let corps = effets.en_json(contrats, op.peut("user.read"));
+    let corps = effets.en_json(contrats, op.peut("user.read"), jour);
     op.valider().await?;
     Ok(Json(corps).into_response())
 }
@@ -410,9 +444,10 @@ pub async fn changer(
     }
     controle.verifier()?;
 
-    let effets = Effets::calculer(&mut op, &dossier, vers).await?;
+    let effets = Effets::calculer(&mut op, &dossier, vers, aujourd_hui).await?;
     let acces_retire = appliquer_acces(&mut op, &effets, saisie.account_action).await?;
     appliquer_affectations(&mut op, &effets, effet).await?;
+    remplacements::arreter(&mut op, &effets.remplacements, aujourd_hui, true).await?;
     let repris = effets
         .affectations
         .cours
@@ -453,7 +488,7 @@ pub async fn changer(
     .execute(&mut *op)
     .await?;
 
-    let mut resume = effets.en_json(true, false);
+    let mut resume = effets.en_json(true, false, aujourd_hui);
     resume["account_effect"] = json!(acces_retire.effet);
     resume["sessions_revoked"] = json!(acces_retire.sessions);
     let mut apres = resume.clone();

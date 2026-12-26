@@ -1,5 +1,6 @@
 //! Charge d'un enseignant (US-08-06) : ses cours et classes de l'année, la
-//! somme de leurs heures comparée à son contrat, et les conflits à régler.
+//! somme de leurs heures comparée à son contrat et à l'emploi du temps, cours par
+//! cours (FR-TCH-006), ses remplacements, et les conflits à régler.
 
 use axum::Json;
 use axum::extract::State;
@@ -15,6 +16,7 @@ use crate::affectations::{Portee, niveau_adapte};
 use crate::annees::{self, Annee};
 use crate::commun::{Filtres, Identifiant, Personne, aujourd_hui};
 use crate::enseignants::LECTURE;
+use crate::remplacements::{self, Critere};
 
 #[derive(Debug, Deserialize)]
 pub struct AnneeVoulue {
@@ -44,9 +46,15 @@ struct Cours {
     subject_id: Uuid,
     subject_name: String,
     weekly_hours: Option<Decimal>,
+    /// Heures propres à cette personne ; nul : celles du cours.
+    own_hours: Option<Decimal>,
     start_date: NaiveDate,
+    end_date: Option<NaiveDate>,
+    version: i64,
     status: String,
     scheduled_slots: i64,
+    /// Heures de cours à l'emploi du temps ; nul si la classe n'en a pas.
+    planned_hours: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -55,6 +63,9 @@ struct Titulariat {
     class_id: Uuid,
     class_name: String,
     start_date: NaiveDate,
+    end_date: Option<NaiveDate>,
+    version: i64,
+    status: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -83,7 +94,8 @@ async fn charge(
     portee: Option<&Portee>,
 ) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    let jour = annee.date_par_defaut(aujourd_hui(op).await?);
+    let aujourd_hui = aujourd_hui(op).await?;
+    let jour = annee.date_par_defaut(aujourd_hui);
     let enseignant: Enseignant = sqlx::query_as(
         "SELECT t.id, t.code, t.teacher_type, t.status, t.employee_id,
                 p.id AS person_id, p.last_name, p.middle_name, p.first_name,
@@ -107,8 +119,23 @@ async fn charge(
     let cours: Vec<Cours> = sqlx::query_as(
         "SELECT a.id AS assignment_id, c.id AS class_id, c.display_name AS class_name,
                 l.level_code, k.id AS class_subject_id, s.id AS subject_id,
-                s.name AS subject_name, a.start_date, a.status,
+                s.name AS subject_name, a.start_date, a.end_date, a.version,
+                CASE WHEN a.status = 'planned' AND a.start_date <= $4 THEN 'active'
+                     ELSE a.status END AS status,
+                a.weekly_hours AS own_hours,
                 coalesce(a.weekly_hours, k.weekly_hours_override, o.weekly_hours) AS weekly_hours,
+                -- Une séance vaut une heure de cours, une double en vaut deux : la règle
+                -- de `module-timetable`, sinon les deux écrans ne diraient pas pareil.
+                (SELECT coalesce(sum(greatest(1, floor((extract(epoch FROM ts.end_time
+                                    - ts.start_time) / 60 + 30) / 60)))
+                            FILTER (WHERE ts.id IS NOT NULL), 0)::bigint
+                   FROM emplois_en_vigueur($1, $4) v
+                   JOIN timetables tt ON tt.tenant_id = $1 AND tt.id = v.timetable_id
+                   LEFT JOIN timetable_entries te
+                     ON te.tenant_id = $1 AND te.timetable_id = tt.id AND te.class_subject_id = k.id
+                   LEFT JOIN time_slots ts ON ts.tenant_id = $1 AND ts.id = te.time_slot_id
+                  WHERE tt.class_id = c.id
+                 HAVING count(tt.id) > 0) AS planned_hours,
                 (SELECT count(*) FROM timetable_entries te
                   WHERE te.tenant_id = a.tenant_id AND te.class_subject_id = k.id
                     AND te.teacher_id = a.teacher_id
@@ -124,7 +151,8 @@ async fn charge(
          JOIN subject_offerings o ON o.tenant_id = k.tenant_id AND o.id = k.subject_offering_id
          JOIN subjects s ON s.tenant_id = o.tenant_id AND s.id = o.subject_id
          WHERE a.tenant_id = $1 AND a.teacher_id = $2 AND a.academic_year_id = $3
-           AND a.status IN ('active', 'suspended')
+           AND (a.status = 'suspended' OR (a.status = 'planned' AND a.start_date > $4)
+                OR a.id IN (SELECT v.id FROM cours_affectes($1, $4) v WHERE v.teacher_id = $2))
          ORDER BY c.display_name, s.name",
     )
     .bind(tenant_id)
@@ -135,18 +163,27 @@ async fn charge(
     .await?;
     let titulariats: Vec<Titulariat> = sqlx::query_as(
         "SELECT h.id AS assignment_id, c.id AS class_id, c.display_name AS class_name,
-                h.start_date
+                h.start_date, h.end_date, h.version,
+                CASE WHEN h.start_date > $4 THEN h.status ELSE 'active' END AS status
          FROM homeroom_assignments h
          JOIN classes c ON c.tenant_id = h.tenant_id AND c.id = h.class_id
          WHERE h.tenant_id = $1 AND h.teacher_id = $2 AND h.academic_year_id = $3
-           AND h.status = 'active'
+           AND ((h.status = 'planned' AND h.start_date > $4)
+                OR h.id IN (SELECT v.id FROM classes_affectees($1, $4) v WHERE v.teacher_id = $2))
          ORDER BY c.display_name",
     )
     .bind(tenant_id)
     .bind(id)
     .bind(annee.id)
+    .bind(jour)
     .fetch_all(&mut **op)
     .await?;
+    let critere = Critere {
+        annee: Some(annee.id),
+        enseignant: Some(id),
+        ..Critere::default()
+    };
+    let remplacements = remplacements::ouverts(op, critere, aujourd_hui).await?;
     let chevauchements: Vec<Chevauchement> = sqlx::query_as(
         "WITH places AS (
              SELECT te.id, ts.day_of_week, ts.start_time, ts.end_time, c.display_name
@@ -174,6 +211,14 @@ async fn charge(
 
     let actifs = || cours.iter().filter(|cours| cours.status == "active");
     let confiees: Decimal = actifs().filter_map(|cours| cours.weekly_hours).sum();
+    // Un total n'a de sens que sur les classes dont l'emploi du temps existe.
+    let planifiees: Option<i64> = actifs()
+        .filter_map(|cours| cours.planned_hours)
+        .reduce(|total, heures| total + heures);
+    let attendues: Decimal = actifs()
+        .filter(|cours| cours.planned_hours.is_some())
+        .filter_map(|cours| cours.weekly_hours)
+        .sum();
     let sans_heures = actifs()
         .filter(|cours| cours.weekly_hours.is_none())
         .count();
@@ -243,6 +288,9 @@ async fn charge(
         "has_contract": enseignant.has_contract,
         "difference_hours": enseignant.contract_hours.map(|heures| confiees - heures),
         "balance": bilan(confiees, enseignant.contract_hours),
+        // Heures à l'emploi du temps, et celles qu'on y attend pour les mêmes cours.
+        "planned_hours": planifiees.map(Decimal::from),
+        "planned_expected_hours": planifiees.map(|_| attendues),
         "scheduled_slots": actifs().map(|cours| cours.scheduled_slots).sum::<i64>(),
         "courses": cours.iter().filter(|cours| visible(cours.class_id)).map(|cours| json!({
             "assignment_id": cours.assignment_id,
@@ -250,15 +298,37 @@ async fn charge(
             "class_subject_id": cours.class_subject_id,
             "subject": { "id": cours.subject_id, "name": cours.subject_name },
             "weekly_hours": cours.weekly_hours,
+            "own_weekly_hours": cours.own_hours,
+            "planned_hours": cours.planned_hours.map(Decimal::from),
             "scheduled_slots": cours.scheduled_slots,
             "start_date": cours.start_date,
+            "end_date": cours.end_date,
             "status": cours.status,
+            "version": cours.version,
         })).collect::<Vec<_>>(),
         "homerooms": titulariats.iter().filter(|classe| visible(classe.class_id)).map(|classe| json!({
             "assignment_id": classe.assignment_id,
             "class": { "id": classe.class_id, "display_name": classe.class_name },
             "start_date": classe.start_date,
+            "end_date": classe.end_date,
+            "status": classe.status,
+            "version": classe.version,
         })).collect::<Vec<_>>(),
+        // Il remplace, ou on le remplace : en cours et à venir, du plus proche au plus lointain.
+        "replacements": remplacements
+            .iter()
+            .rev()
+            .filter(|ligne| visible(ligne.class_id))
+            .map(|ligne| {
+                let mut valeur = ligne.en_json(aujourd_hui);
+                valeur["role"] = json!(if ligne.substitute_id == id {
+                    "substitute"
+                } else {
+                    "replaced"
+                });
+                valeur
+            })
+            .collect::<Vec<_>>(),
         "hidden_courses": masques,
         "alerts": alertes,
     }))

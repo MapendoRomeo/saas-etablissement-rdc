@@ -26,6 +26,8 @@ pub struct Compte {
     /// La personne suit aussi un enfant, ou est elle-même élève.
     pub famille: bool,
     pub sessions: i64,
+    /// Invitations en attente qu'il a envoyées : elles partent avec son accès.
+    pub invitations: i64,
 }
 
 impl Compte {
@@ -61,7 +63,10 @@ pub async fn compte_de(
                              WHERE s.tenant_id = p.tenant_id AND s.person_id = p.id
                                AND s.status = 'active')) AS famille,
                 (SELECT count(*) FROM iam_lister_sessions_membre(
-                    p.tenant_id, m.user_id, m.membership_id)) AS sessions
+                    p.tenant_id, m.user_id, m.membership_id)) AS sessions,
+                (SELECT count(*) FROM tenant_invitations i
+                  WHERE i.tenant_id = p.tenant_id AND i.invited_by = m.user_id
+                    AND i.status = 'pending' AND i.expires_at > now()) AS invitations
          FROM persons p
          CROSS JOIN LATERAL iam_lire_membre(p.tenant_id, p.user_id) m
          WHERE p.tenant_id = $1 AND p.id = $2 AND p.user_id IS NOT NULL",
@@ -72,7 +77,8 @@ pub async fn compte_de(
     .await?)
 }
 
-/// Suspend l'appartenance et révoque les sessions ouvertes ; rend leur nombre.
+/// Suspend l'appartenance, révoque les sessions ouvertes, dont il rend le nombre, et les
+/// invitations en attente que ce membre a envoyées.
 pub async fn bloquer(
     op: &mut Operation<'_>,
     compte: &Compte,
@@ -115,6 +121,8 @@ pub async fn bloquer(
             .bind(motif)
             .fetch_all(&mut **op)
             .await?;
+    let invitations =
+        socle::utilisateurs::revoquer_invitations_envoyees(op, tenant_id, compte.user_id).await?;
     ecrire_evenement(
         op,
         &ContexteAudit::depuis_requete(tenant_id, Some(acteur.user_id()), &acteur.contexte),
@@ -128,6 +136,7 @@ pub async fn bloquer(
                 "user_id": compte.user_id,
                 "email_masked": masquer_email(&compte.email),
                 "sessions_revoked": sessions.len(),
+                "invitations_revoked": invitations,
                 "self": false,
                 "previous_status": compte.statut,
                 "reason": motif,

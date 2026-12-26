@@ -17,6 +17,7 @@ const LECTURES: ReponsesApi = {
           name: "Durée indéterminée",
           description: null,
           active: true,
+          version: 1,
         },
       ],
     },
@@ -57,7 +58,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("nouvel employé", () => {
   it("enregistre identité, profil et contrat ensemble, montant en unité mineure", async () => {
-    const user = userEvent.setup();
+    // Sans pause entre les frappes : ce long parcours dépassait le délai sur une machine lente.
+    const user = userEvent.setup({ delay: null });
     const { envois } = ouvrir({
       "POST /staff/employees": { statut: 201, corps: EMPLOYE },
     });
@@ -98,6 +100,38 @@ describe("nouvel employé", () => {
     });
     await waitFor(() =>
       expect(routeur.push).toHaveBeenCalledWith("/personnel/e-1"),
+    );
+  });
+
+  it("ajoute un autre type de contrat après le premier, sans quitter la saisie", async () => {
+    const user = userEvent.setup();
+    const { envois } = ouvrir({
+      "POST /staff/contract-types": {
+        statut: 201,
+        corps: {
+          id: "ct-2",
+          code: "CDD",
+          name: "Contrat à durée déterminée",
+          description: null,
+          active: true,
+          version: 1,
+        },
+      },
+    });
+    await user.click(await screen.findByLabelText("Saisir le contrat maintenant"));
+    // Celui que l'école a déjà ne se repropose pas.
+    expect(await screen.findByRole("button", { name: "Ajouter CDD" })).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Ajouter CDI" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /^Gérer les types de contrat/ }),
+    ).toHaveAttribute("href", "/configuration/listes");
+    await user.click(screen.getByRole("button", { name: "Ajouter CDD" }));
+    await waitFor(() =>
+      expect(envois()).toEqual([
+        { code: "CDD", name: "Contrat à durée déterminée" },
+      ]),
     );
   });
 

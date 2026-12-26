@@ -40,6 +40,43 @@ pub struct Identite {
     address: Option<String>,
 }
 
+/// Téléphone, e-mail et adresse seuls : ce que la personne corrige elle-même.
+#[derive(Debug)]
+pub struct Coordonnees {
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub address: Option<String>,
+}
+
+impl Coordonnees {
+    pub fn valider(
+        controle: &mut Controle,
+        phone: Option<&str>,
+        email: Option<&str>,
+        address: Option<&str>,
+    ) -> Self {
+        let phone = controle.ligne("phone", phone, 30);
+        if phone
+            .as_deref()
+            .is_some_and(|texte| !telephone_plausible(texte))
+        {
+            controle.refuser("phone", "Indiquez un numéro de 6 à 15 chiffres.");
+        }
+        let email = controle.ligne("email", email, 254);
+        if email
+            .as_deref()
+            .is_some_and(|texte| !email_plausible(texte))
+        {
+            controle.refuser("email", "Indiquez une adresse e-mail valide.");
+        }
+        Self {
+            phone,
+            email,
+            address: controle.libre("address", address, 300),
+        }
+    }
+}
+
 fn email_plausible(email: &str) -> bool {
     email.split_once('@').is_some_and(|(local, domaine)| {
         !local.is_empty()
@@ -83,31 +120,23 @@ impl SaisieIdentite {
         if self.birth_date.is_some_and(|date| date >= aujourd_hui) {
             controle.refuser("birth_date", "La date de naissance doit être passée.");
         }
-        let phone = controle.ligne("phone", self.phone.as_deref(), 30);
-        if phone
-            .as_deref()
-            .is_some_and(|texte| !telephone_plausible(texte))
-        {
-            controle.refuser("phone", "Indiquez un numéro de 6 à 15 chiffres.");
-        }
-        let email = controle.ligne("email", self.email.as_deref(), 254);
-        if email
-            .as_deref()
-            .is_some_and(|texte| !email_plausible(texte))
-        {
-            controle.refuser("email", "Indiquez une adresse e-mail valide.");
-        }
+        let coordonnees = Coordonnees::valider(
+            controle,
+            self.phone.as_deref(),
+            self.email.as_deref(),
+            self.address.as_deref(),
+        );
         Identite {
             middle_name: controle.ligne("middle_name", self.middle_name.as_deref(), 100),
             birth_date: self.birth_date,
             birth_place: controle.ligne("birth_place", self.birth_place.as_deref(), 120),
             nationality: controle.ligne("nationality", self.nationality.as_deref(), 80),
-            address: controle.libre("address", self.address.as_deref(), 300),
             last_name,
             first_name,
             gender,
-            phone,
-            email,
+            phone: coordonnees.phone,
+            email: coordonnees.email,
+            address: coordonnees.address,
         }
     }
 }
@@ -129,6 +158,8 @@ impl Identite {
             "first_name": self.first_name,
             "gender": self.gender,
             "birth_date": self.birth_date,
+            "birth_place": self.birth_place,
+            "nationality": self.nationality,
             "phone": self.phone,
             "email": self.email,
         })

@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use socle::banc::{Banc, Ecole};
 use uuid::Uuid;
 
 use crate::outils::{
@@ -503,4 +504,113 @@ async fn la_charge_additionne_les_heures_et_signale_les_conflits() {
         INTROUVABLE,
     )
     .await;
+}
+
+/// Emploi du temps publié d'une classe, avec un seul cours.
+async fn planifier(
+    banc: &Banc,
+    ecole: &Ecole,
+    classe: Uuid,
+    (cours, enseignant): (Uuid, Uuid),
+    creneau: Uuid,
+    periode: Option<Uuid>,
+) {
+    sqlx::query(
+        "WITH edt AS (
+             INSERT INTO timetables
+                 (id, tenant_id, academic_year_id, class_id, status, created_by, revision,
+                  academic_period_id)
+             SELECT gen_random_uuid(), $1, $2, $3, 'published', $4, count(*) + 1, $8
+               FROM timetables WHERE tenant_id = $1 AND class_id = $3
+             RETURNING id)
+         INSERT INTO timetable_entries
+             (id, tenant_id, timetable_id, class_subject_id, teacher_id, time_slot_id)
+         SELECT gen_random_uuid(), $1, edt.id, $5, $6, $7 FROM edt",
+    )
+    .bind(banc.tenant)
+    .bind(ecole.annee)
+    .bind(classe)
+    .bind(banc.directeur.user_id)
+    .bind(cours)
+    .bind(enseignant)
+    .bind(creneau)
+    .bind(periode)
+    .execute(&banc.admin)
+    .await
+    .expect("emploi du temps");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn confier_un_cours_a_un_enseignant_deja_pris_a_la_meme_heure_le_signale() {
+    let banc = banc().await;
+    let ecole = banc.ecole().await;
+    let creneaux = [Uuid::now_v7(), Uuid::now_v7()];
+    for (creneau, jour) in creneaux.into_iter().zip([2_i16, 3]) {
+        sqlx::query(
+            "INSERT INTO time_slots (id, tenant_id, day_of_week, start_time, end_time, label)
+             VALUES ($1, $2, $3, '08:20', '09:10', 'Deuxième heure')",
+        )
+        .bind(creneau)
+        .bind(banc.tenant)
+        .bind(jour)
+        .execute(&banc.admin)
+        .await
+        .expect("créneau");
+    }
+    let (kalala, ngoy) = (ecole.enseignant_id, ecole.enseignant_b_id);
+    // Kalala enseigne les mathématiques en A le mardi ; en B, deux cours de Ngoy.
+    planifier(
+        &banc,
+        &ecole,
+        ecole.classe_a,
+        (ecole.cours_a[0], kalala),
+        creneaux[0],
+        None,
+    )
+    .await;
+    for (cours, creneau, periode) in [
+        (ecole.cours_b[0], creneaux[0], ecole.periodes[0]),
+        (ecole.cours_b[1], creneaux[1], ecole.periodes[1]),
+    ] {
+        planifier(
+            &banc,
+            &ecole,
+            ecole.classe_b,
+            (cours, ngoy),
+            creneau,
+            Some(periode),
+        )
+        .await;
+    }
+    let confier = async |cours: Uuid| -> Vec<Value> {
+        let corps = reussir(
+            &banc,
+            &banc.directeur,
+            "POST",
+            "/assignments/courses",
+            json!({ "class_subject_id": cours, "teacher_id": kalala }),
+        )
+        .await;
+        corps["warnings"].as_array().expect("alertes").clone()
+    };
+    // L'affectation est faite, et l'alerte nomme le jour, l'heure et la classe.
+    let alertes = confier(ecole.cours_b[0]).await;
+    let occupe = alertes
+        .iter()
+        .find(|alerte| alerte["code"] == "TEACHER_BUSY")
+        .unwrap_or_else(|| panic!("{alertes:?}"));
+    assert_eq!(
+        occupe["message"],
+        "Kalala Grâce a déjà cours à la même heure : mardi à 8 h 20, Mathématiques en \
+         1re Électronique A."
+    );
+    // Le mercredi, Kalala est libre.
+    let alertes = confier(ecole.cours_b[1]).await;
+    assert!(
+        alertes
+            .iter()
+            .all(|alerte| alerte["code"] != "TEACHER_BUSY"),
+        "{alertes:?}"
+    );
 }

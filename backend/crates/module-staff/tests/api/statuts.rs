@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::outils::{
     banc, compter, cours_accessibles, details, employe, employe_de, id, lire, refuser, reussir,
-    type_contrat, version,
+    role_sur_mesure, type_contrat, version,
 };
 
 async fn changer(banc: &Banc, employe: Uuid, mut corps: Value) -> Value {
@@ -53,6 +53,18 @@ async fn la_suspension_annonce_puis_coupe_l_acces_et_la_reprise_le_rend() {
     let employe = enseignant_sous_contrat(&banc, &ecole).await;
     let informatique = ecole.cours_a[2];
     assert_eq!(acces(&banc, &ecole.enseignant_b).await, StatusCode::OK);
+    sqlx::query(
+        "INSERT INTO tenant_invitations
+             (id, tenant_id, email, role_code, token_hash, status, invited_by, expires_at)
+         VALUES (gen_random_uuid(), $1, 'invitee@example.rdc', 'PARENT',
+                 encode(sha256(convert_to($1::text || 'suspension', 'UTF8')), 'hex'), 'pending',
+                 $2, now() + interval '1 day')",
+    )
+    .bind(banc.tenant)
+    .bind(ecole.enseignant_b.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("invitation en attente");
 
     let apercu = lire(
         &banc,
@@ -66,6 +78,7 @@ async fn la_suspension_annonce_puis_coupe_l_acces_et_la_reprise_le_rend() {
     assert_eq!(apercu["contracts"][0]["effect"], "suspended");
     assert_eq!(apercu["account"]["effect"], "blocked");
     assert_eq!(apercu["account"]["active_sessions"], 1);
+    assert_eq!(apercu["account"]["pending_invitations_sent"], 1);
     // L'aperçu n'écrit rien.
     assert_eq!(acces(&banc, &ecole.enseignant_b).await, StatusCode::OK);
 
@@ -86,7 +99,21 @@ async fn la_suspension_annonce_puis_coupe_l_acces_et_la_reprise_le_rend() {
     assert_eq!(suspendu["teacher"]["status"], "inactive");
     assert_eq!(suspendu["current_contract"]["state"], "suspended");
     assert_eq!(banc.audits("employee.status_changed").await, 1);
-    assert_eq!(banc.audits("iam.user_deactivated").await, 1);
+    let trace: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_events WHERE tenant_id = $1 AND action = 'iam.user_deactivated'",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("une trace");
+    assert_eq!(trace["invitations_revoked"], 1);
+    let invitation: String =
+        sqlx::query_scalar("SELECT status FROM tenant_invitations WHERE invited_by = $1")
+            .bind(ecole.enseignant_b.user_id)
+            .fetch_one(&banc.admin)
+            .await
+            .expect("invitation");
+    assert_eq!(invitation, "revoked");
     assert_eq!(
         acces(&banc, &ecole.enseignant_b).await,
         StatusCode::UNAUTHORIZED
@@ -282,7 +309,7 @@ async fn la_fin_de_collaboration_termine_tout_et_garde_l_historique() {
 #[ignore = "PostgreSQL requis"]
 async fn les_transitions_sont_controlees() {
     let banc = banc().await;
-    let comptable = banc.compte("COMPTABLE").await;
+    let gestionnaire = role_sur_mesure(&banc, &["employee.read", "employee.update"]).await;
     let paul = id(&employe(&banc, "Kasongo", "Paul", "Gardien").await);
     let chemin = format!("/employees/{paul}/status");
     refuser(
@@ -294,10 +321,10 @@ async fn les_transitions_sont_controlees() {
         (StatusCode::CONFLICT, "INVALID_TRANSITION"),
     )
     .await;
-    // Le comptable enregistre un congé, sans effet sur les contrats.
+    // Un congé ne touche pas aux contrats : il s'enregistre sans droit sur eux.
     let conge = reussir(
         &banc,
-        &comptable,
+        &gestionnaire,
         "POST",
         &chemin,
         json!({ "status": "on_leave", "reason": "Maternité", "version": version(&banc, paul).await }),

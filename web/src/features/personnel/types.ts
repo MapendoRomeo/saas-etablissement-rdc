@@ -3,6 +3,7 @@
 import type { Currency } from "@/lib/format";
 
 export type Reference = { id: string; display_name: string };
+export type Matiere = { id: string; name: string };
 export type Auteur = { user_id: string; label: string | null };
 
 export type StatutEmploye =
@@ -68,6 +69,7 @@ export type TypeContrat = {
   name: string;
   description: string | null;
   active: boolean;
+  version: number;
 };
 
 export type RevisionSalaire = {
@@ -149,7 +151,43 @@ export type Enseignant = {
   homeroom_count: number;
   assigned_hours: string;
   contract_hours: string | null;
+  /** Sur la fiche seulement, et absents sans `user.read`. */
+  account?: Employe["account"];
+  invitation?: { email: string; expires_at: string } | null;
+  /** Sans fiche d'employé, et pour qui gère les enseignants. */
+  contact?: {
+    phone: string | null;
+    email: string | null;
+    address: string | null;
+  };
   version: number;
+};
+
+/**
+ * Quelqu'un tient un cours ou une classe à la place d'un autre, pour une période.
+ * `subject` vide : c'est le titulaire de la classe qui est remplacé.
+ */
+export type Remplacement = {
+  id: string;
+  class: Reference;
+  class_subject_id: string | null;
+  subject: Matiere | null;
+  replaced: Reference;
+  substitute: Reference;
+  start_date: string;
+  end_date: string;
+  state: "upcoming" | "current" | "past" | "cancelled";
+  /** Dans la liste des remplacements, pour qui gère les affectations de la classe. */
+  reason?: string;
+};
+
+/** Affectation qui prendra le relais à sa date. */
+export type ChangementPrevu = {
+  id: string;
+  start_date: string;
+  end_date: string | null;
+  version: number;
+  teacher: Reference;
 };
 
 export type Charge = {
@@ -165,6 +203,9 @@ export type Charge = {
   has_contract: boolean;
   difference_hours: string | null;
   balance: "unknown" | "under" | "balanced" | "over";
+  /** Heures à l'emploi du temps, et celles attendues pour les mêmes cours. */
+  planned_hours: string | null;
+  planned_expected_hours: string | null;
   scheduled_slots: number;
   courses: {
     assignment_id: string;
@@ -172,11 +213,26 @@ export type Charge = {
     class_subject_id: string;
     subject: { id: string; name: string };
     weekly_hours: string | null;
+    /** Heures propres à cette personne ; vide : celles du cours. */
+    own_weekly_hours: string | null;
+    /** Vide : la classe n'a pas d'emploi du temps. */
+    planned_hours: string | null;
     scheduled_slots: number;
     start_date: string;
-    status: "active" | "suspended";
+    end_date: string | null;
+    status: "active" | "suspended" | "planned";
+    version: number;
   }[];
-  homerooms: { assignment_id: string; class: Reference; start_date: string }[];
+  homerooms: {
+    assignment_id: string;
+    class: Reference;
+    start_date: string;
+    end_date: string | null;
+    status: "active" | "planned";
+    version: number;
+  }[];
+  /** En cours et à venir : il remplace, ou on le remplace. */
+  replacements: (Remplacement & { role: "substitute" | "replaced" })[];
   hidden_courses: number;
   alerts: { code: string; message: string }[];
 };
@@ -191,6 +247,8 @@ export type EffetsStatut = {
     effect: "suspended" | "ended" | "restored";
   }[];
   homerooms: { assignment_id: string; class: Reference }[];
+  /** Remplacements que ce changement arrête. */
+  replacements: Remplacement[];
   contract_count: number;
   contracts?: {
     id: string;
@@ -202,6 +260,7 @@ export type EffetsStatut = {
   account: {
     effect: "blocked" | "restorable" | "none";
     active_sessions: number;
+    pending_invitations_sent?: number;
     is_family: boolean;
     can_keep_family_access: boolean;
     email?: string;
@@ -217,15 +276,29 @@ export type CoursAffecte = {
     id: string;
     status: "active" | "suspended";
     start_date: string;
+    end_date: string | null;
+    /** Heures propres à cette personne ; vide : celles du cours. */
+    weekly_hours: string | null;
+    version: number;
     teacher: Reference;
   } | null;
+  next: ChangementPrevu | null;
+  replacements: Remplacement[];
 };
 
 export type ClasseAffectations = {
   class: Reference;
   grade: { id: string; name: string };
   editable: boolean;
-  homeroom: { id: string; start_date: string; teacher: Reference } | null;
+  homeroom: {
+    id: string;
+    start_date: string;
+    end_date: string | null;
+    version: number;
+    teacher: Reference;
+  } | null;
+  homeroom_next: ChangementPrevu | null;
+  homeroom_replacements: Remplacement[];
   courses: CoursAffecte[];
   unassigned_count: number;
 };
@@ -248,7 +321,27 @@ export type LigneAffectation = {
   subject?: { id: string; name: string };
   start_date: string;
   end_date: string | null;
-  status: "active" | "suspended" | "replaced" | "ended";
+  status:
+    | "planned"
+    | "active"
+    | "suspended"
+    | "replaced"
+    | "ended"
+    | "cancelled";
+};
+
+/** Ligne de l'historique d'un enseignant, toutes années comprises. */
+export type LigneHistorique = {
+  kind: "homeroom" | "course" | "substitute" | "replaced";
+  id: string;
+  year: { id: string; name: string };
+  class: Reference;
+  subject: Matiere | null;
+  /** Personne remplacée, ou qui remplace. */
+  other: Reference | null;
+  start_date: string;
+  end_date: string | null;
+  status: LigneAffectation["status"] | "dated";
 };
 
 /** Personnes du même nom rendues avec `POSSIBLE_DUPLICATE`. */

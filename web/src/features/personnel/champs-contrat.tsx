@@ -2,6 +2,7 @@
 
 /** Champs d'un contrat, communs à la création d'employé et à sa fiche. */
 
+import Link from "next/link";
 import * as React from "react";
 import { useWatch } from "react-hook-form";
 import { z } from "zod";
@@ -58,45 +59,75 @@ export const enDevise = (devise: string): Currency =>
 export const lireSalaire = (saisie: string, devise: string) =>
   enUniteMineure(saisie, enDevise(devise));
 
-/** Types usuels proposés à une école qui n'en a encore aucun. */
+/** Types usuels, proposés en un geste tant que l'école ne les a pas. */
 const USUELS = [
   { code: "CDI", name: "Contrat à durée indéterminée" },
   { code: "CDD", name: "Contrat à durée déterminée" },
   { code: "VACATION", name: "Vacation" },
 ];
 
-function PremiersTypes() {
+/**
+ * De quoi compléter la liste sans quitter le contrat : les types usuels qui manquent,
+ * et l'écran où se gèrent les autres. Un type que l'école a désactivé ne revient pas.
+ */
+function AjoutTypes({ types }: { types: readonly TypeContrat[] }) {
   const { peut } = usePermissions();
   const creer = useEcriture<(typeof USUELS)[number], TypeContrat>({
     chemin: "/staff/contract-types",
     invalide: ["/staff/contract-types"],
     succes: (type) => `Type de contrat ajouté : ${type.name}.`,
   });
-  return (
-    <Alerte
-      ton="info"
-      titre="Aucun type de contrat n'est encore défini."
-      action={
-        peut("contract.create") ? (
-          <div className="flex flex-wrap gap-2">
-            {USUELS.map((type) => (
-              <Button
-                key={type.code}
-                size="sm"
-                variant="secondary"
-                disabled={creer.isPending}
-                onClick={() => creer.mutate(type)}
-              >
-                Ajouter {type.code}
-              </Button>
-            ))}
-          </div>
-        ) : undefined
-      }
+  const redaction = peut("contract.create");
+  const manquants = redaction
+    ? USUELS.filter(({ code }) => !types.some((type) => type.code === code))
+    : [];
+  const boutons = manquants.map((type) => (
+    <Button
+      key={type.code}
+      size="sm"
+      variant="secondary"
+      disabled={creer.isPending}
+      onClick={() => creer.mutate(type)}
     >
-      <p>Ajoutez ceux que votre établissement utilise.</p>
-      {creer.error ? <AlerteErreur titre={creer.error.message} /> : null}
-    </Alerte>
+      Ajouter {type.code}
+    </Button>
+  ));
+  const erreur = creer.error ? (
+    <AlerteErreur titre={creer.error.message} />
+  ) : null;
+  if (types.length === 0) {
+    return (
+      <Alerte
+        ton="info"
+        titre="Aucun type de contrat n'est encore défini."
+        action={
+          redaction ? (
+            <div className="flex flex-wrap gap-2">{boutons}</div>
+          ) : undefined
+        }
+      >
+        <p>Ajoutez ceux que votre établissement utilise.</p>
+        {erreur}
+      </Alerte>
+    );
+  }
+  if (!redaction) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2 text-small text-texte-2">
+        <span>Un autre type ?</span>
+        {boutons}
+        <Link
+          href="/configuration/listes"
+          target="_blank"
+          className="font-medium text-action underline-offset-4 hover:underline"
+        >
+          Gérer les types de contrat
+          <span className="sr-only"> (nouvel onglet)</span>
+        </Link>
+      </div>
+      {erreur}
+    </div>
   );
 }
 
@@ -135,12 +166,15 @@ export function ChampsContrat({
           }
         />
       ) : null}
-      {types.data && proposes.length === 0 ? <PremiersTypes /> : null}
+      {types.data?.items.length === 0 ? <AjoutTypes types={[]} /> : null}
       <ChampChoix
         nom={`${prefixe}contract_type_id`}
         libelle="Type de contrat"
         options={proposes.map(({ id, name }) => ({ valeur: id, libelle: name }))}
       />
+      {types.data?.items.length ? (
+        <AjoutTypes types={types.data.items} />
+      ) : null}
       <RangeeChamps>
         <ChampDate nom={`${prefixe}start_date`} libelle="Début du contrat" />
         <ChampDate

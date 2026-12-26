@@ -3,16 +3,25 @@
 /**
  * Affectations par classe (US-08-03, US-08-04) : titulaire et enseignant de
  * chaque cours. Tout se fait au clavier : taper un nom, Entrée, et le focus
- * passe au cours suivant sans enseignant.
+ * passe au cours suivant sans enseignant. Le menu de chaque poste porte le reste :
+ * remplacer pour une période, heures et dates, changement à venir.
  */
 
 import * as React from "react";
 import { useSearchParams } from "next/navigation";
-import { History, TriangleAlert, UserRound } from "lucide-react";
+import {
+  CalendarClock,
+  History,
+  TriangleAlert,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
+import { ChoixSegmente } from "@/components/patterns/choix-segmente";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { MenuActions } from "@/components/patterns/menu-actions";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { SelecteurRecherche } from "@/components/patterns/selecteur-recherche";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
@@ -28,12 +37,28 @@ import {
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { CahierMatiere } from "@/features/academic/couleurs";
 import { Pagination } from "@/features/compte/pagination";
+import {
+  DialogueCorrection,
+  DialoguePrevision,
+  type AffectationCorrigee,
+  type PostePrevu,
+} from "@/features/personnel/dialogue-affectation";
+import {
+  DialogueRemplacement,
+  type ObjetConfie,
+} from "@/features/personnel/dialogue-remplacement";
 import { heures, periode, pluriel } from "@/features/personnel/libelles";
+import {
+  ArretRemplacement,
+  datesDuRemplacement,
+} from "@/features/personnel/remplacements";
 import type {
+  ChangementPrevu,
   ClasseAffectations,
   Enseignant,
   LigneAffectation,
   Reference,
+  Remplacement,
   VueAffectations,
 } from "@/features/personnel/types";
 import { useEcriture, useLecture, type PageApi } from "@/lib/api/requetes";
@@ -55,7 +80,15 @@ type Poste = {
     enseignant: Reference;
     suspendu: boolean;
     depuis: string;
+    jusquAu: string | null;
+    /** Heures propres à cette personne ; vide : celles du cours. */
+    heures: string | null;
+    version: number;
   } | null;
+  /** Affectation qui prendra le relais. */
+  prevu: ChangementPrevu | null;
+  /** En cours et à venir. */
+  remplacements: Remplacement[];
   corps: { class_id: string } | { class_subject_id: string };
 };
 
@@ -72,7 +105,12 @@ function postesDe(classe: ClasseAffectations): Poste[] {
         enseignant: classe.homeroom.teacher,
         suspendu: false,
         depuis: classe.homeroom.start_date,
+        jusquAu: classe.homeroom.end_date,
+        heures: null,
+        version: classe.homeroom.version,
       },
+      prevu: classe.homeroom_next,
+      remplacements: classe.homeroom_replacements,
       corps: { class_id: classe.class.id },
     },
     ...classe.courses.map(
@@ -87,7 +125,12 @@ function postesDe(classe: ClasseAffectations): Poste[] {
           enseignant: cours.assignment.teacher,
           suspendu: cours.assignment.status === "suspended",
           depuis: cours.assignment.start_date,
+          jusquAu: cours.assignment.end_date,
+          heures: cours.assignment.weekly_hours,
+          version: cours.assignment.version,
         },
+        prevu: cours.next,
+        remplacements: cours.replacements,
         corps: { class_subject_id: cours.class_subject_id },
       }),
     ),
@@ -96,16 +139,71 @@ function postesDe(classe: ClasseAffectations): Poste[] {
 
 const estPourvu = (poste: Poste) => poste.enPlace?.suspendu === false;
 
+const objetConfie = (
+  poste: Poste,
+  { class: { id, display_name } }: ClasseAffectations,
+): ObjetConfie =>
+  poste.genre === "homeroom"
+    ? { id, genre: "titulariat", libelle: `Titulaire de ${display_name}` }
+    : {
+        id: poste.cle,
+        genre: "cours",
+        libelle: `${poste.libelle}, ${display_name}`,
+      };
+
+/** Ce que tient la même personne dans cette classe : souvent, on remplace tout. */
+function memesMains(poste: Poste, postes: readonly Poste[]): Poste[] {
+  return postes.filter(
+    (autre) =>
+      autre.enPlace &&
+      autre.enPlace.enseignant.id === poste.enPlace?.enseignant.id,
+  );
+}
+
+/** Sous le nom du poste : qui remplace, et qui prendra la suite. */
+function SuitesDuPoste({ poste }: { poste: Poste }) {
+  return (
+    <>
+      {poste.remplacements.map((remplacement) => (
+        <Statut
+          key={remplacement.id}
+          ton="info"
+          icone={UsersRound}
+          // Deux dates et un nom : à 360 px, la ligne se replie au lieu de déborder.
+          className="text-caption whitespace-normal"
+        >
+          {remplacement.substitute.display_name}{" "}
+          {remplacement.state === "current" ? "remplace" : "remplacera"}{" "}
+          {datesDuRemplacement(remplacement)}
+        </Statut>
+      ))}
+      {poste.prevu ? (
+        <Statut
+          ton="info"
+          icone={CalendarClock}
+          className="text-caption whitespace-normal"
+        >
+          {poste.prevu.teacher.display_name} à partir du{" "}
+          {formatDate(poste.prevu.start_date)}
+        </Statut>
+      ) : null}
+    </>
+  );
+}
+
 type Affectation = { poste: Poste; enseignant: Reference };
 type ReponseAffectation = { warnings: { code: string; message: string }[] };
 
 function ClasseOuverte({
   classe,
   annee,
+  sansEnseignant,
   lectureSeule,
 }: {
   classe: ClasseAffectations;
   annee: string;
+  /** Ne montre que les postes à pourvoir. */
+  sansEnseignant: boolean;
   lectureSeule: boolean;
 }) {
   const champs = React.useRef(new Map<string, HTMLInputElement>());
@@ -116,7 +214,16 @@ function ClasseOuverte({
     null,
   );
   const [retrait, setRetrait] = React.useState<Poste | null>(null);
+  const [absence, setAbsence] = React.useState<Poste | null>(null);
+  const [arret, setArret] = React.useState<Remplacement | null>(null);
+  const [correction, setCorrection] =
+    React.useState<AffectationCorrigee | null>(null);
+  const [prevision, setPrevision] = React.useState<PostePrevu | null>(null);
+  const [annulation, setAnnulation] = React.useState<Poste | null>(null);
   const postes = postesDe(classe);
+  const visibles = sansEnseignant
+    ? postes.filter((poste) => !estPourvu(poste))
+    : postes;
   const modifiable = classe.editable && !lectureSeule;
   const relire = ["/staff", "/academics/classes", "/timetable"];
 
@@ -162,6 +269,75 @@ function ClasseOuverte({
     },
   });
 
+  const annuler = useEcriture<Poste>({
+    chemin: (poste) =>
+      `/staff/assignments/${poste.genre}/${poste.prevu?.id}/end`,
+    corps: () => ({}),
+    invalide: relire,
+    succes: "Changement annulé.",
+    apresSucces: () => setAnnulation(null),
+  });
+
+  const actionsDe = (poste: Poste) => {
+    const { enPlace, prevu } = poste;
+    const nomDuPoste =
+      poste.genre === "homeroom"
+        ? `Titulaire de ${classe.class.display_name}`
+        : `${poste.libelle} en ${classe.class.display_name}`;
+    return [
+      enPlace && {
+        libelle: "Remplacer pour une période",
+        surChoix: () => setAbsence(poste),
+      },
+      enPlace &&
+        !enPlace.suspendu && {
+          libelle: poste.genre === "courses" ? "Heures et dates" : "Date de fin",
+          surChoix: () =>
+            setCorrection({
+              id: enPlace.id,
+              genre: poste.genre,
+              libelle: nomDuPoste,
+              enseignant: enPlace.enseignant.display_name,
+              duCours: enPlace.heures ? null : poste.weekly_hours,
+              heures: enPlace.heures,
+              debut: enPlace.depuis,
+              fin: enPlace.jusquAu,
+              version: enPlace.version,
+            }),
+        },
+      !prevu && {
+        libelle: enPlace ? "Prévoir un changement" : "Affecter à des dates",
+        surChoix: () =>
+          setPrevision({
+            genre: poste.genre,
+            libelle: nomDuPoste,
+            corps: poste.corps,
+            duCours: poste.weekly_hours,
+            enPlace:
+              enPlace && !enPlace.suspendu
+                ? {
+                    id: enPlace.id,
+                    enseignant: enPlace.enseignant.display_name,
+                  }
+                : null,
+          }),
+      },
+      ...poste.remplacements.map((remplacement) => ({
+        libelle:
+          remplacement.state === "current"
+            ? `Arrêter le remplacement par ${remplacement.substitute.display_name}`
+            : `Annuler le remplacement ${datesDuRemplacement(remplacement)}`,
+        destructive: true,
+        surChoix: () => setArret(remplacement),
+      })),
+      prevu && {
+        libelle: "Annuler le changement prévu",
+        destructive: true,
+        surChoix: () => setAnnulation(poste),
+      },
+    ];
+  };
+
   function choisir(poste: Poste, enseignant: Enseignant | Reference | null) {
     affecter.reset();
     terminer.reset();
@@ -197,7 +373,11 @@ function ClasseOuverte({
           ))}
         </Alerte>
       ) : null}
-      <p role="status" className="sr-only">
+      {/* Filtré, le poste pourvu quitte la liste : la phrase dit ce qui a été fait. */}
+      <p
+        role="status"
+        className={sansEnseignant ? "text-small font-medium empty:hidden" : "sr-only"}
+      >
         {annonce}
       </p>
       {!modifiable ? (
@@ -209,9 +389,9 @@ function ClasseOuverte({
       ) : null}
       <ul
         aria-label={`Postes de ${classe.class.display_name}`}
-        className="flex flex-col"
+        className="flex flex-col empty:hidden"
       >
-        {postes.map((poste) => {
+        {visibles.map((poste) => {
           const pourvu = estPourvu(poste);
           const enCours =
             affecter.isPending && affecter.variables?.poste.cle === poste.cle;
@@ -219,7 +399,7 @@ function ClasseOuverte({
             <li
               key={poste.cle}
               className={cn(
-                "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2.5 border-b border-separateur py-3 last:border-b-0 md:grid-cols-[minmax(0,1fr)_4rem_minmax(0,20rem)] md:py-2.5",
+                "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2.5 border-b border-separateur py-3 last:border-b-0 md:grid-cols-[minmax(0,1fr)_4rem_minmax(0,22rem)] md:py-2.5",
                 poste.genre === "homeroom" && "pb-4",
               )}
             >
@@ -238,13 +418,13 @@ function ClasseOuverte({
                   <span className="text-small font-semibold">{poste.libelle}</span>
                   {pourvu && poste.enPlace ? (
                     <span className="text-caption text-texte-2">
-                      Depuis le {formatDate(poste.enPlace.depuis)}
+                      {periode(poste.enPlace.depuis, poste.enPlace.jusquAu)}
                     </span>
                   ) : (
                     <Statut
                       ton="warning"
                       icone={TriangleAlert}
-                      className="text-caption"
+                      className="text-caption whitespace-normal"
                     >
                       {poste.enPlace
                         ? `${poste.enPlace.enseignant.display_name} est suspendu`
@@ -253,48 +433,59 @@ function ClasseOuverte({
                           : "Sans enseignant"}
                     </Statut>
                   )}
+                  <SuitesDuPoste poste={poste} />
                 </div>
               </div>
               <span className="text-right text-small text-texte-2 tabular">
                 {poste.genre === "courses" ? heures(poste.weekly_hours) : ""}
               </span>
               {modifiable ? (
-                <SelecteurRecherche<Enseignant | Reference>
-                  ref={(champ) => {
-                    if (champ) champs.current.set(poste.cle, champ);
-                    else champs.current.delete(poste.cle);
-                  }}
-                  className="col-span-2 min-w-0 md:col-span-1"
-                  aria-label={
-                    poste.genre === "homeroom"
-                      ? `Titulaire de ${classe.class.display_name}`
-                      : `Enseignant du cours ${poste.libelle}`
-                  }
-                  chemin="/staff/teachers"
-                  parametres={{ assignable: true, year_id: annee }}
-                  cleDe={(enseignant) => enseignant.id}
-                  libelleDe={(enseignant) => enseignant.display_name}
-                  detailDe={(enseignant) =>
-                    "assigned_hours" in enseignant
-                      ? `${heures(enseignant.assigned_hours)} confiées${
-                          enseignant.contract_hours
-                            ? ` sur ${heures(enseignant.contract_hours)}`
-                            : ""
-                        }`
-                      : null
-                  }
-                  valeur={
-                    enCours
-                      ? (affecter.variables?.enseignant ?? null)
-                      : pourvu && poste.enPlace
-                        ? poste.enPlace.enseignant
+                <div className="col-span-2 flex min-w-0 items-center gap-1 md:col-span-1">
+                  <SelecteurRecherche<Enseignant | Reference>
+                    ref={(champ) => {
+                      if (champ) champs.current.set(poste.cle, champ);
+                      else champs.current.delete(poste.cle);
+                    }}
+                    className="min-w-0 flex-1"
+                    aria-label={
+                      poste.genre === "homeroom"
+                        ? `Titulaire de ${classe.class.display_name}`
+                        : `Enseignant du cours ${poste.libelle}`
+                    }
+                    chemin="/staff/teachers"
+                    parametres={{ assignable: true, year_id: annee }}
+                    cleDe={(enseignant) => enseignant.id}
+                    libelleDe={(enseignant) => enseignant.display_name}
+                    detailDe={(enseignant) =>
+                      "assigned_hours" in enseignant
+                        ? `${heures(enseignant.assigned_hours)} confiées${
+                            enseignant.contract_hours
+                              ? ` sur ${heures(enseignant.contract_hours)}`
+                              : ""
+                          }`
                         : null
-                  }
-                  surChangement={(enseignant) => choisir(poste, enseignant)}
-                  invite="Choisir un enseignant"
-                  aucun="Aucun enseignant disponible ne correspond."
-                  disabled={enCours}
-                />
+                    }
+                    valeur={
+                      enCours
+                        ? (affecter.variables?.enseignant ?? null)
+                        : pourvu && poste.enPlace
+                          ? poste.enPlace.enseignant
+                          : null
+                    }
+                    surChangement={(enseignant) => choisir(poste, enseignant)}
+                    invite="Choisir un enseignant"
+                    aucun="Aucun enseignant disponible ne correspond."
+                    disabled={enCours}
+                  />
+                  <MenuActions
+                    libelle={
+                      poste.genre === "homeroom"
+                        ? `Actions pour le titulaire de ${classe.class.display_name}`
+                        : `Actions pour ${poste.libelle}`
+                    }
+                    actions={actionsDe(poste)}
+                  />
+                </div>
               ) : (
                 <span className="col-span-2 text-small md:col-span-1">
                   {pourvu ? (
@@ -313,6 +504,10 @@ function ClasseOuverte({
           Cette classe n&apos;a pas encore de cours. Ils se définissent dans la
           fiche de la classe.
         </p>
+      ) : visibles.length === 0 ? (
+        <p className="text-small text-texte-2">
+          Tous les cours de cette classe ont un enseignant.
+        </p>
       ) : null}
 
       <ConfirmDialog
@@ -325,12 +520,19 @@ function ClasseOuverte({
         }}
         title={`Remplacer ${remplacement?.poste.enPlace?.enseignant.display_name ?? ""} ?`}
         description={
-          <p>
-            {remplacement?.enseignant.display_name} devient responsable{" "}
-            {remplacement?.poste.objet} en {classe.class.display_name} dès
-            aujourd&apos;hui. {remplacement?.poste.enPlace?.enseignant.display_name}{" "}
-            en perd l&apos;accès, et reste dans l&apos;historique.
-          </p>
+          <>
+            <p>
+              {remplacement?.enseignant.display_name} devient responsable{" "}
+              {remplacement?.poste.objet} en {classe.class.display_name} dès
+              aujourd&apos;hui.{" "}
+              {remplacement?.poste.enPlace?.enseignant.display_name} en perd
+              l&apos;accès, et reste dans l&apos;historique.
+            </p>
+            <p>
+              Pour une absence, choisissez plutôt « Remplacer pour une période »
+              dans le menu de la ligne : tout lui reviendra ensuite.
+            </p>
+          </>
         }
         confirmLabel="Remplacer"
         loading={affecter.isPending}
@@ -364,46 +566,120 @@ function ClasseOuverte({
           if (retrait) terminer.mutate(retrait);
         }}
       />
+      <DialogueRemplacement
+        ouvert={absence !== null}
+        surFermeture={() => setAbsence(null)}
+        remplace={absence?.enPlace?.enseignant.display_name ?? ""}
+        objets={
+          absence
+            ? memesMains(absence, postes).map((poste) =>
+                objetConfie(poste, classe),
+              )
+            : []
+        }
+        preselection={absence ? [objetConfie(absence, classe).id] : []}
+      />
+      <ArretRemplacement
+        remplacement={arret}
+        surFermeture={() => setArret(null)}
+      />
+      <DialogueCorrection
+        affectation={correction}
+        surFermeture={() => setCorrection(null)}
+      />
+      <DialoguePrevision
+        poste={prevision}
+        surFermeture={() => setPrevision(null)}
+      />
+      <ConfirmDialog
+        open={annulation !== null}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) {
+            setAnnulation(null);
+            annuler.reset();
+          }
+        }}
+        title="Annuler le changement prévu ?"
+        description={
+          <p>
+            {annulation?.prevu?.teacher.display_name} ne sera pas responsable{" "}
+            {annulation?.objet} en {classe.class.display_name} à partir du{" "}
+            {annulation?.prevu ? formatDate(annulation.prevu.start_date) : ""}.
+            {annulation?.enPlace
+              ? ` ${annulation.enPlace.enseignant.display_name} continue.`
+              : ""}
+          </p>
+        }
+        confirmLabel="Annuler le changement"
+        cancelLabel="Le garder"
+        variant="destructive"
+        loading={annuler.isPending}
+        error={annuler.error?.message}
+        onConfirm={() => {
+          if (annulation) annuler.mutate(annulation);
+        }}
+      />
     </div>
   );
 }
 
 const STATUTS_HISTORIQUE = {
+  planned: "À venir",
   active: "En cours",
   suspended: "Suspendue",
   replaced: "Remplacée",
   ended: "Terminée",
+  cancelled: "Annulée",
 } as const;
+
+const ETATS_REMPLACEMENT: Record<Remplacement["state"], string> = {
+  upcoming: "À venir",
+  current: "En cours",
+  past: "Terminé",
+  cancelled: "Annulé",
+};
 
 const HISTORIQUE_PAR_PAGE = 50;
 
-function ListeHistorique({
-  genre,
+/** Une ligne de l'historique : qui, quoi et quand, où cela en est. */
+type EntreeHistorique = { nom: string; detail: string; etat: string };
+
+const deLAffectation = (affectation: LigneAffectation): EntreeHistorique => ({
+  nom: affectation.teacher.display_name,
+  detail: `${affectation.subject?.name ?? "Titulaire"} · ${periode(affectation.start_date, affectation.end_date)}`,
+  etat: STATUTS_HISTORIQUE[affectation.status],
+});
+
+const duRemplacement = (remplacement: Remplacement): EntreeHistorique => ({
+  nom: remplacement.substitute.display_name,
+  detail: [
+    remplacement.subject?.name ?? "Titulaire",
+    `à la place de ${remplacement.replaced.display_name}, ${datesDuRemplacement(remplacement)}`,
+    remplacement.reason,
+  ]
+    .filter(Boolean)
+    .join(" · "),
+  etat: ETATS_REMPLACEMENT[remplacement.state],
+});
+
+function ListeHistorique<T extends { id: string }>({
+  chemin,
+  parametres,
   libelle,
   aucun,
-  classe,
-  annee,
+  entree,
 }: {
-  genre: Poste["genre"];
+  chemin: string;
+  parametres: Record<string, string>;
   libelle: string;
   aucun: string;
-  classe: string;
-  annee: string;
+  entree: (ligne: T) => EntreeHistorique;
 }) {
   const [page, setPage] = React.useState(1);
-  const lecture = useLecture<PageApi<LigneAffectation>>(
-    `/staff/assignments/${genre}`,
-    {
-      parametres: {
-        class_id: classe,
-        year_id: annee,
-        status: "all",
-        page,
-        page_size: HISTORIQUE_PAR_PAGE,
-      },
-      garderPrecedent: true,
-    },
-  );
+  const lecture = useLecture<PageApi<T>>(chemin, {
+    parametres: { ...parametres, page, page_size: HISTORIQUE_PAR_PAGE },
+    garderPrecedent: true,
+  });
   return (
     <EtatLecture
       lecture={lecture}
@@ -415,25 +691,21 @@ function ListeHistorique({
       {({ items, total }) => (
         <div className="flex flex-col gap-2">
           <ul aria-label={libelle} className="flex flex-col">
-            {items.map((affectation) => (
-              <li
-                key={affectation.id}
-                className="flex items-start justify-between gap-4 border-b border-separateur py-2.5 text-small last:border-b-0"
-              >
-                <span className="flex flex-col">
-                  <span className="font-medium">
-                    {affectation.teacher.display_name}
+            {items.map((ligne) => {
+              const { nom, detail, etat } = entree(ligne);
+              return (
+                <li
+                  key={ligne.id}
+                  className="flex items-start justify-between gap-4 border-b border-separateur py-2.5 text-small last:border-b-0"
+                >
+                  <span className="flex flex-col">
+                    <span className="font-medium">{nom}</span>
+                    <span className="text-texte-2">{detail}</span>
                   </span>
-                  <span className="text-texte-2">
-                    {affectation.subject?.name ?? "Titulaire"} ·{" "}
-                    {periode(affectation.start_date, affectation.end_date)}
-                  </span>
-                </span>
-                <span className="text-texte-2">
-                  {STATUTS_HISTORIQUE[affectation.status]}
-                </span>
-              </li>
-            ))}
+                  <span className="text-texte-2">{etat}</span>
+                </li>
+              );
+            })}
           </ul>
           <Pagination
             libelle={`Pagination : ${libelle.toLowerCase()}`}
@@ -448,25 +720,36 @@ function ListeHistorique({
 }
 
 function Historique({ classe, annee }: { classe: string; annee: string }) {
+  const deLaClasse = { class_id: classe, year_id: annee };
   return (
     <div className="flex flex-col gap-6">
       <ListeHistorique
-        genre="homeroom"
+        chemin="/staff/assignments/homeroom"
+        parametres={{ ...deLaClasse, status: "all" }}
         libelle="Titulaires"
         aucun="Aucun titulaire n'a encore été désigné."
-        classe={classe}
-        annee={annee}
+        entree={deLAffectation}
       />
       <ListeHistorique
-        genre="courses"
+        chemin="/staff/assignments/courses"
+        parametres={{ ...deLaClasse, status: "all" }}
         libelle="Cours"
         aucun="Aucun cours n'a encore été confié."
-        classe={classe}
-        annee={annee}
+        entree={deLAffectation}
+      />
+      <ListeHistorique
+        chemin="/staff/replacements"
+        parametres={{ ...deLaClasse, state: "all" }}
+        libelle="Remplacements"
+        aucun="Personne n'a encore été remplacé."
+        entree={duRemplacement}
       />
     </div>
   );
 }
+
+/** Valeur du filtre dans l'adresse. */
+const SANS_ENSEIGNANT = "sans-enseignant";
 
 function aPourvoir(classe: ClasseAffectations): string {
   const manques = [
@@ -488,23 +771,72 @@ function Vue({
   const recherche = useSearchParams();
   const [historique, setHistorique] = React.useState(false);
   const demandee = recherche.get("classe");
+  const sansEnseignant = recherche.get("filtre") === SANS_ENSEIGNANT;
+  const incompletes = vue.items.filter((classe) => aPourvoir(classe) !== "");
+  // Son dernier poste pourvu, la classe reste ouverte : une alerte est peut-être à lire.
+  const [premiere, setPremiere] = React.useState(() => incompletes[0]?.class.id);
+  const proposees = sansEnseignant
+    ? vue.items.filter(
+        (classe) =>
+          aPourvoir(classe) !== "" ||
+          classe.class.id === (demandee ?? premiere),
+      )
+    : vue.items;
   const ouverte =
-    vue.items.find(({ class: { id } }) => id === demandee) ??
-    vue.items.find((classe) => aPourvoir(classe) !== "") ??
-    vue.items[0];
-  if (!ouverte) return null;
+    proposees.find(({ class: { id } }) => id === demandee) ??
+    proposees.find(({ class: { id } }) => id === premiere) ??
+    proposees[0];
+  function filtrer(valeur: string) {
+    // La classe ouverte n'a peut-être plus rien à pourvoir.
+    setPremiere(incompletes[0]?.class.id);
+    remplacerParametres({
+      filtre: valeur === SANS_ENSEIGNANT ? SANS_ENSEIGNANT : null,
+      classe: null,
+    });
+  }
+  const filtre = (
+    <ChoixSegmente
+      libelle="Classes à montrer"
+      segments={[
+        { valeur: "toutes", libelle: "Toutes" },
+        {
+          valeur: SANS_ENSEIGNANT,
+          libelle: `Sans enseignant (${incompletes.length})`,
+        },
+      ]}
+      valeur={sansEnseignant ? SANS_ENSEIGNANT : "toutes"}
+      surChangement={filtrer}
+      className="self-start"
+    />
+  );
+  if (!ouverte) {
+    return (
+      <div className="flex flex-col gap-6">
+        {filtre}
+        <EmptyState
+          title="Toutes les classes ont leurs enseignants."
+          action={
+            <Button variant="secondary" onClick={() => filtrer("toutes")}>
+              Voir toutes les classes
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   const ouvrir = (id: string) => remplacerParametres({ classe: id });
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-8">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-x-8">
+      <div className="flex lg:col-span-2">{filtre}</div>
       <div className="min-w-0 lg:hidden">
         <Select value={ouverte.class.id} onValueChange={ouvrir}>
           <SelectTrigger aria-label="Classe">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {vue.items.map((classe) => (
+            {proposees.map((classe) => (
               <SelectItem key={classe.class.id} value={classe.class.id}>
                 {classe.class.display_name}
                 {aPourvoir(classe) ? ` (${aPourvoir(classe)})` : ""}
@@ -518,7 +850,7 @@ function Vue({
         className="hidden lg:block"
       >
         <ul className="-ml-4 flex flex-col gap-1">
-          {vue.items.map((classe) => {
+          {proposees.map((classe) => {
             const manque = aPourvoir(classe);
             const active = classe.class.id === ouverte.class.id;
             return (
@@ -569,6 +901,7 @@ function Vue({
           key={ouverte.class.id}
           classe={ouverte}
           annee={vue.year.id}
+          sansEnseignant={sansEnseignant}
           lectureSeule={lectureSeule}
         />
       </section>
@@ -633,7 +966,9 @@ export function EcranAffectations() {
             />
           }
         >
-          {(vue) => <Vue vue={vue} lectureSeule={lectureSeule} />}
+          {(vue) => (
+            <Vue key={vue.year.id} vue={vue} lectureSeule={lectureSeule} />
+          )}
         </EtatLecture>
       )}
     </CorpsPage>

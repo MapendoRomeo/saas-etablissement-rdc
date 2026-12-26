@@ -155,6 +155,34 @@ pub async fn cours_accessibles(banc: &Banc, compte: &Compte) -> Vec<Uuid> {
     perimetre.cours
 }
 
+/// Membre dont le rôle, propre à l'école, ne porte que ces permissions.
+pub async fn role_sur_mesure(banc: &Banc, permissions: &[&str]) -> Compte {
+    let compte = banc.compte_sans_role().await;
+    sqlx::query(
+        "WITH role AS (
+             INSERT INTO custom_roles
+                 (id, tenant_id, code, name, description, created_by, updated_by)
+             SELECT $1, $2, x.code, x.code, 'Rôle de test', $3, $3
+             FROM (SELECT 'R' || upper(replace($1::text, '-', '')) AS code) x
+             RETURNING id, tenant_id),
+         droits AS (
+             INSERT INTO custom_role_permissions (id, tenant_id, role_id, permission_code)
+             SELECT gen_random_uuid(), tenant_id, id, unnest($4::text[]) FROM role)
+         INSERT INTO membership_role_assignments
+             (id, tenant_id, membership_id, role_kind, custom_role_id, assigned_by)
+         SELECT gen_random_uuid(), tenant_id, $5, 'custom', id, $3 FROM role",
+    )
+    .bind(Uuid::now_v7())
+    .bind(banc.tenant)
+    .bind(banc.directeur.user_id)
+    .bind(permissions)
+    .bind(compte.membership_id)
+    .execute(&banc.admin)
+    .await
+    .expect("rôle de l'école");
+    compte
+}
+
 /// Limite les rôles d'un compte à une classe, comme l'écran des utilisateurs.
 pub async fn limiter(banc: &Banc, compte: &Compte, classe: Uuid) {
     sqlx::query(

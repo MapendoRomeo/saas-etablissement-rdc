@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::outils::{
     banc, code, details, ecrire, employe, employe_de, id, limiter, lire, refuser, reussir,
-    type_contrat, version,
+    role_sur_mesure, type_contrat, version,
 };
 
 const INTROUVABLE: (StatusCode, &str) = (StatusCode::NOT_FOUND, "NOT_FOUND");
@@ -583,8 +583,20 @@ async fn chaque_acces_exige_sa_permission() {
         .await;
     }
 
-    // Le comptable crée un employé, mais ni profil, ni contrat, ni départ.
-    reussir(&banc, &comptable, "POST", "/employees", identite.clone()).await;
+    // Le comptable lit les employés pour les payer ; il n'en crée ni n'en modifie.
+    lire(&banc, &comptable, &format!("/employees/{employe}")).await;
+    refuser(
+        &banc,
+        &comptable,
+        "POST",
+        "/employees",
+        identite.clone(),
+        INTERDIT,
+    )
+    .await;
+    // Créer un employé ne donne ni profil, ni contrat, ni compte : chacun a sa permission.
+    let secretaire = role_sur_mesure(&banc, &["employee.read", "employee.create"]).await;
+    reussir(&banc, &secretaire, "POST", "/employees", identite.clone()).await;
     for (cle, valeur) in [
         ("teacher", json!({ "teacher_type": "both" })),
         ("contract", json!({ "start_date": "2026-09-01" })),
@@ -592,19 +604,22 @@ async fn chaque_acces_exige_sa_permission() {
     ] {
         let mut corps = identite.clone();
         corps[cle] = valeur;
-        refuser(&banc, &comptable, "POST", "/employees", corps, INTERDIT).await;
+        refuser(&banc, &secretaire, "POST", "/employees", corps, INTERDIT).await;
     }
-    refuser(
-        &banc,
-        &comptable,
-        "POST",
-        &format!("/employees/{employe}/status"),
-        json!({
-            "status": "terminated", "reason": "Essai", "version": version(&banc, employe).await,
-        }),
-        INTERDIT,
-    )
-    .await;
+    for compte in [&comptable, &secretaire] {
+        refuser(
+            &banc,
+            compte,
+            "POST",
+            &format!("/employees/{employe}/status"),
+            json!({
+                "status": "terminated", "reason": "Essai",
+                "version": version(&banc, employe).await,
+            }),
+            INTERDIT,
+        )
+        .await;
+    }
     for (chemin, corps) in [
         ("/contract-types", json!({ "code": "CDD", "name": "CDD" })),
         (
@@ -618,10 +633,21 @@ async fn chaque_acces_exige_sa_permission() {
     ] {
         refuser(&banc, &comptable, "POST", chemin, corps, INTERDIT).await;
     }
-    // La bibliothèque lit un nom et un téléphone : ni état civil, ni compte,
-    // ni contrat, ni motif de suspension.
+    // Le bibliothécaire consulte les enseignants, plus le fichier du personnel.
     let bibliothecaire = banc.compte("BIBLIOTHECAIRE").await;
-    let fiche = lire(&banc, &bibliothecaire, &format!("/employees/{employe}")).await;
+    refuser(
+        &banc,
+        &bibliothecaire,
+        "GET",
+        "/employees",
+        Value::Null,
+        INTERDIT,
+    )
+    .await;
+    // Lire les employés donne un nom et un téléphone : ni état civil, ni compte, ni
+    // contrat, ni motif de suspension.
+    let lecteur = role_sur_mesure(&banc, &["employee.read"]).await;
+    let fiche = lire(&banc, &lecteur, &format!("/employees/{employe}")).await;
     for champ in [
         "account",
         "current_contract",

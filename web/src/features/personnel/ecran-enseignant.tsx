@@ -7,10 +7,16 @@
 
 import Link from "next/link";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { CorpsPage, EntetePage } from "@/components/patterns/page";
+import {
+  CorpsPage,
+  EntetePage,
+  ListeDefinitions,
+  SectionPage,
+} from "@/components/patterns/page";
 import { Button } from "@/components/ui/button";
 import { SectionProfilEnseignant } from "@/features/personnel/profil-enseignant";
 import { SectionCharge } from "@/features/personnel/section-charge";
+import { SectionCompteEnseignant } from "@/features/personnel/section-compte";
 import type { Enseignant } from "@/features/personnel/types";
 import { useLecture } from "@/lib/api/requetes";
 import { usePermissions } from "@/lib/session";
@@ -53,7 +59,7 @@ export function EcranFicheEnseignant({ id }: { id: string }) {
                 enseignant={enseignant.id}
                 nom={enseignant.display_name}
               />
-              <div className="xl:border-l xl:border-separateur xl:pl-6">
+              <div className="flex flex-col gap-8 xl:border-l xl:border-separateur xl:pl-6">
                 <SectionProfilEnseignant
                   profil={enseignant}
                   employe={
@@ -65,6 +71,24 @@ export function EcranFicheEnseignant({ id }: { id: string }) {
                       : undefined
                   }
                 />
+                {enseignant.contact ? (
+                  <SectionPage titre="Coordonnées">
+                    <ListeDefinitions
+                      elements={[
+                        {
+                          libelle: "Téléphone",
+                          valeur: enseignant.contact.phone,
+                        },
+                        { libelle: "E-mail", valeur: enseignant.contact.email },
+                        {
+                          libelle: "Adresse",
+                          valeur: enseignant.contact.address,
+                        },
+                      ]}
+                    />
+                  </SectionPage>
+                ) : null}
+                <SectionCompteEnseignant enseignant={enseignant} />
               </div>
             </div>
           </>

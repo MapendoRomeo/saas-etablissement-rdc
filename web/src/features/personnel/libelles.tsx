@@ -67,11 +67,11 @@ export function EtatContratAffiche({ etat }: { etat: EtatContrat }) {
 export const heures = (valeur: string | null) =>
   valeur === null ? "—" : `${formatDecimal(valeur, 1)} h`;
 
-/** Période d'un contrat ou d'une affectation. */
+/** Période d'un contrat ou d'une affectation, passée, en cours ou à venir. */
 export const periode = (debut: string, fin: string | null) =>
   fin
     ? `Du ${formatDate(debut)} au ${formatDate(fin)}`
-    : `Depuis le ${formatDate(debut)}`;
+    : `${debut > aujourdhui() ? "À partir du" : "Depuis le"} ${formatDate(debut)}`;
 
 export const pluriel = (nombre: number, un: string, plusieurs = `${un}s`) =>
   `${nombre} ${nombre > 1 ? plusieurs : un}`;

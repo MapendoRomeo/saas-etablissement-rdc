@@ -1,10 +1,18 @@
 "use client";
 
-/** Cours, classes et charge horaire d'un enseignant (US-08-06). */
+/**
+ * Cours, classes et charge horaire d'un enseignant (US-08-06) : heures confiées,
+ * comparées au contrat et à l'emploi du temps (FR-TCH-006), et ses remplacements.
+ */
 
 import * as React from "react";
 import Link from "next/link";
-import { CircleSlash, TriangleAlert } from "lucide-react";
+import {
+  CalendarClock,
+  CircleSlash,
+  TriangleAlert,
+  UsersRound,
+} from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
 import { Avancement } from "@/components/patterns/avancement";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
@@ -16,8 +24,22 @@ import { Statut } from "@/components/patterns/status-badge";
 import { SOUS_LE_NOM, Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { NomMatiere } from "@/features/academic/couleurs";
-import { heures, pluriel } from "@/features/personnel/libelles";
-import type { Charge } from "@/features/personnel/types";
+import {
+  DialogueCorrection,
+  type AffectationCorrigee,
+} from "@/features/personnel/dialogue-affectation";
+import {
+  DialogueRemplacement,
+  type ObjetConfie,
+} from "@/features/personnel/dialogue-remplacement";
+import { HistoriqueEnseignant } from "@/features/personnel/historique-enseignant";
+import { heures, periode, pluriel } from "@/features/personnel/libelles";
+import {
+  ArretRemplacement,
+  datesDuRemplacement,
+  objetDuRemplacement,
+} from "@/features/personnel/remplacements";
+import type { Charge, Remplacement } from "@/features/personnel/types";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { formatDate, formatDecimal } from "@/lib/format";
 import { useAnnee, usePermissions } from "@/lib/session";
@@ -29,8 +51,85 @@ type Retrait = {
   libelle: string;
 };
 
-function Bilan({ charge }: { charge: Charge }) {
-  const { assigned_hours, contract_hours, balance, scheduled_slots } = charge;
+type Cours = Charge["courses"][number];
+
+/** Heures confiées et heures placées ne disent pas la même chose. */
+const ecartHoraire = ({ weekly_hours, planned_hours, status }: Cours) =>
+  status === "active" &&
+  weekly_hours !== null &&
+  planned_hours !== null &&
+  Number(weekly_hours) !== Number(planned_hours);
+
+/** Ce qu'on peut confier à un remplaçant : ses classes, puis ses cours. */
+export function objetsConfies({ courses, homerooms }: Charge): ObjetConfie[] {
+  return [
+    ...homerooms
+      .filter(({ status }) => status === "active")
+      .map((titulariat): ObjetConfie => ({
+        id: titulariat.class.id,
+        genre: "titulariat",
+        libelle: `Titulaire de ${titulariat.class.display_name}`,
+      })),
+    ...courses
+      .filter(({ status }) => status !== "planned")
+      .map((cours): ObjetConfie => ({
+        id: cours.class_subject_id,
+        genre: "cours",
+        libelle: `${cours.subject.name}, ${cours.class.display_name}`,
+      })),
+  ];
+}
+
+/** Remplacements en cours et à venir, dans les deux sens. */
+export function ListeRemplacements({
+  remplacements,
+  surArret,
+}: {
+  remplacements: Charge["replacements"];
+  surArret?: (remplacement: Remplacement) => void;
+}) {
+  if (remplacements.length === 0) return null;
+  return (
+    <ul className="flex flex-col" aria-label="Remplacements">
+      {remplacements.map((remplacement) => (
+        <li
+          key={remplacement.id}
+          className="flex min-h-11 items-center justify-between gap-3 border-b border-separateur py-2 text-small last:border-b-0"
+        >
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <Statut
+              ton="info"
+              icone={UsersRound}
+              className="whitespace-normal"
+            >
+              {remplacement.role === "substitute"
+                ? `Remplace ${remplacement.replaced.display_name}`
+                : `Remplacé par ${remplacement.substitute.display_name}`}{" "}
+              {datesDuRemplacement(remplacement)}
+            </Statut>
+            <span className="text-texte-2">
+              {objetDuRemplacement(remplacement)}
+            </span>
+          </span>
+          {surArret ? (
+            <Button
+              variant="ghost"
+              aria-label={`${remplacement.state === "current" ? "Arrêter" : "Annuler"} le remplacement : ${objetDuRemplacement(remplacement)}`}
+              onClick={() => surArret(remplacement)}
+            >
+              {remplacement.state === "current" ? "Arrêter" : "Annuler"}
+            </Button>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Bilan({ charge }: { charge: Charge }) {
+  const { assigned_hours, contract_hours, balance, planned_hours } = charge;
+  const manque =
+    Number(charge.planned_expected_hours ?? 0) - Number(planned_hours ?? 0);
   const ecart = Math.abs(Number(charge.difference_hours ?? 0));
   const comparaison = {
     unknown: charge.has_contract
@@ -68,12 +167,20 @@ function Bilan({ charge }: { charge: Charge }) {
       ) : (
         <span className="text-texte-2">{comparaison}</span>
       )}
-      {scheduled_slots > 0 ? (
+      {planned_hours === null ? null : manque === 0 ? (
         <span className="text-texte-2">
-          {pluriel(scheduled_slots, "créneau", "créneaux")} à l&apos;emploi du
-          temps.
+          {heures(planned_hours)} à l&apos;emploi du temps, comme prévu.
         </span>
-      ) : null}
+      ) : (
+        <Statut
+          ton="warning"
+          icone={TriangleAlert}
+          className="whitespace-normal"
+        >
+          {heures(planned_hours)} à l&apos;emploi du temps sur{" "}
+          {heures(charge.planned_expected_hours)} attendues.
+        </Statut>
+      )}
     </div>
   );
 }
@@ -93,6 +200,13 @@ export function SectionCharge({
     { parametres: { year_id: annee?.id } },
   );
   const [retrait, setRetrait] = React.useState<Retrait | null>(null);
+  /** Objets cochés à l'ouverture ; `null` : dialogue fermé. */
+  const [absence, setAbsence] = React.useState<readonly string[] | null>(null);
+  const [arret, setArret] = React.useState<Remplacement | null>(null);
+  const [correction, setCorrection] =
+    React.useState<AffectationCorrigee | null>(null);
+  const [historique, setHistorique] = React.useState(false);
+  const objets = lecture.data ? objetsConfies(lecture.data) : [];
   const terminer = useEcriture<Retrait>({
     chemin: ({ genre, id }) => `/staff/assignments/${genre}/${id}/end`,
     corps: () => ({}),
@@ -106,11 +220,24 @@ export function SectionCharge({
       titre="Affectations et charge"
       aide={annee ? `Année ${annee.name}` : undefined}
       actions={
-        modifiable ? (
-          <Button asChild variant="secondary">
-            <Link href="/personnel/affectations">Affecter des cours</Link>
+        <>
+          <Button variant="ghost" onClick={() => setHistorique(true)}>
+            Historique
           </Button>
-        ) : null
+          {modifiable && objets.length > 0 ? (
+            <Button
+              variant="secondary"
+              onClick={() => setAbsence(objets.map(({ id }) => id))}
+            >
+              Remplacer pour une période
+            </Button>
+          ) : null}
+          {modifiable ? (
+            <Button asChild variant="secondary">
+              <Link href="/personnel/affectations">Affecter des cours</Link>
+            </Button>
+          ) : null}
+        </>
       }
     >
       {!annee ? (
@@ -136,6 +263,10 @@ export function SectionCharge({
                   </ul>
                 </Alerte>
               ) : null}
+              <ListeRemplacements
+                remplacements={charge.replacements}
+                surArret={modifiable ? setArret : undefined}
+              />
               {charge.homerooms.length > 0 ? (
                 <ul className="flex flex-col" aria-label="Classes titulaires">
                   {charge.homerooms.map((titulariat) => (
@@ -149,12 +280,35 @@ export function SectionCharge({
                           {titulariat.class.display_name}
                         </span>{" "}
                         <span className="text-texte-2">
-                          depuis le {formatDate(titulariat.start_date)}
+                          {periode(
+                            titulariat.start_date,
+                            titulariat.end_date,
+                          ).toLowerCase()}
                         </span>
                       </span>
                       <MenuActions
                         libelle={`Actions pour la classe ${titulariat.class.display_name}`}
                         actions={[
+                          modifiable &&
+                            titulariat.status === "active" && {
+                              libelle: "Remplacer pour une période",
+                              surChoix: () => setAbsence([titulariat.class.id]),
+                            },
+                          modifiable && {
+                            libelle: "Date de fin",
+                            surChoix: () =>
+                              setCorrection({
+                                id: titulariat.assignment_id,
+                                genre: "homeroom",
+                                libelle: `Titulaire de ${titulariat.class.display_name}`,
+                                enseignant: nom,
+                                duCours: null,
+                                heures: null,
+                                debut: titulariat.start_date,
+                                fin: titulariat.end_date,
+                                version: titulariat.version,
+                              }),
+                          },
                           modifiable && {
                             libelle: "Mettre fin au titulariat",
                             destructive: true,
@@ -190,7 +344,7 @@ export function SectionCharge({
                     },
                     {
                       cle: "start_date",
-                      titre: "Depuis le",
+                      titre: "Dates",
                       secondaire: true,
                       mobile: "masquee",
                       rendu: (cours) =>
@@ -198,13 +352,30 @@ export function SectionCharge({
                           <Statut ton="warning" icone={CircleSlash}>
                             Suspendu
                           </Statut>
+                        ) : cours.status === "planned" ? (
+                          <Statut ton="info" icone={CalendarClock}>
+                            À partir du {formatDate(cours.start_date)}
+                          </Statut>
                         ) : (
-                          formatDate(cours.start_date)
+                          periode(cours.start_date, cours.end_date)
+                        ),
+                    },
+                    {
+                      cle: "planned_hours",
+                      titre: "Emploi du temps",
+                      alignement: "droite",
+                      rendu: (cours) =>
+                        ecartHoraire(cours) ? (
+                          <Statut ton="warning" icone={TriangleAlert}>
+                            {heures(cours.planned_hours)}
+                          </Statut>
+                        ) : (
+                          heures(cours.planned_hours)
                         ),
                     },
                     {
                       cle: "weekly_hours",
-                      titre: "Heures",
+                      titre: "Confiées",
                       alignement: "droite",
                       mobile: "valeur",
                       rendu: (cours) => heures(cours.weekly_hours),
@@ -216,6 +387,28 @@ export function SectionCharge({
                           <MenuActions
                             libelle={`Actions pour ${cours.subject.name}, ${cours.class.display_name}`}
                             actions={[
+                              cours.status !== "planned" && {
+                                libelle: "Remplacer pour une période",
+                                surChoix: () =>
+                                  setAbsence([cours.class_subject_id]),
+                              },
+                              cours.status !== "suspended" && {
+                                libelle: "Heures et dates",
+                                surChoix: () =>
+                                  setCorrection({
+                                    id: cours.assignment_id,
+                                    genre: "courses",
+                                    libelle: `${cours.subject.name} en ${cours.class.display_name}`,
+                                    enseignant: nom,
+                                    duCours: cours.own_weekly_hours
+                                      ? null
+                                      : cours.weekly_hours,
+                                    heures: cours.own_weekly_hours,
+                                    debut: cours.start_date,
+                                    fin: cours.end_date,
+                                    version: cours.version,
+                                  }),
+                              },
                               {
                                 libelle: "Retirer ce cours",
                                 destructive: true,
@@ -270,6 +463,27 @@ export function SectionCharge({
         onConfirm={() => {
           if (retrait) terminer.mutate(retrait);
         }}
+      />
+      <DialogueRemplacement
+        ouvert={absence !== null}
+        surFermeture={() => setAbsence(null)}
+        remplace={nom}
+        objets={objets}
+        preselection={absence ?? []}
+      />
+      <ArretRemplacement
+        remplacement={arret}
+        surFermeture={() => setArret(null)}
+      />
+      <DialogueCorrection
+        affectation={correction}
+        surFermeture={() => setCorrection(null)}
+      />
+      <HistoriqueEnseignant
+        enseignant={enseignant}
+        nom={nom}
+        ouvert={historique}
+        surFermeture={() => setHistorique(false)}
       />
     </SectionPage>
   );

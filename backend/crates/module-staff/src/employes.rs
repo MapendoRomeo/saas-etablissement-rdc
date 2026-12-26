@@ -545,6 +545,8 @@ async fn numero_libre(op: &mut Operation<'_>, annee: i32) -> Result<String, Erre
 pub struct ModificationEmploye {
     #[serde(flatten)]
     identite: SaisieIdentite,
+    /// Absent : le numéro ne change pas.
+    employee_number: Option<String>,
     function_title: Option<String>,
     hire_date: Option<NaiveDate>,
     version: i64,
@@ -553,6 +555,7 @@ pub struct ModificationEmploye {
 #[derive(sqlx::FromRow)]
 struct Avant {
     person_id: Uuid,
+    employee_number: String,
     status: String,
     function_title: String,
     hire_date: NaiveDate,
@@ -562,12 +565,15 @@ struct Avant {
     first_name: String,
     gender: Option<String>,
     birth_date: Option<NaiveDate>,
+    birth_place: Option<String>,
+    nationality: Option<String>,
     phone: Option<String>,
     email: Option<String>,
     premier_contrat: Option<NaiveDate>,
 }
 
-/// `PUT /staff/employees/{id}` : identité, coordonnées, fonction, embauche.
+/// `PUT /staff/employees/{id}` : identité, coordonnées, numéro, fonction, embauche. Les
+/// fiches de paie déjà émises gardent le numéro qu'elles portaient.
 pub async fn modifier(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -578,9 +584,10 @@ pub async fn modifier(
         .ouvrir_etablissement(&etat, "employee.update")
         .await?;
     let avant: Avant = sqlx::query_as(
-        "SELECT e.person_id, e.status, e.function_title, e.hire_date,
+        "SELECT e.person_id, e.employee_number, e.status, e.function_title, e.hire_date,
                 e.version + p.version AS version,
-                p.last_name, p.middle_name, p.first_name, p.gender, p.birth_date, p.phone, p.email,
+                p.last_name, p.middle_name, p.first_name, p.gender, p.birth_date, p.birth_place,
+                p.nationality, p.phone, p.email,
                 (SELECT min(c.start_date) FROM contracts c
                   WHERE c.tenant_id = e.tenant_id AND c.employee_id = e.id) AS premier_contrat
          FROM employees e
@@ -620,7 +627,17 @@ pub async fn modifier(
     {
         controle.refuser("hire_date", "L'embauche suit la date de naissance.");
     }
+    let employee_number = controle
+        .code("employee_number", saisie.employee_number.as_deref())
+        .unwrap_or_else(|| avant.employee_number.clone());
     controle.verifier()?;
+    if employee_number != avant.employee_number && numero_pris(&mut op, &employee_number).await? {
+        return Err(conflit_champ(
+            "EMPLOYEE_NUMBER_TAKEN",
+            "employee_number",
+            "Ce numéro est déjà attribué.",
+        ));
+    }
     let hire_date = hire_date.unwrap_or(avant.hire_date);
     if let Some(debut) = avant.premier_contrat
         && hire_date > debut
@@ -634,17 +651,29 @@ pub async fn modifier(
 
     personnes::remplacer(&mut op, avant.person_id, &identite).await?;
     sqlx::query(
-        "UPDATE employees SET function_title = $3, hire_date = $4, version = version + 1,
-                updated_at = now()
+        "UPDATE employees SET function_title = $3, hire_date = $4, employee_number = $5,
+                version = version + 1, updated_at = now()
          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acteur.tenant_id())
     .bind(id)
     .bind(&function_title)
     .bind(hire_date)
+    .bind(&employee_number)
     .execute(&mut *op)
-    .await?;
+    .await
+    .map_err(|erreur| {
+        ErreurApi::contrainte(
+            erreur,
+            &[(
+                "employees_number_unique",
+                "EMPLOYEE_NUMBER_TAKEN",
+                "Ce numéro vient d'être attribué.",
+            )],
+        )
+    })?;
     let mut apres = identite.pour_audit();
+    apres["employee_number"] = json!(employee_number);
     apres["function_title"] = json!(function_title);
     apres["hire_date"] = json!(hire_date);
     op.auditer(
@@ -655,8 +684,11 @@ pub async fn modifier(
             "last_name": avant.last_name,
             "middle_name": avant.middle_name,
             "first_name": avant.first_name,
+            "employee_number": avant.employee_number,
             "gender": avant.gender,
             "birth_date": avant.birth_date,
+            "birth_place": avant.birth_place,
+            "nationality": avant.nationality,
             "phone": avant.phone,
             "email": avant.email,
             "function_title": avant.function_title,

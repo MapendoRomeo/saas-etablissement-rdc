@@ -26,6 +26,7 @@ import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Tableau, type Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { DocumentsLies } from "@/features/documents/documents-lies";
 import {
   ChampsContrat,
   SALAIRE_INVALIDE,
@@ -410,7 +411,10 @@ function HistoriqueSalaire({ contrat }: { contrat: Contrat }) {
 
 type Ouverture =
   | { genre: "ajout" }
-  | { genre: "modification" | "fin" | "revision" | "historique"; contrat: Contrat };
+  | {
+      genre: "modification" | "fin" | "revision" | "historique" | "documents";
+      contrat: Contrat;
+    };
 
 const TITRES: Record<Ouverture["genre"], string> = {
   ajout: "Ajouter un contrat",
@@ -418,10 +422,11 @@ const TITRES: Record<Ouverture["genre"], string> = {
   fin: "Terminer le contrat",
   revision: "Réviser le salaire",
   historique: "Historique du salaire",
+  documents: "Documents du contrat",
 };
 
 export function SectionContrats({ employe }: { employe: Employe }) {
-  const { peut } = usePermissions();
+  const { peut, peutTout, souscrit } = usePermissions();
   const [ouverture, setOuverture] = React.useState<Ouverture | null>(null);
   const [aActiver, setAActiver] = React.useState<Contrat | null>(null);
   const lecture = useLecture<{ items: Contrat[] }>(
@@ -558,6 +563,13 @@ export function SectionContrats({ employe }: { employe: Employe }) {
                         surChoix: () =>
                           setOuverture({ genre: "revision", contrat }),
                       },
+                    // Un contrat signé porte un salaire : même droit.
+                    peutTout(["salary.read", "document.read"]) &&
+                      souscrit("documents") && {
+                        libelle: "Documents du contrat",
+                        surChoix: () =>
+                          setOuverture({ genre: "documents", contrat }),
+                      },
                     peut("salary.read") && {
                       libelle: "Historique du salaire",
                       surChoix: () =>
@@ -613,6 +625,13 @@ export function SectionContrats({ employe }: { employe: Employe }) {
             />
           ) : ouverture?.genre === "historique" ? (
             <HistoriqueSalaire contrat={ouverture.contrat} />
+          ) : ouverture?.genre === "documents" ? (
+            <DocumentsLies
+              type="contract"
+              id={ouverture.contrat.id}
+              libelle={`${ouverture.contrat.contract_type.name} de ${employe.display_name}`}
+              titre="Contrat signé et avenants"
+            />
           ) : null}
         </SheetContent>
       </Sheet>

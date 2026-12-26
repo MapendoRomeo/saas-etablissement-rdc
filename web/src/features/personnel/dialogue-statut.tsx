@@ -6,6 +6,7 @@
  */
 
 import * as React from "react";
+import { toast } from "sonner";
 import { z } from "zod";
 import {
   ChampCase,
@@ -26,14 +27,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { DialogueRemplacement } from "@/features/personnel/dialogue-remplacement";
 import { periode, pluriel } from "@/features/personnel/libelles";
+import {
+  datesDuRemplacement,
+  objetDuRemplacement,
+} from "@/features/personnel/remplacements";
+import { objetsConfies } from "@/features/personnel/section-charge";
 import type {
+  Charge,
   EffetsStatut,
   Employe,
   StatutEmploye,
 } from "@/features/personnel/types";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { aujourdhui } from "@/lib/format";
+import { useAnnee, usePermissions } from "@/lib/session";
 
 type Transition = {
   libelle: string;
@@ -73,7 +82,7 @@ const TRANSITIONS: Partial<
     libelle: "Mettre en congé",
     titre: (nom) => `Mettre ${nom} en congé ?`,
     explication:
-      "Son contrat, ses cours et son accès restent en place. Pensez à confier ses cours à un remplaçant si l'absence dure.",
+      "Son contrat, ses cours et son accès restent en place.",
     confirmer: "Mettre en congé",
     motif: "facultatif",
     permission: "employee.update",
@@ -153,6 +162,7 @@ const EFFETS_COURS = {
 
 function ListeEffets({ effets }: { effets: EffetsStatut }) {
   const { courses, homerooms, contracts, contract_count, account } = effets;
+  const { replacements } = effets;
   const lignes: React.ReactNode[] = [
     ...courses.map((cours) => (
       <>
@@ -163,6 +173,15 @@ function ListeEffets({ effets }: { effets: EffetsStatut }) {
     )),
     ...homerooms.map((classe) => (
       <>{classe.class.display_name} : la classe n&apos;aura plus de titulaire</>
+    )),
+    ...replacements.map((remplacement) => (
+      <>
+        {objetDuRemplacement(remplacement)} :{" "}
+        {effets.to === "active"
+          ? // Avec ses dates : un remplacement prévu pour une autre absence s'arrête aussi.
+            `le remplacement par ${remplacement.substitute.display_name} ${datesDuRemplacement(remplacement)} s'arrête`
+          : `ne remplace plus ${remplacement.replaced.display_name}, qui reprend`}
+      </>
     )),
     ...(contracts ?? []).map((contrat) => (
       <>
@@ -184,6 +203,9 @@ function ListeEffets({ effets }: { effets: EffetsStatut }) {
             {account.email ?? "Son compte"} : accès coupé
             {account.active_sessions > 0
               ? `, ${pluriel(account.active_sessions, "session fermée", "sessions fermées")}`
+              : ""}
+            {account.pending_invitations_sent
+              ? `, ${pluriel(account.pending_invitations_sent, "invitation en attente annulée", "invitations en attente annulées")}`
               : ""}
             {account.is_family
               ? ". Cette personne suit aussi un élève : l'espace famille est coupé avec le reste"
@@ -224,12 +246,15 @@ function FormulaireStatut({
   transition,
   effets,
   surFin,
+  surConge,
 }: {
   employe: Employe;
   vers: StatutEmploye;
   transition: Transition;
   effets: EffetsStatut;
   surFin: () => void;
+  /** Après l'enregistrement : proposer de confier ses cours, s'il y a lieu. */
+  surConge: () => void;
 }) {
   const { account } = effets;
   const gardable =
@@ -268,7 +293,10 @@ function FormulaireStatut({
     }),
     invalide: ["/staff", "/payroll", "/academics/classes"],
     succes: "Statut mis à jour.",
-    apresSucces: surFin,
+    apresSucces: () => {
+      surFin();
+      surConge();
+    },
   });
   const enCours = formulaire.formState.isSubmitting;
 
@@ -330,6 +358,45 @@ function FormulaireStatut({
   );
 }
 
+/** Au départ en congé, propose de confier d'un coup tout ce que tient l'enseignant. */
+function RemplacementDuConge({
+  employe,
+  surFermeture,
+}: {
+  employe: Employe;
+  surFermeture: () => void;
+}) {
+  const { annee } = useAnnee();
+  const lecture = useLecture<Charge>(
+    annee && employe.teacher
+      ? `/staff/teachers/${employe.teacher.id}/workload`
+      : null,
+    { parametres: { year_id: annee?.id }, fraicheur: 0 },
+  );
+  const objets = lecture.data ? objetsConfies(lecture.data) : [];
+  // Rien à confier : la proposition se retire, au lieu d'attendre un futur cours.
+  const vide = lecture.isSuccess && objets.length === 0;
+  const illisible = lecture.isError;
+  React.useEffect(() => {
+    if (illisible) {
+      toast.error("Ses cours n'ont pas pu être relus.", {
+        description:
+          "Confiez-les depuis « Affectations et charge », sur sa fiche.",
+      });
+    }
+    if (vide || illisible) surFermeture();
+  }, [vide, illisible, surFermeture]);
+  return (
+    <DialogueRemplacement
+      ouvert={objets.length > 0}
+      surFermeture={surFermeture}
+      remplace={employe.display_name}
+      objets={objets}
+      motif="Congé"
+    />
+  );
+}
+
 export function DialogueStatut({
   employe,
   vers,
@@ -340,49 +407,72 @@ export function DialogueStatut({
   vers: StatutEmploye | null;
   surFermeture: () => void;
 }) {
+  const [conge, setConge] = React.useState(false);
+  const { peut } = usePermissions();
+  const { lectureSeule } = useAnnee();
   const transition = vers
     ? TRANSITIONS[`${employe.status}>${vers}`]
     : undefined;
+  /** Son départ en congé laisse des cours à confier, et cette personne peut le faire. */
+  const remplacable =
+    vers === "on_leave" &&
+    employe.teacher !== null &&
+    peut("assignment.manage") &&
+    !lectureSeule;
   const lecture = useLecture<EffetsStatut>(
     transition ? `/staff/employees/${employe.id}/status-impact` : null,
     // Toujours relu : un cours a pu être confié depuis la dernière ouverture.
     { parametres: { status: vers }, fraicheur: 0 },
   );
   return (
-    <Dialog
-      open={transition !== undefined}
-      onOpenChange={(ouvert) => {
-        if (!ouvert) surFermeture();
-      }}
-    >
-      {transition && vers ? (
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{transition.titre(employe.display_name)}</DialogTitle>
-            <DialogDescription>{transition.explication}</DialogDescription>
-          </DialogHeader>
-          <EtatLecture
-            lecture={lecture}
-            titreErreur="Les conséquences n'ont pas pu être vérifiées."
-            chargement={
-              <p role="status" className="py-4 text-small text-texte-2">
-                Vérification des cours, du contrat et du compte…
-              </p>
-            }
-          >
-            {(effets) => (
-              <FormulaireStatut
-                key={vers}
-                employe={employe}
-                vers={vers}
-                transition={transition}
-                effets={effets}
-                surFin={surFermeture}
-              />
-            )}
-          </EtatLecture>
-        </DialogContent>
+    <>
+      <Dialog
+        open={transition !== undefined}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) surFermeture();
+        }}
+      >
+        {transition && vers ? (
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{transition.titre(employe.display_name)}</DialogTitle>
+              <DialogDescription>
+                {transition.explication}
+                {remplacable
+                  ? " Vous pourrez aussitôt confier ses éventuels cours à un remplaçant."
+                  : null}
+              </DialogDescription>
+            </DialogHeader>
+            <EtatLecture
+              lecture={lecture}
+              titreErreur="Les conséquences n'ont pas pu être vérifiées."
+              chargement={
+                <p role="status" className="py-4 text-small text-texte-2">
+                  Vérification des cours, du contrat et du compte…
+                </p>
+              }
+            >
+              {(effets) => (
+                <FormulaireStatut
+                  key={vers}
+                  employe={employe}
+                  vers={vers}
+                  transition={transition}
+                  effets={effets}
+                  surFin={surFermeture}
+                  surConge={() => setConge(remplacable)}
+                />
+              )}
+            </EtatLecture>
+          </DialogContent>
+        ) : null}
+      </Dialog>
+      {conge ? (
+        <RemplacementDuConge
+          employe={employe}
+          surFermeture={() => setConge(false)}
+        />
       ) : null}
-    </Dialog>
+    </>
   );
 }

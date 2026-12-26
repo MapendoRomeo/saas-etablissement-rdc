@@ -1,5 +1,5 @@
 //! Types de contrat de l'établissement (CDI, CDD, vacation…). Aucun n'est
-//! imposé : l'école crée les siens.
+//! imposé : l'école crée les siens, à tout moment (FR-TNT-009).
 
 use axum::Json;
 use axum::extract::State;
@@ -19,6 +19,7 @@ struct TypeContrat {
     name: String,
     description: Option<String>,
     active: bool,
+    version: i64,
 }
 
 impl TypeContrat {
@@ -29,6 +30,7 @@ impl TypeContrat {
             "name": self.name,
             "description": self.description,
             "active": self.active,
+            "version": self.version,
         })
     }
 }
@@ -39,7 +41,7 @@ pub async fn lister(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
         .ouvrir_avec_une(&etat, &["contract.read", "contract.create"])
         .await?;
     let types: Vec<TypeContrat> = sqlx::query_as(
-        "SELECT id, code, name, description, active FROM contract_types
+        "SELECT id, code, name, description, active, version FROM contract_types
          WHERE tenant_id = $1 ORDER BY active DESC, lower(name), id",
     )
     .bind(acteur.tenant_id())
@@ -57,6 +59,8 @@ pub struct SaisieType {
     description: Option<String>,
     #[serde(default = "actif")]
     active: bool,
+    /// Exigée en modification.
+    version: Option<i64>,
 }
 
 const fn actif() -> bool {
@@ -99,7 +103,7 @@ pub async fn creer(
     let cree: TypeContrat = sqlx::query_as(
         "INSERT INTO contract_types (id, tenant_id, code, name, description, active)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, code, name, description, active",
+         RETURNING id, code, name, description, active, version",
     )
     .bind(Uuid::now_v7())
     .bind(acteur.tenant_id())
@@ -136,7 +140,7 @@ pub async fn modifier(
         .await?;
     let (code, name, description) = saisie.valider()?;
     let avant: TypeContrat = sqlx::query_as(
-        "SELECT id, code, name, description, active FROM contract_types
+        "SELECT id, code, name, description, active, version FROM contract_types
          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(acteur.tenant_id())
@@ -144,11 +148,15 @@ pub async fn modifier(
     .fetch_optional(&mut *op)
     .await?
     .ok_or_else(|| ErreurApi::introuvable("Type de contrat introuvable."))?;
+    if saisie.version != Some(avant.version) {
+        return Err(ErreurApi::version_perimee());
+    }
     let apres: TypeContrat = sqlx::query_as(
         "UPDATE contract_types
-         SET code = $3, name = $4, description = $5, active = $6, updated_at = now()
+         SET code = $3, name = $4, description = $5, active = $6, updated_at = now(),
+             version = version + 1
          WHERE tenant_id = $1 AND id = $2
-         RETURNING id, code, name, description, active",
+         RETURNING id, code, name, description, active, version",
     )
     .bind(acteur.tenant_id())
     .bind(id)

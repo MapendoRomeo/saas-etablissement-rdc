@@ -1,20 +1,27 @@
-//! Rattachement d'un employé à un compte existant de l'établissement
-//! (`persons.user_id`). Ce lien ouvre le périmètre d'un enseignant : il exige
-//! aussi `user.read`, et un compte ne sert qu'à une personne.
+//! Rattachement d'un employé, ou d'un enseignant sans fiche d'employé (FR-TCH-001), à
+//! un compte existant de l'établissement (`persons.user_id`). Ce lien ouvre le périmètre
+//! d'un enseignant : il exige aussi `user.read`, et un compte ne sert qu'à une personne.
+//! Sans compte, l'enseignant s'invite depuis sa fiche ; son acceptation le rattache.
 
 use axum::Json;
-use axum::extract::State;
+use axum::body::to_bytes;
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use socle::audit_matrice::ACTION_INVITATION_REVOKED;
 use socle::{
     Acteur, AppState, Corps, ErreurApi, Operation, Pagination, PaginationLarge, Resultat,
     contient_les_mots, mots_recherche, page,
 };
 use uuid::Uuid;
 
-use crate::commun::{Filtres, Identifiant, exiger_partout, exiger_version, partout};
+use crate::acces;
+use crate::commun::{Controle, Filtres, Identifiant, exiger_partout, exiger_version, partout};
 use crate::employes::fiche;
+use crate::enseignants::profil;
 
 #[derive(Debug, Deserialize)]
 pub struct FiltresComptes {
@@ -52,7 +59,7 @@ pub async fn lister(
     Filtres(pagination): Filtres<PaginationLarge>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "user.read").await?;
-    if !partout(&mut op, "employee.update").await? {
+    if !partout(&mut op, "employee.update").await? && !partout(&mut op, "teacher.manage").await? {
         exiger_partout(&mut op, "employee.create").await?;
     }
     let pagination = Pagination::from(pagination);
@@ -276,4 +283,247 @@ pub async fn detacher(
     let fiche = fiche(&mut op, id).await?;
     op.valider().await?;
     Ok(Json(fiche).into_response())
+}
+
+/// Compte et invitation en attente d'une personne, pour sa fiche. Le compte ne se lit
+/// qu'avec `user.read`.
+pub async fn etat_du_compte(op: &mut Operation<'_>, personne: Uuid) -> Result<Value, ErreurApi> {
+    let compte = acces::compte_de(op, personne).await?;
+    let tenant_id = op.acteur.tenant_id();
+    let invitation: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT i.email, i.expires_at
+         FROM persons p
+         JOIN tenant_invitations i ON i.tenant_id = p.tenant_id AND i.id = p.invitation_id
+         WHERE p.tenant_id = $1 AND p.id = $2 AND p.user_id IS NULL
+           AND i.status = 'pending' AND i.expires_at > now()",
+    )
+    .bind(tenant_id)
+    .bind(personne)
+    .fetch_optional(&mut **op)
+    .await?;
+    Ok(json!({
+        "account": compte.map(|compte| json!({
+            "user_id": compte.user_id,
+            "email": compte.email,
+            "status": compte.statut,
+            "active_sessions": compte.sessions,
+        })),
+        "invitation": invitation.map(|(email, expiration)| json!({
+            "email": email, "expires_at": expiration,
+        })),
+    }))
+}
+
+#[derive(sqlx::FromRow)]
+struct Enseignant {
+    person_id: Uuid,
+    user_id: Option<Uuid>,
+    status: String,
+    version: i64,
+    employe: bool,
+}
+
+/// Enseignant sans fiche d'employé, verrouillé. Celui qui en a une se gère sur elle :
+/// deux portes pour le même compte finiraient par se contredire.
+async fn enseignant_libre(op: &mut Operation<'_>, id: Uuid) -> Result<Enseignant, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let enseignant: Enseignant = sqlx::query_as(
+        "SELECT p.id AS person_id, p.user_id, t.status, t.version,
+                t.employee_id IS NOT NULL AS employe
+         FROM teachers t
+         JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id
+         WHERE t.tenant_id = $1 AND t.id = $2
+         FOR UPDATE OF t, p",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(&mut **op)
+    .await?
+    .ok_or_else(|| ErreurApi::introuvable("Enseignant introuvable."))?;
+    if enseignant.employe {
+        return Err(ErreurApi::conflit(
+            "TEACHER_IS_EMPLOYEE",
+            "Son compte se gère sur sa fiche d'employé.",
+        ));
+    }
+    Ok(enseignant)
+}
+
+/// Le compte se lit avec le profil : un écran ouvert avant ce changement est périmé, et ne
+/// détache pas le compte qu'un collègue vient de rattacher.
+async fn perimer(op: &mut Operation<'_>, enseignant: Uuid) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query(
+        "UPDATE teachers SET version = version + 1, updated_at = now()
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(enseignant)
+    .execute(&mut **op)
+    .await?;
+    Ok(())
+}
+
+fn exiger_actif(enseignant: &Enseignant) -> Result<(), ErreurApi> {
+    if enseignant.status == "active" {
+        return Ok(());
+    }
+    Err(ErreurApi::conflit(
+        "TEACHER_NOT_ACTIVE",
+        "Ce profil enseignant n'est pas actif.",
+    ))
+}
+
+/// `POST /staff/teachers/{id}/account`
+pub async fn rattacher_enseignant(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Corps(saisie): Corps<Rattachement>,
+) -> Resultat {
+    let mut op = acteur.ouvrir_etablissement(&etat, "teacher.manage").await?;
+    exiger_partout(&mut op, "user.read").await?;
+    let enseignant = enseignant_libre(&mut op, id).await?;
+    exiger_actif(&enseignant)?;
+    rattacher_compte(&mut op, enseignant.person_id, saisie.user_id).await?;
+    perimer(&mut op, id).await?;
+    let profil = profil(&mut op, id).await?;
+    op.valider().await?;
+    Ok(Json(profil).into_response())
+}
+
+/// `DELETE /staff/teachers/{id}/account?version=`
+pub async fn detacher_enseignant(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Filtres(saisie): Filtres<Detachement>,
+) -> Resultat {
+    let mut op = acteur.ouvrir_etablissement(&etat, "teacher.manage").await?;
+    exiger_partout(&mut op, "user.read").await?;
+    let enseignant = enseignant_libre(&mut op, id).await?;
+    let Some(compte) = enseignant.user_id else {
+        return Err(ErreurApi::conflit(
+            "NO_ACCOUNT",
+            "Cet enseignant n'a pas de compte rattaché.",
+        ));
+    };
+    exiger_version(saisie.version, enseignant.version)?;
+    sqlx::query(
+        "UPDATE persons SET user_id = NULL, version = version + 1, updated_at = now()
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acteur.tenant_id())
+    .bind(enseignant.person_id)
+    .execute(&mut *op)
+    .await?;
+    perimer(&mut op, id).await?;
+    op.auditer(
+        "teacher.saved",
+        "teacher",
+        Some(id),
+        Some(&json!({ "account_user_id": compte })),
+        Some(&json!({ "account_user_id": null })),
+    )
+    .await?;
+    let profil = profil(&mut op, id).await?;
+    op.valider().await?;
+    Ok(Json(profil).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Invitation {
+    email: Option<String>,
+}
+
+/// `POST /staff/teachers/{id}/invitation` : invite l'enseignant à ouvrir son compte. Le
+/// socle revérifie `user.create`, refuse une adresse déjà membre, audite et envoie
+/// l'e-mail ; la personne garde l'identifiant de l'invitation, que son acceptation
+/// transforme en rattachement (migration 0032).
+pub async fn inviter_enseignant(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    entetes: HeaderMap,
+    Corps(saisie): Corps<Invitation>,
+) -> Resultat {
+    let mut op = acteur.ouvrir_etablissement(&etat, "teacher.manage").await?;
+    exiger_partout(&mut op, "user.create").await?;
+    let mut controle = Controle::default();
+    let email = controle.requis(
+        "email",
+        saisie.email.as_deref(),
+        254,
+        "Indiquez l'adresse e-mail à inviter.",
+    );
+    controle.verifier()?;
+    let enseignant = enseignant_libre(&mut op, id).await?;
+    exiger_actif(&enseignant)?;
+    if enseignant.user_id.is_some() {
+        return Err(ErreurApi::conflit(
+            "PERSON_HAS_ACCOUNT",
+            "Cette personne a déjà un compte.",
+        ));
+    }
+    op.valider().await?;
+
+    let reponse = socle::iam::creer_invitation(
+        State(etat.clone()),
+        Extension(acteur.contexte.clone()),
+        entetes,
+        Json(json!({ "email": email, "role_code": "ENSEIGNANT" })),
+    )
+    .await;
+    if reponse.status() != StatusCode::CREATED {
+        return Err(reponse.into());
+    }
+    let octets = to_bytes(reponse.into_body(), 64 * 1024)
+        .await
+        .map_err(|erreur| ErreurApi::interne(&erreur))?;
+    let invitee: Value =
+        serde_json::from_slice(&octets).map_err(|erreur| ErreurApi::interne(&erreur))?;
+    let invitation: Uuid = invitee["invitation"]["id"]
+        .as_str()
+        .and_then(|texte| texte.parse().ok())
+        .ok_or_else(|| ErreurApi::interne(&"invitation sans identifiant"))?;
+
+    let mut op = acteur.ouvrir_etablissement(&etat, "teacher.manage").await?;
+    // À la même adresse, le socle a déjà annulé la précédente. L'adresse corrigée, elle est
+    // partie chez quelqu'un d'autre, qui ne doit plus pouvoir ouvrir de compte ici.
+    let precedente: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE tenant_invitations i
+         SET status = 'revoked', revoked_at = now(), updated_at = now(), version = i.version + 1
+         FROM persons p
+         WHERE p.tenant_id = $1 AND p.id = $2 AND i.tenant_id = p.tenant_id
+           AND i.id = p.invitation_id AND i.status = 'pending'
+         RETURNING i.id",
+    )
+    .bind(acteur.tenant_id())
+    .bind(enseignant.person_id)
+    .fetch_optional(&mut *op)
+    .await?;
+    if precedente.is_some() {
+        op.auditer(
+            ACTION_INVITATION_REVOKED,
+            "tenant_invitation",
+            precedente,
+            Some(&json!({ "status": "pending" })),
+            Some(&json!({ "status": "revoked", "reason": "address_corrected" })),
+        )
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE persons SET invitation_id = $3, updated_at = now()
+         WHERE tenant_id = $1 AND id = $2 AND user_id IS NULL",
+    )
+    .bind(acteur.tenant_id())
+    .bind(enseignant.person_id)
+    .bind(invitation)
+    .execute(&mut *op)
+    .await?;
+    let mut corps = profil(&mut op, id).await?;
+    op.valider().await?;
+    // Le jeton d'activation n'est jamais relayé : il ne part que par e-mail.
+    corps["invitation_email_sent"] = json!(invitee["invitation_email_sent"] == json!(true));
+    Ok((StatusCode::CREATED, Json(corps)).into_response())
 }

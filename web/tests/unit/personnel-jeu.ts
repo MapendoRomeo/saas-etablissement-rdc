@@ -1,11 +1,13 @@
 /** Réponses d'API du personnel, partagées par les tests de ses écrans. */
 
 import type {
+  Charge,
   Contrat,
   EffetsStatut,
   Employe,
   Enseignant,
   LigneEmploye,
+  Remplacement,
   VueAffectations,
 } from "@/features/personnel/types";
 
@@ -116,7 +118,20 @@ export const enseignant = (
   ...partiel,
 });
 
-export const CHARGE = {
+/** Joël tient les mathématiques de Grâce pendant quelques jours. */
+export const REMPLACEMENT: Remplacement = {
+  id: "r-1",
+  class: { id: "cl-a", display_name: "1re Électronique A" },
+  class_subject_id: "cs-math",
+  subject: { id: "s-1", name: "Mathématiques" },
+  replaced: { id: "t-1", display_name: "Kalala Grâce" },
+  substitute: { id: "t-3", display_name: "Mwamba Joël" },
+  start_date: "2026-11-02",
+  end_date: "2026-11-13",
+  state: "current",
+};
+
+export const CHARGE: Charge = {
   teacher: {
     id: "t-1",
     display_name: "Kalala Grâce",
@@ -131,6 +146,8 @@ export const CHARGE = {
   has_contract: true,
   difference_hours: "2.5",
   balance: "over",
+  planned_hours: "3",
+  planned_expected_hours: "4.0",
   scheduled_slots: 4,
   courses: [
     {
@@ -139,12 +156,17 @@ export const CHARGE = {
       class_subject_id: "cs-1",
       subject: { id: "s-1", name: "Mathématiques" },
       weekly_hours: "4.0",
+      own_weekly_hours: null,
+      planned_hours: "3",
       scheduled_slots: 4,
       start_date: "2026-09-07",
+      end_date: null,
       status: "active",
+      version: 1,
     },
   ],
   homerooms: [],
+  replacements: [],
   hidden_courses: 0,
   alerts: [{ code: "OVERLOAD", message: "22,5 h confiées pour 20 h au contrat." }],
 };
@@ -166,6 +188,7 @@ export const EFFETS: EffetsStatut = {
       class: { id: "cl-b", display_name: "1re Électronique B" },
     },
   ],
+  replacements: [],
   contract_count: 1,
   contracts: [
     {
@@ -179,6 +202,7 @@ export const EFFETS: EffetsStatut = {
   account: {
     effect: "blocked",
     active_sessions: 2,
+    pending_invitations_sent: 1,
     is_family: false,
     can_keep_family_access: false,
     email: "grace@ecole.test",
@@ -199,6 +223,8 @@ export const VUE: VueAffectations = {
       grade: { id: "g-1", name: "1re année" },
       editable: true,
       homeroom: null,
+      homeroom_next: null,
+      homeroom_replacements: [],
       courses: [
         {
           class_subject_id: "cs-math",
@@ -209,8 +235,13 @@ export const VUE: VueAffectations = {
             id: "ta-1",
             status: "active",
             start_date: "2026-09-07",
+            end_date: null,
+            weekly_hours: null,
+            version: 1,
             teacher: { id: "t-1", display_name: "Kalala Grâce" },
           },
+          next: null,
+          replacements: [],
         },
         {
           class_subject_id: "cs-fr",
@@ -218,6 +249,8 @@ export const VUE: VueAffectations = {
           is_optional: false,
           weekly_hours: "5.0",
           assignment: null,
+          next: null,
+          replacements: [],
         },
         {
           class_subject_id: "cs-info",
@@ -228,8 +261,13 @@ export const VUE: VueAffectations = {
             id: "ta-3",
             status: "suspended",
             start_date: "2026-09-07",
+            end_date: null,
+            weekly_hours: null,
+            version: 1,
             teacher: { id: "t-2", display_name: "Ngoy Henri" },
           },
+          next: null,
+          replacements: [],
         },
       ],
       unassigned_count: 2,
@@ -241,8 +279,12 @@ export const VUE: VueAffectations = {
       homeroom: {
         id: "h-1",
         start_date: "2026-09-07",
+        end_date: null,
+        version: 1,
         teacher: { id: "t-2", display_name: "Ngoy Henri" },
       },
+      homeroom_next: null,
+      homeroom_replacements: [],
       courses: [],
       unassigned_count: 0,
     },

@@ -7,7 +7,9 @@ import { z } from "zod";
 import {
   ActionsFormulaire,
   ChampDate,
+  ChampTexte,
   Formulaire,
+  RangeeChamps,
   dateOptionnelle,
   dateRequise,
   emailOptionnel,
@@ -35,7 +37,9 @@ import {
   ChampFonction,
   ChampsIdentite,
 } from "@/features/personnel/ecran-creation";
+import { EmisPourUnEmploye } from "@/features/documents/documents-emis";
 import { DocumentsLies } from "@/features/documents/documents-lies";
+import { HistoriqueDePaie } from "@/features/paie/historique";
 import { STATUTS_EMPLOYE } from "@/features/personnel/libelles";
 import { SectionProfilEnseignant } from "@/features/personnel/profil-enseignant";
 import { ReperesEmploye } from "@/features/personnel/reperes-employe";
@@ -53,9 +57,12 @@ const schemaIdentite = z.object({
   first_name: texteRequis("Indiquez le prénom.", 100),
   gender: z.string().transform((valeur) => valeur || null),
   birth_date: dateOptionnelle(),
+  birth_place: texteOptionnel(120),
+  nationality: texteOptionnel(80),
   phone: texteOptionnel(30),
   email: emailOptionnel(),
   address: texteOptionnel(300),
+  employee_number: texteRequis("Indiquez le numéro d'employé.", 30),
   function_title: texteRequis("Indiquez la fonction.", 120),
   hire_date: dateRequise("Indiquez la date d'embauche."),
 });
@@ -75,9 +82,12 @@ function FormulaireIdentite({
       first_name: employe.person.first_name,
       gender: employe.gender ?? "",
       birth_date: employe.birth_date ?? "",
+      birth_place: employe.birth_place ?? "",
+      nationality: employe.nationality ?? "",
       phone: employe.phone ?? "",
       email: employe.email ?? "",
       address: employe.address ?? "",
+      employee_number: employe.employee_number,
       function_title: employe.function_title,
       hire_date: employe.hire_date,
     },
@@ -85,14 +95,7 @@ function FormulaireIdentite({
   const enregistrer = useEcriture<z.output<typeof schemaIdentite>, Employe>({
     methode: "PUT",
     chemin: `/staff/employees/${employe.id}`,
-    // Lieu de naissance et nationalité ne se saisissent pas ici : renvoyés
-    // tels quels, pour que l'enregistrement ne les efface pas.
-    corps: (saisie) => ({
-      ...saisie,
-      birth_place: employe.birth_place,
-      nationality: employe.nationality,
-      version: employe.version,
-    }),
+    corps: (saisie) => ({ ...saisie, version: employe.version }),
     invalide: ["/staff"],
     succes: "Fiche enregistrée.",
     apresSucces: surFin,
@@ -100,12 +103,19 @@ function FormulaireIdentite({
   return (
     <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
       <ChampsIdentite />
+      <RangeeChamps>
+        <ChampTexte nom="birth_place" libelle="Lieu de naissance" facultatif />
+        <ChampTexte nom="nationality" libelle="Nationalité" facultatif />
+      </RangeeChamps>
       <ChampFonction />
-      <ChampDate
-        nom="hire_date"
-        libelle="Date d'embauche"
-        className="max-w-45"
-      />
+      <RangeeChamps>
+        <ChampDate nom="hire_date" libelle="Date d'embauche" />
+        <ChampTexte
+          nom="employee_number"
+          libelle="Numéro d'employé"
+          aide="Les fiches de paie déjà émises gardent l'ancien."
+        />
+      </RangeeChamps>
       <ActionsFormulaire
         libelle="Enregistrer la fiche"
         surAnnulation={surFin}
@@ -193,6 +203,11 @@ function Fiche({ employe }: { employe: Employe }) {
                           : null,
                       },
                       {
+                        libelle: "Lieu de naissance",
+                        valeur: employe.birth_place,
+                      },
+                      { libelle: "Nationalité", valeur: employe.nationality },
+                      {
                         libelle: "Sexe",
                         valeur:
                           employe.gender === "F"
@@ -226,6 +241,7 @@ function Fiche({ employe }: { employe: Employe }) {
             />
           </SectionPage>
           {peut("contract.read") ? <SectionContrats employe={employe} /> : null}
+          <HistoriqueDePaie employe={employe.id} />
           {employe.teacher && peutUn(["teacher.read", "assignment.manage"]) ? (
             <SectionCharge
               enseignant={employe.teacher.id}
@@ -237,6 +253,7 @@ function Fiche({ employe }: { employe: Employe }) {
             id={employe.id}
             libelle={employe.display_name}
           />
+          <EmisPourUnEmploye id={employe.id} />
         </div>
         <div className="flex min-w-0 flex-col gap-8">
           <SectionCompte employe={employe} />

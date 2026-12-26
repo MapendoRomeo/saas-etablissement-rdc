@@ -8,11 +8,15 @@ mod charge;
 mod commun;
 mod comptes;
 mod contrats;
+mod coordonnees;
 mod echeances;
 mod employes;
 mod enseignants;
+mod historique;
 mod personnes;
+mod remplacements;
 mod revisions;
+mod simultanes;
 mod statuts;
 mod types_contrat;
 
@@ -20,7 +24,7 @@ use axum::Router;
 use axum::routing::{get, post, put};
 use socle::AppState;
 
-pub use echeances::signaler_contrats;
+pub use echeances::{accorder_affectations, signaler_contrats};
 
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {
@@ -60,7 +64,20 @@ pub fn routes() -> Router<AppState> {
             get(enseignants::lire).put(enseignants::modifier),
         )
         .route("/api/v1/staff/teachers/{id}/workload", get(charge::lire))
+        .route("/api/v1/staff/teachers/{id}/history", get(historique::lire))
+        .route(
+            "/api/v1/staff/teachers/{id}/account",
+            post(comptes::rattacher_enseignant).delete(comptes::detacher_enseignant),
+        )
+        .route(
+            "/api/v1/staff/teachers/{id}/invitation",
+            post(comptes::inviter_enseignant),
+        )
         .route("/api/v1/staff/me/workload", get(charge::lire_la_mienne))
+        .route(
+            "/api/v1/staff/me/contact",
+            get(coordonnees::lire).put(coordonnees::modifier),
+        )
         .route(
             "/api/v1/staff/contract-types",
             get(types_contrat::lister).post(types_contrat::creer),
@@ -91,6 +108,10 @@ pub fn routes() -> Router<AppState> {
             get(affectations::lister_titulariats).post(affectations::designer_titulaire),
         )
         .route(
+            "/api/v1/staff/assignments/homeroom/{id}",
+            put(affectations::corriger_titulariat),
+        )
+        .route(
             "/api/v1/staff/assignments/homeroom/{id}/end",
             post(affectations::terminer_titulariat),
         )
@@ -99,7 +120,19 @@ pub fn routes() -> Router<AppState> {
             get(affectations::lister_cours).post(affectations::affecter_cours),
         )
         .route(
+            "/api/v1/staff/assignments/courses/{id}",
+            put(affectations::corriger_cours),
+        )
+        .route(
             "/api/v1/staff/assignments/courses/{id}/end",
             post(affectations::terminer_cours),
+        )
+        .route(
+            "/api/v1/staff/replacements",
+            get(remplacements::lister).post(remplacements::creer),
+        )
+        .route(
+            "/api/v1/staff/replacements/{id}/cancel",
+            post(remplacements::annuler),
         )
 }

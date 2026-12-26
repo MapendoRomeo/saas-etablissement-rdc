@@ -254,8 +254,8 @@ async fn les_montants_ne_sortent_jamais_sans_salary_read() {
         (
             &bibliothecaire,
             vec![
-                "/staff/employees".into(),
-                format!("/staff/employees/{employe}"),
+                "/staff/teachers".into(),
+                format!("/staff/teachers/{}", ecole.enseignant_id),
             ],
         ),
         (
@@ -738,11 +738,29 @@ async fn les_types_de_contrat_sont_ceux_de_l_ecole() {
         &direction,
         "PUT",
         &format!("/contract-types/{cdi}"),
-        json!({ "code": "CDI", "name": "Durée indéterminée", "active": false }),
+        json!({ "code": "CDI", "name": "Durée indéterminée", "active": false, "version": 1 }),
     )
     .await;
-    assert_eq!(inactif["active"], false);
+    assert_eq!(
+        (&inactif["active"], &inactif["version"]),
+        (&json!(false), &json!(2))
+    );
     assert_eq!(banc.audits("contract_type.saved").await, 2);
+    // Une seconde personne partait de l'ancienne version : rien n'est écrasé.
+    refuser(
+        &banc,
+        &direction,
+        "PUT",
+        &format!("/contract-types/{cdi}"),
+        json!({ "code": "CDI", "name": "Contrat sans terme", "version": 1 }),
+        (StatusCode::CONFLICT, "VERSION_CONFLICT"),
+    )
+    .await;
+    // Après le premier type, l'école en ajoute d'autres quand elle veut.
+    let vacation = type_contrat(&banc, "vacation").await;
+    let liste = lire(&banc, &direction, "/contract-types").await;
+    assert_eq!(liste["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(liste["items"][0]["id"], json!(vacation));
     // Un type inactif n'est plus proposé à un nouveau contrat.
     let paul = id(&employe(&banc, "Kasongo", "Paul", "Gardien").await);
     let refus = refuser(

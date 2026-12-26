@@ -12,8 +12,10 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat,
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Filtres, Identifiant, Personne, aujourd_hui, conflit_champ, exiger_version, recherche,
+    Controle, Filtres, Identifiant, Personne, aujourd_hui, conflit_champ, exiger_version, partout,
+    recherche,
 };
+use crate::comptes;
 use crate::personnes::{self, SaisieIdentite};
 
 /// Lecture ouverte à qui gère les affectations : il choisit un enseignant.
@@ -176,6 +178,8 @@ pub struct FiltresEnseignants {
     /// `true` : seulement ceux qu'on peut affecter aujourd'hui.
     assignable: Option<bool>,
     year_id: Option<Uuid>,
+    /// `last_name` par défaut ; voir [`TRIS`].
+    sort: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -284,7 +288,14 @@ macro_rules! enseignants {
 
 const LISTE: &str = concat!(
     enseignants!("*"),
-    " ORDER BY search_name, id LIMIT $8 OFFSET $9"
+    " ORDER BY
+        CASE WHEN $10 = 'code' THEN code END ASC,
+        CASE WHEN $10 = '-code' THEN code END DESC,
+        CASE WHEN $10 = 'assigned_hours' THEN assigned_hours END ASC,
+        CASE WHEN $10 = '-assigned_hours' THEN assigned_hours END DESC,
+        CASE WHEN $10 = '-last_name' THEN search_name END DESC,
+        search_name, id
+      LIMIT $8 OFFSET $9"
 );
 const COMPTE: &str = enseignants!("count(*)");
 
@@ -296,6 +307,10 @@ pub async fn lister(
     Filtres(pagination): Filtres<Pagination>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_avec_une(&etat, &LECTURE).await?;
+    let tri = filtres.sort.as_deref().unwrap_or("last_name");
+    if !TRIS.contains(&tri) {
+        return Err(ErreurApi::validation(vec!["sort : tri inconnu.".into()]));
+    }
     let jour = aujourd_hui(&mut op).await?;
     let mots = recherche(filtres.q.as_deref());
     let total: i64 = sqlx::query_scalar(COMPTE)
@@ -318,6 +333,7 @@ pub async fn lister(
         .bind(jour)
         .bind(pagination.limite())
         .bind(pagination.decalage())
+        .bind(tri)
         .fetch_all(&mut *op)
         .await?;
     op.valider().await?;
@@ -325,7 +341,20 @@ pub async fn lister(
     Ok(Json(page(items, total, &pagination)).into_response())
 }
 
-async fn profil(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
+/// Colonnes de tri de la liste (FR-API-003), `-` devant pour l'ordre inverse.
+const TRIS: [&str; 6] = [
+    "last_name",
+    "-last_name",
+    "code",
+    "-code",
+    "assigned_hours",
+    "-assigned_hours",
+];
+
+/// Profil complet. Le compte et l'invitation en attente n'y figurent qu'avec
+/// `user.read` pour tout l'établissement ; les coordonnées d'un enseignant sans fiche
+/// d'employé, qui ne se lisent nulle part ailleurs, qu'avec `teacher.manage`.
+pub async fn profil(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let jour = aujourd_hui(op).await?;
     let ligne: Option<LigneEnseignant> = sqlx::query_as(LISTE)
@@ -338,11 +367,29 @@ async fn profil(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
         .bind(jour)
         .bind(1_i64)
         .bind(0_i64)
+        .bind("last_name")
         .fetch_optional(&mut **op)
         .await?;
-    ligne
-        .map(|ligne| ligne.en_json())
-        .ok_or_else(|| ErreurApi::introuvable("Enseignant introuvable."))
+    let ligne = ligne.ok_or_else(|| ErreurApi::introuvable("Enseignant introuvable."))?;
+    let mut valeur = ligne.en_json();
+    if partout(op, "user.read").await?
+        && let Value::Object(compte) = comptes::etat_du_compte(op, ligne.personne.person_id).await?
+        && let Some(valeur) = valeur.as_object_mut()
+    {
+        valeur.extend(compte);
+    }
+    if ligne.employee_id.is_none() && partout(op, "teacher.manage").await? {
+        let (phone, email, address): (Option<String>, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT phone, email, address FROM persons WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(tenant_id)
+            .bind(ligne.personne.person_id)
+            .fetch_one(&mut **op)
+            .await?;
+        valeur["contact"] = json!({ "phone": phone, "email": email, "address": address });
+    }
+    Ok(valeur)
 }
 
 /// `GET /staff/teachers/{id}`
@@ -465,9 +512,16 @@ pub async fn modifier(
         "SELECT t.code, t.teacher_type, t.qualifications, t.status, t.version,
                 e.status AS employee_status,
                 (SELECT count(*) FROM teaching_assignments a
-                  WHERE a.tenant_id = t.tenant_id AND a.teacher_id = t.id AND a.status = 'active')
+                  WHERE a.tenant_id = t.tenant_id AND a.teacher_id = t.id
+                    AND a.status IN ('active', 'planned'))
                 + (SELECT count(*) FROM homeroom_assignments h
-                    WHERE h.tenant_id = t.tenant_id AND h.teacher_id = t.id AND h.status = 'active')
+                    WHERE h.tenant_id = t.tenant_id AND h.teacher_id = t.id
+                      AND h.status IN ('active', 'planned'))
+                + (SELECT count(*) FROM assignment_replacements r
+                    WHERE r.tenant_id = t.tenant_id AND r.substitute_id = t.id
+                      AND r.status = 'active'
+                      AND r.end_date >= (SELECT (now() AT TIME ZONE timezone)::date
+                                           FROM tenant_courant()))
                     AS affectations
          FROM teachers t
          LEFT JOIN employees e ON e.tenant_id = t.tenant_id AND e.id = t.employee_id
