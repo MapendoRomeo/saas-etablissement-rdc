@@ -10,6 +10,7 @@ struct Services {
     let authentification: ServiceAuthentification
     let sessions: GestionnaireSession
     let local: EspaceLocal
+    let protecteur: ProtecteurActivite
 
     @MainActor
     init(surFermeture: @escaping @Sendable (MotifFermeture) async -> Void) throws {
@@ -18,18 +19,30 @@ struct Services {
         #else
         let httpLocalPermis = false
         #endif
-        configuration = try ConfigurationApi(
-            adresse: Bundle.main.object(forInfoDictionaryKey: "ApiBaseUrl") as? String,
-            autoriserHttpLocal: httpLocalPermis
+        self.init(
+            configuration: try ConfigurationApi(
+                adresse: Bundle.main.object(forInfoDictionaryKey: "ApiBaseUrl") as? String,
+                autoriserHttpLocal: httpLocalPermis
+            ),
+            transport: TransportURLSession.parDefaut(), coffre: CoffreKeychain(), protecteur: ProtecteurArrierePlan(),
+            racine: URL.applicationSupportDirectory.appending(path: "Donnees", directoryHint: .isDirectory),
+            surFermeture: surFermeture
         )
-        transport = TransportURLSession.parDefaut()
+    }
+
+    @MainActor
+    init(
+        configuration: ConfigurationApi, transport: TransportHttp, coffre: CoffreSession, protecteur: ProtecteurActivite,
+        racine: URL, surFermeture: @escaping @Sendable (MotifFermeture) async -> Void
+    ) {
+        self.configuration = configuration
+        self.transport = transport
+        self.protecteur = protecteur
         client = ClientApi(configuration: configuration, transport: transport, agent: Self.agent)
         authentification = ServiceAuthentification(client: client)
-        sessions = GestionnaireSession(
-            client: client, coffre: CoffreKeychain(), protecteur: ProtecteurArrierePlan(), surFermeture: surFermeture
-        )
+        sessions = GestionnaireSession(client: client, coffre: coffre, protecteur: protecteur, surFermeture: surFermeture)
         local = EspaceLocal(
-            racine: URL.applicationSupportDirectory.appending(path: "Donnees", directoryHint: .isDirectory),
+            racine: racine,
             options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication],
             preparer: { dossier in
                 // Données scolaires : jamais dans une sauvegarde iCloud ou d'ordinateur.
@@ -39,6 +52,12 @@ struct Services {
                 try url.setResourceValues(valeurs)
             }
         )
+    }
+
+    /// Une par session : le serveur lie l'appareil à celle qui l'inscrit.
+    @MainActor
+    func enregistrementPush(_ client: ClientAuthentifie) -> EnregistrementPush {
+        EnregistrementApi(client: client, modele: UIDevice.current.model, environnement: .deCetteConstruction)
     }
 
     /// Reconnu par le serveur comme « iOS » dans la liste des appareils connectés.

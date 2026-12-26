@@ -5,6 +5,7 @@ import SwiftUI
 /// un moyen que l'école n'a pas mis en service n'est pas proposé (US-16-03).
 struct PreferencesNotificationsView: View {
     @StateObject private var reglages: ReglagesNotifications
+    @EnvironmentObject private var push: NotificationsPush
     @State private var canal: CanalNotification = .application
 
     init(service: ServiceNotifications) {
@@ -17,15 +18,15 @@ struct PreferencesNotificationsView: View {
         ) { preferences in
             let canaux = preferences.canauxEnService
             List {
-                if let erreur = reglages.erreur {
-                    Section { MessageDErreur(texte: "Le réglage n’a pas été enregistré. \(erreur)").id(erreur) }
-                }
+                if canaux.contains(.telephone) { EtatPush(push: push) }
                 if canaux.count > 1 {
                     Section {
                         Picker("Moyen", selection: $canal) {
                             ForEach(canaux, id: \.self) { Text($0.libelle).tag($0) }
                         }
                         .pickerStyle(.segmented)
+                    } footer: {
+                        if canal == .application { Text("Un message coupé ici n’est plus envoyé du tout, par aucun moyen.") }
                     }
                 }
                 ForEach(preferences.categories, id: \.code) { categorie in
@@ -44,6 +45,15 @@ struct PreferencesNotificationsView: View {
                 if canaux.count == 1 {
                     Section {} footer: { Text("Pour l’instant, seule l’application vous prévient.") }
                 }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Épinglé : l'interrupteur qui revient en arrière peut être tout en bas de la liste.
+            if let erreur = reglages.erreur {
+                MessageDErreur(texte: "Le réglage n’a pas été enregistré. \(erreur)").id(erreur)
+                    .padding(.horizontal, Mesure.marge)
+                    .padding(.vertical, 8)
+                    .background(TonStatut.danger.fond)
             }
         }
         .navigationTitle("Ce que je reçois")
@@ -102,17 +112,21 @@ struct LigneReglage: View {
             IntituleEtValeur { intitule } valeur: { Text("Toujours").font(.subheadline).foregroundStyle(.secondary) }
                 .accessibilityElement(children: .combine)
         } else {
-            Toggle(isOn: Binding(get: { actif }, set: { changer($0) })) { intitule }
-                .disabled(enCours)
+            Toggle(isOn: Binding(get: { actif && !type.estMuet(canal) }, set: { changer($0) })) { intitule }
+                .disabled(enCours || type.estMuet(canal))
         }
     }
 
     private var intitule: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(type.label)
-            if let description = type.description {
-                Text(description).font(.footnote).foregroundStyle(.secondary)
+            if let precision {
+                Text(precision).font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var precision: String? {
+        type.estMuet(canal) ? "Rien n’est envoyé : ce message est coupé dans l’application." : type.description
     }
 }

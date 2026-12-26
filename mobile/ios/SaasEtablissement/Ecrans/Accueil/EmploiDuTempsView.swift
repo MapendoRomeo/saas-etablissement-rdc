@@ -3,12 +3,18 @@ import SwiftUI
 
 /// Semaine de cours, un jour à la fois.
 struct EmploiDuTempsView: View {
+    let titre: String
     let montrerClasse: Bool
+    let montrerEnseignant: Bool
     @StateObject private var chargeur: Chargeur<EmploiDuTemps>
     @State private var jour = JourCalendaire(date: Date()).jourDeSemaine
 
-    init(ressource: Ressource<EmploiDuTemps>, montrerClasse: Bool) {
+    init(
+        ressource: Ressource<EmploiDuTemps>, titre: String = "Emploi du temps", montrerClasse: Bool, montrerEnseignant: Bool? = nil
+    ) {
+        self.titre = titre
         self.montrerClasse = montrerClasse
+        self.montrerEnseignant = montrerEnseignant ?? !montrerClasse
         _chargeur = StateObject(wrappedValue: Chargeur(ressource))
     }
 
@@ -20,7 +26,7 @@ struct EmploiDuTempsView: View {
                 List {
                     Section {
                         ForEach(emploi.cours(duJour: jourAffiche(emploi))) { cours in
-                            LigneCours(cours: cours, montrerClasse: montrerClasse)
+                            LigneCours(cours: cours, montrerClasse: montrerClasse, montrerEnseignant: montrerEnseignant)
                         }
                     } header: {
                         Picker("Jour", selection: Binding(get: { jourAffiche(emploi) }, set: { jour = $0 })) {
@@ -38,7 +44,7 @@ struct EmploiDuTempsView: View {
                 .listStyle(.plain)
             }
         }
-        .navigationTitle("Emploi du temps")
+        .navigationTitle(titre)
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -52,7 +58,8 @@ struct EmploiDuTempsView: View {
 
 struct LigneCours: View {
     let cours: EmploiDuTemps.Cours
-    let montrerClasse: Bool
+    var montrerClasse = false
+    var montrerEnseignant = false
 
     /// Un cours est un aplat de la couleur de sa matière, la même que dans les notes et sur le site.
     var body: some View {
@@ -61,9 +68,8 @@ struct LigneCours: View {
             Text(cours.subject.name).font(.headline)
             Text([cours.horaire, cours.room?.name].compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline.monospacedDigit())
-            if let complement = montrerClasse ? cours.classe?.displayName : cours.teacher?.displayName {
-                Text(complement).font(.subheadline)
-            }
+            if montrerClasse, let classe = cours.classe { Text(classe.displayName).font(.subheadline) }
+            if montrerEnseignant, let enseignant = cours.teacher { Text(enseignant.displayName).font(.subheadline) }
         }
         .foregroundStyle(aplat.encre)
         .frame(maxWidth: .infinity, alignment: .leading)

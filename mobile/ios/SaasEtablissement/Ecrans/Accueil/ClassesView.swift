@@ -7,9 +7,14 @@ struct ClassesView: View {
     var body: some View {
         ListeDesClasses(service: session.scolarite)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if session.ecrans.contains(.rechercheEleves) {
-                    AccesEnTete(titre: "Chercher un élève", symbole: "magnifyingglass") {
-                        RechercheElevesView(service: session.scolarite)
+                VStack(spacing: 0) {
+                    if session.ecrans.contains(.rechercheEleves) {
+                        AccesEnTete(titre: "Chercher un élève", symbole: "magnifyingglass") { RechercheElevesView(session: session) }
+                    }
+                    if session.ecrans.contains(.emploisDuTemps) {
+                        AccesEnTete(titre: "Semaine d’un enseignant ou d’une salle", symbole: "calendar") {
+                            EmploisConsultablesView(service: session.scolarite)
+                        }
                     }
                 }
             }
@@ -69,7 +74,7 @@ private struct ClasseView: View {
     }
 
     var body: some View {
-        VueChargee(chargeur: chargeur) { eleves in
+        VueChargee(chargeur: chargeur, aussi: { await session.chargerLesPhotos(classe: classe.id) }) { eleves in
             let visibles = eleves.filter { recherche.isEmpty || $0.student.displayName.localizedStandardContains(recherche) }
             List {
                 if session.profil?.aLeModule("timetable") ?? true {
@@ -81,16 +86,13 @@ private struct ClasseView: View {
                 }
                 Section(Pluriel.texte(eleves.count, "élève")) {
                     ForEach(visibles) { eleve in
-                        HStack(spacing: 12) {
-                            Initiales(nom: eleve.student.displayName)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(eleve.student.displayName)
-                                if let matricule = eleve.student.matricule {
-                                    Text(matricule).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                            }
+                        if session.ecrans.contains(.ficheEleve) {
+                            NavigationLink {
+                                FicheEleveView(session: session, eleve: eleve.student, classe: classe)
+                            } label: { LigneEleveInscrit(eleve: eleve.student, photos: session.photos) }
+                        } else {
+                            LigneEleveInscrit(eleve: eleve.student, photos: session.photos)
                         }
-                        .accessibilityElement(children: .combine)
                     }
                     if visibles.isEmpty {
                         Text(eleves.isEmpty ? "Aucun élève n’est inscrit dans cette classe." : "Aucun élève ne correspond.")
@@ -102,5 +104,23 @@ private struct ClasseView: View {
         .searchable(text: $recherche, prompt: "Rechercher un élève")
         .navigationTitle(classe.displayName)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct LigneEleveInscrit: View {
+    let eleve: ReferenceEleve
+    let photos: PhotosDesEleves
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VignetteEleve(eleve: eleve.id, nom: eleve.displayName, photos: photos)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(eleve.displayName)
+                if let matricule = eleve.matricule {
+                    Text(matricule).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

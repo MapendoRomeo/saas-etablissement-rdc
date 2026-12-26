@@ -48,6 +48,7 @@ struct FinancesEnfantView: View {
                             nom: "Facture \(facture.number ?? "")"
                         ) { LigneFacture(facture: facture) }
                         if !facture.echeancesAccordees.isEmpty { EcheancierAccorde(facture: facture) }
+                        if !facture.echeancesOrdinaires.isEmpty { EcheancesOrdinaires(facture: facture) }
                     }
                 }
                 sectionRemises
@@ -113,8 +114,8 @@ struct LigneFacture: View {
             if facture.balanceMinor > 0, facture.balanceMinor != facture.totalMinor {
                 Text("Reste \(facture.solde.texte)").font(.subheadline).foregroundStyle(.secondary)
             }
-            if let echeance = facture.dueDate, facture.balanceMinor > 0, facture.echeancesAccordees.isEmpty {
-                Text("Échéance le \(echeance.court)").font(.subheadline).foregroundStyle(.secondary)
+            if let echeance = facture.echeanceATenir {
+                Text(echeance).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -139,20 +140,40 @@ struct EcheancierAccorde: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            ForEach(facture.echeancesAccordees) { echeance in
-                let montant = facture.montant(echeance)
-                IntituleEtValeur {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(echeance.label)
-                        StatutEnLigne(texte: echeance.etat, ton: echeance.overdue ? .alerte : .neutre, symbole: "clock")
-                    }
-                } valeur: {
-                    Text(montant.texte).monospacedDigit().accessibilityLabel(montant.texteAccessible)
-                }
-                .accessibilityElement(children: .combine)
-            }
+            ForEach(facture.echeancesAccordees) { LigneEcheance(facture: facture, echeance: $0) }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Dates prévues pour toutes les familles, repliées : la facture dit déjà la prochaine.
+struct EcheancesOrdinaires: View {
+    let facture: FinancesEnfant.Facture
+    @State private var ouvert = false
+
+    var body: some View {
+        DisclosureGroup("Les \(facture.echeancesOrdinaires.count) échéances", isExpanded: $ouvert) {
+            ForEach(facture.echeancesOrdinaires) { LigneEcheance(facture: facture, echeance: $0) }
+        }
+        .font(.subheadline)
+    }
+}
+
+struct LigneEcheance: View {
+    let facture: FinancesEnfant.Facture
+    let echeance: FinancesEnfant.Echeance
+
+    var body: some View {
+        let montant = facture.montant(echeance)
+        IntituleEtValeur {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(echeance.label)
+                StatutEnLigne(texte: facture.etat(echeance), ton: echeance.overdue ? .alerte : .neutre, symbole: "clock")
+            }
+        } valeur: {
+            Text(montant.texte).monospacedDigit().accessibilityLabel(montant.texteAccessible)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

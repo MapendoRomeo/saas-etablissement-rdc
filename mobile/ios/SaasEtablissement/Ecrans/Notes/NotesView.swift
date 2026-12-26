@@ -83,6 +83,36 @@ private struct EvaluationsView: View {
     }
 }
 
+/// Ouverte par le rappel de la direction : les évaluations de l'enseignant auxquelles il manque des notes.
+struct NotesACompleterView: View {
+    @ObservedObject var session: SessionDeTravail
+    @StateObject private var chargeur: Chargeur<[Evaluation]>
+
+    init(session: SessionDeTravail) {
+        self.session = session
+        _chargeur = StateObject(wrappedValue: Chargeur(session.notes.rappelees(le: JourCalendaire(date: Date()))))
+    }
+
+    var body: some View {
+        VueChargee(chargeur: chargeur) { evaluations in
+            if evaluations.isEmpty {
+                EtatVide(phrase: "Il ne manque plus aucune note.", symbole: "checkmark.circle")
+            } else {
+                List(evaluations) { evaluation in
+                    NavigationLink {
+                        GrilleNotesView(session: session, evaluation: evaluation)
+                    } label: {
+                        LigneEvaluation(evaluation: evaluation, montrerCours: true)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .navigationTitle("Notes à compléter")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct LigneEvaluation: View {
     let evaluation: Evaluation
     /// Classe et matière, quand la liste mêle plusieurs cours.

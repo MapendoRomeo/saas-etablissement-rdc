@@ -218,23 +218,46 @@ public actor CopieHorsLigne {
     }
 
     public func journee(_ jour: JourCalendaire) -> Lecture<JourneeAppels>? {
+        let feuilles = Dictionary(grouping: contenu.seances.values.filter { $0.date == jour }, by: \.classId)
         let classes = classesActives.map { classe -> ClasseDuJour in
-            let seance = SeanceAppel.journaliere(classe: classe.id, date: jour)
-            let statuts = eleves(classe: classe.id).compactMap { contenu.presences[Self.cle(seance, $0.enrollmentId)]?.status }
-            let resume = contenu.seances[seance.cle].map { copiee in
-                ClasseDuJour.Resume(
-                    id: copiee.id, status: copiee.status,
-                    present: statuts.filter { $0 == .present }.count,
-                    absent: statuts.filter { $0 == .absent || $0 == .justifie }.count,
-                    late: statuts.filter { $0 == .retard }.count,
-                    submittedAt: nil
-                )
-            }
+            let eleves = eleves(classe: classe.id)
+            let resumes = (feuilles[classe.id] ?? []).map { resume($0, eleves) }
             return ClasseDuJour(
-                classe: classe.reference, studentCount: eleves(classe: classe.id).count, canRecord: nil, session: resume
+                classe: classe.reference, studentCount: eleves.count, canRecord: nil,
+                session: resumes.first { $0.moment == .journee }, sessions: resumes
             )
         }
         return lecture(JourneeAppels(date: jour, classes: classes))
+    }
+
+    private func resume(_ feuille: SeanceCopiee, _ eleves: [EleveCopie]) -> ClasseDuJour.Resume {
+        let statuts = eleves.compactMap { contenu.presences[Self.cle(feuille.seance, $0.enrollmentId)]?.status }
+        return ClasseDuJour.Resume(
+            id: feuille.id, status: feuille.status, sessionType: feuille.sessionType, halfDay: feuille.halfDay,
+            slotId: feuille.slotId, slotLabel: nil, startTime: nil, subjectName: nil,
+            present: statuts.filter { $0 == .present }.count,
+            absent: statuts.filter { $0 == .absent || $0 == .justifie }.count,
+            late: statuts.filter { $0 == .retard }.count,
+            submittedAt: nil
+        )
+    }
+
+    /// Cours d'un jour, retrouvés dans l'emploi du temps gardé de l'enseignant.
+    func cours(du jour: JourCalendaire, selon emploi: Lecture<EmploiDuTemps>) -> Lecture<JourneeDeCours> {
+        let cours = emploi.valeur.cours(duJour: jour.jourDeSemaine).compactMap { cours -> CoursAAppeler? in
+            guard let classe = cours.classe, let creneau = cours.slotId else { return nil }
+            let eleves = eleves(classe: classe.id)
+            let feuille = contenu.seances[SeanceAppel.cours(classe: classe.id, date: jour, creneau: creneau).cle]
+            return CoursAAppeler(
+                classe: classe, slot: .init(id: creneau, label: nil, startTime: cours.startTime, endTime: cours.endTime),
+                subject: cours.subject, room: cours.room, teacher: cours.teacher, mine: true,
+                studentCount: eleves.isEmpty ? nil : eleves.count, canRecord: nil, session: feuille.map { resume($0, eleves) }
+            )
+        }
+        return Lecture(
+            valeur: JourneeDeCours(date: jour, items: cours, classesWithoutTimetable: nil),
+            misAJourLe: emploi.misAJourLe, provientDuCache: true
+        )
     }
 
     public func feuille(_ seance: SeanceAppel) -> FeuilleChargee? {
@@ -281,6 +304,25 @@ public actor CopieHorsLigne {
 }
 
 extension Ressource {
+    /// Repli hors ligne quand cette lecture n'a jamais été faite sur l'appareil.
+    func aDefaut(_ repli: @escaping @Sendable () async -> Lecture<Valeur>?) -> Ressource<Valeur> {
+        Ressource(
+            enCache: {
+                if let copie = await enCache() { return copie }
+                return await repli()
+            },
+            charger: {
+                do {
+                    return try await charger()
+                } catch {
+                    let erreur = ErreurApi.depuis(error)
+                    guard erreur.estReseau, let lecture = await repli() else { throw erreur }
+                    return lecture
+                }
+            }
+        )
+    }
+
     /// Complète la lecture en ligne par la copie hors ligne : la plus récente des deux est
     /// montrée d'abord, et sert de repli quand le serveur est injoignable.
     func avecCopie(_ copie: @escaping @Sendable () async -> Lecture<Valeur>?) -> Ressource<Valeur> {

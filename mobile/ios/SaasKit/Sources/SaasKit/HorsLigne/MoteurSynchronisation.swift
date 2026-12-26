@@ -74,7 +74,7 @@ private struct EnvoiPush: Encodable {
         case note(SaisieNote)
 
         private enum Cles: String, CodingKey {
-            case classId, date, sessionType, halfDay, slotId, enrollmentId, status, minutesLate, note
+            case classId, date, sessionType, halfDay, slotId, enrollmentId, status, minutesLate, note, reason
             case evaluationId, score, isAbsent, comment
         }
 
@@ -91,13 +91,15 @@ private struct EnvoiPush: Encodable {
                 try conteneur.encode(saisie.status, forKey: .status)
                 try conteneur.encodeIfPresent(saisie.minutesLate, forKey: .minutesLate)
                 try conteneur.encodeIfPresent(saisie.note, forKey: .note)
+                try conteneur.encodeIfPresent(saisie.reason, forKey: .reason)
             case .note(let saisie):
                 try conteneur.encode(saisie.evaluationId.texteApi, forKey: .evaluationId)
                 try conteneur.encode(saisie.enrollmentId.texteApi, forKey: .enrollmentId)
                 // `null` explicite : une note effacée n'est pas une note oubliée.
                 try conteneur.encode(saisie.score, forKey: .score)
                 try conteneur.encode(saisie.isAbsent, forKey: .isAbsent)
-                try conteneur.encodeIfPresent(saisie.comment, forKey: .comment)
+                // Même règle : pour le serveur, un champ absent laisserait l'ancien commentaire.
+                try conteneur.encode(saisie.comment, forKey: .comment)
             }
         }
     }

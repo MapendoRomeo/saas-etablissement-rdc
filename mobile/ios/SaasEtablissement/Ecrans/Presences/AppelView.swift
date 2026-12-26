@@ -7,22 +7,32 @@ struct AppelView: View {
     let route: RouteAppel
     @StateObject private var modele: ModeleAppel
     @State private var ligneOuverte: LigneChoisie?
+    /// L'appel demandé doublerait un appel déjà fait : rien n'est créé avant que la personne le demande.
+    @State private var aConfirmer: Bool
     @Environment(\.scenePhase) private var scene
+    @Environment(\.ouverturesDeNotification) private var ouvertures
 
     init(session: SessionDeTravail, route: RouteAppel) {
         self.session = session
         self.route = route
         _modele = StateObject(wrappedValue: ModeleAppel(session: session, route: route))
+        _aConfirmer = State(initialValue: !route.recouverts.isEmpty)
     }
 
     var body: some View {
         Group {
-            if let appel = modele.appel {
+            if aConfirmer {
+                AppelsDejaFaits(route: route, peutSaisir: modele.peutSaisir) { aConfirmer = false }
+            } else if !modele.peutSaisir, route.feuille == nil {
+                EtatVide(phrase: "Cet appel n’a pas encore été fait.", symbole: "checklist")
+            } else if let appel = modele.appel {
                 if appel.lignes.isEmpty {
                     EtatVide(phrase: "Aucun élève n’est inscrit dans cette classe.", symbole: "person.3")
                 } else {
                     liste(appel)
                 }
+            } else if modele.erreur?.code == .interdit, route.seance.moment == .cours {
+                EtatVide(phrase: MessagesSynchronisation.coursDUnCollegue, symbole: "lock")
             } else if let erreur = modele.erreur {
                 EtatErreur(erreur: erreur) { Task { await modele.charger() } }
             } else {
@@ -31,12 +41,31 @@ struct AppelView: View {
         }
         .navigationTitle(route.classe.displayName)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await modele.charger() }
+        // Quitter une correction la perdrait sans le dire : on l'enregistre avec son motif, ou on l'annule.
+        .navigationBarBackButtonHidden(modele.correctionEnCours)
+        .toolbar {
+            if modele.correctionEnCours {
+                ToolbarItem(placement: .cancellationAction) { Button("Annuler") { modele.abandonnerLaCorrection() } }
+            }
+        }
+        .task(id: aConfirmer) { if !aConfirmer { await modele.charger() } }
+        .task { await session.chargerLesPhotos(classe: route.classe.id) }
         .onChange(of: session.etatFile) { modele.actualiser($0) }
         .onChange(of: scene) { if $0 != .active { modele.conserver() } }
         .onDisappear { modele.conserver() }
         .sheet(item: $ligneOuverte) { choisie in
             DetailLigneAppel(modele: modele, session: session, id: choisie.id)
+        }
+        // Le détail d'un élève s'écrit au fur et à mesure ; l'appel affiché, lui, serait perdu si la
+        // notification menait à une autre école.
+        .onChange(of: ouvertures) { _ in
+            ligneOuverte = nil
+            modele.conserver()
+        }
+        .sheet(isPresented: $modele.demanderMotif) {
+            MotifDeCorrection(nombre: modele.appel?.nombreDeChangements ?? 0) { motif in
+                Task { await modele.enregistrer(motif: motif) }
+            }
         }
         .alert("Enregistrement impossible", isPresented: $modele.echecEnregistrement) {
             Button("Fermer", role: .cancel) {}
@@ -58,7 +87,7 @@ struct AppelView: View {
         List {
             Section {
                 ForEach(appel.lignes) { ligne in
-                    LigneEleve(ligne: ligne, modifiable: modele.modifiable) { statut in
+                    LigneEleve(ligne: ligne, photos: session.photos, modifiable: modele.modifiable) { statut in
                         modele.definir(statut, pour: ligne.id)
                     } ouvrir: {
                         ligneOuverte = LigneChoisie(id: ligne.id)
@@ -67,6 +96,7 @@ struct AppelView: View {
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(route.jour.titre)
+                    if route.seance.moment != .journee { Text(route.titre) }
                     if modele.modifiable { Text("P présent · A absent · R retard · J justifié") }
                 }
                 .font(.footnote)
@@ -88,6 +118,8 @@ struct AppelView: View {
             Bandeau(ton: .info, symbole: "eye", phrase: modele.etat == .transmise
                 ? "Cet appel est transmis. Demandez une correction à la direction."
                 : "Consultation seule : votre rôle ne permet pas de faire cet appel.")
+        } else if modele.estCorrection {
+            Bandeau(ton: .info, symbole: "pencil", phrase: "Cet appel est validé. Un changement demande un motif.")
         } else if modele.provientDuCache, let date = modele.misAJourLe {
             Bandeau(ton: .alerte, symbole: "wifi.slash", phrase: "Hors ligne. Liste du \(FormatDate.courtAvecHeure(date)).")
         }
@@ -112,8 +144,11 @@ struct AppelView: View {
                         }
                         .buttonStyle(.bordered).controlSize(.large)
                     }
-                    BoutonPrincipal(titre: "Enregistrer l’appel", titreEnCours: "Enregistrement…", enCours: modele.enCours) {
-                        Task { await modele.enregistrer() }
+                    if !modele.estCorrection || appel.estModifie {
+                        BoutonPrincipal(
+                            titre: modele.estCorrection ? "Enregistrer la correction" : "Enregistrer l’appel",
+                            titreEnCours: "Enregistrement…", enCours: modele.enCours
+                        ) { Task { await modele.enregistrer() } }
                     }
                 }
             }
@@ -121,6 +156,7 @@ struct AppelView: View {
         }
         .padding(Mesure.marge)
         .background(.bar)
+        .partieFixe()
     }
 
     @ViewBuilder
@@ -131,6 +167,77 @@ struct AppelView: View {
         if compteurs.sansStatut > 0 {
             Text("À noter \(compteurs.sansStatut)").foregroundStyle(TonStatut.alerte.texte)
         }
+    }
+}
+
+/// Un autre appel couvre déjà cette classe ce jour-là : le lire, plutôt que d'en créer un second
+/// sans le vouloir.
+private struct AppelsDejaFaits: View {
+    let route: RouteAppel
+    let peutSaisir: Bool
+    let continuer: () -> Void
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(route.recouverts) { appel in
+                    NavigationLink(value: RouteAppel(appel, aLaPlaceDe: route)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(appel.titre).font(.headline)
+                            StatutEnLigne(texte: appel.status == .ouverte ? "Commencé" : appel.bilan)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            } header: {
+                Text(route.recouverts.contains(where: \.estFait) ? "Déjà appelée" : "Appel commencé")
+            } footer: {
+                Text(route.seance.moment == .journee
+                    ? "Un appel de la journée compterait à la place de ceux-ci."
+                    : "Une fois validé, l’appel de la journée fait foi : celui de la demi-journée ne compterait pas.")
+            }
+            if peutSaisir {
+                Button("Faire aussi l’appel : \(route.titre.lowercased())", action: continuer)
+            }
+        }
+    }
+}
+
+/// Pourquoi un appel déjà validé change (BR-ATT-04).
+struct MotifDeCorrection: View {
+    let nombre: Int
+    let enregistrer: (String) -> Void
+    @Environment(\.dismiss) private var fermer
+    @State private var saisi = ""
+    @State private var erreur: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Motif", text: $saisi, axis: .vertical).lineLimit(2...5)
+                } header: {
+                    Text("Pourquoi cette correction ?")
+                } footer: {
+                    Text("L’ancienne valeur, la nouvelle et le motif sont conservés.")
+                }
+                Section {
+                    if let erreur { MessageDErreur(texte: erreur) }
+                    BoutonPrincipal(titre: "Enregistrer la correction") {
+                        guard let motif = AppelEnCours.motif(saisi) else {
+                            erreur = "Précisez le motif en quelques mots."
+                            return
+                        }
+                        enregistrer(motif)
+                        fermer()
+                    }
+                }
+            }
+            .navigationTitle(Pluriel.texte(nombre, "élève corrigé", "élèves corrigés"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuler") { fermer() } } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -150,9 +257,11 @@ final class ModeleAppel: ObservableObject {
     @Published private(set) var autoriseParLeServeur: Bool?
     @Published private(set) var enCours = false
     @Published var confirmerIncomplet = false
+    @Published var demanderMotif = false
     @Published var echecEnregistrement = false
 
     let peutSaisir: Bool
+    private let peutCorriger: Bool
     private let session: SessionDeTravail
     private let route: RouteAppel
     private let seance: SeanceAppel
@@ -161,11 +270,21 @@ final class ModeleAppel: ObservableObject {
     init(session: SessionDeTravail, route: RouteAppel) {
         self.session = session
         self.route = route
-        seance = .journaliere(classe: route.classe.id, date: route.jour)
+        seance = route.seance
         peutSaisir = route.peutSaisir && (session.profil?.peut("attendance.create") ?? false)
+        peutCorriger = session.profil?.peut("attendance.update") ?? false
     }
 
-    var modifiable: Bool { peutSaisir && etat != .verrouillee && autoriseParLeServeur != false }
+    var modifiable: Bool {
+        peutSaisir && etat != .verrouillee && (autoriseParLeServeur ?? !route.droitAVerifier) && (!estCorrection || peutCorriger)
+    }
+
+    /// L'appel est déjà validé : ce qui change ensuite est une correction.
+    var estCorrection: Bool { etat == .transmise }
+
+    var correctionEnCours: Bool { estCorrection && modifiable && appel?.estModifie == true }
+
+    func abandonnerLaCorrection() { appel?.abandonnerLesChangements() }
 
     func charger() async {
         guard !chargement, appel?.estModifie != true else { return }
@@ -181,7 +300,7 @@ final class ModeleAppel: ObservableObject {
             let file = await session.file.courant
             guard appel?.estModifie != true else { return }
             appel = AppelEnCours(seance: seance, feuille: feuille.lignes, file: file)
-            etat = feuille.etat
+            etat = Self.etat(feuille.etat, validee: file.estValidee(seance))
             misAJourLe = feuille.misAJourLe
             provientDuCache = feuille.provientDuCache
             autoriseParLeServeur = feuille.estModifiable
@@ -193,7 +312,13 @@ final class ModeleAppel: ObservableObject {
     }
 
     private func lire() async throws -> FeuilleChargee {
-        if peutSaisir { return try await session.presences.ouvrir(seance) }
+        if peutSaisir {
+            do {
+                return try await session.presences.ouvrir(seance)
+            } catch let refus where ErreurApi.depuis(refus).code == .interdit && route.feuille != nil {
+                // Le cours d'un collègue, parmi les appels déjà faits : il se lit sans se faire.
+            }
+        }
         guard let id = route.feuille else {
             return FeuilleChargee(etat: .ouverte, estModifiable: false, lignes: [], misAJourLe: Date(), provientDuCache: false)
         }
@@ -204,7 +329,15 @@ final class ModeleAppel: ObservableObject {
         )
     }
 
-    func actualiser(_ file: EtatFile) { appel?.actualiser(file) }
+    /// Sans réseau, la feuille relue peut dater d'avant la validation : l'appareil se souvient de l'avoir envoyée.
+    private static func etat(_ lu: EtatSeance, validee: Bool) -> EtatSeance {
+        lu == .ouverte && validee ? .transmise : lu
+    }
+
+    func actualiser(_ file: EtatFile) {
+        appel?.actualiser(file)
+        etat = Self.etat(etat, validee: file.estValidee(seance))
+    }
 
     func definir(_ statut: StatutPresence, pour id: UUID) { appel?.definir(statut, pour: id) }
     func definirRetard(_ minutes: Int?, pour id: UUID) { appel?.definirRetard(minutes: minutes, pour: id) }
@@ -214,13 +347,20 @@ final class ModeleAppel: ObservableObject {
 
     /// Quitter l'écran ou l'application garde les statuts déjà posés, sans clôturer l'appel.
     func conserver() {
-        guard modifiable, !enCours, let appel, appel.estModifie else { return }
+        guard modifiable, !estCorrection, !enCours, let appel, appel.estModifie else { return }
         Task { await ecrire(appel, clore: false) }
     }
 
     /// Écrit sur l'appareil, puis envoie dès que possible. L'appel n'est clôturé que complet.
-    func enregistrer(incomplet: Bool = false) async {
+    func enregistrer(incomplet: Bool = false, motif: String? = nil) async {
         guard !enCours, let appel else { return }
+        if estCorrection {
+            guard let motif else {
+                demanderMotif = appel.estModifie
+                return
+            }
+            return await ecrire(appel, clore: false, motif: motif)
+        }
         let complet = appel.compteurs.estComplet
         if !complet, !incomplet {
             confirmerIncomplet = true
@@ -229,13 +369,14 @@ final class ModeleAppel: ObservableObject {
         await ecrire(appel, clore: complet && etat == .ouverte)
     }
 
-    private func ecrire(_ appel: AppelEnCours, clore: Bool) async {
+    private func ecrire(_ appel: AppelEnCours, clore: Bool, motif: String? = nil) async {
         enCours = true
         defer { enCours = false }
         do {
             try await session.enregistrer(
-                appel.aEnregistrer,
-                sujet: "Présences · \(route.classe.displayName) · \(route.jour.court)",
+                appel.aEnregistrer(motif: motif),
+                sujet: "Présences · \(route.classe.displayName) · \(route.jour.court)"
+                    + (seance.moment == .journee ? "" : " · \(route.titre)"),
                 transmettre: clore ? seance : nil
             )
             self.appel?.actualiser(session.etatFile)
@@ -268,8 +409,9 @@ final class ModeleAppel: ObservableObject {
 }
 
 /// Un élève et son statut. Aux grandes tailles de texte, le sélecteur passe sous le nom.
-private struct LigneEleve: View {
+struct LigneEleve: View {
     let ligne: AppelEnCours.Ligne
+    let photos: PhotosDesEleves
     let modifiable: Bool
     let choisir: (StatutPresence) -> Void
     let ouvrir: () -> Void
@@ -277,12 +419,28 @@ private struct LigneEleve: View {
     @Environment(\.dynamicTypeSize) private var taille
     @Environment(\.horizontalSizeClass) private var largeur
 
+    /// Place qu'il faut pour que la photo ne coupe pas les mots du nom. Un iPhone de 320 points ou un texte agrandi ne l'ont
+    /// pas : la photo s'y voit en touchant l'élève.
+    @ScaledMetric(relativeTo: .body) private var largeurAvecPhoto: CGFloat = 330
+
     var body: some View {
-        let disposition = taille.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-        disposition {
-            Button(action: ouvrir) {
+        if taille.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) { contenu(avecPhoto: false) }.padding(.vertical, 2)
+        } else {
+            // Le choix ne dépend que de la largeur, jamais du nom : toutes les lignes s'alignent.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { contenu(avecPhoto: true) }.frame(idealWidth: largeurAvecPhoto, maxWidth: .infinity)
+                HStack(spacing: 8) { contenu(avecPhoto: false) }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    @ViewBuilder
+    private func contenu(avecPhoto: Bool) -> some View {
+        Button(action: ouvrir) {
+            HStack(spacing: 8) {
+                if avecPhoto { VignetteEleve(eleve: ligne.eleve.id, nom: ligne.eleve.displayName, photos: photos, taille: .serree) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ligne.eleve.displayName)
                         .font(.body)
@@ -290,18 +448,17 @@ private struct LigneEleve: View {
                         .multilineTextAlignment(.leading)
                     detail
                 }
-                .frame(maxWidth: .infinity, minHeight: Mesure.cibleTactile, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Ouvre le détail : durée du retard, remarque, synchronisation")
-            SelecteurDeStatut(
-                eleve: ligne.eleve.displayName, choisi: ligne.valeur.statut,
-                complet: largeur == .regular, choisir: choisir
-            )
-            .disabled(!modifiable)
+            .frame(maxWidth: .infinity, minHeight: Mesure.cibleTactile, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 2)
+        .buttonStyle(.plain)
+        .accessibilityHint("Ouvre le détail : durée du retard, remarque, synchronisation")
+        SelecteurDeStatut(
+            eleve: ligne.eleve.displayName, choisi: ligne.valeur.statut,
+            complet: largeur == .regular, choisir: choisir
+        )
+        .disabled(!modifiable)
     }
 
     @ViewBuilder
@@ -399,6 +556,10 @@ private struct DetailLigneAppel: View {
                     }
                 }
                 if let ligne {
+                    if session.photos.versions[ligne.eleve.id] != nil {
+                        VignetteEleve(eleve: ligne.eleve.id, nom: ligne.eleve.displayName, photos: session.photos, taille: .fiche)
+                            .frame(maxWidth: .infinity)
+                    }
                     Section {
                         Picker("Statut", selection: Binding(
                             get: { ligne.valeur.statut },

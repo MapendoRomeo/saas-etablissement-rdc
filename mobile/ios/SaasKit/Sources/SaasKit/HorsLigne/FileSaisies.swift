@@ -5,6 +5,8 @@ public struct EtatFile: Codable, Equatable, Sendable {
     public internal(set) var saisies: [Saisie] = []
     public internal(set) var transmissions: [TransmissionAppel] = []
     public internal(set) var derniereSynchronisation: Date?
+    /// Appels validés depuis cet appareil ; absent d'un fichier plus ancien.
+    var validees: [SeanceAppel]?
 
     public init() {}
 
@@ -13,6 +15,9 @@ public struct EtatFile: Codable, Equatable, Sendable {
     public var transmissionsRefusees: [TransmissionAppel] { transmissions.filter(\.estRefusee) }
     public var nombreATraiter: Int { aTraiter.count + transmissionsRefusees.count }
     public var estAJour: Bool { enAttente.isEmpty && aTraiter.isEmpty && transmissions.isEmpty }
+
+    /// L'appel est validé, même si la feuille gardée sur l'appareil date d'avant : le corriger demande un motif.
+    public func estValidee(_ seance: SeanceAppel) -> Bool { validees?.contains(seance) == true }
 
     /// Dernière saisie connue pour une clé : c'est elle que l'écran affiche.
     public func derniere(_ cle: String) -> Saisie? { saisies.last { $0.cle == cle } }
@@ -54,6 +59,9 @@ public actor FileSaisies {
                 }
                 let limite = horloge().addingTimeInterval(-Self.conservation)
                 lu.saisies.removeAll { $0.etat == .synchronisee && ($0.synchroniseeLe ?? limite) <= limite }
+                // Plus anciennes que la copie hors ligne : leur feuille ne se relit qu'en ligne.
+                let plusAncienne = JourCalendaire(date: horloge()).ajoutant(jours: -CopieHorsLigne.joursDAppel)
+                lu.validees?.removeAll { $0.date < plusAncienne }
                 etat = lu
             }
         } catch {
@@ -153,12 +161,14 @@ public actor FileSaisies {
 
     /// Renvoie la valeur locale en s'appuyant sur la version du serveur, que l'utilisateur a
     /// vue. Le serveur vérifie encore les droits et les verrous.
-    public func renvoyer(_ id: Saisie.ID) throws {
+    /// - Parameter motif: exigé si l'appel a été validé entre-temps : c'est alors une correction.
+    public func renvoyer(_ id: Saisie.ID, motif: String? = nil) throws {
         try modifier { etat in
             guard let rang = etat.saisies.firstIndex(where: { $0.id == id && $0.demandeUneAction }) else { return }
             let ancienne = etat.saisies.remove(at: rang)
             etat.saisies.append(Saisie(
-                id: UUID(), proprietaire: ancienne.proprietaire, contenu: ancienne.contenu,
+                id: UUID(), proprietaire: ancienne.proprietaire,
+                contenu: motif.map(ancienne.contenu.motivee) ?? ancienne.contenu,
                 eleve: ancienne.eleve, sujet: ancienne.sujet, saisieLe: ancienne.saisieLe,
                 versionDeBase: ancienne.valeurServeur?.version ?? ancienne.versionDeBase
             ))
@@ -283,8 +293,20 @@ public actor FileSaisies {
         }
     }
 
+    /// Le serveur tient l'appel pour validé. Une présence changée pendant cet envoi corrige donc un appel
+    /// validé : elle attend son motif au lieu de partir sans.
     func terminer(transmission id: TransmissionAppel.ID) throws {
-        try modifier { $0.transmissions.removeAll { $0.id == id } }
+        try modifier { etat in
+            guard let rang = etat.transmissions.firstIndex(where: { $0.id == id }) else { return }
+            let seance = etat.transmissions.remove(at: rang).seance
+            if !etat.estValidee(seance) { etat.validees = (etat.validees ?? []) + [seance] }
+            for rang in etat.saisies.indices where etat.saisies[rang].etat == .enAttente {
+                guard case .presence(let presence) = etat.saisies[rang].contenu, presence.seance == seance, presence.reason == nil
+                else { continue }
+                etat.saisies[rang].etat = .refusee
+                etat.saisies[rang].codeErreur = .motifManquant
+            }
+        }
     }
 
     func signalerEchec(transmission id: TransmissionAppel.ID, code: CodeErreur?, definitif: Bool) throws {

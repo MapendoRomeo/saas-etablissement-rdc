@@ -12,7 +12,7 @@ final class ModeleFamille: ObservableObject {
 
     private let service: ServiceFamille
     private let preferences: Preferences
-    private var enCours = false
+    private var lecture: Task<Void, Never>?
 
     init(service: ServiceFamille, preferences: Preferences) {
         self.service = service
@@ -31,10 +31,18 @@ final class ModeleFamille: ObservableObject {
         preferences.enfantChoisi = enfant.id
     }
 
+    /// Tâche indépendante, comme dans `Chargeur`. Qui la demande en cours de route attend sa réponse : une
+    /// notification juge d'après elle si l'enfant est encore rattaché au compte.
     func charger() async {
-        guard !enCours else { return }
-        enCours = true
-        defer { enCours = false }
+        let tache = lecture ?? Task {
+            await lire()
+            lecture = nil
+        }
+        lecture = tache
+        await tache.value
+    }
+
+    private func lire() async {
         let ressource = service.enfants()
         if enfants == nil, let copie = await ressource.enCache() { appliquer(copie) }
         do {
@@ -122,25 +130,36 @@ struct SelecteurEnfant: View {
 enum RubriqueEnfant: Hashable, CaseIterable {
     case notes, bulletins, presences, emploiDuTemps, finances, documents
 
-    init(_ rubrique: DestinationNotification.Rubrique) {
+    /// `nil` : le dossier lui-même.
+    init?(_ rubrique: DestinationNotification.Rubrique) {
         switch rubrique {
         case .bulletins: self = .bulletins
         case .notes: self = .notes
         case .presences: self = .presences
         case .finances: self = .finances
         case .emploiDuTemps: self = .emploiDuTemps
+        case .documents: self = .documents
+        case .dossier: return nil
         }
     }
 
-    /// Un élève n'a pas accès aux finances, et une école peut ne pas avoir souscrit les
-    /// documents : la rubrique n'apparaît pas.
-    static func accessibles(_ enfant: Enfant?, documents: Bool) -> [RubriqueEnfant] {
+    /// Module d'abonnement qui remplit la rubrique.
+    var module: String {
+        switch self {
+        case .notes, .bulletins: return "assessment"
+        case .presences: return "attendance"
+        case .emploiDuTemps: return "timetable"
+        case .finances: return "finance"
+        case .documents: return "documents"
+        }
+    }
+
+    /// Un élève n'a pas accès aux finances, et une école n'a que les modules de son abonnement :
+    /// une rubrique qui resterait vide n'apparaît pas.
+    static func accessibles(_ enfant: Enfant?, _ profil: ProfilUtilisateur?) -> [RubriqueEnfant] {
         allCases.filter { rubrique in
-            switch rubrique {
-            case .finances: return enfant?.financesAccessibles != false
-            case .documents: return documents
-            default: return true
-            }
+            guard profil?.aLeModule(rubrique.module) ?? true else { return false }
+            return rubrique != .finances || enfant?.financesAccessibles != false
         }
     }
 
@@ -180,10 +199,7 @@ struct DestinationEnfant: View {
     var body: some View {
         switch route.rubrique {
         case nil:
-            DossierEnfantView(
-                famille: session.modeleFamille, id: route.enfant,
-                documents: session.profil?.aLeModule("documents") ?? true
-            )
+            DossierEnfantView(session: session, famille: session.modeleFamille, id: route.enfant)
         case .notes:
             NotesEnfantView(service: session.famille, enfant: route.enfant)
         case .bulletins:

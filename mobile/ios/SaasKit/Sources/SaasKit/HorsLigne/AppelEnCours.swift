@@ -93,6 +93,8 @@ public struct AppelEnCours: Equatable, Sendable {
 
     public var estModifie: Bool { lignes.contains(where: \.estModifiee) }
 
+    public var nombreDeChangements: Int { lignes.filter(\.estModifiee).count }
+
     public mutating func definir(_ statut: StatutPresence, pour id: UUID) {
         guard let rang = lignes.firstIndex(where: { $0.id == id }) else { return }
         lignes[rang].valeur.statut = statut
@@ -131,14 +133,30 @@ public struct AppelEnCours: Equatable, Sendable {
         avantRemplissage = nil
     }
 
+    /// Bornes de l'API pour le motif d'une correction.
+    public static let longueursDeMotif = 3...500
+
+    /// Motif nettoyé ; `nil` s'il est trop court pour expliquer quoi que ce soit.
+    public static func motif(_ saisi: String) -> String? {
+        let texte = String(saisi.trimmingCharacters(in: .whitespacesAndNewlines).prefix(longueursDeMotif.upperBound))
+        return texte.count >= longueursDeMotif.lowerBound ? texte : nil
+    }
+
+    /// Revient aux valeurs enregistrées.
+    public mutating func abandonnerLesChangements() {
+        for rang in lignes.indices { lignes[rang].valeur = lignes[rang].enregistree }
+        avantRemplissage = nil
+    }
+
     /// Saisies à mettre en file : uniquement ce qui a changé.
-    public var aEnregistrer: [FileSaisies.Nouvelle] {
+    /// - Parameter motif: exigé pour corriger un appel déjà validé.
+    public func aEnregistrer(motif: String? = nil) -> [FileSaisies.Nouvelle] {
         lignes.filter(\.estModifiee).compactMap { ligne in
             guard let statut = ligne.valeur.statut else { return nil }
             return FileSaisies.Nouvelle(
                 contenu: .presence(SaisiePresence(
                     seance: seance, enrollmentId: ligne.id, status: statut,
-                    minutesLate: ligne.valeur.minutesRetard, note: ligne.valeur.remarque
+                    minutesLate: ligne.valeur.minutesRetard, note: ligne.valeur.remarque, reason: motif
                 )),
                 versionDeBase: ligne.versionServeur,
                 eleve: ligne.eleve.displayName

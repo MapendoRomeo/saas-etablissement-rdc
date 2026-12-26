@@ -41,7 +41,53 @@ public enum FormatPourcentage {
     }
 }
 
+/// « 1,4 Mo », « 320 Ko » : le poids d'un fichier, une décimale au plus.
+public enum FormatTaille {
+    public static func texte(_ octets: Int) -> String {
+        let (unite, nom) = octets >= 1_048_576 ? (1_048_576, "Mo") : (1_024, "Ko")
+        let dixiemes = max(nom == "Ko" ? 10 : 0, (octets * 10 + unite / 2) / unite)
+        return "\(dixiemes / 10)" + (dixiemes % 10 == 0 ? "" : ",\(dixiemes % 10)") + espaceInsecable + nom
+    }
+}
+
 /// Accords simples des compteurs affichés.
+/// L'unité d'un total d'absences : un cours manqué n'est pas une journée. Une école qui n'appelle que ses
+/// cours lit « cours manqués » ; des journées mêlées de cours disent combien.
+public struct TotalAbsences: Equatable, Sendable {
+    public enum Qualite: Sendable { case justifiees, nonJustifiees }
+
+    let nombre: Int
+    let cours: Int
+    let qualite: Qualite
+
+    /// - Parameter cours: part relevée cours par cours ; absente d'un serveur plus ancien.
+    public init(_ nombre: Int, dontCours cours: Int?, _ qualite: Qualite) {
+        self.nombre = nombre
+        self.cours = min(max(cours ?? 0, 0), nombre)
+        self.qualite = qualite
+    }
+
+    private var enCours: Bool { cours > 0 && cours == nombre }
+    private var part: String { cours > 0 && !enCours ? ", dont \(cours) cours" : "" }
+
+    /// « Absences non justifiées », « Cours manqués justifiés »
+    public var intitule: String {
+        let non = qualite == .nonJustifiees ? "non " : ""
+        return enCours ? "Cours manqués \(non)justifiés" : "Absences \(non)justifiées"
+    }
+
+    /// « 5, dont 3 cours »
+    public var valeur: String { "\(nombre)" + part }
+
+    /// « 6 cours manqués non justifiés », « 5 absences non justifiées, dont 3 cours »
+    public var texte: String {
+        let non = qualite == .nonJustifiees ? "non " : ""
+        return enCours
+            ? Pluriel.texte(nombre, "cours manqué \(non)justifié", "cours manqués \(non)justifiés")
+            : Pluriel.texte(nombre, "absence \(non)justifiée", "absences \(non)justifiées") + part
+    }
+}
+
 public enum Pluriel {
     /// `Pluriel.texte(2, "élève")` → « 2 élèves » ; zéro reste au singulier en français.
     public static func texte(_ nombre: Int, _ singulier: String, _ pluriel: String? = nil) -> String {

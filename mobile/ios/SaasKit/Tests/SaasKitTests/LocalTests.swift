@@ -117,4 +117,48 @@ final class LocalTests: XCTestCase {
         XCTAssertNil(espace.proprietaire)
         XCTAssertFalse(FileManager.default.fileExists(atPath: racine.path))
     }
+
+    /// Une réponse lente arrive parfois après un changement d'école ou une déconnexion.
+    func testUneReponseEnRetardNEcritPasChezLEcoleSuivante() async throws {
+        let espace = EspaceLocal(racine: racine)
+        try espace.ouvrir(pour: Proprietaire(userId: Exemple.utilisateur, tenantId: Exemple.lumiere.tenantId))
+        let quittee = CacheLecture(stockage: espace.cache)
+        try await quittee.enregistrer(Data("Lumière".utf8), cle: "classes", le: Date())
+        let avant = await quittee.lire(cle: "classes")
+        XCTAssertNotNil(avant)
+
+        try espace.ouvrir(pour: Proprietaire(userId: Exemple.utilisateur, tenantId: Exemple.saintJoseph.tenantId))
+        let suivante = CacheLecture(stockage: espace.cache)
+        try? await quittee.enregistrer(Data("Lumière".utf8), cle: "classes", le: Date())
+        let melangee = await suivante.lire(cle: "classes")
+        XCTAssertNil(melangee, "Les classes de l'école quittée s'afficheraient dans la nouvelle.")
+        try await suivante.enregistrer(Data("Saint-Joseph".utf8), cle: "classes", le: Date())
+        let siennes = await suivante.lire(cle: "classes")
+        XCTAssertEqual(siennes?.donnees, Data("Saint-Joseph".utf8))
+
+        try espace.toutEffacer()
+        try? await suivante.enregistrer(Data("Saint-Joseph".utf8), cle: "classes", le: Date())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: racine.path), "Déconnecté, plus rien ne reste sur l'appareil.")
+    }
+
+    /// Des réponses s'écrivent encore quand la personne change d'école ou se déconnecte : l'effacement n'échoue
+    /// pas à moitié, et rien de l'école quittée ne revient ensuite.
+    func testEffacerPendantDesEcrituresNeLaisseRien() async throws {
+        let espace = EspaceLocal(racine: racine)
+        for essai in 1...80 {
+            try espace.ouvrir(pour: Proprietaire(userId: Exemple.utilisateur, tenantId: Exemple.lumiere.tenantId))
+            let ecritures = [espace.cache, espace.copie, espace.saisies].map { magasin in
+                Task.detached { for rang in 0..<40 { try? magasin.ecrire(Data("Lumière".utf8), nom: "\(rang).json") } }
+            }
+            try await Task.sleep(nanoseconds: 300_000)
+            if essai.isMultiple(of: 2) {
+                try espace.toutEffacer()
+            } else {
+                try espace.ouvrir(pour: Proprietaire(userId: Exemple.utilisateur, tenantId: Exemple.saintJoseph.tenantId))
+            }
+            for ecriture in ecritures { await ecriture.value }
+            let reste = (try? FileManager.default.contentsOfDirectory(atPath: racine.path)) ?? []
+            XCTAssertEqual(reste, essai.isMultiple(of: 2) ? [] : ["proprietaire.json"], "Essai \(essai)")
+        }
+    }
 }

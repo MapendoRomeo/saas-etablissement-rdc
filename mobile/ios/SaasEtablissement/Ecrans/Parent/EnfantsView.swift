@@ -9,11 +9,9 @@ struct EnfantsView: View {
     }
 }
 
-/// Possède son propre chemin pour qu'une notification ouvre directement la bonne rubrique.
 private struct ListeDesEnfants: View {
     @ObservedObject var session: SessionDeTravail
     @ObservedObject var famille: ModeleFamille
-    @State private var routeDemandee: RouteEnfant?
 
     var body: some View {
         AvecEnfant(famille: famille) { _ in
@@ -26,7 +24,7 @@ private struct ListeDesEnfants: View {
                             if let classe = enfant.classe {
                                 Text(classe.displayName).font(.subheadline).foregroundStyle(.secondary)
                             }
-                            AlertesEnfant(enfant: enfant)
+                            AlertesEnfant(enfant: enfant, profil: session.profil)
                         }
                     }
                     .padding(.vertical, 4)
@@ -38,49 +36,54 @@ private struct ListeDesEnfants: View {
         }
         .navigationTitle("Enfants")
         .navigationDestination(for: RouteEnfant.self) { DestinationEnfant(session: session, route: $0) }
-        .navigationDestination(isPresented: Binding(
-            get: { routeDemandee != nil }, set: { if !$0 { routeDemandee = nil } }
-        )) {
-            if let routeDemandee { DestinationEnfant(session: session, route: routeDemandee) }
-        }
-        .onAppear { suivre(session.destination) }
-        .onChange(of: session.destination) { suivre($0) }
+        .modifier(DossierDemande(session: session))
     }
+}
 
-    /// Une notification collective ne désigne aucun enfant : on ouvre celui qui est affiché.
-    private func suivre(_ destination: DestinationNotification?) {
-        guard let destination else { return }
-        if let enfant = destination.enfant ?? famille.enfant?.id {
-            routeDemandee = RouteEnfant(enfant: enfant, rubrique: RubriqueEnfant(destination.rubrique))
-        }
-        session.destination = nil
+/// Ouvre la rubrique que désigne une notification, par-dessus l'écran d'un onglet.
+struct DossierDemande: ViewModifier {
+    @ObservedObject var session: SessionDeTravail
+    @Environment(\.dossierDemande) private var demande
+    @State private var route: RouteEnfant?
+    @State private var suivie = false
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: Binding(get: { route != nil }, set: { if !$0 { route = nil } })) {
+                if let route { DestinationEnfant(session: session, route: route) }
+            }
+            .onAppear {
+                // Une fois par page neuve : en refermant le dossier, on retrouve cet écran.
+                guard !suivie else { return }
+                suivie = true
+                route = demande
+            }
     }
 }
 
 struct AlertesEnfant: View {
     let enfant: Enfant
+    let profil: ProfilUtilisateur?
 
     var body: some View {
         if let alertes = enfant.alerts {
-            if let factures = alertes.facturesEnRetard, factures > 0 {
+            if let factures = alertes.facturesEnRetard, factures > 0, profil?.aLeModule("finance") ?? true {
                 StatutEnLigne(texte: Pluriel.texte(factures, "facture") + " en retard", ton: .alerte, symbole: "clock")
             }
-            if alertes.absences30Jours > 0 {
-                StatutEnLigne(
-                    texte: Pluriel.texte(alertes.absences30Jours, "absence non justifiée", "absences non justifiées") + " en 30 jours"
-                )
+            if alertes.absences30Jours > 0, let absences = enfant.absences, profil?.aLeModule("attendance") ?? true {
+                StatutEnLigne(texte: "En 30 jours : \(absences.texte)")
             }
         }
     }
 }
 
 struct DossierEnfantView: View {
+    @ObservedObject var session: SessionDeTravail
     @ObservedObject var famille: ModeleFamille
     let id: UUID
-    /// L'école a souscrit le module Documents.
-    let documents: Bool
 
     var body: some View {
+        let rubriques = RubriqueEnfant.accessibles(famille.enfant(id), session.profil)
         List {
             if let enfant = famille.enfant(id) {
                 Section {
@@ -92,14 +95,29 @@ struct DossierEnfantView: View {
                 }
             }
             Section {
-                ForEach(RubriqueEnfant.accessibles(famille.enfant(id), documents: documents), id: \.self) { rubrique in
-                    NavigationLink(value: RouteEnfant(enfant: id, rubrique: rubrique)) {
-                        Label(rubrique.libelle, systemImage: rubrique.symbole)
-                    }
-                }
+                ForEach(rubriques, id: \.self) { LienDeRubrique(enfant: id, rubrique: $0) }
+                if rubriques.isEmpty { AucuneRubrique() }
             }
         }
         .navigationTitle(famille.enfant(id)?.student.displayName ?? "Dossier")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// L'école n'a que les modules de base : rien d'un élève ne se lit ici.
+struct AucuneRubrique: View {
+    var body: some View {
+        Text("L’école ne publie encore rien dans l’application. Adressez-vous à son secrétariat.").foregroundStyle(.secondary)
+    }
+}
+
+struct LienDeRubrique: View {
+    let enfant: UUID
+    let rubrique: RubriqueEnfant
+
+    var body: some View {
+        NavigationLink(value: RouteEnfant(enfant: enfant, rubrique: rubrique)) {
+            Label(rubrique.libelle, systemImage: rubrique.symbole)
+        }
     }
 }

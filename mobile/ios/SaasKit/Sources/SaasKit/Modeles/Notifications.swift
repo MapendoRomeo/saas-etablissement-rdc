@@ -17,6 +17,24 @@ public struct CompteurNotifications: Decodable, Equatable, Sendable {
     public let unread: Int
 }
 
+/// Message reçu d'Apple. Seul l'identifiant sert : le texte, le lien et les droits se relisent auprès
+/// du serveur, jamais dans ce qui a transité par un tiers.
+public enum MessagePush {
+    public static func notification(_ charge: [AnyHashable: Any]) -> UUID? {
+        (charge["notification_id"] as? String).flatMap(UUID.init(uuidString:))
+    }
+}
+
+/// Serveur d'Apple auquel l'appareil est inscrit : une application installée depuis Xcode n'est pas
+/// servie par le même que celle de TestFlight ou de l'App Store.
+public enum EnvironnementPush: String, Encodable, Sendable {
+    case essai = "sandbox"
+    case production
+
+    /// - Parameter droit: valeur du droit `aps-environment` de cette construction.
+    public init(droit: String?) { self = droit == "development" ? .essai : .production }
+}
+
 /// Canal de réception, sous son nom dans l'API.
 public enum CanalNotification: String, CaseIterable, Hashable, Sendable {
     case application = "in_app"
@@ -67,6 +85,10 @@ public struct PreferencesNotifications: Decodable, Equatable, Sendable {
         }
 
         public func impose(_ canal: CanalNotification) -> Bool { lockedChannels.contains(canal.rawValue) }
+
+        /// L'e-mail et le téléphone relaient la boîte de l'application : ce qu'elle ne reçoit pas
+        /// ne part par aucun moyen.
+        public func estMuet(_ canal: CanalNotification) -> Bool { canal != .application && !inApp }
     }
 
     public let items: [Reglage]

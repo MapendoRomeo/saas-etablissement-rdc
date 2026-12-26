@@ -35,8 +35,11 @@ struct PlusView: View {
                 }
             }
 
-            if saisitHorsLigne || justificatifsIci || session.ecrans.contains(.fichesDePaie) {
+            if saisitHorsLigne || justificatifsIci || !session.ecrans.isDisjoint(with: [.documents, .fichesDePaie]) {
                 Section {
+                    if session.ecrans.contains(.documents) {
+                        NavigationLink { DocumentsView(session: session) } label: { Label("Documents", systemImage: "folder") }
+                    }
                     if saisitHorsLigne {
                         NavigationLink { SynchronisationView() } label: {
                             Label("Synchronisation", systemImage: "arrow.triangle.2.circlepath")
@@ -67,6 +70,9 @@ struct PlusView: View {
             }
 
             Section {
+                NavigationLink { MotDePasseView(service: session.compte) } label: {
+                    Label("Changer mon mot de passe", systemImage: "key")
+                }
                 NavigationLink { AppareilsView(service: session.compte) } label: {
                     Label("Appareils connectés", systemImage: "iphone")
                 }
@@ -111,7 +117,7 @@ struct PlusView: View {
     }
 
     private var avertissement: String {
-        let perdues = session.etatFile.enAttente.count + session.etatFile.aTraiter.count
+        let perdues = session.saisiesNonEnvoyees
         guard perdues > 0 else { return "Les données enregistrées sur cet appareil seront effacées." }
         return Pluriel.texte(perdues, "saisie n’a pas été envoyée et sera perdue", "saisies n’ont pas été envoyées et seront perdues")
             + ". Synchronisez avant de vous déconnecter pour les conserver."
@@ -285,6 +291,9 @@ private struct LigneAppareil: View {
             Text(session.tenant.tenantName).font(.subheadline).foregroundStyle(.secondary)
             if let activite = session.lastActivityAt {
                 Text("Dernière activité \(FormatDate.proche(activite))").font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let adresse = session.ipAddress {
+                Text("Adresse IP \(adresse)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)

@@ -4,6 +4,7 @@ import SwiftUI
 /// Onglets de la session, adaptés à l'espace choisi et aux droits du compte.
 struct EspacePrincipalView: View {
     @ObservedObject var session: SessionDeTravail
+    @EnvironmentObject private var application: EtatApplication
     @EnvironmentObject private var reseau: SurveillantReseau
 
     var body: some View {
@@ -16,7 +17,9 @@ struct EspacePrincipalView: View {
                 Squelette()
             }
         }
+        .sheet(item: $session.pageOuverte) { PageDeNotification(session: session, page: $0) }
         .environmentObject(session)
+        .environment(\.ouverturesDeNotification, session.ouvertures)
         .alert("Saisies illisibles", isPresented: .constant(session.saisiesIllisibles && !alerteVue)) {
             Button("Compris") { alerteVue = true }
         } message: {
@@ -32,6 +35,8 @@ struct EspacePrincipalView: View {
                 NavigationStack {
                     contenu(onglet)
                 }
+                .id(session.departs[onglet]?.rang ?? 0)
+                .environment(\.dossierDemande, session.departs[onglet]?.route)
                 .safeAreaInset(edge: .top, spacing: 0) { bandeau }
                 .tabItem { Label(onglet.libelle, systemImage: onglet.symbole) }
                 .badge(pastille(onglet))
@@ -44,7 +49,11 @@ struct EspacePrincipalView: View {
     private func contenu(_ onglet: Onglet) -> some View {
         switch onglet {
         case .accueil:
-            if session.espace.estFamilial { AccueilFamilleView() } else { AccueilPersonnelView() }
+            switch session.espace {
+            case .parent, .eleve: AccueilFamilleView()
+            case .enseignant, .direction, .surveillance: AccueilPersonnelView()
+            case .consultation: AccueilSiteView()
+            }
         case .classes: ClassesView()
         case .presences: PresencesView()
         case .notes: NotesView()
@@ -74,6 +83,49 @@ struct EspacePrincipalView: View {
                     ? "Vous êtes hors ligne."
                     : "Vous êtes hors ligne. Vos saisies sont conservées et seront synchronisées."
             )
+        } else if application.ouvertureEnCours {
+            Bandeau(ton: .info, symbole: "bell", phrase: "Ouverture de votre notification…")
+        }
+    }
+}
+
+extension EnvironmentValues {
+    private struct Ouvertures: EnvironmentKey { static let defaultValue = 0 }
+    private struct Dossier: EnvironmentKey { static let defaultValue: RouteEnfant? = nil }
+
+    /// Dossier que cet onglet ouvre en repartant ; `nil` hors d'une notification.
+    var dossierDemande: RouteEnfant? {
+        get { self[Dossier.self] }
+        set { self[Dossier.self] = newValue }
+    }
+
+    /// Change quand une notification touchée va s'ouvrir : ce qui se lit par-dessus un écran se referme.
+    var ouverturesDeNotification: Int {
+        get { self[Ouvertures.self] }
+        set { self[Ouvertures.self] = newValue }
+    }
+}
+
+/// Ouverte depuis l'écran du téléphone par-dessus les onglets : la refermer ramène où l'on était.
+private struct PageDeNotification: View {
+    @ObservedObject var session: SessionDeTravail
+    let page: SessionDeTravail.PageOuverte
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch page {
+                case .ecran(let ecran): VueEcran(session: session, ecran: ecran)
+                case .notifications: NotificationsView()
+                case .famille(nil): EnfantsView()
+                case .famille(let route?):
+                    DestinationEnfant(session: session, route: route)
+                        .navigationDestination(for: RouteEnfant.self) { DestinationEnfant(session: session, route: $0) }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Fermer") { session.pageOuverte = nil } }
+            }
         }
     }
 }

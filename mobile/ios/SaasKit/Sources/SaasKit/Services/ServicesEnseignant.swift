@@ -47,6 +47,31 @@ public struct ServicePresences: Sendable {
         ).avecCopie { await copie.journee(date) }
     }
 
+    /// Cours du jour et leurs appels. Sans réseau, un jour jamais ouvert se déduit de l'emploi du
+    /// temps que l'enseignant a déjà lu.
+    public func cours(_ date: JourCalendaire) -> Ressource<JourneeDeCours> {
+        let emploi = lecteur.ressource(RequeteApi(.get, ServiceScolarite.cheminDeMonEmploi), EmploiDuTemps.self)
+        return lecteur.ressource(
+            RequeteApi(.get, "/api/v1/attendance/lessons", parametres: parametresDefinis(["date": date.iso])),
+            JourneeDeCours.self
+        ).aDefaut {
+            guard let semaine = await emploi.enCache() else { return nil }
+            return await copie.cours(du: date, selon: semaine)
+        }
+    }
+
+    /// Assiduité d'un élève, pour l'équipe. Les remarques peuvent toucher à la santé ou à la
+    /// famille : rien n'en est gardé sur l'appareil.
+    public func historique(eleve: UUID, du debut: JourCalendaire?, au fin: JourCalendaire?) -> Ressource<HistoriquePresences> {
+        lecteur.enLigne(
+            RequeteApi(
+                .get, "/api/v1/attendance/students/\(eleve.texteApi)/history",
+                parametres: parametresDefinis(["from": debut?.iso, "to": fin?.iso])
+            ),
+            HistoriquePresences.self
+        )
+    }
+
     public func eleves(classe: UUID) -> Ressource<[EleveInscrit]> {
         lecteur.ressource(
             RequeteApi(.get, "/api/v1/academics/classes/\(classe.texteApi)/students"), Liste<EleveInscrit>.self
@@ -137,27 +162,83 @@ public struct ServiceNotes: Sendable {
 
     /// Seuls les cours affectés à l'enseignant sont renvoyés par le serveur.
     public func cours() -> Ressource<[CoursEnseigne]> {
-        lecteur.ressource(RequeteApi(.get, "/api/v1/assessment/courses"), Liste<CoursEnseigne>.self)
-            .map(\.items)
-            .avecCopie { await copie.cours() }
+        liste(CoursEnseigne.self, "/api/v1/assessment/courses").avecCopie { await copie.cours() }
+    }
+
+    /// Le serveur rend cent lignes au plus à la fois : toutes les pages sont lues. S'il en manque
+    /// une, la liste n'est pas montrée coupée.
+    private func liste<Element: Decodable & Identifiable & Sendable>(
+        _ type: Element.Type, _ chemin: String, _ filtres: [URLQueryItem] = []
+    ) -> Ressource<[Element]> {
+        let lecteur = lecteur
+        let page: @Sendable (Int) -> Ressource<PageDeListe<Element>> = { numero in
+            lecteur.ressource(
+                RequeteApi(.get, chemin, parametres: filtres + parametresDefinis([
+                    "page": String(numero), "page_size": "100",
+                ])),
+                PageDeListe<Element>.self
+            )
+        }
+        return Ressource(
+            enCache: {
+                try? await Self.toutesLesPages { numero in
+                    guard let copie = await page(numero).enCache() else { throw PageAbsente() }
+                    return copie
+                }
+            },
+            charger: { try await Self.toutesLesPages { try await page($0).charger() } }
+        )
+    }
+
+    private struct PageAbsente: Error {}
+
+    private struct PageDeListe<Element: Decodable & Sendable>: Decodable, Sendable {
+        let items: [Element]
+        /// Absent d'un serveur plus ancien, qui rend tout d'un coup.
+        let total: Int?
+    }
+
+    private static func toutesLesPages<Element: Decodable & Identifiable & Sendable>(
+        _ lire: @Sendable (Int) async throws -> Lecture<PageDeListe<Element>>
+    ) async throws -> Lecture<[Element]> {
+        var page = try await lire(1)
+        var pages = [page]
+        var lignes = page.valeur.items
+        while !page.valeur.items.isEmpty, lignes.count < page.valeur.total ?? 0 {
+            page = try await lire(pages.count + 1)
+            pages.append(page)
+            lignes += page.valeur.items
+        }
+        // Une ligne ajoutée entre deux pages décale la suite : la dernière lue revient une fois.
+        var vues = Set<Element.ID>()
+        return Lecture(
+            valeur: lignes.filter { vues.insert($0.id).inserted },
+            misAJourLe: pages.map(\.misAJourLe).min() ?? page.misAJourLe,
+            provientDuCache: pages.contains { $0.provientDuCache }
+        )
     }
 
     public func evaluations(cours: UUID) -> Ressource<[Evaluation]> {
-        lecteur.ressource(
-            RequeteApi(.get, "/api/v1/assessment/evaluations", parametres: parametresDefinis(["class_subject_id": cours.texteApi, "page_size": "100"])),
-            Liste<Evaluation>.self
-        ).map(\.items).avecCopie { await copie.evaluations(cours: cours) }
+        liste(Evaluation.self, "/api/v1/assessment/evaluations", parametresDefinis(["class_subject_id": cours.texteApi]))
+            .avecCopie { await copie.evaluations(cours: cours) }
     }
 
-    /// Évaluations encore modifiables auxquelles il manque des notes, la plus ancienne d'abord.
+    /// Évaluations encore modifiables auxquelles il manque des notes, la plus ancienne d'abord. Le serveur
+    /// ne rend que celles qui restent à publier : sinon toute l'année défilerait à chaque accueil.
     public func aCompleter() -> Ressource<[Evaluation]> {
-        lecteur.ressource(
-            RequeteApi(.get, "/api/v1/assessment/evaluations", parametres: parametresDefinis(["page_size": "100"])),
-            Liste<Evaluation>.self
-        ).map(\.items).avecCopie { await copie.evaluations() }.map(Self.incompletes)
+        liste(Evaluation.self, "/api/v1/assessment/evaluations", parametresDefinis(["status": EtatEvaluation.ouverte.rawValue]))
+            .avecCopie { await copie.evaluations() }
+            .map(Self.incompletes)
     }
 
-    static func incompletes(_ evaluations: [Evaluation]) -> [Evaluation] {
+    /// Ce que la direction rappelle : des notes manquent à ces évaluations passées, même déjà publiées.
+    public func rappelees(le jour: JourCalendaire) -> Ressource<[Evaluation]> {
+        liste(Evaluation.self, "/api/v1/assessment/evaluations")
+            .avecCopie { await copie.evaluations() }
+            .map { $0.filter { $0.status != .brouillon && $0.evaluationDate <= jour && ($0.manquantes ?? 0) > 0 } }
+    }
+
+    @Sendable static func incompletes(_ evaluations: [Evaluation]) -> [Evaluation] {
         evaluations
             .filter { $0.estModifiable && ($0.manquantes ?? 0) > 0 }
             .sorted { ($0.evaluationDate, $0.title) < ($1.evaluationDate, $1.title) }
@@ -190,11 +271,49 @@ public struct ServiceScolarite: Sendable {
         )
     }
 
+    /// Recherche d'un membre du personnel, pour lui rattacher un document. Rien n'en est gardé non plus.
+    public func personnel(recherche: String) -> Ressource<Page<EmployeTrouve>> {
+        let texte = recherche.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lecteur.enLigne(
+            RequeteApi(.get, "/api/v1/staff/employees", parametres: parametresDefinis([
+                "q": texte.isEmpty ? nil : texte, "page_size": "50",
+            ])),
+            Page<EmployeTrouve>.self
+        )
+    }
+
+    /// Où chercher à qui rattacher un document.
+    public func sujets(_ entite: EntiteDeDocument, recherche: String) -> Ressource<SujetsTrouves> {
+        switch entite {
+        case .classe:
+            // Les classes d'une école tiennent en une réponse : elles se cherchent ici.
+            return classes().map { SujetsTrouves($0, recherche: recherche) }
+        case .employe:
+            return personnel(recherche: recherche).map(SujetsTrouves.init)
+        default:
+            return eleves(recherche: recherche).map(SujetsTrouves.init)
+        }
+    }
+
+    static let cheminDeMonEmploi = "/api/v1/timetable/me"
+
     public func monEmploiDuTemps() -> Ressource<EmploiDuTemps> {
-        lecteur.ressource(RequeteApi(.get, "/api/v1/timetable/me"), EmploiDuTemps.self)
+        lecteur.ressource(RequeteApi(.get, Self.cheminDeMonEmploi), EmploiDuTemps.self)
     }
 
     public func emploiDuTemps(classe: UUID) -> Ressource<EmploiDuTemps> {
         lecteur.ressource(RequeteApi(.get, "/api/v1/timetable/classes/\(classe.texteApi)"), EmploiDuTemps.self)
+    }
+
+    public func emploisConsultables() -> Ressource<EmploisConsultables> {
+        lecteur.ressource(RequeteApi(.get, "/api/v1/timetable/overview"), EmploisConsultables.self)
+    }
+
+    public func emploiDuTemps(enseignant: UUID) -> Ressource<EmploiDuTemps> {
+        lecteur.ressource(RequeteApi(.get, "/api/v1/timetable/teachers/\(enseignant.texteApi)"), EmploiDuTemps.self)
+    }
+
+    public func emploiDuTemps(salle: UUID) -> Ressource<EmploiDuTemps> {
+        lecteur.ressource(RequeteApi(.get, "/api/v1/timetable/rooms/\(salle.texteApi)/week"), EmploiDuTemps.self)
     }
 }

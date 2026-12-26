@@ -1,5 +1,6 @@
 import SaasKit
 import SwiftUI
+import UIKit
 
 /// UX-AUTH-01. Colonne unique, sans cadre ; les erreurs ne disent jamais si l'adresse existe.
 struct ConnexionView: View {
@@ -37,7 +38,7 @@ struct ConnexionView: View {
                     .onSubmit { champ = .motDePasse }
             }
             ChampDeSaisie(libelle: "Mot de passe", erreur: erreurMotDePasse) {
-                ChampMotDePasse(texte: $motDePasse)
+                ChampMotDePasse(libelle: "Mot de passe", erreur: erreurMotDePasse, texte: $motDePasse)
                     .focused($champ, equals: .motDePasse)
                     .submitLabel(.go)
                     .onSubmit { Task { await connecter() } }
@@ -134,7 +135,12 @@ struct ChampDeSaisie<Champ: View>: View {
 }
 
 struct ChampMotDePasse: View {
+    /// Portés par le champ seul : posés sur l'ensemble, ils remplaceraient aussi le nom du bouton.
+    let libelle: String
+    var erreur: String?
     @Binding var texte: String
+    /// `.newPassword` : le téléphone propose un mot de passe sûr au lieu de remplir l'ancien.
+    var contenu = UITextContentType.password
     @State private var visible = false
 
     var body: some View {
@@ -146,13 +152,16 @@ struct ChampMotDePasse: View {
                     SecureField("", text: $texte)
                 }
             }
-            .textContentType(.password)
+            .textContentType(contenu)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .accessibilityLabel(libelle)
+            .accessibilityHint(erreur ?? "")
             Button(visible ? "Masquer" : "Afficher") { visible.toggle() }
                 .font(.subheadline)
                 .frame(minHeight: Mesure.cibleTactile)
                 .accessibilityLabel(visible ? "Masquer le mot de passe" : "Afficher le mot de passe")
         }
+        .accessibilityElement(children: .contain)
     }
 }

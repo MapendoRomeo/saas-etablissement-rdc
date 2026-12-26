@@ -126,49 +126,12 @@ struct BulletinsView: View {
 
 /// UX-PAR-03
 struct PresencesEnfantView: View {
-    @StateObject private var chargeur: Chargeur<HistoriquePresences>
-
-    init(service: ServiceFamille, enfant: UUID) {
-        _chargeur = StateObject(wrappedValue: Chargeur(service.presences(enfant: enfant, du: nil, au: nil)))
-    }
+    let service: ServiceFamille
+    let enfant: UUID
 
     var body: some View {
-        VueChargee(chargeur: chargeur) { historique in
-            let evenements = historique.records.filter { $0.status != .present }
-            List {
-                Section("Résumé") {
-                    LabeledContent("Absences non justifiées", value: String(historique.summary.absent))
-                    LabeledContent("Absences justifiées", value: String(historique.summary.justified))
-                    LabeledContent("Retards", value: String(historique.summary.late))
-                    if let taux = historique.summary.rate {
-                        LabeledContent("Taux de présence", value: FormatPourcentage.texte(taux.valeur))
-                    }
-                }
-                Section("Détail") {
-                    if evenements.isEmpty { Text("Aucune absence ni retard.").foregroundStyle(.secondary) }
-                    ForEach(Array(evenements.enumerated()), id: \.offset) { _, evenement in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(evenement.date.titre)
-                            StatutEnLigne(
-                                texte: texte(evenement), ton: evenement.status.ton,
-                                symbole: evenement.status == .justifie ? "checkmark.circle" : "exclamationmark.circle"
-                            )
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-        }
-        .navigationTitle("Absences et retards")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func texte(_ evenement: HistoriquePresences.Evenement) -> String {
-        switch evenement.status {
-        case .retard: return evenement.minutesLate.map { "Retard de \($0) min" } ?? "Retard"
-        case .justifie: return "Absence justifiée"
-        case .absent: return "Absence"
-        case .present: return "Présent"
-        }
+        AssiduiteView(lire: { service.presences(enfant: enfant, du: $0, au: $1) }) { EmptyView() }
+            .navigationTitle("Absences et retards")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }

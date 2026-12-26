@@ -9,6 +9,12 @@ enum Mesure {
     static let colonneConnexion: CGFloat = 360
 }
 
+extension View {
+    /// Bandeau ou barre qui reste en place au-dessus d'une liste. Aux plus grandes tailles de texte, elle
+    /// prendrait tout l'écran d'un petit iPhone et cacherait la liste ; ses lignes, elles, grandissent sans limite.
+    func partieFixe() -> some View { dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+}
+
 /// Rien à montrer : une phrase qui dit pourquoi, et une action quand il y en a une.
 struct EtatVide: View {
     let phrase: String
@@ -132,6 +138,7 @@ struct Bandeau: View {
         .frame(minHeight: 40)
         .background(ton.fond)
         .accessibilityElement(children: .combine)
+        .partieFixe()
     }
 }
 
@@ -176,7 +183,8 @@ struct IntituleEtValeur<Intitule: View, Valeur: View>: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 intitule
                 Spacer(minLength: 0)
-                valeur
+                // Servie d'abord : l'intitulé passe à la ligne, jamais un montant coupé en deux.
+                valeur.layoutPriority(1)
             }
         }
     }

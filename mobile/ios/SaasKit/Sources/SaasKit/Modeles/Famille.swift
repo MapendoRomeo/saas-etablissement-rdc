@@ -4,6 +4,8 @@ import Foundation
 public struct Enfant: Decodable, Equatable, Identifiable, Sendable {
     public struct Alertes: Decodable, Equatable, Sendable {
         public let absences30Jours: Int
+        /// Part de ces absences relevée cours par cours.
+        public let coursManques30Jours: Int
         public let retards30Jours: Int
         public let bulletinsNonLus: Int
         /// `nil` quand le compte n'a pas à connaître la situation financière (élève).
@@ -14,10 +16,16 @@ public struct Enfant: Decodable, Equatable, Identifiable, Sendable {
             // propriété diffère selon la version du système.
             let valeurs = try decoder.singleValueContainer().decode([String: Int?].self)
             absences30Jours = (valeurs["absences_30d"] ?? nil) ?? 0
+            coursManques30Jours = (valeurs["absent_lessons_30d"] ?? nil) ?? 0
             retards30Jours = (valeurs["late_30d"] ?? nil) ?? 0
             bulletinsNonLus = (valeurs["unread_report_cards"] ?? nil) ?? 0
             facturesEnRetard = valeurs["overdue_invoices"] ?? nil
         }
+    }
+
+    /// Absences non justifiées des trente derniers jours.
+    public var absences: TotalAbsences? {
+        alerts.map { TotalAbsences($0.absences30Jours, dontCours: $0.coursManques30Jours, .nonJustifiees) }
     }
 
     public struct Solde: Decodable, Equatable, Identifiable, Sendable {
@@ -141,7 +149,9 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
         public let id: UUID
         public let number: String?
         public let issueDate: JourCalendaire?
+        /// Dernière date, quand la facture se règle en plusieurs fois.
         public let dueDate: JourCalendaire?
+        public let nextDueDate: JourCalendaire?
         public let currency: String
         /// Remise déjà déduite du total ; absente d'une API plus ancienne.
         public let discountMinor: Int64?
@@ -199,6 +209,27 @@ public struct FinancesEnfant: Decodable, Equatable, Sendable {
         public var echeancesAccordees: [Echeance] {
             guard paymentPlan != nil, status != .annulee, balanceMinor > 0 else { return [] }
             return installments ?? []
+        }
+
+        /// Dates prévues pour toutes les familles, quand la facture se règle en plusieurs fois.
+        public var echeancesOrdinaires: [Echeance] {
+            guard paymentPlan == nil, status != .annulee, balanceMinor > 0, let installments, installments.count > 1 else { return [] }
+            return installments
+        }
+
+        /// Sans échéancier accordé, un avoir couvre les échéances comme un paiement, sans que rien
+        /// soit payé.
+        public func etat(_ echeance: Echeance) -> String {
+            guard echeance.resteMinor == 0, paymentPlan == nil, (creditedMinor ?? 0) > 0 else { return echeance.etat }
+            return "Soldée"
+        }
+
+        /// Prochaine date à tenir ; `nil` quand plus rien n'est dû, ou que l'échéancier accordé
+        /// donne déjà ses dates. Une facture annulée garde son montant : son état l'écarte.
+        public var echeanceATenir: String? {
+            guard balanceMinor > 0, status != .annulee, echeancesAccordees.isEmpty, let date = nextDueDate ?? dueDate
+            else { return nil }
+            return (date == dueDate ? "Échéance" : "Prochaine échéance") + " le \(date.court)"
         }
 
         /// Ce qu'il reste à payer de cette échéance ; son montant entier une fois payée.

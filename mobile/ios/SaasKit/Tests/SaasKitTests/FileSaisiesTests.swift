@@ -187,6 +187,24 @@ final class FileSaisiesTests: XCTestCase {
         XCTAssertEqual(saisie?.versionDeBase, 3)
     }
 
+    /// Même note, commentaires différents : quelqu'un doit choisir, et voir les deux.
+    func testDeuxCommentairesDifferentsSontUnConflit() async throws {
+        let file = ouvrir()
+        let note = SaisieNote(evaluationId: Appel.evaluation, enrollmentId: Appel.inscription(1), score: Decimale(14), isAbsent: false, comment: "Bien")
+        try await file.enregistrer([.init(contenu: .note(note), versionDeBase: 1, eleve: "Élève 1")], sujet: "Maths")
+        let lot = try await file.prendreLot(maximum: 10)
+        try await file.appliquer([
+            resultat(lot[0], #""status":"conflict","server":{"score":"14.00","is_absent":false,"comment":"Peut mieux faire","version":3}"#),
+        ], lot: lot)
+        let etat = await file.courant
+        let conflit = try XCTUnwrap(etat.aTraiter.first)
+        XCTAssertEqual(conflit.motsDifferents?.sien, "Bien")
+        XCTAssertEqual(conflit.motsDifferents?.serveur, "Peut mieux faire")
+        try await file.accepterServeur(conflit.id)
+        let retenue = await file.courant.saisies.first?.contenu.commentaire
+        XCTAssertEqual(retenue, "Peut mieux faire")
+    }
+
     func testUnRefusNEmpechePasLesAutresSaisies() async throws {
         let file = ouvrir()
         try await file.enregistrer([Appel.note(1, "14"), Appel.note(2, "15"), Appel.note(3, "16")], sujet: "Maths")

@@ -23,9 +23,16 @@ public struct CodeErreur: RawRepresentable, Hashable, Codable, Sendable, Express
     public static let ticketSelectionInvalide: CodeErreur = "SELECTION_TICKET_INVALID"
     public static let etablissementNonAutorise: CodeErreur = "TENANT_NOT_AUTHORIZED"
     public static let lienExpire: CodeErreur = "DOWNLOAD_LINK_EXPIRED"
+    public static let confirmationExigee: CodeErreur = "STEP_UP_REQUIRED"
+    public static let identiteNonConfirmee: CodeErreur = "STEP_UP_FAILED"
+    public static let motDePasseActuelRefuse: CodeErreur = "CURRENT_PASSWORD_INVALID"
+    public static let notificationDAilleurs: CodeErreur = "NOTIFICATION_OTHER_SCHOOL"
+    public static let fichierNonArrive: CodeErreur = "UPLOAD_MISSING"
+    /// Posé par l'application, jamais par le serveur : la correction d'un appel validé attend son motif.
+    static let motifManquant: CodeErreur = "REASON_MISSING"
 }
 
-/// Refus explicite du serveur : `{ code, message, details, request_id }` (architecture § 9.2).
+/// Refus explicite du serveur : `{ code, message, details, request_id, data? }` (architecture § 9.2).
 public struct RefusApi: Error, Equatable, Sendable {
     public let statut: Int
     public let code: CodeErreur
@@ -34,13 +41,19 @@ public struct RefusApi: Error, Equatable, Sendable {
     public let reference: String?
     /// Délai conseillé par l'en-tête `Retry-After`, en secondes.
     public let reessayerApres: Int?
+    /// Champ `data` de certains refus : l'école d'où vient une notification, par exemple.
+    public let donnees: [String: ValeurJson]
 
-    public init(statut: Int, code: CodeErreur, details: [String] = [], reference: String? = nil, reessayerApres: Int? = nil) {
+    public init(
+        statut: Int, code: CodeErreur, details: [String] = [], reference: String? = nil, reessayerApres: Int? = nil,
+        donnees: [String: ValeurJson] = [:]
+    ) {
         self.statut = statut
         self.code = code
         self.details = details
         self.reference = reference
         self.reessayerApres = reessayerApres
+        self.donnees = donnees
     }
 }
 

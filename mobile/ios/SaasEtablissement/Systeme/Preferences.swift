@@ -16,6 +16,9 @@ struct Preferences {
         case dernierEtablissement
         case enfantChoisi
         case espace
+        case momentAppel
+        case propositionPushEcartee
+        case appareilInscrit
     }
 
     /// Le Keychain survit à la suppression de l'application : une réinstallation ne doit pas
@@ -49,6 +52,23 @@ struct Preferences {
     var espace: Espace? {
         get { defauts.string(forKey: Cle.espace.rawValue).flatMap(Espace.init(rawValue:)) }
         nonmutating set { defauts.set(newValue?.rawValue, forKey: Cle.espace.rawValue) }
+    }
+
+    var momentAppel: MomentAppel? {
+        get { defauts.string(forKey: Cle.momentAppel.rawValue).flatMap(MomentAppel.init(rawValue:)) }
+        nonmutating set { defauts.set(newValue?.rawValue, forKey: Cle.momentAppel.rawValue) }
+    }
+
+    /// « Plus tard » : la proposition ne revient plus dans la liste, elle reste dans les réglages.
+    var propositionPushEcartee: Bool {
+        get { defauts.bool(forKey: Cle.propositionPushEcartee.rawValue) }
+        nonmutating set { defauts.set(newValue, forKey: Cle.propositionPushEcartee.rawValue) }
+    }
+
+    /// Identifiant rendu par le serveur, pour retirer cet appareil ; jamais le jeton d'Apple.
+    var appareilInscrit: UUID? {
+        get { defauts.string(forKey: Cle.appareilInscrit.rawValue).flatMap(UUID.init(uuidString:)) }
+        nonmutating set { defauts.set(newValue?.uuidString, forKey: Cle.appareilInscrit.rawValue) }
     }
 
     /// Efface tout ce qui rappelle le compte, en gardant la trace du premier lancement.

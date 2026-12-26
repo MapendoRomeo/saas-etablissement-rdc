@@ -18,7 +18,21 @@ final class Chargeur<Valeur: Sendable>: ObservableObject {
 
     var valeur: Valeur? { lecture?.valeur }
 
+    /// À dire au-dessus des données : elles datent, ou le rafraîchissement a échoué.
+    var reserve: String? {
+        guard let lecture else { return nil }
+        if let erreur, !(erreur.estReseau && lecture.provientDuCache) { return MessagesErreur.texte(erreur) }
+        guard lecture.provientDuCache, !enCours else { return nil }
+        return "Hors ligne. Données du \(FormatDate.courtAvecHeure(lecture.misAJourLe))."
+    }
+
+    /// Tâche indépendante : montrer la copie locale remplace la vue qui charge, une frappe annule la
+    /// précédente, et la réponse du serveur se perdrait avec elles.
     func charger() async {
+        await Task { await lire() }.value
+    }
+
+    private func lire() async {
         guard !enCours else { return }
         enCours = true
         let demande = sujet
@@ -72,7 +86,7 @@ struct VueChargee<Valeur: Sendable, Contenu: View>: View {
         Group {
             if let lecture = chargeur.lecture {
                 contenu(lecture.valeur)
-                    .safeAreaInset(edge: .top, spacing: 0) { fraicheur(lecture) }
+                    .safeAreaInset(edge: .top, spacing: 0) { reserve }
             } else if chargeur.erreur == .horsLigne, let horsLigne {
                 EtatVide(phrase: horsLigne, symbole: "wifi.slash", action: ("Réessayer", { Task { await charger() } }))
             } else if let erreur = chargeur.erreur {
@@ -94,13 +108,11 @@ struct VueChargee<Valeur: Sendable, Contenu: View>: View {
     }
 
     @ViewBuilder
-    private func fraicheur(_ lecture: Lecture<Valeur>) -> some View {
-        if let erreur = chargeur.erreur, !erreur.estReseau {
-            Bandeau(ton: .alerte, symbole: "exclamationmark.triangle", phrase: MessagesErreur.texte(erreur))
-        } else if lecture.provientDuCache, !chargeur.enCours {
+    private var reserve: some View {
+        if let phrase = chargeur.reserve {
             Bandeau(
-                ton: .alerte, symbole: "wifi.slash",
-                phrase: "Hors ligne. Données du \(FormatDate.courtAvecHeure(lecture.misAJourLe))."
+                ton: .alerte, symbole: chargeur.erreur?.estReseau == false ? "exclamationmark.triangle" : "wifi.slash",
+                phrase: phrase
             )
         }
     }

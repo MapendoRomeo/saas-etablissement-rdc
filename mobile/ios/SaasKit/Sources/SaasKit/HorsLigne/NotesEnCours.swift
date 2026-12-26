@@ -8,15 +8,17 @@ public struct NotesEnCours: Equatable, Sendable {
         public let eleve: ReferenceEleve
         public fileprivate(set) var texte: String
         public fileprivate(set) var estAbsent: Bool
+        /// Lu par le personnel, et par la famille une fois la note publiée.
+        public fileprivate(set) var commentaire: String?
         public fileprivate(set) var suivi: SuiviLigne
         fileprivate var enregistre: Valeur
         fileprivate var versionServeur: Int?
-        fileprivate let commentaire: String?
     }
 
     fileprivate struct Valeur: Equatable, Sendable {
         var note: Decimal?
         var estAbsent: Bool
+        var commentaire: String?
     }
 
     public enum Controle: Equatable, Sendable {
@@ -36,17 +38,24 @@ public struct NotesEnCours: Equatable, Sendable {
         let evaluation = grille.evaluation.id
         lignes = grille.marks.map { ligne in
             let saisie = file.derniere(Self.cle(evaluation, ligne.enrollmentId))
-            var valeur = Valeur(note: ligne.score?.valeur, estAbsent: ligne.isAbsent)
-            if let saisie, case .note(let note) = saisie.contenu {
-                valeur = Valeur(note: note.score?.valeur, estAbsent: note.isAbsent)
-            }
+            var valeur = Valeur(note: ligne.score?.valeur, estAbsent: ligne.isAbsent, commentaire: Self.nettoyer(ligne.comment))
+            if let saisie, case .note(let note) = saisie.contenu { valeur = Self.valeur(note) }
             return Ligne(
                 id: ligne.enrollmentId, eleve: ligne.student,
-                texte: valeur.note.map(FormatNote.texte) ?? "", estAbsent: valeur.estAbsent,
-                suivi: SuiviLigne(saisie), enregistre: valeur, versionServeur: ligne.version,
-                commentaire: ligne.comment
+                texte: valeur.note.map(FormatNote.texte) ?? "", estAbsent: valeur.estAbsent, commentaire: valeur.commentaire,
+                suivi: SuiviLigne(saisie), enregistre: valeur, versionServeur: ligne.version
             )
         }
+    }
+
+    private static func valeur(_ note: SaisieNote) -> Valeur {
+        Valeur(note: note.score?.valeur, estAbsent: note.isAbsent, commentaire: nettoyer(note.comment))
+    }
+
+    /// Limite de l'API : 500 caractères. Un commentaire vide n'en est pas un.
+    private static func nettoyer(_ commentaire: String?) -> String? {
+        let texte = (commentaire ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)
+        return texte.isEmpty ? nil : String(texte)
     }
 
     static func cle(_ evaluation: UUID, _ inscription: UUID) -> String {
@@ -65,6 +74,11 @@ public struct NotesEnCours: Equatable, Sendable {
         guard let rang = lignes.firstIndex(where: { $0.id == id }) else { return }
         lignes[rang].estAbsent = absent
         if absent { lignes[rang].texte = "" }
+    }
+
+    public mutating func definirCommentaire(_ commentaire: String, pour id: UUID) {
+        guard let rang = lignes.firstIndex(where: { $0.id == id }) else { return }
+        lignes[rang].commentaire = Self.nettoyer(commentaire)
     }
 
     public func controle(_ ligne: Ligne) -> Controle {
@@ -109,12 +123,14 @@ public struct NotesEnCours: Equatable, Sendable {
 
     /// `nil` si la saisie est invalide ; sinon la valeur saisie et la valeur enregistrée.
     private func valeur(_ ligne: Ligne) -> (Valeur, Valeur)? {
+        let (note, absent): (Decimal?, Bool)
         switch controle(ligne) {
         case .invalide: return nil
-        case .manquante: return (Valeur(note: nil, estAbsent: false), ligne.enregistre)
-        case .absent: return (Valeur(note: nil, estAbsent: true), ligne.enregistre)
-        case .valide(let note): return (Valeur(note: note, estAbsent: false), ligne.enregistre)
+        case .manquante: (note, absent) = (nil, false)
+        case .absent: (note, absent) = (nil, true)
+        case .valide(let valide): (note, absent) = (valide, false)
         }
+        return (Valeur(note: note, estAbsent: absent, commentaire: ligne.commentaire), ligne.enregistre)
     }
 
     /// Notes à mettre en file : valides et modifiées. Une note effacée est envoyée comme telle.
@@ -124,7 +140,7 @@ public struct NotesEnCours: Equatable, Sendable {
             return FileSaisies.Nouvelle(
                 contenu: .note(SaisieNote(
                     evaluationId: evaluationId, enrollmentId: ligne.id,
-                    score: nouvelle.note.map(Decimale.init), isAbsent: nouvelle.estAbsent, comment: ligne.commentaire
+                    score: nouvelle.note.map(Decimale.init), isAbsent: nouvelle.estAbsent, comment: nouvelle.commentaire
                 )),
                 versionDeBase: ligne.versionServeur,
                 eleve: ligne.eleve.displayName
@@ -136,9 +152,7 @@ public struct NotesEnCours: Equatable, Sendable {
         for rang in lignes.indices {
             let saisie = file.derniere(Self.cle(evaluationId, lignes[rang].id))
             lignes[rang].suivi = SuiviLigne(saisie)
-            if let saisie, case .note(let note) = saisie.contenu {
-                lignes[rang].enregistre = Valeur(note: note.score?.valeur, estAbsent: note.isAbsent)
-            }
+            if let saisie, case .note(let note) = saisie.contenu { lignes[rang].enregistre = Self.valeur(note) }
         }
     }
 }

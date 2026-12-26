@@ -68,6 +68,7 @@ final class MoteurSynchronisationTests: XCTestCase {
         XCTAssertEqual(note["is_absent"] as? Bool, false)
         let effacee = try XCTUnwrap(mutations[2]["payload"] as? [String: Any])
         XCTAssertTrue(effacee["score"] is NSNull, "Une note effacée est envoyée explicitement.")
+        XCTAssertTrue(effacee["comment"] is NSNull, "Sans lui, le serveur garderait l'ancien commentaire.")
 
         let etat = await banc.file.courant
         XCTAssertTrue(etat.estAJour)

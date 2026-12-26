@@ -22,7 +22,8 @@ final class SurveillantReseau: ObservableObject {
         moniteur.cancel()
     }
 
-    private func actualiser(_ enLigne: Bool) {
+    /// Ouvert aux tests : le simulateur, lui, est toujours en ligne.
+    func actualiser(_ enLigne: Bool) {
         if enLigne != estEnLigne { estEnLigne = enLigne }
     }
 }

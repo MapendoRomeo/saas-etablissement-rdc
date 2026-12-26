@@ -39,6 +39,104 @@ final class ServicesTests: XCTestCase {
         }
     }
 
+    // MARK: Cours
+
+    private func cours(_ rangs: ClosedRange<Int>, total: Int?) -> String {
+        let items = rangs.map { rang in
+            """
+            {"class_subject_id":"01900000-0000-7000-8000-\(String(format: "%012d", rang))",
+             "class":{"id":"\(a)","display_name":"1re A"},"subject":{"id":"\(b)","name":"Cours \(rang)"},"coefficient":"1"}
+            """
+        }
+        let suite = total.map { ",\"page\":1,\"page_size\":100,\"total\":\($0)" } ?? ""
+        return "{\"items\":[" + items.joined(separator: ",") + "]" + suite + "}"
+    }
+
+    private func notes(_ serveur: ServeurSimule) async throws -> ServiceNotes {
+        let (client, lecteur) = try await acces(serveur)
+        return ServiceNotes(lecteur: lecteur, copie: CopieHorsLigne(client: client, stockage: StockageMemoire()))
+    }
+
+    func testLesCoursAuDelaDuCentiemeSontTousLus() async throws {
+        // Un cours ajouté pendant la lecture décale la seconde page : le centième y revient.
+        let (premiere, seconde) = (cours(1...100, total: 102), cours(100...103, total: 103))
+        let serveur = ServeurSimule { requete, _ in
+            .json(requete.url?.query?.contains("page=2") == true ? seconde : premiere)
+        }
+        let notes = try await notes(serveur)
+        let lus = try await notes.cours().charger()
+        XCTAssertFalse(lus.provientDuCache)
+        XCTAssertEqual(lus.valeur.map(\.subject.name), (1...103).map { "Cours \($0)" })
+        XCTAssertEqual(serveur.requetes.map { $0.url?.path }, Array(repeating: "/api/v1/assessment/courses", count: 2))
+        XCTAssertEqual(serveur.requetes.map { parametres($0)["page"] }, ["1", "2"])
+        XCTAssertEqual(Set(serveur.requetes.map { parametres($0)["page_size"] }), ["100"])
+
+        // Sans réseau, la liste relue est entière elle aussi.
+        serveur.repondre { _, _ in throw URLError(.notConnectedToInternet) }
+        let horsLigne = try await notes.cours().charger()
+        XCTAssertTrue(horsLigne.provientDuCache)
+        XCTAssertEqual(horsLigne.valeur.count, 103)
+    }
+
+    func testUneListeDeCoursCoupeeNEstJamaisMontree() async throws {
+        let premiere = cours(1...100, total: 101)
+        let serveur = ServeurSimule { requete, _ in
+            guard requete.url?.query?.contains("page=2") == true else { return .json(premiere) }
+            throw URLError(.notConnectedToInternet)
+        }
+        let notes = try await notes(serveur)
+        do {
+            _ = try await notes.cours().charger()
+            XCTFail("Cent cours sur cent un passeraient pour la liste entière.")
+        } catch {
+            XCTAssertTrue(ErreurApi.depuis(error).estReseau)
+        }
+        let copie = await notes.cours().enCache()
+        XCTAssertNil(copie)
+    }
+
+    func testUnServeurQuiRendTousLesCoursDUnCoupResteLu() async throws {
+        let corps = cours(1...130, total: nil)
+        let serveur = ServeurSimule { _, _ in .json(corps) }
+        let lus = try await notes(serveur).cours().charger()
+        XCTAssertEqual(lus.valeur.count, 130)
+        XCTAssertEqual(serveur.requetes.count, 1)
+    }
+
+    // MARK: Évaluations
+
+    private func evaluations(_ rangs: ClosedRange<Int>, total: Int) -> String {
+        let items = rangs.map { rang in
+            """
+            {"id":"01900000-0000-7000-8000-\(String(format: "%012d", rang))","title":"Évaluation \(rang)","class_subject_id":"\(b)",
+             "class":{"id":"\(a)","display_name":"1re A"},"subject":{"id":"\(b)","name":"Mathématiques"},
+             "period":{"id":"\(b)","name":"Période 1","status":"open"},"category":null,"evaluation_date":"2026-10-12","max_score":"20.00",
+             "status":"open","entered_count":3,"student_count":28,"missing_count":25,"editable":true,"version":1}
+            """
+        }
+        return "{\"items\":[" + items.joined(separator: ",") + "],\"page\":1,\"page_size\":100,\"total\":\(total)}"
+    }
+
+    /// Au-delà de cent, les plus anciennes disparaissaient sans un mot.
+    func testLesEvaluationsAuDelaDeLaCentiemeSontToutesLues() async throws {
+        let (premiere, seconde) = (evaluations(1...100, total: 130), evaluations(101...130, total: 130))
+        let serveur = ServeurSimule { requete, _ in .json(requete.url?.query?.contains("page=2") == true ? seconde : premiere) }
+        let notes = try await notes(serveur)
+        let duCours = try await notes.evaluations(cours: try XCTUnwrap(UUID(uuidString: b))).charger().valeur
+        XCTAssertEqual(duCours.count, 130)
+        XCTAssertEqual(serveur.requetes.map { $0.url?.path }, Array(repeating: "/api/v1/assessment/evaluations", count: 2))
+        XCTAssertEqual(serveur.requetes.map(parametres), ["1", "2"].map { ["class_subject_id": b, "page": $0, "page_size": "100"] })
+
+        let aCompleter = try await notes.aCompleter().charger().valeur
+        XCTAssertEqual(aCompleter.count, 130)
+        XCTAssertEqual(serveur.requetes.suffix(2).map(parametres), ["1", "2"].map { ["status": "open", "page": $0, "page_size": "100"] })
+
+        serveur.repondre { _, _ in throw URLError(.notConnectedToInternet) }
+        let horsLigne = try await notes.aCompleter().charger()
+        XCTAssertTrue(horsLigne.provientDuCache)
+        XCTAssertEqual(horsLigne.valeur.count, 130, "Sans réseau, la liste relue est entière elle aussi.")
+    }
+
     // MARK: Fiches de paie
 
     private var fiches: String {
@@ -131,8 +229,8 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(page.items[0].submittedBy?.texte, "Grâce Kalala")
         XCTAssertEqual(page.items[0].documentId, UUID(uuidString: b))
         XCTAssertNil(page.items[1].documentId)
-        XCTAssertEqual(page.items[0].effetAttendu, "2 absences seront justifiées.")
-        XCTAssertTrue(page.items[1].effetAttendu.hasPrefix("Aucune absence n’est encore relevée"))
+        XCTAssertEqual(page.items[0].effetAttendu, "2 jours d’absence seront justifiés.")
+        XCTAssertFalse(page.items[1].effetAttendu.contains("relevée"), "Une feuille verrouillée a pu relever une absence.")
         XCTAssertFalse(page.aUneSuite)
         let copie = await ressource.enCache()
         XCTAssertNil(copie, "Un motif peut toucher à la santé : il ne reste pas sur l'appareil.")
@@ -147,7 +245,7 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(serveur.requetes[0].httpMethod, "POST")
         XCTAssertEqual(serveur.requetes[0].url?.path, "/api/v1/attendance/justifications/\(a)/review")
         XCTAssertEqual(serveur.requetes[0].corpsJson as? [String: String], ["status": "accepted"])
-        XCTAssertEqual(effet.resume(.accepter), "2 absences justifiées. 1 feuille verrouillée n’a pas changé.")
+        XCTAssertEqual(effet.resume(.accepter), "2 jours d’absence justifiés. 1 feuille verrouillée n’a pas changé.")
 
         _ = try await service.traiter(demande, .refuser, note: " Certificat illisible \n")
         XCTAssertEqual(
@@ -157,14 +255,15 @@ final class ServicesTests: XCTestCase {
 
     func testLeResumeDUneDecisionDitCeQuiAChange() {
         XCTAssertEqual(EffetDecision(justifiedRecords: 0, lockedRecords: 0).resume(.accepter), "Justificatif accepté.")
-        XCTAssertEqual(EffetDecision(justifiedRecords: 1, lockedRecords: 0).resume(.accepter), "1 absence justifiée.")
+        XCTAssertEqual(EffetDecision(justifiedRecords: 1, lockedRecords: 0).resume(.accepter), "1 jour d’absence justifié.")
         XCTAssertEqual(EffetDecision(justifiedRecords: 0, lockedRecords: 0).resume(.refuser), "Justificatif refusé.")
     }
 
     func testUnJustificatifDejaTraiteLeDit() async throws {
         let service = try await presences(ServeurSimule { _, _ in .erreur(409, "JUSTIFICATION_ALREADY_REVIEWED") })
         let texte = await message { try await service.traiter(UUID(), .accepter, note: "") }
-        XCTAssertEqual(texte, "Une autre personne a déjà décidé de ce justificatif.")
+        // La décision est parfois la sienne : la réponse du premier essai a pu se perdre.
+        XCTAssertEqual(texte, "Une décision est déjà enregistrée pour ce justificatif.")
     }
 
     // MARK: Recherche d'un élève
@@ -194,6 +293,164 @@ final class ServicesTests: XCTestCase {
         let service = ServiceScolarite(lecteur: try await acces(ServeurSimule { _, _ in .erreur(403, "FORBIDDEN") }).lecteur)
         let texte = await message { try await service.eleves(recherche: "a").charger() }
         XCTAssertEqual(texte, "Votre rôle ne permet pas cette action. Contactez la direction de l’établissement.")
+    }
+
+    // MARK: Assiduité d'un élève (UX-ATT-06)
+
+    func testLAssiduiteDUnEleveSeLitParDatesSansResterSurLAppareil() async throws {
+        let corps = """
+        {"student":{"id":"\(a)","matricule":"ELV-1","display_name":"Kabeya Aimé"},"from":"2026-09-01","to":"2027-07-02",
+         "summary":{"present":18,"absent":1,"justified":1,"late":1,"total":21,"rate":"90.48"},"records":[
+          {"session_id":"\(a)","date":"2026-10-05","session_type":"course","half_day":null,"slot_label":"2e heure","start_time":"08:20",
+           "subject_name":"Français","class":{"id":"\(b)","display_name":"1re A"},"status":"absent","minutes_late":null,"note":"Parti sans prévenir","counted":false},
+          {"session_id":"\(b)","date":"2026-10-05","session_type":"daily","half_day":null,"slot_label":null,"start_time":null,"subject_name":null,
+           "class":{"id":"\(b)","display_name":"1re A"},"status":"present","minutes_late":null,"note":null,"counted":true},
+          {"session_id":"\(b)","date":"2026-10-02","session_type":"half_day","half_day":"morning","slot_label":null,"start_time":null,"subject_name":null,
+           "class":{"id":"\(b)","display_name":"1re A"},"status":"late","minutes_late":15,"note":null,"counted":true}]}
+        """
+        let serveur = ServeurSimule { _, _ in .json(corps) }
+        let service = try await presences(serveur)
+        let eleve = try XCTUnwrap(UUID(uuidString: a))
+        let ressource = service.historique(eleve: eleve, du: JourCalendaire("2026-10-01"), au: JourCalendaire("2026-10-31"))
+        let lu = try await ressource.charger().valeur
+        XCTAssertEqual(serveur.requetes[0].url?.path, "/api/v1/attendance/students/\(a)/history")
+        XCTAssertEqual(parametres(serveur.requetes[0]), ["from": "2026-10-01", "to": "2026-10-31"])
+        XCTAssertEqual(lu.absencesEtRetards.map(\.texte), ["Absence", "Retard de 15 min"])
+        // La journée dit l'élève présent : ce cours manqué n'est compté nulle part, et l'écran ne dit pas l'inverse.
+        XCTAssertEqual(lu.absencesEtRetards.map(\.moment), ["Français, 2e heure, 08:20 · hors total", "Matin"])
+        XCTAssertTrue(try XCTUnwrap(lu.horsTotal).contains("hors total"))
+        XCTAssertEqual(lu.absencesEtRetards.first?.note, "Parti sans prévenir")
+        let copie = await ressource.enCache()
+        XCTAssertNil(copie, "Une remarque peut toucher à la famille ou à la santé.")
+
+        _ = try await service.historique(eleve: eleve, du: nil, au: nil).charger()
+        XCTAssertEqual(parametres(serveur.requetes[1]), [:], "Sans dates, le serveur prend l'année scolaire.")
+    }
+
+    /// Un cours manqué n'est pas une journée d'absence : l'unité se dit.
+    func testUnTotalDAbsencesDitSonUnite() throws {
+        func bilan(_ suite: String) throws -> HistoriquePresences.Resume {
+            try CodageJson.decoder(HistoriquePresences.Resume.self, depuis: Data(#"{"present":10,"absent":5,"justified":2,"late":0,"rate":null\#(suite)}"#.utf8))
+        }
+        let parCours = try bilan(#","absent_lessons":5,"justified_lessons":2"#)
+        XCTAssertEqual([parCours.nonJustifiees, parCours.justifiees].map(\.intitule), ["Cours manqués non justifiés", "Cours manqués justifiés"])
+        XCTAssertEqual(parCours.nonJustifiees.valeur, "5")
+        XCTAssertEqual(parCours.nonJustifiees.texte, "5 cours manqués non justifiés")
+        let melange = try bilan(#","absent_lessons":3,"justified_lessons":0"#)
+        XCTAssertEqual(melange.nonJustifiees.intitule, "Absences non justifiées")
+        XCTAssertEqual(melange.nonJustifiees.valeur, "5, dont 3 cours")
+        XCTAssertEqual(melange.nonJustifiees.texte, "5 absences non justifiées, dont 3 cours")
+        XCTAssertEqual(melange.justifiees.valeur, "2")
+        XCTAssertEqual(try bilan("").nonJustifiees.texte, "5 absences non justifiées", "Un serveur plus ancien n'en dit rien.")
+        XCTAssertEqual(TotalAbsences(1, dontCours: 1, .nonJustifiees).texte, "1 cours manqué non justifié")
+
+        let enfant = try CodageJson.decoder(Enfant.self, depuis: Data("""
+        {"student":{"id":"\(a)","matricule":null,"display_name":"Kabila Aline"},"class":null,
+         "alerts":{"absences_30d":6,"absent_lessons_30d":6,"late_30d":0,"unread_report_cards":0,"overdue_invoices":null},"balances":null}
+        """.utf8))
+        XCTAssertEqual(enfant.absences?.texte, "6 cours manqués non justifiés")
+    }
+
+    func testLesDatesChoisiesSontRemisesDansLOrdre() {
+        let (debut, fin) = (JourCalendaire("2026-10-01")!, JourCalendaire("2026-10-31")!)
+        let inversees = PlageAssiduite.dates(du: fin, au: debut).bornes(aujourdHui: fin)
+        XCTAssertEqual(inversees.du, debut)
+        XCTAssertEqual(inversees.au, fin)
+        XCTAssertEqual(PlageAssiduite.trenteJours.bornes(aujourdHui: fin).du, JourCalendaire("2026-10-02"))
+        XCTAssertNil(PlageAssiduite.annee.bornes(aujourdHui: fin).du)
+    }
+
+    // MARK: Emplois du temps (UX-TTB-01)
+
+    func testLaDirectionOuvreLaSemaineDUnEnseignantOuDUneSalle() async throws {
+        let liste = """
+        {"academic_year":{"id":"\(a)","name":"2026-2027","status":"active"},"can_manage":false,"classes":[],
+         "teachers":[{"id":"\(a)","display_name":"Kalala Grâce","hours":18}],"rooms":[{"id":"\(b)","name":"Salle 4","code":"S4","capacity":40}]}
+        """
+        let semaine = """
+        {"entries":[{"id":"\(a)","slot_id":"\(b)","day_of_week":2,"start_time":"07:30","end_time":"08:20","subject":{"id":"\(b)","name":"Chimie"},
+          "class":{"id":"\(b)","display_name":"2e C"},"teacher":{"id":"\(a)","display_name":"Kalala Grâce"},"room":{"id":"\(b)","name":"Salle 4"}}]}
+        """
+        let serveur = ServeurSimule { requete, _ in .json(requete.url?.path.hasSuffix("overview") == true ? liste : semaine) }
+        let service = ServiceScolarite(lecteur: try await acces(serveur).lecteur)
+        let emplois = try await service.emploisConsultables().charger().valeur
+        XCTAssertEqual(emplois.teachers.map(\.displayName), ["Kalala Grâce"])
+        XCTAssertEqual(emplois.rooms.map(\.name), ["Salle 4"])
+        let duProfesseur = try await service.emploiDuTemps(enseignant: emplois.teachers[0].id).charger().valeur
+        XCTAssertEqual(duProfesseur.entries.first?.classe?.displayName, "2e C")
+        _ = try await service.emploiDuTemps(salle: emplois.rooms[0].id).charger()
+        XCTAssertEqual(serveur.requetes.map { $0.url?.path }, [
+            "/api/v1/timetable/overview", "/api/v1/timetable/teachers/\(a)", "/api/v1/timetable/rooms/\(b)/week",
+        ])
+    }
+
+    // MARK: Mot de passe (FR-AUTH-005)
+
+    private func compte(_ serveur: ServeurSimule) async throws -> ServiceCompte {
+        let (client, lecteur) = try await acces(serveur)
+        return ServiceCompte(client: client, lecteur: lecteur)
+    }
+
+    /// L'adresse d'un appareil aide à reconnaître une connexion étrangère ; le serveur ne la connaît pas toujours.
+    func testLaListeDesAppareilsDonneLeurAdresse() async throws {
+        func appareil(_ id: String, _ nom: String, _ adresse: String) -> String {
+            """
+            {"id":"\(id)","current":\(id == a),"device":"\(nom)","agent":null,"ip_address":\(adresse),"created_at":"2026-12-01T08:00:00Z",
+             "last_activity_at":"2026-12-26T08:00:00Z","expires_at":"2027-01-02T08:00:00Z",
+             "tenant":{"membership_id":"\(a)","tenant_id":"\(b)","tenant_name":"École Lumière"}}
+            """
+        }
+        let corps = #"{"sessions":["# + [
+            appareil(a, "Application · iOS", "null"), appareil(b, "Chrome · Windows", #""192.0.2.61""#),
+        ].joined(separator: ",") + "]}"
+        let serveur = ServeurSimule { _, _ in .json(corps) }
+        let sessions = try await compte(serveur).sessions().charger().valeur
+        XCTAssertEqual(serveur.requetes[0].url?.path, "/api/v1/auth/sessions")
+        XCTAssertEqual(sessions.map(\.current), [true, false])
+        XCTAssertEqual(sessions.map(\.ipAddress), [nil, "192.0.2.61"])
+    }
+
+    func testChangerSonMotDePasseEnvoieLActuelEtLeNouveau() async throws {
+        let serveur = ServeurSimule { _, _ in .json(#"{"changed":true,"sessions_revoked":2}"#) }
+        let fermees = try await compte(serveur).changerMotDePasse(actuel: "Ancien-mot-1", nouveau: "Nouveau-mot-22")
+        XCTAssertEqual(fermees, 2)
+        XCTAssertEqual(serveur.requetes[0].httpMethod, "POST")
+        XCTAssertEqual(serveur.requetes[0].url?.path, "/api/v1/auth/change-password")
+        XCTAssertEqual(
+            serveur.requetes[0].corpsJson as? [String: String], ["current_password": "Ancien-mot-1", "new_password": "Nouveau-mot-22"]
+        )
+        XCTAssertNil(serveur.requetes[0].value(forHTTPHeaderField: "X-Step-Up-Token"))
+    }
+
+    func testUnSecondFacteurSeConfirmeAvantLeChangement() async throws {
+        let serveur = ServeurSimule { requete, _ in
+            if requete.url?.path == "/api/v1/auth/step-up" { return .json(#"{"step_up_token":"preuve","expires_in":300}"#) }
+            guard requete.value(forHTTPHeaderField: "X-Step-Up-Token") == "preuve" else { return .erreur(401, "STEP_UP_REQUIRED") }
+            return .json(#"{"changed":true,"sessions_revoked":0}"#)
+        }
+        let compte = try await compte(serveur)
+        do {
+            _ = try await compte.changerMotDePasse(actuel: "a", nouveau: "b")
+            XCTFail("Un compte à second facteur doit donner un code.")
+        } catch {
+            XCTAssertEqual(ErreurApi.depuis(error).code, .confirmationExigee)
+        }
+        XCTAssertEqual(serveur.requetes.count, 1, "Ce refus ne renouvelle pas la session, et ne la ferme pas.")
+        let preuve = try await compte.confirmerIdentite(.codeTemporaire("123456"), action: "password.change")
+        XCTAssertEqual(serveur.requetes[1].corpsJson as? [String: String], ["code": "123456", "action": "password.change"])
+        _ = try await compte.changerMotDePasse(actuel: "a", nouveau: "b", confirmation: preuve)
+        XCTAssertEqual(serveur.requetes.count, 3)
+
+        _ = try await compte.confirmerIdentite(.codeDeSecours("ABCD-EFGH"), action: "password.change")
+        XCTAssertEqual(serveur.requetes[3].corpsJson as? [String: String], ["recovery_code": "ABCD-EFGH", "action": "password.change"])
+    }
+
+    func testLesReglesDUnMotDePasseSontCellesDuSite() {
+        XCTAssertNil(PolitiqueMotDePasse.defaut("Kinshasa-2026"))
+        XCTAssertEqual(PolitiqueMotDePasse.defaut("Kin2026"), "Il doit contenir au moins 12 caractères.")
+        XCTAssertEqual(PolitiqueMotDePasse.defaut("123456789012"), "Il doit contenir au moins une lettre.")
+        XCTAssertEqual(PolitiqueMotDePasse.defaut("motdepassesanschiffre"), "Il doit contenir au moins un chiffre.")
+        XCTAssertEqual(PolitiqueMotDePasse.defaut(String(repeating: "a1", count: 65)), "Il ne doit pas dépasser 128 caractères.")
     }
 
     // MARK: Préférences de notification
@@ -235,6 +492,15 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(try canaux(preferences(push: true, telephones: #"["android"]"#)), [.application, .courriel])
         XCTAssertEqual(try canaux(preferences(push: true, telephones: #"["android","ios"]"#)), [.application, .courriel, .telephone])
         XCTAssertEqual(try canaux(preferences(push: true, telephones: "null")), [.application, .courriel, .telephone])
+    }
+
+    /// Le serveur ne dépose pas un message coupé dans l'application : rien ne reste à relayer.
+    func testUnMessageCoupeDansLApplicationNePartParAucunAutreMoyen() throws {
+        func facture(_ recue: Bool) throws -> PreferencesNotifications.Reglage {
+            try CodageJson.decoder(PreferencesNotifications.self, depuis: Data(preferences(facture: recue).utf8)).items[1]
+        }
+        XCTAssertEqual(try CanalNotification.allCases.filter(facture(false).estMuet), [.courriel, .telephone])
+        XCTAssertEqual(try CanalNotification.allCases.filter(facture(true).estMuet), [])
     }
 
     func testUnReglageNEnvoieQueSonCanal() async throws {
@@ -323,6 +589,48 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(try facture(solde: 0, echeancier: accord).echeancesAccordees.isEmpty, "Tout est réglé : rien à rappeler.")
     }
 
+    /// `due_date` est la dernière date d'une facture payable en plusieurs fois : la famille
+    /// laisserait passer les autres.
+    func testUneFactureAnnonceSaProchaineEcheance() throws {
+        func echeance(_ suite: String) throws -> String? {
+            try CodageJson.decoder(FinancesEnfant.Facture.self, depuis: Data("""
+            {"id":"\(a)","number":"FAC-2026-00012","currency":"USD","total_minor":30000,"paid_minor":0,"due_date":"2027-04-15",\(suite)}
+            """.utf8)).echeanceATenir
+        }
+        let emise = #""balance_minor":30000,"status":"issued""#
+        XCTAssertEqual(try echeance(emise + #","next_due_date":"2027-01-15""#), "Prochaine échéance le 15/01/2027")
+        XCTAssertEqual(try echeance(emise + #","next_due_date":"2027-04-15""#), "Échéance le 15/04/2027")
+        XCTAssertEqual(try echeance(emise), "Échéance le 15/04/2027")
+        XCTAssertNil(try echeance(#""balance_minor":0,"status":"paid","next_due_date":null"#))
+        // Le serveur laisse son montant à une facture annulée.
+        XCTAssertNil(try echeance(#""balance_minor":30000,"status":"void","next_due_date":null"#), "Plus rien n'est dû.")
+        let accord = #","payment_plan":{"amount_minor":30000,"reason":"Accord","granted_at":"2026-12-25T10:12:00Z"},"installments":["#
+            + #"{"sequence":1,"label":"Échéance 1","due_date":"2027-01-15","amount_minor":30000,"paid_minor":0,"overdue":false}]"#
+        XCTAssertNil(try echeance(emise + accord), "Les dates accordées sont déjà écrites sous la facture.")
+    }
+
+    /// Comme sur le site : toutes les dates d'une facture payable en plusieurs fois.
+    func testLesEcheancesOrdinairesDUneFactureSeLisent() throws {
+        func facture(_ suite: String) throws -> FinancesEnfant.Facture {
+            try CodageJson.decoder(FinancesEnfant.Facture.self, depuis: Data("""
+            {"id":"\(a)","number":"FAC-2026-00012","currency":"USD","total_minor":30000,"paid_minor":10000,"due_date":"2027-04-15",\(suite)}
+            """.utf8))
+        }
+        let echeances = #""installments":[{"sequence":1,"label":"1re tranche","due_date":"2026-10-15","amount_minor":10000,"paid_minor":10000,"overdue":false},"#
+            + #"{"sequence":2,"label":"2e tranche","due_date":"2027-01-15","amount_minor":20000,"paid_minor":0,"overdue":true}]"#
+        let ouverte = try facture(#""balance_minor":20000,"status":"partially_paid","# + echeances)
+        XCTAssertEqual(ouverte.echeancesOrdinaires.map(\.label), ["1re tranche", "2e tranche"])
+        XCTAssertEqual(ouverte.echeancesOrdinaires.map(ouverte.etat), ["Payée", "En retard depuis le 15/01/2027"])
+        XCTAssertTrue(ouverte.echeancesAccordees.isEmpty)
+        let parAvoir = try facture(#""balance_minor":20000,"status":"issued","credited_minor":10000,"# + echeances)
+        XCTAssertEqual(parAvoir.echeancesOrdinaires.map(parAvoir.etat).first, "Soldée", "Un avoir l'a couverte : personne n'a payé.")
+
+        XCTAssertTrue(try facture(#""balance_minor":0,"status":"paid","# + echeances).echeancesOrdinaires.isEmpty)
+        XCTAssertTrue(try facture(#""balance_minor":30000,"status":"void","# + echeances).echeancesOrdinaires.isEmpty)
+        let uneSeule = #""balance_minor":30000,"status":"issued","installments":[{"sequence":1,"label":"Totalité","due_date":"2027-04-15","amount_minor":30000,"paid_minor":0,"overdue":false}]"#
+        XCTAssertTrue(try facture(uneSeule).echeancesOrdinaires.isEmpty, "La facture dit déjà sa date.")
+    }
+
     // MARK: Dossier d'un enfant (US-22-06, US-22-08)
 
     /// Ces routes ne rendent que les enfants au lien vérifié et les bulletins publiés ; toutes se lisent.
@@ -340,6 +648,15 @@ final class ServicesTests: XCTestCase {
             "marks", "report-cards", "attendance", "timetable", "finance",
         ].map { "/api/v1/family/children/\(a)/\($0)" })
         XCTAssertEqual(Set(serveur.requetes.map { $0.httpMethod }), ["GET"])
+    }
+
+    /// Sans taille demandée, le serveur s'arrête à vingt-cinq, et rien à l'écran ne le dirait.
+    func testLesDocumentsDUnEnfantNeSArretentPasAuVingtCinquieme() async throws {
+        let serveur = ServeurSimule { _, _ in .json(#"{"items":[],"page":1,"page_size":100,"total":0}"#) }
+        let famille = ServiceFamille(lecteur: try await acces(serveur).lecteur)
+        _ = try await famille.documents(enfant: try XCTUnwrap(UUID(uuidString: a))).charger()
+        XCTAssertEqual(serveur.requetes.first?.url?.path, "/api/v1/documents")
+        XCTAssertEqual(parametres(serveur.requetes.first), ["owner_type": "student", "owner_id": a, "page_size": "100"])
     }
 
     func testUnLienRompuEffaceLeDossierGardeSurLAppareil() async throws {
@@ -440,6 +757,20 @@ final class ServicesTests: XCTestCase {
                 .refus(RefusApi(statut: statut, code: CodeErreur(rawValue: code), reference: "req_1"))
             )
             XCTAssertEqual(serveur.requetes.count, 2, "Ni nouveau lien, ni retour à la route directe.")
+        }
+    }
+
+    /// Sans message propre, l'écran accuserait le rôle (403) ou une modification récente (409).
+    func testUnDocumentRefuseDitSaVraieRaison() async throws {
+        for (statut, code, raison) in [
+            (403, "MODULE_NOT_SUBSCRIBED", "abonnement"), (409, "REPORTCARD_ALTERED", "original"),
+            (409, "PAYSLIP_INTEGRITY", "original"), (409, "DOCUMENT_NOT_UPLOADED", "pas terminé l’envoi"),
+            (409, "DOCUMENT_SCAN_PENDING", "en cours d’analyse"), (409, "DOCUMENT_SCAN_UNAVAILABLE", "pas encore pu être analysé"),
+            (409, "DOCUMENT_QUARANTINED", "dangereux"),
+        ] {
+            let service = try await documents(ServeurSimule { _, _ in .erreur(statut, code) })
+            let texte = await message { try await service.telecharger(.document(UUID()), nom: "Pièce") } ?? ""
+            XCTAssertTrue(texte.contains(raison), "\(code) : \(texte)")
         }
     }
 

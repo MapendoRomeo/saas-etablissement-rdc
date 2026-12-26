@@ -53,7 +53,7 @@ public struct ServiceFamille: Sendable {
     public func documents(enfant: UUID) -> Ressource<[DocumentPartage]> {
         lecteur.ressource(
             RequeteApi(.get, "/api/v1/documents", parametres: parametresDefinis([
-                "owner_type": "student", "owner_id": enfant.texteApi,
+                "owner_type": "student", "owner_id": enfant.texteApi, "page_size": "100",
             ])),
             Liste<DocumentPartage>.self
         ).map(\.items)
@@ -89,14 +89,20 @@ public struct FichierTelecharge: Equatable, Sendable {
 /// pour un fichier déposé, celle de l'API pour un PDF. Le serveur revérifie la session, le droit
 /// et le lien avec l'élève à l'ouverture, puis trace la consultation.
 public struct ServiceDocuments: Sendable {
-    private let client: ClientAuthentifie
-    private let configuration: ConfigurationApi
-    private let transport: TransportHttp
+    let client: ClientAuthentifie
+    let configuration: ConfigurationApi
+    let transport: TransportHttp
+    /// Laisse finir un envoi court quand le téléphone se verrouille.
+    let protecteur: ProtecteurActivite
 
-    public init(client: ClientAuthentifie, configuration: ConfigurationApi, transport: TransportHttp) {
+    public init(
+        client: ClientAuthentifie, configuration: ConfigurationApi, transport: TransportHttp,
+        protecteur: ProtecteurActivite = SansProtection()
+    ) {
         self.client = client
         self.configuration = configuration
         self.transport = transport
+        self.protecteur = protecteur
     }
 
     private struct LienSigne: Decodable { let url: String }

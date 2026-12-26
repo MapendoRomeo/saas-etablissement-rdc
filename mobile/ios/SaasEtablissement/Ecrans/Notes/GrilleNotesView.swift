@@ -8,6 +8,7 @@ struct GrilleNotesView: View {
     @StateObject private var modele: ModeleNotes
     @FocusState private var focus: UUID?
     @Environment(\.scenePhase) private var scene
+    @Environment(\.ouverturesDeNotification) private var ouvertures
 
     init(session: SessionDeTravail, evaluation: Evaluation) {
         self.session = session
@@ -36,6 +37,7 @@ struct GrilleNotesView: View {
         .task { await modele.charger() }
         .onChange(of: session.etatFile) { modele.actualiser($0) }
         .onChange(of: scene) { if $0 != .active { modele.conserver() } }
+        .onChange(of: ouvertures) { _ in modele.conserver() }
         .onDisappear { modele.conserver() }
         .alert("Enregistrement impossible", isPresented: $modele.echecEnregistrement) {
             Button("Fermer", role: .cancel) {}
@@ -53,6 +55,7 @@ struct GrilleNotesView: View {
                         modifiable: modele.modifiable, saisie: aResoudre(ligne.id), session: session, focus: $focus,
                         texte: Binding(get: { modele.texte(ligne.id) }, set: { modele.definir($0, pour: ligne.id) }),
                         absent: Binding(get: { ligne.estAbsent }, set: { modele.definirAbsent($0, pour: ligne.id) }),
+                        commentaire: Binding(get: { ligne.commentaire ?? "" }, set: { modele.definirCommentaire($0, pour: ligne.id) }),
                         recharger: { await modele.charger() }
                     )
                     .id(ligne.id)
@@ -121,6 +124,7 @@ struct GrilleNotesView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Mesure.marge)
         .background(.bar)
+        .partieFixe()
     }
 }
 
@@ -187,6 +191,7 @@ final class ModeleNotes: ObservableObject {
     func texte(_ id: UUID) -> String { notes?.lignes.first { $0.id == id }?.texte ?? "" }
     func definir(_ texte: String, pour id: UUID) { notes?.definir(texte, pour: id) }
     func definirAbsent(_ absent: Bool, pour id: UUID) { notes?.definirAbsent(absent, pour: id) }
+    func definirCommentaire(_ texte: String, pour id: UUID) { notes?.definirCommentaire(texte, pour: id) }
 
     /// Quitter l'écran ou l'application garde les notes valides : ce sont des brouillons
     /// jusqu'à leur publication.
@@ -228,6 +233,39 @@ final class ModeleNotes: ObservableObject {
     }
 }
 
+/// Mot joint à une note (FR-NOT-001). Il s'enregistre avec la grille, comme la note.
+private struct CommentaireDeNote: View {
+    let eleve: String
+    @Binding var commentaire: String
+    @Environment(\.dismiss) private var fermer
+    @State private var saisi = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Commentaire", text: $saisi, axis: .vertical).lineLimit(3...8)
+                } footer: {
+                    Text("L’équipe le lit dès l’enregistrement ; la famille, une fois la note publiée.")
+                }
+            }
+            .navigationTitle(eleve)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Annuler") { fermer() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Terminé") {
+                        commentaire = saisi
+                        fermer()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear { saisi = commentaire }
+    }
+}
+
 private struct LigneNoteView: View {
     let ligne: NotesEnCours.Ligne
     let controle: NotesEnCours.Controle
@@ -238,10 +276,12 @@ private struct LigneNoteView: View {
     var focus: FocusState<UUID?>.Binding
     @Binding var texte: String
     @Binding var absent: Bool
+    @Binding var commentaire: String
     let recharger: () async -> Void
 
     @Environment(\.dynamicTypeSize) private var taille
     @State private var resolutionOuverte = false
+    @State private var commentaireOuvert = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -261,6 +301,12 @@ private struct LigneNoteView: View {
             if case .invalide(let message) = controle {
                 Text(message).font(.footnote).foregroundStyle(TonStatut.danger.texte)
             }
+            if !commentaire.isEmpty {
+                Text(commentaire)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Commentaire : \(commentaire)")
+            }
             if saisie != nil {
                 Button { resolutionOuverte = true } label: {
                     StatutEnLigne(
@@ -273,6 +319,9 @@ private struct LigneNoteView: View {
         }
         .padding(.vertical, 2)
         .sheet(isPresented: $resolutionOuverte) { resolution }
+        .sheet(isPresented: $commentaireOuvert) {
+            CommentaireDeNote(eleve: ligne.eleve.displayName, commentaire: $commentaire)
+        }
     }
 
     private var valeurLue: String {
@@ -307,6 +356,7 @@ private struct LigneNoteView: View {
 
     private var menu: some View {
         Menu {
+            Button(commentaire.isEmpty ? "Ajouter un commentaire" : "Modifier le commentaire") { commentaireOuvert = true }
             Toggle("Absent à l’évaluation", isOn: $absent)
             Button("Effacer la note", role: .destructive) { texte = "" }
                 .disabled(texte.isEmpty)

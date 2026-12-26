@@ -71,6 +71,9 @@ public struct ClientApi: Sendable {
         if let cle = requete.cleIdempotence {
             demande.setValue(cle, forHTTPHeaderField: "Idempotency-Key")
         }
+        if let confirmation = requete.confirmation {
+            demande.setValue(confirmation, forHTTPHeaderField: "X-Step-Up-Token")
+        }
         if let empreinte = requete.empreinteConnue {
             demande.setValue(empreinte, forHTTPHeaderField: "If-None-Match")
         }
@@ -84,6 +87,16 @@ public struct ClientApi: Sendable {
         let code: String?
         let details: [String]?
         let requestId: String?
+        let data: Donnees?
+
+        /// Une forme inattendue est ignorée : elle ne doit pas cacher le code du refus.
+        struct Donnees: Decodable {
+            let valeurs: [String: ValeurJson]
+
+            init(from decoder: Decoder) throws {
+                valeurs = (try? decoder.singleValueContainer().decode([String: ValeurJson].self)) ?? [:]
+            }
+        }
     }
 
     /// Lecture d'une adresse signée, sans aucun en-tête d'authentification.
@@ -110,7 +123,8 @@ public struct ClientApi: Sendable {
             code: CodeErreur(rawValue: code),
             details: corps.details ?? [],
             reference: corps.requestId ?? brute.reference,
-            reessayerApres: brute.reessayerApres
+            reessayerApres: brute.reessayerApres,
+            donnees: corps.data?.valeurs ?? [:]
         ))
     }
 }

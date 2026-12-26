@@ -25,11 +25,15 @@ public struct EleveTrouve: Decodable, Equatable, Identifiable, Sendable {
     public let displayName: String
     /// `nil` : sans classe cette année.
     public let classe: ReferenceClasse?
+    /// Change avec la photo ; `nil` : l'élève n'en a pas.
+    public let photoVersion: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, matricule, displayName
+        case id, matricule, displayName, photoVersion
         case classe = "class"
     }
+
+    public var reference: ReferenceEleve { ReferenceEleve(id: id, matricule: matricule, displayName: displayName) }
 
     /// « 1re A · ELV-2026-00001 »
     public var detail: String {
@@ -37,13 +41,21 @@ public struct EleveTrouve: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Emploi du temps d'une classe ou d'un enseignant (contrats-modules § 4.5).
+/// `GET /timetable/overview` : enseignants et salles dont le compte peut lire la semaine.
+public struct EmploisConsultables: Decodable, Equatable, Sendable {
+    public let teachers: [ReferencePersonne]
+    public let rooms: [ReferenceNommee]
+}
+
+/// Emploi du temps d'une classe, d'un enseignant ou d'une salle (contrats-modules § 4.5).
 public struct EmploiDuTemps: Decodable, Equatable, Sendable {
     public let entries: [Cours]
     public let status: String?
 
     public struct Cours: Decodable, Equatable, Hashable, Identifiable, Sendable {
         public let id: UUID
+        /// Créneau de l'horaire, qui désigne l'appel de ce cours.
+        public let slotId: UUID?
         /// 1 = lundi … 7 = dimanche.
         public let dayOfWeek: Int
         public let startTime: HeureLocale
@@ -54,11 +66,11 @@ public struct EmploiDuTemps: Decodable, Equatable, Sendable {
         public let room: ReferenceNommee?
 
         enum CodingKeys: String, CodingKey {
-            case id, dayOfWeek, startTime, endTime, subject, teacher, room
+            case id, slotId, dayOfWeek, startTime, endTime, subject, teacher, room
             case classe = "class"
         }
 
-        public var estLeMatin: Bool { startTime.minutesDepuisMinuit < 12 * 60 }
+        public var estLeMatin: Bool { startTime.estLeMatin }
 
         /// « 08:00 – 09:40 »
         public var horaire: String { startTime.texte + " – " + endTime.texte }

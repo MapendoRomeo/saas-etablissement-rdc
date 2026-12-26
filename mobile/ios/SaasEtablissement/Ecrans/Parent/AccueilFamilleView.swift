@@ -12,6 +12,7 @@ struct AccueilFamilleView: View {
         }
         .navigationTitle("Accueil")
         .navigationDestination(for: RouteEnfant.self) { DestinationEnfant(session: session, route: $0) }
+        .modifier(DossierDemande(session: session))
     }
 }
 
@@ -22,7 +23,6 @@ private struct ResumeEnfant: View {
     @ObservedObject var famille: ModeleFamille
     let enfant: Enfant
     @StateObject private var emploi: Chargeur<EmploiDuTemps>
-    private let jour = JourCalendaire(date: Date())
 
     init(session: SessionDeTravail, famille: ModeleFamille, enfant: Enfant) {
         self.session = session
@@ -31,23 +31,31 @@ private struct ResumeEnfant: View {
         _emploi = StateObject(wrappedValue: Chargeur(session.famille.emploiDuTemps(enfant: enfant.id)))
     }
 
+    private var rubriques: [RubriqueEnfant] { RubriqueEnfant.accessibles(enfant, session.profil) }
+
     var body: some View {
+        // Un élève n'a pas d'onglet « Enfants » : le reste de son dossier s'ouvre d'ici (FR-STD-015).
+        let dossier = rubriques.filter { session.espace == .eleve && ($0 == .notes || $0 == .documents) }
         List {
             Section { SelecteurEnfant(famille: famille, enfant: enfant) }
             Section {
-                LigneResume(enfant: enfant, rubrique: .bulletins, libelle: "Dernier bulletin") { dernierBulletin }
-                LigneResume(enfant: enfant, rubrique: .presences, libelle: "Assiduité, 30 derniers jours") { assiduite }
-                LigneResume(enfant: enfant, rubrique: .emploiDuTemps, libelle: "Prochain cours") { prochainCours }
-                if enfant.financesAccessibles {
-                    LigneResume(enfant: enfant, rubrique: .finances, libelle: "Solde dû") { soldes }
+                resume(.bulletins, "Dernier bulletin") { dernierBulletin }
+                resume(.presences, "Assiduité, 30 derniers jours") { assiduite }
+                resume(.emploiDuTemps, "Prochain cours") { prochainCours }
+                resume(.finances, "Solde dû") { soldes }
+                if rubriques.isEmpty { AucuneRubrique() }
+            }
+            if !dossier.isEmpty {
+                Section("Mon dossier") {
+                    ForEach(dossier, id: \.self) { LienDeRubrique(enfant: enfant.id, rubrique: $0) }
                 }
             }
         }
-        .task { await emploi.charger() }
+        .task { await chargerLEmploi() }
         .refreshable {
             await Task {
                 await famille.charger()
-                await emploi.charger()
+                await chargerLEmploi()
             }.value
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -55,6 +63,17 @@ private struct ResumeEnfant: View {
                 Bandeau(ton: .alerte, symbole: "wifi.slash", phrase: "Données du \(FormatDate.courtAvecHeure(date)).")
             }
         }
+    }
+
+    private func chargerLEmploi() async {
+        if rubriques.contains(.emploiDuTemps) { await emploi.charger() }
+    }
+
+    @ViewBuilder
+    private func resume<Valeur: View>(
+        _ rubrique: RubriqueEnfant, _ libelle: String, @ViewBuilder valeur: @escaping () -> Valeur
+    ) -> some View {
+        if rubriques.contains(rubrique) { LigneResume(enfant: enfant, rubrique: rubrique, libelle: libelle, valeur: valeur) }
     }
 
     @ViewBuilder
@@ -71,11 +90,8 @@ private struct ResumeEnfant: View {
 
     @ViewBuilder
     private var assiduite: some View {
-        if let alertes = enfant.alerts {
-            Text(
-                Pluriel.texte(alertes.absences30Jours, "absence non justifiée", "absences non justifiées")
-                    + " · " + Pluriel.texte(alertes.retards30Jours, "retard")
-            )
+        if let alertes = enfant.alerts, let absences = enfant.absences {
+            Text(absences.texte + " · " + Pluriel.texte(alertes.retards30Jours, "retard"))
         } else {
             Text("Non communiquée")
         }
@@ -84,9 +100,9 @@ private struct ResumeEnfant: View {
     @ViewBuilder
     private var prochainCours: some View {
         if let semaine = emploi.valeur {
-            if let prochain = semaine.prochainCours(jour: jour, heure: HeureLocale(date: Date())) {
+            if let prochain = semaine.prochainCours(jour: session.aujourdhui, heure: session.heure) {
                 Text(prochain.cours.subject.name)
-                Text((prochain.jour == jour ? "" : prochain.jour.titre + " · ") + prochain.cours.horaire)
+                Text((prochain.jour == session.aujourdhui ? "" : prochain.jour.titre + " · ") + prochain.cours.horaire)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {

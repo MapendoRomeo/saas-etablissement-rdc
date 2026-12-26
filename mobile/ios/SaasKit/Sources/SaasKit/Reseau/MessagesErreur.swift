@@ -3,6 +3,10 @@ import Foundation
 /// Messages français attachés aux codes stables de l'API (architecture § 12.4) :
 /// le texte renvoyé par le serveur n'est jamais affiché tel quel.
 public enum MessagesErreur {
+    /// Une notification désigne un écran que le compte n'ouvre plus.
+    public static let accesPerdu =
+        "Votre compte n’a plus accès à ce que montre cette notification. Si c’est une erreur, contactez l’école."
+
     public static func texte(_ erreur: Error) -> String {
         let api = ErreurApi.depuis(erreur)
         switch api {
@@ -30,7 +34,8 @@ public enum MessagesErreur {
         if refus.code == .tropDeRequetes {
             return "Trop de demandes en peu de temps. Réessayez \(delai(refus.reessayerApres))."
         }
-        if let message = parCode[refus.code] { return message }
+        // Ouvrir un appel se refuse pour les mêmes raisons que l'envoyer.
+        if let message = parCode[refus.code] ?? MessagesSynchronisation.parCode[refus.code] { return message }
         switch refus.statut {
         case 403: return "Votre rôle ne permet pas cette action. Contactez la direction de l’établissement."
         case 404: return "Cette information est introuvable. Elle a peut-être été retirée."
@@ -66,7 +71,7 @@ public enum MessagesErreur {
         return "dans " + Pluriel.texte(minutes, "minute")
     }
 
-    static let parCode: [CodeErreur: String] = [
+    public static let parCode: [CodeErreur: String] = [
         "SESSION_INVALID": "Votre session a expiré. Connectez-vous à nouveau.",
         "INVALID_CREDENTIALS": "Adresse e-mail ou mot de passe incorrect.",
         "ACCOUNT_DISABLED": "Ce compte est désactivé. Contactez votre établissement pour réactiver votre accès.",
@@ -81,6 +86,7 @@ public enum MessagesErreur {
         "MFA_ENROLLMENT_FAILED": "La configuration n’a pas pu être confirmée. Reprenez depuis le début.",
         "MFA_ALREADY_ENABLED": "La vérification en deux étapes est déjà active sur ce compte.",
         "MFA_NOT_ENABLED": "La vérification en deux étapes n’est pas active sur ce compte.",
+        "MFA_FIRST_LOGIN_REQUIRED": "Reconnectez-vous d’abord avec un code de votre application d’authentification, puis réessayez.",
         "MFA_UNAVAILABLE": "La vérification en deux étapes est momentanément indisponible. Contactez votre établissement.",
         "STEP_UP_REQUIRED": "Cette action nécessite de confirmer votre identité.",
         "STEP_UP_FAILED": "Votre identité n’a pas pu être confirmée.",
@@ -88,6 +94,8 @@ public enum MessagesErreur {
         "PASSWORD_RESET_TOKEN_INVALID": "Ce lien de réinitialisation est invalide ou a déjà été utilisé.",
         "PASSWORD_RESET_TOKEN_EXPIRED": "Ce lien de réinitialisation a expiré. Demandez un nouveau lien.",
         "PASSWORD_POLICY_VIOLATION": "Ce mot de passe ne respecte pas les règles de sécurité.",
+        "PASSWORD_UNCHANGED": "Choisissez un mot de passe différent de l’actuel.",
+        "CURRENT_PASSWORD_INVALID": "Ce n’est pas votre mot de passe actuel.",
         "VALIDATION_ERROR": "Certaines informations sont invalides. Vérifiez votre saisie.",
         "FORBIDDEN": "Votre rôle ne permet pas cette action. Contactez la direction de l’établissement.",
         "NOT_FOUND": "Cette information est introuvable. Elle a peut-être été retirée.",
@@ -95,10 +103,23 @@ public enum MessagesErreur {
         "VERSION_CONFLICT": "Cette information a été modifiée entre-temps. Actualisez puis réessayez.",
         "SYNC_BUSY": "Le service est occupé. La synchronisation reprendra d’elle-même.",
         "STORAGE_UNAVAILABLE": "Les documents sont momentanément indisponibles. Réessayez plus tard.",
+        "MODULE_NOT_SUBSCRIBED": "L’abonnement de l’école ne comprend pas cette rubrique. Contactez la direction.",
         "DOWNLOAD_LINK_EXPIRED": "Le document n’a pas pu être téléchargé à temps. Réessayez.",
+        "DOCUMENT_NOT_UPLOADED": "L’école n’a pas terminé l’envoi de ce document.",
+        "DOCUMENT_SCAN_PENDING": "Ce document est en cours d’analyse. Réessayez dans quelques minutes.",
+        "DOCUMENT_SCAN_UNAVAILABLE": "Ce document n’a pas encore pu être analysé. Réessayez plus tard.",
+        "DOCUMENT_QUARANTINED": "L’analyse de ce document l’a jugé dangereux. Signalez-le à l’école.",
+        "DOCUMENT_SCAN_NOT_FAILED": "L’analyse de ce document a déjà repris. Actualisez la liste.",
+        "SCANNER_UNAVAILABLE": "L’analyse des documents n’est pas en service. Le document reste bloqué.",
+        "UPLOAD_MISSING": "Le fichier n’est pas arrivé jusqu’à l’école. Reprenez l’envoi.",
+        "FILE_SIZE_MISMATCH": "Fichier refusé : il est arrivé incomplet. Choisissez-le à nouveau.",
+        "FILE_TYPE_MISMATCH": "Fichier refusé : ce n’est ni un PDF, ni une image. Choisissez-en un autre.",
+        "TOO_MANY_UPLOADS": "Trop d’envois sont restés en cours. Réessayez dans un quart d’heure.",
+        "REPORTCARD_ALTERED": "Ce bulletin ne correspond plus à l’original. Prévenez l’administration de l’école.",
         "PAYSLIP_INTEGRITY": "Cette fiche ne correspond plus à l’original. Prévenez l’administration de l’école.",
-        "JUSTIFICATION_ALREADY_REVIEWED": "Une autre personne a déjà décidé de ce justificatif.",
+        "JUSTIFICATION_ALREADY_REVIEWED": "Une décision est déjà enregistrée pour ce justificatif.",
         "NOTIFICATION_MANDATORY": "Cette information est obligatoire : elle ne se désactive pas.",
+        "NOTIFICATION_OTHER_SCHOOL": "Cette notification vient d’un autre de vos établissements.",
         "REQUEST_TIMEOUT": "Le service met trop de temps à répondre. Réessayez dans un instant.",
         "PAYLOAD_TOO_LARGE": "L’envoi est trop volumineux.",
     ]
@@ -106,8 +127,13 @@ public enum MessagesErreur {
 
 /// Raisons d'un refus de synchronisation, dites avec la suite à donner (ux-design § 12.2).
 public enum MessagesSynchronisation {
-    public static func refus(_ code: CodeErreur?) -> String {
+    /// Seuls l'enseignant du cours, le titulaire de la classe et qui couvre toute la classe en font l'appel.
+    public static let coursDUnCollegue = "Ce cours ne vous est pas affecté : vous pouvez lire son appel, pas le faire."
+
+    /// - Parameter seance: appel concerné ; un cours se refuse pour une raison à lui.
+    public static func refus(_ code: CodeErreur?, _ seance: SeanceAppel? = nil) -> String {
         guard let code else { return "Le serveur a refusé cette saisie." }
+        if code == .interdit, seance?.moment == .cours { return coursDUnCollegue }
         if let message = parCode[code] { return message }
         return "Le serveur a refusé cette saisie (référence \(code.rawValue))."
     }
@@ -126,6 +152,7 @@ public enum MessagesSynchronisation {
         "ATTENDANCE_DATE_OUT_OF_YEAR": "Cette date est en dehors de l’année scolaire.",
         "ATTENDANCE_EMPTY_CLASS": "Aucun élève n’est inscrit dans cette classe à cette date.",
         "ATTENDANCE_INCOMPLETE": "Des élèves n’ont pas encore de statut dans cet appel.",
+        .motifManquant: "L’appel venait d’être validé : dites pourquoi cette présence change, puis renvoyez-la.",
         "CLASS_ARCHIVED": "Cette classe est archivée.",
         "ENROLLMENT_NOT_IN_CLASS": "Cet élève n’est plus dans cette classe.",
         "VERSION_CONFLICT": "Cette valeur a été modifiée sur un autre appareil.",

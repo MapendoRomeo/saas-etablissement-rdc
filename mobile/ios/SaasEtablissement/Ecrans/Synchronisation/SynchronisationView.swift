@@ -33,7 +33,7 @@ struct SynchronisationView: View {
             ForEach(session.etatFile.transmissionsRefusees) { transmission in
                 Section("Appel non transmis") {
                     Text(transmission.sujet)
-                    Text(MessagesSynchronisation.refus(transmission.codeErreur))
+                    Text(MessagesSynchronisation.refus(transmission.codeErreur, transmission.seance))
                         .font(.subheadline).foregroundStyle(.secondary)
                     Button("Réessayer") { Task { try? await session.reessayer(transmission) } }
                     Button("Ne plus transmettre", role: .destructive) { Task { try? await session.abandonner(transmission) } }

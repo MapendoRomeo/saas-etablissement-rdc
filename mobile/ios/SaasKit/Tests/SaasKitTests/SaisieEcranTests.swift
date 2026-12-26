@@ -17,7 +17,7 @@ final class SaisieEcranTests: XCTestCase {
     func testRienNEstPreselectionneEtToutPresentEstReversible() {
         var appel = AppelEnCours(seance: Appel.seance, feuille: feuille([nil, nil, nil]), file: EtatFile())
         XCTAssertEqual(appel.compteurs.sansStatut, 3)
-        XCTAssertTrue(appel.aEnregistrer.isEmpty)
+        XCTAssertTrue(appel.aEnregistrer().isEmpty)
 
         appel.definir(.absent, pour: Appel.inscription(2))
         appel.marquerLesAutresPresents()
@@ -37,7 +37,7 @@ final class SaisieEcranTests: XCTestCase {
         XCTAssertFalse(appel.estModifie, "Redonner la même valeur n'est pas une modification.")
         appel.definir(.retard, pour: Appel.inscription(2))
         appel.definirRetard(minutes: 15, pour: Appel.inscription(2))
-        let saisies = appel.aEnregistrer
+        let saisies = appel.aEnregistrer()
         XCTAssertEqual(saisies.count, 1)
         XCTAssertEqual(saisies[0].contenu.texte, "Retard de 15 min")
         XCTAssertEqual(saisies[0].versionDeBase, 2)
@@ -83,9 +83,9 @@ final class SaisieEcranTests: XCTestCase {
 
     // MARK: Notes
 
-    private func grille(_ notes: [String?], maximum: String = "20.00") throws -> GrilleNotes {
+    private func grille(_ notes: [String?], maximum: String = "20.00", commentaire: String? = nil) throws -> GrilleNotes {
         let lignes = notes.enumerated().map { rang, note in
-            #"{"enrollment_id":"\#(Appel.inscription(rang + 1).texteApi)","student":{"id":"\#(UUID().texteApi)","matricule":"ELV-1","display_name":"Élève \#(rang + 1)"},"mark_id":null,"score":\#(note.map { "\"\($0)\"" } ?? "null"),"is_absent":false,"comment":null,"status":"draft","version":\#(note == nil ? "null" : "1")}"#
+            #"{"enrollment_id":"\#(Appel.inscription(rang + 1).texteApi)","student":{"id":"\#(UUID().texteApi)","matricule":"ELV-1","display_name":"Élève \#(rang + 1)"},"mark_id":null,"score":\#(note.map { "\"\($0)\"" } ?? "null"),"is_absent":false,"comment":\#(note == nil ? "null" : commentaire.map { "\"\($0)\"" } ?? "null"),"status":"draft","version":\#(note == nil ? "null" : "1")}"#
         }
         return try CodageJson.decoder(GrilleNotes.self, depuis: Data("""
         {"evaluation":{"id":"\(Appel.evaluation.texteApi)","title":"Examen 1","class_subject_id":"\(UUID().texteApi)",
@@ -133,6 +133,40 @@ final class SaisieEcranTests: XCTestCase {
         notes.definir("", pour: Appel.inscription(1))
         XCTAssertEqual(notes.aEnregistrer.map(\.contenu.texte), ["Note effacée"])
         XCTAssertEqual(notes.aEnregistrer.first?.versionDeBase, 1)
+    }
+
+    /// FR-NOT-001 : le commentaire s'enregistre avec la grille, même si la note ne change pas.
+    func testLeCommentaireDUneNoteSEnregistreSeul() throws {
+        var notes = NotesEnCours(grille: try grille(["14.50", nil], commentaire: "Bon début"), file: EtatFile())
+        let id = Appel.inscription(1)
+        XCTAssertEqual(notes.lignes.map(\.commentaire), ["Bon début", nil])
+        XCTAssertFalse(notes.estModifiee)
+        notes.definirCommentaire("  Bon début ", pour: id)
+        XCTAssertFalse(notes.estModifiee, "Les espaces autour ne changent rien.")
+
+        notes.definirCommentaire("À revoir : les fractions", pour: id)
+        XCTAssertTrue(notes.estModifiee)
+        let saisie = try XCTUnwrap(notes.aEnregistrer.first)
+        XCTAssertEqual(notes.aEnregistrer.count, 1)
+        XCTAssertEqual(saisie.contenu.commentaire, "À revoir : les fractions")
+        XCTAssertEqual(saisie.contenu.texte, "14,5", "La note part avec lui, inchangée.")
+
+        notes.definirCommentaire(" \n", pour: id)
+        XCTAssertNil(notes.aEnregistrer.first?.contenu.commentaire, "Effacé, il ne reste rien à lire.")
+        notes.definirCommentaire(String(repeating: "é", count: 600), pour: id)
+        XCTAssertEqual(notes.lignes[0].commentaire?.count, 500)
+    }
+
+    func testUnCommentaireEnAttenteResteALEcranSansLaNote() async throws {
+        let file = FileSaisies(stockage: StockageMemoire(), proprietaire: Appel.proprietaire)
+        var notes = NotesEnCours(grille: try grille([nil]), file: EtatFile())
+        notes.definirCommentaire("Absent, certificat attendu", pour: Appel.inscription(1))
+        try await file.enregistrer(notes.aEnregistrer, sujet: "Maths")
+        let etat = await file.courant
+        let relues = NotesEnCours(grille: try grille([nil]), file: etat)
+        XCTAssertEqual(relues.lignes[0].commentaire, "Absent, certificat attendu")
+        XCTAssertEqual(relues.lignes[0].suivi, .enAttente)
+        XCTAssertEqual(relues.nombreManquantes, 1, "Un commentaire n'est pas une note.")
     }
 
     func testUnAbsentNAPasDeNote() throws {

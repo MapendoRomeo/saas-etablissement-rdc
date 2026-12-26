@@ -140,8 +140,10 @@ public enum ValeurJson: Decodable, Hashable, Sendable {
         }
     }
 
-    public var identifiant: UUID? {
+    public var texte: String? {
         guard case .texte(let texte) = self else { return nil }
-        return UUID(uuidString: texte)
+        return texte
     }
+
+    public var identifiant: UUID? { texte.flatMap(UUID.init(uuidString:)) }
 }

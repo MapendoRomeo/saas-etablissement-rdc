@@ -4,6 +4,8 @@
 <dict>
 	<key>ApiBaseUrl</key>
 	<string>$(API_BASE_URL)</string>
+	<key>ApsEnvironment</key>
+	<string>$(APS_ENVIRONMENT)</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>rdc.saasetablissement.app.synchronisation</string>

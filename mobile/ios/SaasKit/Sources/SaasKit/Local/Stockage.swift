@@ -14,17 +14,26 @@ public struct StockageDossier: StockageFichiers {
     public let dossier: URL
     private let options: Data.WritingOptions
     private let preparer: @Sendable (URL) throws -> Void
+    private let estOuvert: @Sendable () -> Bool
+    private let verrou: NSLock
 
-    /// - Parameter preparer: réglages propres à la plateforme, appliqués au dossier créé
-    ///   (exclusion des sauvegardes, protection).
+    /// - Parameters:
+    ///   - preparer: réglages propres à la plateforme, appliqués au dossier créé (exclusion des
+    ///     sauvegardes, protection).
+    ///   - estOuvert: faux, plus rien ne s'écrit.
+    ///   - verrou: commun aux dossiers qui s'effacent ensemble.
     public init(
         dossier: URL,
         options: Data.WritingOptions = [.atomic],
-        preparer: @escaping @Sendable (URL) throws -> Void = { _ in }
+        preparer: @escaping @Sendable (URL) throws -> Void = { _ in },
+        estOuvert: @escaping @Sendable () -> Bool = { true },
+        verrou: NSLock = NSLock()
     ) {
         self.dossier = dossier
         self.options = options.union(.atomic)
         self.preparer = preparer
+        self.estOuvert = estOuvert
+        self.verrou = verrou
     }
 
     public func lire(_ nom: String) throws -> Data? {
@@ -34,11 +43,14 @@ public struct StockageDossier: StockageFichiers {
     }
 
     public func ecrire(_ donnees: Data, nom: String) throws {
-        if !FileManager.default.fileExists(atPath: dossier.path) {
-            try FileManager.default.createDirectory(at: dossier, withIntermediateDirectories: true)
-            try preparer(dossier)
+        try verrou.withLock {
+            guard estOuvert() else { throw CocoaError(.fileWriteNoPermission) }
+            if !FileManager.default.fileExists(atPath: dossier.path) {
+                try FileManager.default.createDirectory(at: dossier, withIntermediateDirectories: true)
+                try preparer(dossier)
+            }
+            try donnees.write(to: dossier.appendingPathComponent(nom), options: options)
         }
-        try donnees.write(to: dossier.appendingPathComponent(nom), options: options)
     }
 
     public func supprimer(_ nom: String) throws {
@@ -47,9 +59,13 @@ public struct StockageDossier: StockageFichiers {
         try FileManager.default.removeItem(at: url)
     }
 
+    /// Une écriture au même instant ferait échouer l'effacement à moitié : les données d'un compte resteraient
+    /// après sa déconnexion.
     public func toutSupprimer() throws {
-        guard FileManager.default.fileExists(atPath: dossier.path) else { return }
-        try FileManager.default.removeItem(at: dossier)
+        try verrou.withLock {
+            guard FileManager.default.fileExists(atPath: dossier.path) else { return }
+            try FileManager.default.removeItem(at: dossier)
+        }
     }
 }
 
@@ -59,6 +75,7 @@ public struct EspaceLocal: Sendable {
     public let racine: URL
     private let options: Data.WritingOptions
     private let preparer: @Sendable (URL) throws -> Void
+    private let verrou = NSLock()
 
     private static let fichierProprietaire = "proprietaire.json"
 
@@ -73,7 +90,7 @@ public struct EspaceLocal: Sendable {
     }
 
     private var magasinRacine: StockageDossier {
-        StockageDossier(dossier: racine, options: options, preparer: preparer)
+        StockageDossier(dossier: racine, options: options, preparer: preparer, verrou: verrou)
     }
 
     public var proprietaire: Proprietaire? {
@@ -100,8 +117,14 @@ public struct EspaceLocal: Sendable {
     /// Saisies hors ligne en attente d'envoi.
     public var saisies: StockageDossier { magasin("saisies") }
 
+    /// Il n'écrit que tant que l'espace garde le même propriétaire : la réponse d'une école quittée,
+    /// arrivée en retard, ne doit pas finir chez la suivante.
     private func magasin(_ nom: String) -> StockageDossier {
-        StockageDossier(dossier: racine.appendingPathComponent(nom, isDirectory: true), options: options, preparer: preparer)
+        let titulaire = proprietaire
+        return StockageDossier(
+            dossier: racine.appendingPathComponent(nom, isDirectory: true), options: options, preparer: preparer,
+            estOuvert: { proprietaire == titulaire }, verrou: verrou
+        )
     }
 
     /// Efface tout ce qui a été lu, sans toucher aux saisies en attente d'envoi.

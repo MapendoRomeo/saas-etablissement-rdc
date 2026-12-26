@@ -13,6 +13,29 @@ public struct SeanceAppel: Codable, Hashable, Sendable {
         SeanceAppel(classId: classe, date: date, sessionType: "daily", halfDay: nil, slotId: nil)
     }
 
+    public static func cours(classe: UUID, date: JourCalendaire, creneau: UUID) -> SeanceAppel {
+        SeanceAppel(classId: classe, date: date, sessionType: "course", halfDay: nil, slotId: creneau)
+    }
+
+    /// Appel de toute la classe ; `nil` pour un cours, que son créneau désigne.
+    public static func pour(_ moment: MomentAppel, classe: UUID, date: JourCalendaire) -> SeanceAppel? {
+        switch moment {
+        case .journee: return journaliere(classe: classe, date: date)
+        case .matin: return SeanceAppel(classId: classe, date: date, sessionType: "half_day", halfDay: "morning", slotId: nil)
+        case .apresMidi: return SeanceAppel(classId: classe, date: date, sessionType: "half_day", halfDay: "afternoon", slotId: nil)
+        case .cours: return nil
+        }
+    }
+
+    /// Appel à proposer pendant ce cours, selon la façon dont l'école le fait.
+    public static func pendant(_ cours: EmploiDuTemps.Cours, _ habitude: MomentAppel, date: JourCalendaire) -> SeanceAppel? {
+        guard let classe = cours.classe?.id else { return nil }
+        guard habitude == .cours else { return pour(habitude.actuel(a: cours.startTime), classe: classe, date: date) }
+        return cours.slotId.map { .cours(classe: classe, date: date, creneau: $0) }
+    }
+
+    public var moment: MomentAppel { MomentAppel(sessionType: sessionType, halfDay: halfDay) }
+
     public init(classId: UUID, date: JourCalendaire, sessionType: String, halfDay: String?, slotId: UUID?) {
         self.classId = classId
         self.date = date
@@ -32,13 +55,19 @@ public struct SaisiePresence: Codable, Hashable, Sendable {
     public let status: StatutPresence
     public let minutesLate: Int?
     public let note: String?
+    /// Motif d'une correction faite après la validation de l'appel (BR-ATT-04).
+    public let reason: String?
 
-    public init(seance: SeanceAppel, enrollmentId: UUID, status: StatutPresence, minutesLate: Int? = nil, note: String? = nil) {
+    public init(
+        seance: SeanceAppel, enrollmentId: UUID, status: StatutPresence, minutesLate: Int? = nil, note: String? = nil,
+        reason: String? = nil
+    ) {
         self.seance = seance
         self.enrollmentId = enrollmentId
         self.status = status
         self.minutesLate = status == .retard ? minutesLate : nil
         self.note = note
+        self.reason = reason
     }
 }
 
@@ -82,6 +111,29 @@ public enum ContenuSaisie: Codable, Hashable, Sendable {
             if saisie.isAbsent { return "Absent" }
             return saisie.score.map { FormatNote.texte($0.valeur) } ?? "Note effacée"
         }
+    }
+
+    /// Appel dont cette saisie fait partie ; `nil` pour une note.
+    public var seance: SeanceAppel? {
+        guard case .presence(let saisie) = self else { return nil }
+        return saisie.seance
+    }
+
+    /// Remarque d'une présence, commentaire d'une note.
+    public var commentaire: String? {
+        switch self {
+        case .presence(let saisie): return saisie.note
+        case .note(let saisie): return saisie.comment
+        }
+    }
+
+    /// La même valeur, avec la raison de corriger un appel validé. Une note ne se corrige pas ici.
+    func motivee(_ motif: String) -> ContenuSaisie {
+        guard case .presence(let saisie) = self else { return self }
+        return .presence(SaisiePresence(
+            seance: saisie.seance, enrollmentId: saisie.enrollmentId, status: saisie.status,
+            minutesLate: saisie.minutesLate, note: saisie.note, reason: motif
+        ))
     }
 }
 
@@ -134,13 +186,14 @@ public struct ValeurServeur: Codable, Hashable, Sendable {
         }
     }
 
-    /// Vrai si le serveur porte déjà exactement ce que l'utilisateur a saisi.
+    /// Vrai si le serveur porte déjà exactement ce que l'utilisateur a saisi. Une remarque de présence
+    /// absente de la saisie n'efface pas celle d'un collègue ; un commentaire de note, si.
     func correspond(a contenu: ContenuSaisie) -> Bool {
         switch contenu {
         case .presence(let saisie):
-            return status == saisie.status && minutesLate == saisie.minutesLate
+            return status == saisie.status && minutesLate == saisie.minutesLate && (saisie.note == nil || saisie.note == remarque)
         case .note(let saisie):
-            return (isAbsent ?? false) == saisie.isAbsent && score == saisie.score
+            return (isAbsent ?? false) == saisie.isAbsent && score == saisie.score && (saisie.comment ?? "") == (remarque ?? "")
         }
     }
 }
@@ -163,6 +216,15 @@ public struct Saisie: Codable, Hashable, Identifiable, Sendable {
     public internal(set) var codeErreur: CodeErreur?
     public internal(set) var valeurServeur: ValeurServeur?
     public internal(set) var synchroniseeLe: Date?
+
+    /// Remarque ou commentaire de chacun, quand ils diffèrent : deux notes égales sembleraient sinon en
+    /// conflit sans raison, et envoyer la sienne effacerait un mot que l'on n'a pas vu.
+    public var motsDifferents: (sien: String, serveur: String)? {
+        guard let valeurServeur else { return nil }
+        let (sien, serveur) = (contenu.commentaire ?? "", valeurServeur.remarque ?? "")
+        guard sien != serveur else { return nil }
+        return (sien.isEmpty ? "Aucun" : sien, serveur.isEmpty ? "Aucun" : serveur)
+    }
 
     public var cle: String { contenu.cle }
     public var resteAEnvoyer: Bool { etat == .enAttente || etat == .enCours }

@@ -13,6 +13,8 @@ public struct RequeteApi: Sendable {
     public var parametres: [URLQueryItem]
     public var corps: Data?
     public var cleIdempotence: String?
+    /// Preuve d'identité confirmée, exigée par les actions sensibles.
+    var confirmation: String?
     /// Empreinte de la version déjà détenue : le serveur répond `304` si elle est à jour.
     var empreinteConnue: String?
 

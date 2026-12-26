@@ -45,6 +45,16 @@ final class ContratsTests: XCTestCase {
         XCTAssertFalse(proprietaire.peut("saas.tenant.read"))
     }
 
+    /// Sans le module, l'accueil d'un enseignant ne propose pas un appel que le serveur refuserait.
+    func testUnDroitSansSonModuleNOuvreRien() throws {
+        let droits = ["attendance.create", "grade.create"]
+        let profil = try Self.profil(roles: ["ENSEIGNANT"], permissions: droits, modules: ["school", "assessment"], enseignant: true)
+        XCTAssertTrue(profil.peut("attendance.create"))
+        XCTAssertFalse(profil.peut("attendance.create", module: "attendance"))
+        XCTAssertTrue(profil.peut("grade.create", module: "assessment"))
+        XCTAssertFalse(profil.peut("grade.publish", module: "assessment"))
+    }
+
     func testLaJourneeDAppelEtLaFeuille() throws {
         let journee = try lire(JourneeAppels.self, """
         {"date":"2026-10-17","classes":[
@@ -286,19 +296,22 @@ final class NavigationTests: XCTestCase {
 
     func testLesEcransHorsOngletsSuiventLeRoleLesDroitsEtLAbonnement() throws {
         // Droits réels des rôles fournis (migration 0012).
-        let direction = ["academic.class.read", "attendance.read", "attendance.justify", "grade.read", "student.read"]
+        let direction = ["academic.class.read", "attendance.read", "attendance.justify", "grade.read", "student.read", "timetable.read"]
         let directeur = try ContratsTests.profil(roles: ["DIRECTEUR"], permissions: direction, employe: true)
-        XCTAssertEqual(NavigationParRole.ecrans(.direction, directeur), [.fichesDePaie, .justificatifs, .rechercheEleves])
+        XCTAssertEqual(
+            NavigationParRole.ecrans(.direction, directeur),
+            [.fichesDePaie, .justificatifs, .rechercheEleves, .ficheEleve, .emploisDuTemps]
+        )
         let prefet = try ContratsTests.profil(roles: ["PREFET_ETUDES"], permissions: ["attendance.read", "student.read"])
-        XCTAssertEqual(NavigationParRole.ecrans(.direction, prefet), [.rechercheEleves], "Il ne justifie pas les absences.")
+        XCTAssertEqual(NavigationParRole.ecrans(.direction, prefet), [.rechercheEleves, .ficheEleve], "Il ne justifie pas les absences.")
         let discipline = try ContratsTests.profil(
             roles: ["DIRECTEUR_DISCIPLINES"], permissions: ["attendance.read", "attendance.justify", "student.read"], employe: true
         )
-        XCTAssertEqual(NavigationParRole.ecrans(.surveillance, discipline), [.fichesDePaie, .justificatifs])
+        XCTAssertEqual(NavigationParRole.ecrans(.surveillance, discipline), [.fichesDePaie, .justificatifs, .ficheEleve])
         let professeur = try ContratsTests.profil(
-            roles: ["ENSEIGNANT"], permissions: enseignant + ["student.read"], enseignant: true, employe: true
+            roles: ["ENSEIGNANT"], permissions: enseignant + ["student.read", "timetable.read"], enseignant: true, employe: true
         )
-        XCTAssertEqual(NavigationParRole.ecrans(.enseignant, professeur), [.fichesDePaie])
+        XCTAssertEqual(NavigationParRole.ecrans(.enseignant, professeur), [.fichesDePaie, .maSemaine, .notesACompleter], "Pas la fiche d'un élève.")
         let personnel = try ContratsTests.profil(roles: ["PERSONNEL"], employe: true)
         XCTAssertEqual(NavigationParRole.ecrans(.consultation, personnel), [.fichesDePaie], "Tout membre du personnel lit ses fiches.")
 
@@ -312,6 +325,8 @@ final class NavigationTests: XCTestCase {
         // Dans son espace Parent, un directeur ne traite pas les absences de son enfant.
         let directeurParent = try ContratsTests.profil(roles: ["DIRECTEUR", "PARENT"], permissions: direction, tuteur: true, employe: true)
         XCTAssertEqual(NavigationParRole.ecrans(.parent, directeurParent), [.fichesDePaie])
+        XCTAssertTrue(NavigationParRole.peutOuvrir(.justificatifs, directeurParent), "La notification s'ouvre depuis son espace Parent.")
+        XCTAssertFalse(NavigationParRole.peutOuvrir(.justificatifs, prefet), "Un droit absent le reste.")
     }
 
     func testUneNotificationDuPersonnelDesigneSonEcran() throws {
@@ -346,6 +361,36 @@ final class NavigationTests: XCTestCase {
     func testUnCompteSansRoleResteUtilisable() throws {
         let profil = try ContratsTests.profil(roles: ["PERSONNEL"])
         XCTAssertEqual(NavigationParRole.espaces(profil), [.consultation])
-        XCTAssertEqual(NavigationParRole.onglets(.consultation, profil), [.notifications, .profil])
+        XCTAssertEqual(NavigationParRole.onglets(.consultation, profil), [.accueil, .notifications, .profil])
+    }
+
+    /// Comptable, bibliothécaire : au lieu d'un accueil vide, où se fait leur travail.
+    func testUnRoleSansEcranSaitOuSeFaitSonTravail() throws {
+        let comptable = try ContratsTests.profil(roles: ["COMPTABLE"], permissions: ["academic.class.read", "invoice.read"], employe: true)
+        XCTAssertEqual(NavigationParRole.espaces(comptable), [.consultation])
+        XCTAssertEqual(NavigationParRole.onglets(.consultation, comptable), [.accueil, .notifications, .classes, .profil])
+        XCTAssertEqual(
+            NavigationParRole.travailSurLeSite(comptable),
+            "Votre travail (COMPTABLE) se fait sur le site de l’école, depuis un ordinateur."
+        )
+        let deux = try ContratsTests.profil(roles: ["COMPTABLE", "CAISSIER", "SECRETAIRE"])
+        XCTAssertTrue(NavigationParRole.travailSurLeSite(deux).hasPrefix("Votre travail (COMPTABLE, CAISSIER et SECRETAIRE) se fait"))
+        XCTAssertTrue(NavigationParRole.travailSurLeSite(try ContratsTests.profil(roles: [])).hasPrefix("Votre travail se fait"))
+    }
+
+    /// L'abonnement d'une école peut ne pas avoir l'espace des familles : un parent n'a pas de « travail » sur le site.
+    func testUnParentSansEspaceDesFamillesSaitAQuiSAdresser() throws {
+        for role in ["PARENT", "ELEVE"] {
+            let profil = try ContratsTests.profil(
+                roles: [role], permissions: ["student.read"], modules: ["school", "people"], tuteur: role == "PARENT", eleve: role == "ELEVE"
+            )
+            XCTAssertEqual(NavigationParRole.espaces(profil), [.consultation])
+            XCTAssertEqual(
+                NavigationParRole.travailSurLeSite(profil),
+                "Votre école n’a pas encore ouvert l’espace des familles. Adressez-vous à son secrétariat."
+            )
+        }
+        let comptable = try ContratsTests.profil(roles: ["COMPTABLE", "PARENT"], modules: ["school", "people"], tuteur: true)
+        XCTAssertTrue(NavigationParRole.travailSurLeSite(comptable).hasPrefix("Votre travail (COMPTABLE) se fait"))
     }
 }

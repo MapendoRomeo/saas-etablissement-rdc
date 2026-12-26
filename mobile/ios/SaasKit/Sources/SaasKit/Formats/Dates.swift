@@ -189,6 +189,8 @@ public struct HeureLocale: Hashable, Comparable, Sendable {
         gauche.minutesDepuisMinuit < droite.minutesDepuisMinuit
     }
 
+    public var estLeMatin: Bool { minutesDepuisMinuit < 12 * 60 }
+
     /// « 08:00 »
     public var texte: String {
         FormatDate.deuxChiffres(minutesDepuisMinuit / 60) + ":" + FormatDate.deuxChiffres(minutesDepuisMinuit % 60)

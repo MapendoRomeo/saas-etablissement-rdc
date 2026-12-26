@@ -7,10 +7,11 @@ import SwiftUI
 final class LecteurDocument: ObservableObject {
     @Published var url: URL? {
         // Visionneuse refermée : un bulletin ou une fiche de paie n'a plus à rester sur l'appareil.
-        didSet { if let ancienne = oldValue, ancienne != url { Documents.effacer(ancienne) } }
+        didSet { if url != copie?.url { copie = nil } }
     }
     @Published var erreur: String?
     @Published private(set) var enCours: DocumentDistant?
+    private var copie: CopieTemporaire?
 
     private let service: ServiceDocuments
 
@@ -21,12 +22,24 @@ final class LecteurDocument: ObservableObject {
         enCours = document
         defer { enCours = nil }
         do {
-            url = try Documents.enregistrer(try await service.telecharger(document, nom: nom))
+            let recue = CopieTemporaire(try Documents.enregistrer(try await service.telecharger(document, nom: nom)))
+            copie = recue
+            url = recue.url
         } catch {
             guard ErreurApi.depuis(error) != .annulee else { return }
             erreur = MessagesErreur.texte(error)
         }
     }
+}
+
+/// Un document ouvert disparaît avec qui le tient : la visionneuse refermée, ou l'écran quitté avant que le document arrive,
+/// que personne alors ne refermerait.
+private final class CopieTemporaire {
+    let url: URL
+
+    init(_ url: URL) { self.url = url }
+
+    deinit { Documents.effacer(url) }
 }
 
 struct BoutonDocument<Contenu: View>: View {
@@ -63,10 +76,12 @@ extension View {
 
 private struct Visionneuse: ViewModifier {
     @ObservedObject var lecteur: LecteurDocument
+    @Environment(\.ouverturesDeNotification) private var ouvertures
 
     func body(content: Content) -> some View {
         content
             .quickLookPreview($lecteur.url)
+            .onChange(of: ouvertures) { _ in lecteur.url = nil }
             .alert("Document indisponible", isPresented: Binding(
                 get: { lecteur.erreur != nil }, set: { if !$0 { lecteur.erreur = nil } }
             )) {
