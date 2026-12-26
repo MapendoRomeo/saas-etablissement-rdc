@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { ChevronRight } from "lucide-react";
+import { useFormContext } from "react-hook-form";
 import {
   ChampChoix,
   ChampDate,
@@ -48,7 +49,8 @@ export function ChampsComplementsEleve({
 }: {
   children?: React.ReactNode;
 }) {
-  const categories = useCategories();
+  const { formState } = useFormContext<{ category_id: string }>();
+  const categories = useCategories(formState.defaultValues?.category_id);
   return (
     <>
       {children}
@@ -84,7 +86,9 @@ export function ChampsComplementsEleve({
           libelle="Catégorie"
           options={categories.map((categorie) => ({
             valeur: categorie.id,
-            libelle: categorie.name,
+            libelle: categorie.active
+              ? categorie.name
+              : `${categorie.name} (désactivée)`,
           }))}
           optionVide="Aucune"
           invite="Aucune"

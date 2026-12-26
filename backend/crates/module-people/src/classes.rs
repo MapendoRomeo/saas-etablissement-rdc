@@ -78,7 +78,8 @@ pub async fn verrouiller_classe(
 }
 
 impl Classe {
-    /// Avertissement bloquant sauf confirmation explicite.
+    /// Dépasser la capacité se confirme, ou se refuse : c'est l'école qui choisit
+    /// (FR-ACD-008).
     pub async fn controler_places(
         &self,
         op: &mut Operation<'_>,
@@ -88,7 +89,14 @@ impl Classe {
         let Some(capacite) = self.capacity else {
             return Ok(());
         };
-        if confirme {
+        let bloque: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM class_settings
+                             WHERE tenant_id = $1 AND capacity_policy = 'block')",
+        )
+        .bind(op.acteur.tenant_id())
+        .fetch_one(&mut **op)
+        .await?;
+        if confirme && !bloque {
             return Ok(());
         }
         let effectif: i64 = sqlx::query_scalar(
@@ -104,14 +112,25 @@ impl Classe {
             return Ok(());
         }
         let libres = (i64::from(capacite) - effectif).max(0);
-        Err(ErreurApi::conflit(
-            "CLASS_FULL",
-            format!(
-                "{} compte {effectif} élèves pour {capacite} places. Confirmez pour dépasser la capacité.",
-                self.display_name
-            ),
-        )
-        .avec_donnees(json!({
+        let constat = format!(
+            "{} compte {effectif} élèves pour {capacite} places.",
+            self.display_name
+        );
+        let refus = if bloque {
+            // Un autre code : les écrans déjà installés proposent de confirmer `CLASS_FULL`.
+            ErreurApi::conflit(
+                "CLASS_CAPACITY_REACHED",
+                format!(
+                    "{constat} L'école ne dépasse pas la capacité d'une classe : choisissez-en une autre, ou augmentez ses places."
+                ),
+            )
+        } else {
+            ErreurApi::conflit(
+                "CLASS_FULL",
+                format!("{constat} Confirmez pour dépasser la capacité."),
+            )
+        };
+        Err(refus.avec_donnees(json!({
             "class": classe_ref(Some(self.id), Some(&self.display_name)),
             "capacity": capacite,
             "student_count": effectif,

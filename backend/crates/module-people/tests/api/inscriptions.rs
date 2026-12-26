@@ -51,6 +51,67 @@ async fn annee_suivante(banc: &Banc, ecole: &Ecole) -> (Uuid, Uuid) {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn les_inscriptions_se_trient_par_leurs_colonnes() {
+    let (banc, ecole) = banc().await;
+    // Une préinscription, à une autre date : chaque colonne a de quoi se trier.
+    let mut saisie = nouvel_eleve("Zola", "Merveille");
+    saisie["class_id"] = json!(ecole.classe_a);
+    saisie["enrollment_date"] = json!("2026-10-05");
+    saisie["draft"] = json!(true);
+    creer(&banc, saisie).await;
+    let lister = async |requete: &str, champ: &[&str]| -> Vec<String> {
+        let chemin = format!("{INSCRIPTIONS}{requete}");
+        let (statut, liste) = banc.appeler("GET", &chemin, &banc.directeur, None).await;
+        assert_eq!(statut, StatusCode::OK, "{liste}");
+        assert_eq!(
+            liste["total"],
+            ecole.eleves_a.len() + ecole.eleves_b.len() + 1
+        );
+        let valeur = |ligne: &Value| {
+            let trouvee = champ.iter().fold(ligne, |valeur, cle| &valeur[*cle]);
+            trouvee.as_str().expect("valeur").to_string()
+        };
+        liste["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(valeur)
+            .collect()
+    };
+    for (tri, champ) in [
+        ("student", &["student", "display_name"][..]),
+        ("class", &["class", "display_name"]),
+        ("matricule", &["student", "matricule"]),
+        ("number", &["number"]),
+        ("enrollment_date", &["enrollment_date"]),
+        ("status", &["status"]),
+    ] {
+        let montante = lister(&format!("?sort={tri}"), champ).await;
+        // L'ordre des lettres et des chiffres mêlés dépend du serveur PostgreSQL.
+        if !matches!(tri, "matricule" | "number") {
+            assert!(montante.is_sorted(), "{tri} : {montante:?}");
+        }
+        assert_ne!(montante.first(), montante.last(), "{tri}");
+        let mut descendante = lister(&format!("?sort=-{tri}"), champ).await;
+        descendante.reverse();
+        assert_eq!(montante, descendante, "{tri}");
+    }
+    // Sans demande, l'ordre reste celui des noms.
+    let nom = ["student", "display_name"];
+    assert_eq!(lister("", &nom).await, lister("?sort=student", &nom).await);
+    refuse(
+        &banc,
+        "GET",
+        &format!("{INSCRIPTIONS}?sort=exit_reason"),
+        &banc.directeur,
+        None,
+        (StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR"),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn une_seule_inscription_en_cours_par_annee() {
     let (banc, ecole) = banc().await;
     let eleve = sans_classe(&banc, "Élodie").await;
@@ -550,6 +611,62 @@ async fn la_reinscription_en_lot_est_tout_ou_rien() {
     assert_eq!(dossier["enrollments"].as_array().map(Vec::len), Some(2));
 }
 
+/// L'école a choisi de ne jamais dépasser : confirmer n'y change rien, pour personne.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_ecole_peut_refuser_de_depasser_la_capacite() {
+    let (banc, ecole) = banc().await;
+    capacite(&banc, ecole.classe_a, 4).await;
+    capacite(&banc, ecole.classe_b, 3).await;
+    sqlx::query(
+        "INSERT INTO class_settings (id, tenant_id, name_parts, name_separator, capacity_policy)
+         VALUES (gen_random_uuid(), $1, ARRAY['grade', 'parallel'], 'space', 'block')",
+    )
+    .bind(banc.tenant)
+    .execute(&banc.admin)
+    .await
+    .expect("règle de l'école");
+    let pleine = (StatusCode::CONFLICT, "CLASS_CAPACITY_REACHED");
+    let nouveau = sans_classe(&banc, "Nouveau").await;
+    let reponse = refuse(
+        &banc,
+        "POST",
+        INSCRIPTIONS,
+        &banc.directeur,
+        Some(json!({
+            "student_id": nouveau, "class_id": ecole.classe_a, "confirm_capacity": true,
+        })),
+        pleine,
+    )
+    .await;
+    assert_eq!(reponse["data"]["available"], 0);
+    // En lot : une place libre pour deux élèves, aucun n'entre.
+    let inscriptions: Vec<Uuid> = ecole.eleves_a[..2].iter().map(|e| e.inscription).collect();
+    refuse(
+        &banc,
+        "POST",
+        &format!("{INSCRIPTIONS}/batch/change-class"),
+        &banc.directeur,
+        Some(json!({
+            "enrollment_ids": inscriptions, "class_id": ecole.classe_b,
+            "effective_date": "2026-10-05", "reason": "Équilibrage", "confirm_capacity": true,
+        })),
+        pleine,
+    )
+    .await;
+    assert_eq!(banc.audits("enrollment.class_changed").await, 0);
+    // La dernière place se prend normalement.
+    let (statut, corps) = banc
+        .appeler(
+            "POST",
+            INSCRIPTIONS,
+            &banc.directeur,
+            Some(json!({ "student_id": nouveau, "class_id": ecole.classe_b })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_changement_en_lot_respecte_la_capacite() {
@@ -589,10 +706,12 @@ async fn un_changement_en_lot_respecte_la_capacite() {
 async fn les_frais_applicables_suivent_la_grille() {
     let (banc, ecole) = banc().await;
     let (minerval, autre, sortie) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let gouter = Uuid::now_v7();
     for (frais, code, nom) in [
         (minerval, "MIN", "Minerval"),
         (autre, "LAB", "Laboratoire"),
         (sortie, "SOR", "Sortie de la classe B"),
+        (gouter, "GOU", "Goûter de la maternelle"),
     ] {
         sqlx::query(
             "INSERT INTO fees (id, tenant_id, academic_year_id, code, name, fee_type, amount_minor, currency)
@@ -638,6 +757,16 @@ async fn les_frais_applicables_suivent_la_grille() {
     .execute(&banc.admin)
     .await
     .expect("frais de la classe B");
+    // Un frais de tout un niveau ne s'annonce qu'aux élèves de ce niveau.
+    sqlx::query(
+        "INSERT INTO fee_applicabilities (id, tenant_id, fee_id, level_code)
+         VALUES (gen_random_uuid(), $1, $2, 'maternelle')",
+    )
+    .bind(banc.tenant)
+    .bind(gouter)
+    .execute(&banc.admin)
+    .await
+    .expect("frais de la maternelle");
     let de_la_classe_b = format!("{INSCRIPTIONS}/{}/fees", ecole.eleves_b[0].inscription);
     let (_, corps) = banc
         .appeler("GET", &de_la_classe_b, &banc.directeur, None)

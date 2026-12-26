@@ -4,7 +4,7 @@
 
 import * as React from "react";
 import { useLecture } from "@/lib/api/requetes";
-import { useAnnee, usePermissions } from "@/lib/session";
+import { useAnnee, usePermissions, useSession } from "@/lib/session";
 import { pluriel } from "@/features/eleves/libelles";
 import type { Categorie, Classe } from "@/features/eleves/types";
 
@@ -32,6 +32,20 @@ export function useClasses(anneeId?: string | null) {
   return { classes, lecture };
 }
 
+/**
+ * Importer un fichier crée et inscrit des élèves dans toute l'école : un rôle
+ * limité à certaines classes ne le peut pas, même s'il en inscrit un à la main.
+ */
+export function usePeutImporter(): boolean {
+  const { peutTout } = usePermissions();
+  const { is_owner, limited_permissions: limitees = [] } = useSession();
+  const requises = ["student.create", "enrollment.create"];
+  return (
+    peutTout(requises) &&
+    (is_owner || !requises.some((code) => limitees.includes(code)))
+  );
+}
+
 /** Choix d'une classe avec son effectif, pour repérer les classes pleines. */
 export function optionsClasses(classes: readonly Classe[], sauf?: string) {
   return classes
@@ -46,12 +60,14 @@ export function optionsClasses(classes: readonly Classe[], sauf?: string) {
     }));
 }
 
-export function useCategories(): Categorie[] {
+/** Catégories proposées, et celle que l'élève porte déjà, même désactivée depuis. */
+export function useCategories(portee?: string): Categorie[] {
   const { data } = useLecture<{ items: Categorie[] }>("/students/categories", {
     fraicheur: 5 * 60_000,
   });
   return React.useMemo(
-    () => (data?.items ?? []).filter((categorie) => categorie.active),
-    [data],
+    () =>
+      (data?.items ?? []).filter(({ active, id }) => active || id === portee),
+    [data, portee],
   );
 }

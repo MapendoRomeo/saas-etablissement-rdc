@@ -3,10 +3,18 @@
 
 #[path = "api/comptes.rs"]
 mod comptes;
+#[path = "api/doublons.rs"]
+mod doublons;
 #[path = "api/eleves.rs"]
 mod eleves;
+#[path = "api/import.rs"]
+mod import;
 #[path = "api/inscriptions.rs"]
 mod inscriptions;
+#[path = "api/photos.rs"]
+mod photos;
+#[path = "api/preinscriptions.rs"]
+mod preinscriptions;
 #[path = "api/sante.rs"]
 mod sante;
 #[path = "api/tuteurs.rs"]

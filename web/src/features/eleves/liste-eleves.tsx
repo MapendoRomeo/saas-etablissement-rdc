@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { Archive, CircleAlert, LogOut } from "lucide-react";
+import { Archive, CircleAlert, Clock, CopyCheck, FileUp, LogOut } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { TableauListe, useListe } from "@/components/patterns/liste";
+import { MenuActions } from "@/components/patterns/menu-actions";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
 import type { Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
-import { useClasses } from "@/features/eleves/donnees";
+import { useClasses, usePeutImporter } from "@/features/eleves/donnees";
 import {
   LIBELLES_GENRE,
   LIBELLES_STATUT_ELEVE,
@@ -18,7 +19,7 @@ import {
 import { LIGNES_DE_PERSONNES, Personne } from "@/features/eleves/personne";
 import type { LigneEleve, StatutEleve } from "@/features/eleves/types";
 import { formatDate } from "@/lib/format";
-import { SiPermission, useAnnee } from "@/lib/session";
+import { SiPermission, useAnnee, usePermissions } from "@/lib/session";
 
 export function StatutDeLEleve({ statut }: { statut: StatutEleve }) {
   const libelle = LIBELLES_STATUT_ELEVE[statut];
@@ -37,15 +38,21 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
   {
     cle: "display_name",
     titre: "Nom",
-    rendu: (e) => <Personne nom={e.display_name} />,
+    triable: true,
+    rendu: (e) => <Personne nom={e.display_name} eleve={e} />,
   },
   {
     cle: "class",
     titre: "Classe",
+    triable: true,
     rendu: (e) =>
       e.class?.display_name ??
-      // Attendu pour un élève parti ; à régler pour un élève présent.
-      (e.status === "active" ? (
+      (e.draft_enrollment ? (
+        <Statut ton="info" icone={Clock}>
+          Préinscrit, {e.draft_enrollment.class.display_name}
+        </Statut>
+      ) : // Attendu pour un élève parti ; à régler pour un élève présent.
+      e.status === "active" ? (
         <Statut ton="warning" icone={CircleAlert}>
           Sans classe
         </Statut>
@@ -56,6 +63,7 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
   {
     cle: "matricule",
     titre: "Matricule",
+    triable: true,
     mobile: "masquee",
     className: "whitespace-nowrap tabular",
     rendu: (e) => <span className="text-texte-2">{e.matricule}</span>,
@@ -70,6 +78,7 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
   {
     cle: "birth_date",
     titre: "Naissance",
+    triable: true,
     mobile: "masquee",
     secondaire: true,
     className: "tabular",
@@ -78,6 +87,7 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
   {
     cle: "status",
     titre: "Statut",
+    triable: true,
     mobile: "valeur",
     rendu: (e) => <StatutDeLEleve statut={e.status} />,
   },
@@ -85,6 +95,7 @@ const COLONNES: readonly Colonne<LigneEleve>[] = [
 
 export function ListeEleves() {
   const { annee } = useAnnee();
+  const { peut } = usePermissions();
   const { classes } = useClasses();
   // Les inscrits de l'année, à ne pas confondre avec tous les élèves de la liste.
   const inscrits = inscritsDans(classes);
@@ -99,12 +110,33 @@ export function ListeEleves() {
       </Button>
     </SiPermission>
   );
+  const peutImporter = usePeutImporter();
   return (
     <CorpsPage>
       <EntetePage
         titre="Élèves"
         precision={inscrits && annee ? `${inscrits} en ${annee.name}` : inscrits}
-        actions={inscrire}
+        actions={
+          <>
+            {inscrire}
+            <MenuActions
+              contour
+              libelle="Autres actions sur les élèves"
+              actions={[
+                peutImporter && {
+                  libelle: "Importer un fichier",
+                  icone: FileUp,
+                  href: "/eleves/import",
+                },
+                peut("student.update") && {
+                  libelle: "Doublons possibles",
+                  icone: CopyCheck,
+                  href: "/eleves/doublons",
+                },
+              ]}
+            />
+          </>
+        }
       />
       <TableauListe
         liste={liste}
@@ -130,6 +162,7 @@ export function ListeEleves() {
             libelle: "Inscription",
             options: [
               { valeur: "true", libelle: "Avec une classe" },
+              { valeur: "draft", libelle: "Préinscrits" },
               { valeur: "false", libelle: "Sans classe" },
             ],
           },
@@ -142,7 +175,17 @@ export function ListeEleves() {
           <EmptyState
             title="Aucun élève n'est encore enregistré."
             description="Inscrivez un premier élève avec ses tuteurs et sa classe."
-            action={inscrire}
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                {inscrire}
+                {/* Une école qui arrive a déjà sa liste quelque part. */}
+                {peutImporter ? (
+                  <Button asChild variant="secondary">
+                    <Link href="/eleves/import">Importer un fichier</Link>
+                  </Button>
+                ) : null}
+              </div>
+            }
           />
         }
       />

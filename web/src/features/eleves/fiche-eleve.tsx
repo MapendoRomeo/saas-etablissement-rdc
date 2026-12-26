@@ -7,8 +7,11 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeftRight,
+  Camera,
   CircleAlert,
   CircleCheck,
+  CircleX,
+  Clock,
   Flag,
   LogOut,
   Mail,
@@ -24,14 +27,16 @@ import {
 import { Alerte } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { Initiales } from "@/components/patterns/initiales";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { Onglets } from "@/components/patterns/onglets";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { StatusBadge } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
+import { DialoguePhoto } from "@/features/eleves/dialogue-photo";
 import {
+  DialogueAbandonner,
   DialogueChangerClasse,
+  DialogueConfirmer,
   DialogueInscrire,
   DialogueSortie,
   Fenetre,
@@ -40,6 +45,7 @@ import {
 import { DialogueInvitation } from "@/features/eleves/dialogues-tuteur";
 import { LECTURES_ELEVES } from "@/features/eleves/donnees";
 import { ONGLETS_FICHE_ELEVE } from "@/features/eleves/onglets-fiche";
+import { PhotoEleve } from "@/features/eleves/photo-eleve";
 import { ReperesEleve } from "@/features/eleves/reperes-eleve";
 import type { Eleve } from "@/features/eleves/types";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
@@ -48,10 +54,13 @@ import { usePermissions } from "@/lib/session";
 
 type Fenetres =
   | "inscrire"
+  | "confirmer"
+  | "abandonner"
   | "changer"
   | "archiver"
   | "restaurer"
   | "inviter"
+  | "photo"
   | Sortie;
 
 export function FicheEleve({ id }: { id: string }) {
@@ -74,12 +83,15 @@ function Fiche({ eleve }: { eleve: Eleve }) {
   const [fenetre, setFenetre] = React.useState<Fenetres | null>(null);
   const fermer = () => setFenetre(null);
   const inscription = eleve.current_enrollment;
+  const preinscription = preinscriptionDe(eleve);
   const archive = eleve.status === "archived";
 
   const actionPrincipale =
     !inscription && !archive && peut("enrollment.create") ? (
-      <Button onClick={() => setFenetre("inscrire")}>
-        Inscrire dans une classe
+      <Button
+        onClick={() => setFenetre(preinscription ? "confirmer" : "inscrire")}
+      >
+        {preinscription ? "Confirmer l'inscription" : "Inscrire dans une classe"}
       </Button>
     ) : null;
   const modifier =
@@ -93,7 +105,14 @@ function Fiche({ eleve }: { eleve: Eleve }) {
     <>
       <EntetePage
         titre={eleve.display_name}
-        avant={<Initiales nom={eleve.display_name} taille="lg" />}
+        avant={
+          <PhotoEleve
+            id={eleve.id}
+            nom={eleve.display_name}
+            version={eleve.photo_version}
+            taille="lg"
+          />
+        }
         contexte={
           // L'étiquette se détache seule : sans point médian, elle passe à la
           // ligne au téléphone sans laisser un point orphelin.
@@ -103,6 +122,17 @@ function Fiche({ eleve }: { eleve: Eleve }) {
                 <>
                   <span className="font-semibold text-texte-1">
                     {inscription.class.display_name}
+                  </span>
+                  <span aria-hidden="true"> · </span>
+                </>
+              ) : preinscription ? (
+                <>
+                  <span>
+                    Prévu en{" "}
+                    <span className="font-semibold text-texte-1">
+                      {preinscription.class.display_name}
+                    </span>
+                    , {preinscription.academic_year.name}
                   </span>
                   <span aria-hidden="true"> · </span>
                 </>
@@ -145,6 +175,20 @@ function Fiche({ eleve }: { eleve: Eleve }) {
                     libelle: "Terminer l'inscription",
                     icone: Flag,
                     surChoix: () => setFenetre("complete"),
+                  },
+                preinscription &&
+                  peut("enrollment.update") && {
+                    libelle: "Abandonner la préinscription",
+                    icone: CircleX,
+                    surChoix: () => setFenetre("abandonner"),
+                  },
+                !archive &&
+                  peut("student.update") && {
+                    libelle: eleve.photo_version
+                      ? "Changer la photo"
+                      : "Ajouter une photo",
+                    icone: Camera,
+                    surChoix: () => setFenetre("photo"),
                   },
                 !archive &&
                   eleve.account?.status !== "active" &&
@@ -213,6 +257,20 @@ function Fiche({ eleve }: { eleve: Eleve }) {
       {fenetre === "inscrire" ? (
         <DialogueInscrire eleve={eleve} surFermeture={fermer} />
       ) : null}
+      {fenetre === "confirmer" && preinscription ? (
+        <DialogueConfirmer
+          eleve={eleve}
+          inscription={preinscription}
+          surFermeture={fermer}
+        />
+      ) : null}
+      {fenetre === "abandonner" && preinscription ? (
+        <DialogueAbandonner
+          eleve={eleve}
+          inscription={preinscription}
+          surFermeture={fermer}
+        />
+      ) : null}
       {fenetre === "changer" && inscription ? (
         <DialogueChangerClasse
           eleve={eleve}
@@ -230,6 +288,9 @@ function Fiche({ eleve }: { eleve: Eleve }) {
           sortie={fenetre}
           surFermeture={fermer}
         />
+      ) : null}
+      {fenetre === "photo" ? (
+        <DialoguePhoto eleve={eleve} surFermeture={fermer} />
       ) : null}
       {fenetre === "archiver" ? (
         <DialogueArchiver eleve={eleve} surFermeture={fermer} />
@@ -250,6 +311,16 @@ function Fiche({ eleve }: { eleve: Eleve }) {
   );
 }
 
+/**
+ * Préinscription qui attend d'être confirmée ; au plus une par année. Celle qu'une
+ * année close a laissée ne se confirme plus, et ne barre pas la suivante.
+ */
+const preinscriptionDe = (eleve: Eleve) =>
+  eleve.enrollments.find(
+    ({ status, academic_year: annee }) =>
+      status === "draft" && ["planned", "active"].includes(annee.status),
+  ) ?? null;
+
 /** Une seule étiquette : ce qui empêche l'élève de suivre les cours d'abord. */
 function EtatEleve({ eleve }: { eleve: Eleve }) {
   if (eleve.status === "archived") {
@@ -263,6 +334,13 @@ function EtatEleve({ eleve }: { eleve: Eleve }) {
     return (
       <StatusBadge tone="neutral" icon={LogOut}>
         Parti
+      </StatusBadge>
+    );
+  }
+  if (!eleve.current_enrollment && preinscriptionDe(eleve)) {
+    return (
+      <StatusBadge tone="info" icon={Clock}>
+        Préinscrit
       </StatusBadge>
     );
   }

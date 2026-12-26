@@ -84,14 +84,14 @@ fn exiger_version(ligne: &Ligne, version: Option<i64>) -> Result<(), ErreurApi> 
 }
 
 fn exiger_en_cours(ligne: &Ligne) -> Result<(), ErreurApi> {
-    if ligne.status == "active" {
-        Ok(())
-    } else {
-        Err(ErreurApi::conflit(
-            "ENROLLMENT_NOT_ACTIVE",
-            "Cette inscription n'est plus en cours.",
-        ))
-    }
+    let message = match ligne.status.as_str() {
+        "active" => return Ok(()),
+        "draft" => {
+            "Cette préinscription n'est pas confirmée. Confirmez-la, au besoin dans une autre classe, ou abandonnez-la."
+        }
+        _ => "Cette inscription n'est plus en cours.",
+    };
+    Err(ErreurApi::conflit("ENROLLMENT_NOT_ACTIVE", message))
 }
 
 /// Clôt l'affectation courante la veille de la date d'effet et ouvre la

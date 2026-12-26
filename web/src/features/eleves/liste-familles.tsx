@@ -52,12 +52,14 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
   {
     cle: "name",
     titre: "Tuteur",
+    triable: true,
     className: "font-semibold",
     rendu: (t) => <Personne nom={t.person.display_name} />,
   },
   {
     cle: "phone",
     titre: "Téléphone",
+    triable: true,
     // Au téléphone, le numéro se lit sous le nom, prêt à être appelé.
     mobile: "titre",
     className: "whitespace-nowrap",
@@ -78,6 +80,7 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
   {
     cle: "children",
     titre: "Enfants",
+    triable: true,
     rendu: (t) => (
       <ul className="flex flex-col gap-0.5 max-md:gap-2">
         {t.children.map((enfant) => (
@@ -117,6 +120,7 @@ const COLONNES: readonly Colonne<Tuteur>[] = [
   {
     cle: "account",
     titre: "Accès",
+    triable: true,
     mobile: "precision",
     rendu: (t) => <EtatCompte compte={t.account} />,
   },

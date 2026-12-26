@@ -23,7 +23,11 @@ export type LigneEleve = StudentRef & {
   status: StatutEleve;
   class: ClassRef | null;
   enrollment_id: string | null;
+  /** Préinscription de l'année, à confirmer. */
+  draft_enrollment?: { id: string; class: ClassRef } | null;
   category: { id: string; name: string } | null;
+  /** Change avec la photo ; `null` sans photo. */
+  photo_version?: string | null;
 };
 
 export type StatutInscription =
@@ -141,6 +145,8 @@ export type Eleve = StudentRef & {
   status: StatutEleve;
   archived_at: string | null;
   archive_reason: string | null;
+  /** Change avec la photo ; `null` sans photo. */
+  photo_version?: string | null;
   version: number;
   current_enrollment: InscriptionAvecHistorique | null;
   enrollments: InscriptionAvecHistorique[];
@@ -177,9 +183,20 @@ export type Categorie = {
   active: boolean;
 };
 
+/** Deux fiches qui se ressemblent, avec ce qui les rapproche. */
+export type PaireDoublon = {
+  students: [LigneEleve, LigneEleve];
+  reasons: string[];
+  /** Renseignés si l'école a dit que ce sont deux élèves. */
+  dismissed_at: string | null;
+  dismissed_by: string | null;
+};
+
 /** Contenu de `data` d'un `409 POSSIBLE_DUPLICATE`. */
 export type DoublonsProbables = {
-  duplicates: LigneEleve[];
+  duplicates: (LigneEleve & { reasons?: string[] })[];
+  /** Fiches semblables au-delà des premières, montrées dans « Doublons possibles ». */
+  more_count?: number;
   outside_scope_count?: number;
   guardian_duplicates: { index: number; matches: Tuteur[] }[];
 };

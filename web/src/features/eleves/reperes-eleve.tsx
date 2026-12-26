@@ -13,7 +13,11 @@ import { aplatMatiere } from "@/components/patterns/aplats";
 import { Anneau, Avancement } from "@/components/patterns/avancement";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { Tuile } from "@/components/patterns/tuile";
-import { pluriel, taux } from "@/features/attendance/libelles";
+import {
+  nommerAbsences,
+  pluriel,
+  taux,
+} from "@/features/attendance/libelles";
 import type { HistoriqueEleve } from "@/features/attendance/types";
 import type { Eleve } from "@/features/eleves/types";
 import type { TotauxDevise } from "@/features/finance/types";
@@ -98,6 +102,7 @@ function Assiduite({
   bilan: HistoriqueEleve["summary"];
 }) {
   const { rate, absent, justified, late, total } = bilan;
+  const { absent_lessons, justified_lessons } = bilan;
   return (
     <Tuile
       aplat="menthe"
@@ -123,11 +128,18 @@ function Assiduite({
           </Anneau>
           <ul className="flex min-w-0 flex-col gap-1 text-small">
             <li className="font-semibold">
-              {pluriel(absent, "absence", "absences")}
-              {absent > 0 ? (absent > 1 ? " non justifiées" : " non justifiée") : ""}
+              {absent}{" "}
+              {nommerAbsences(
+                absent,
+                absent_lessons,
+                absent > 0 ? "non justifié" : "",
+              )}
             </li>
             {justified > 0 ? (
-              <li>{pluriel(justified, "justifiée", "justifiées")}</li>
+              <li>
+                {justified}{" "}
+                {nommerAbsences(justified, justified_lessons, "justifié")}
+              </li>
             ) : null}
             <li>{pluriel(late, "retard", "retards")}</li>
             <li className="text-caption">

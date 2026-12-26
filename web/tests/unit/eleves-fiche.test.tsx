@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FicheEleve } from "@/features/eleves/fiche-eleve";
 import { ModifierEleve } from "@/features/eleves/modifier-eleve";
+import { recadrer } from "@/features/eleves/recadrage";
 import type { Eleve, LienTuteur, Sante } from "@/features/eleves/types";
 import { rendreEcran, simulerApi, type ReponsesApi } from "../aide/ecran";
 import {
@@ -14,6 +15,9 @@ import {
   LIEN,
   refus,
 } from "./eleves-jeu";
+
+// Le navigateur de test ne dessine pas.
+vi.mock("@/features/eleves/recadrage", () => ({ recadrer: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -28,6 +32,133 @@ const envois = (appels: ReturnType<typeof simulerApi>) =>
   appels.mock.calls
     .map(([appel]) => appel)
     .filter(({ methode }) => methode !== "GET");
+
+describe("photo d'un élève", () => {
+  const ouvrir = async (user: ReturnType<typeof userEvent.setup>, nom: string) => {
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Autres actions pour Kabila Aline",
+      }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: nom }));
+    return screen.findByRole("dialog", { name: "Photo de Kabila Aline" });
+  };
+  const photo = () => document.querySelector('img[src*="/photo"]');
+
+  it("se choisit, se cadre au carré et s'enregistre", async () => {
+    vi.mocked(recadrer).mockImplementation(
+      async (_, position) => `data:image/jpeg;base64,photo-${position}`,
+    );
+    const user = userEvent.setup();
+    let fiche: Eleve = ELEVE;
+    const appels = simulerApi({
+      ...lectures(),
+      "GET /students/e-1": () => ({ corps: fiche }),
+      "PUT /students/e-1/photo": () => {
+        fiche = { ...ELEVE, photo_version: "abc" };
+        return { corps: { photo_version: "abc" } };
+      },
+    });
+    afficher();
+    await screen.findByRole("heading", { level: 1, name: "Kabila Aline" });
+    expect(photo(), "sans photo, ses initiales").toBeNull();
+    const fenetre = await ouvrir(user, "Ajouter une photo");
+    const enregistrer = within(fenetre).getByRole("button", {
+      name: "Enregistrer la photo",
+    });
+    expect(enregistrer).toBeDisabled();
+    expect(
+      within(fenetre).queryByRole("button", { name: "Retirer la photo" }),
+    ).not.toBeInTheDocument();
+    await user.upload(
+      within(fenetre).getByLabelText("Choisir une photo"),
+      new File(["image"], "visage.jpg", { type: "image/jpeg" }),
+    );
+    expect(
+      await within(fenetre).findByAltText("Aperçu de la nouvelle photo"),
+    ).toHaveAttribute("src", "data:image/jpeg;base64,photo-0.35");
+    fireEvent.change(within(fenetre).getByRole("slider", { name: "Cadrage" }), {
+      target: { value: "10" },
+    });
+    await waitFor(() =>
+      expect(
+        within(fenetre).getByAltText("Aperçu de la nouvelle photo"),
+      ).toHaveAttribute("src", "data:image/jpeg;base64,photo-0.1"),
+    );
+    await user.click(enregistrer);
+    await waitFor(() =>
+      expect(photo()?.getAttribute("src")).toBe(
+        "/api/v1/students/e-1/photo?v=abc",
+      ),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(envois(appels)).toMatchObject([
+      { methode: "PUT", corps: { content_base64: "photo-0.1" } },
+    ]);
+  });
+
+  it("se retire, et revient aux initiales si elle ne s'ouvre pas", async () => {
+    const user = userEvent.setup();
+    let fiche: Eleve = { ...ELEVE, photo_version: "abc" };
+    const appels = simulerApi({
+      ...lectures(),
+      "GET /students/e-1": () => ({ corps: fiche }),
+      "DELETE /students/e-1/photo": () => {
+        fiche = { ...ELEVE, photo_version: null };
+        return { statut: 204 };
+      },
+    });
+    const { unmount } = afficher();
+    await waitFor(() => expect(photo()).not.toBeNull());
+    fireEvent.error(photo()!);
+    expect(photo()).toBeNull();
+    unmount();
+
+    afficher();
+    await waitFor(() => expect(photo()).not.toBeNull());
+    const fenetre = await ouvrir(user, "Changer la photo");
+    await user.click(
+      within(fenetre).getByRole("button", { name: "Retirer la photo" }),
+    );
+    await waitFor(() => expect(photo()).toBeNull());
+    expect(envois(appels)).toMatchObject([
+      { methode: "DELETE", chemin: "/students/e-1/photo" },
+    ]);
+  });
+
+  it("dit qu'une image ne s'ouvre pas, et ne se propose pas sans le droit", async () => {
+    vi.mocked(recadrer).mockRejectedValue(new Error("illisible"));
+    const user = userEvent.setup();
+    simulerApi(lectures());
+    const { unmount } = afficher();
+    const fenetre = await ouvrir(user, "Ajouter une photo");
+    await user.upload(
+      within(fenetre).getByLabelText("Choisir une photo"),
+      new File(["?"], "photo.png", { type: "image/png" }),
+    );
+    expect(
+      await within(fenetre).findByText("Cette image ne s'ouvre pas."),
+    ).toBeInTheDocument();
+    expect(
+      within(fenetre).getByRole("button", { name: "Enregistrer la photo" }),
+    ).toBeDisabled();
+    unmount();
+
+    simulerApi(lectures());
+    afficher({ permissions: ["student.read", "enrollment.transfer"] });
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Autres actions pour Kabila Aline",
+      }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Changer de classe" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: "Ajouter une photo" }),
+    ).not.toBeInTheDocument();
+  });
+});
 
 describe("fiche élève", () => {
   it("réunit identité, inscription et tuteurs", async () => {

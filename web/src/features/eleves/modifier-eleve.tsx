@@ -20,14 +20,15 @@ import {
   ChampsComplementsEleve,
   ChampsIdentiteEleve,
 } from "@/features/eleves/champs-eleve";
+import { DialogueDoublons } from "@/features/eleves/dialogue-doublons";
 import { RechargerVersion } from "@/features/eleves/dialogues-tuteur";
 import { LECTURES_ELEVES } from "@/features/eleves/donnees";
 import {
   schemaModificationEleve,
   valeursEleve,
 } from "@/features/eleves/schemas";
-import type { Eleve } from "@/features/eleves/types";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
+import type { DoublonsProbables, Eleve } from "@/features/eleves/types";
+import { ErreurApi, useEcriture, useLecture } from "@/lib/api/requetes";
 import { usePermissions } from "@/lib/session";
 import { aujourdhui } from "@/lib/format";
 
@@ -80,8 +81,15 @@ function FormulaireEleve({
     valeurs: valeursEleve(eleve),
   });
   const retour = () => router.push(`/eleves/${eleve.id}`);
+  // Un nom corrigé peut révéler une autre fiche du même élève : la question se
+  // pose une fois, à l'enregistrement.
+  const [doublons, setDoublons] = React.useState<DoublonsProbables | null>(
+    null,
+  );
+  const accord = React.useRef(false);
+  const refFormulaire = React.useRef<HTMLFormElement>(null);
   const enregistrer = useEcriture<
-    z.output<typeof schemaModificationEleve>,
+    z.output<typeof schemaModificationEleve> & { confirm_duplicate?: boolean },
     Eleve
   >({
     methode: "PUT",
@@ -94,10 +102,24 @@ function FormulaireEleve({
   useAvertissementSortie(
     formulaire.formState.isDirty && !enregistrer.isSuccess,
   );
+  async function envoyer(saisie: z.output<typeof schemaModificationEleve>) {
+    const confirmee = accord.current ? { confirm_duplicate: true } : {};
+    accord.current = false;
+    try {
+      await enregistrer.mutateAsync({ ...saisie, ...confirmee });
+    } catch (erreur) {
+      if (erreur instanceof ErreurApi && erreur.code === "POSSIBLE_DUPLICATE") {
+        setDoublons(erreur.data as DoublonsProbables);
+        return;
+      }
+      throw erreur;
+    }
+  }
   return (
     <Formulaire
       formulaire={formulaire}
-      surEnvoi={enregistrer.mutateAsync}
+      surEnvoi={envoyer}
+      ref={refFormulaire}
       className="gap-8"
     >
       {enregistrer.error?.code === "VERSION_CONFLICT" ? (
@@ -125,6 +147,17 @@ function FormulaireEleve({
       <ActionsFormulaire
         libelle="Enregistrer la fiche"
         surAnnulation={retour}
+      />
+      <DialogueDoublons
+        doublons={doublons}
+        consigne="Une autre fiche lui ressemble. Vérifiez qu'il ne s'agit pas du même élève."
+        libelleConfirmation="Enregistrer quand même"
+        surAnnulation={() => setDoublons(null)}
+        surConfirmation={() => {
+          setDoublons(null);
+          accord.current = true;
+          refFormulaire.current?.requestSubmit();
+        }}
       />
     </Formulaire>
   );

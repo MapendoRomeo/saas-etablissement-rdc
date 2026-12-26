@@ -5,14 +5,18 @@ use axum::routing::{get, post, put};
 use socle::AppState;
 
 mod annonces;
+mod categories;
 mod classes;
 mod commun;
 mod comptes;
+mod doublons;
 mod eleves;
+mod import;
 mod inscriptions;
 mod lots;
 mod medical;
 mod mouvements;
+mod photos;
 mod tuteurs;
 
 /// Routes du module, assemblées par le binaire `api`.
@@ -21,7 +25,46 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/students", get(eleves::lister).post(eleves::creer))
         .route(
             "/api/v1/students/categories",
-            get(eleves::lister_categories).post(eleves::creer_categorie),
+            get(categories::lister).post(categories::creer),
+        )
+        .route(
+            "/api/v1/students/categories/{id}",
+            put(categories::modifier),
+        )
+        .route("/api/v1/students/duplicates", get(doublons::lister))
+        .route(
+            "/api/v1/students/duplicates/dismiss",
+            post(doublons::ecarter),
+        )
+        .route(
+            "/api/v1/students/duplicates/restore",
+            post(doublons::reprendre),
+        )
+        .route(
+            "/api/v1/students/imports",
+            get(import::lister).post(import::deposer),
+        )
+        .route("/api/v1/students/imports/template", get(import::modele))
+        .route(
+            "/api/v1/students/imports/{id}",
+            get(import::lire).delete(import::abandonner),
+        )
+        .route(
+            "/api/v1/students/imports/{id}/rows",
+            get(import::lignes).put(import::corriger),
+        )
+        .route(
+            "/api/v1/students/imports/{id}/classes",
+            put(import::associer_classe),
+        )
+        .route("/api/v1/students/imports/{id}/file", get(import::annote))
+        .route(
+            "/api/v1/students/imports/{id}/confirm",
+            post(import::confirmer),
+        )
+        .route(
+            "/api/v1/students/imports/{id}/cancel",
+            post(import::annuler),
         )
         .route(
             "/api/v1/students/{id}",
@@ -32,6 +75,13 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/students/{id}/medical",
             get(medical::lire).put(medical::enregistrer),
+        )
+        .route("/api/v1/students/photos", get(photos::de_la_classe))
+        .route(
+            "/api/v1/students/{id}/photo",
+            get(photos::lire)
+                .put(photos::enregistrer)
+                .delete(photos::retirer),
         )
         .route("/api/v1/students/{id}/guardians", post(tuteurs::ajouter))
         .route(
@@ -67,6 +117,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/enrollments/batch/complete",
             post(lots::terminer_lot),
+        )
+        .route(
+            "/api/v1/enrollments/{id}/confirm",
+            post(inscriptions::confirmer),
+        )
+        .route(
+            "/api/v1/enrollments/{id}/abandon",
+            post(inscriptions::abandonner),
         )
         .route(
             "/api/v1/enrollments/{id}/change-class",

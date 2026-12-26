@@ -15,7 +15,7 @@ export const LIBELLES_STATUT_ELEVE: Record<StatutEleve, string> = {
 };
 
 export const LIBELLES_STATUT_INSCRIPTION: Record<StatutInscription, string> = {
-  draft: "Brouillon",
+  draft: "Préinscription",
   active: "En cours",
   transferred: "Transféré",
   withdrawn: "Retiré",

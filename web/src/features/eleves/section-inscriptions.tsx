@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleCheck, LogOut } from "lucide-react";
+import { Archive, CircleCheck, Clock, LogOut } from "lucide-react";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { SectionPage } from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
@@ -25,6 +25,20 @@ export function StatutDeLInscription({ statut }: { statut: StatutInscription }) 
       </Statut>
     );
   }
+  if (statut === "draft") {
+    return (
+      <Statut ton="info" icone={Clock}>
+        {libelle}
+      </Statut>
+    );
+  }
+  if (statut === "archived") {
+    return (
+      <Statut ton="neutral" icone={Archive}>
+        {libelle}
+      </Statut>
+    );
+  }
   if (statut === "completed") {
     return (
       <Statut ton="success" icone={CircleCheck}>
@@ -34,6 +48,9 @@ export function StatutDeLInscription({ statut }: { statut: StatutInscription }) 
   }
   return <Statut>{libelle}</Statut>;
 }
+
+/** L'élève n'est pas entré dans la classe : à confirmer, ou abandonnée. */
+const PREINSCRIPTIONS: readonly StatutInscription[] = ["draft", "archived"];
 
 /** Parcours de l'élève : chaque année, et chaque classe avec ses dates. */
 export function SectionInscriptions({ eleve }: { eleve: Eleve }) {
@@ -71,10 +88,15 @@ export function SectionInscriptions({ eleve }: { eleve: Eleve }) {
               <StatutDeLInscription statut={inscription.status} />
             </div>
             <p className="text-texte-2">
-              Inscrit le {formatDate(inscription.enrollment_date)}, n°{" "}
+              {PREINSCRIPTIONS.includes(inscription.status)
+                ? "Préinscrit"
+                : "Inscrit"}{" "}
+              le {formatDate(inscription.enrollment_date)}, n°{" "}
               <span className="tabular">{inscription.number}</span>
               {inscription.exit_date
-                ? `, sorti le ${formatDate(inscription.exit_date)}`
+                ? `, ${
+                    inscription.status === "archived" ? "abandonnée" : "sorti"
+                  } le ${formatDate(inscription.exit_date)}`
                 : ""}
               {inscription.exit_reason ? ` : ${inscription.exit_reason}` : ""}
             </p>

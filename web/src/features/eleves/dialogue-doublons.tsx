@@ -10,29 +10,33 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { resumeTuteur } from "@/features/eleves/champs-tuteur";
-import { LIBELLES_STATUT_ELEVE } from "@/features/eleves/libelles";
+import { precisionsEleve } from "@/features/eleves/ecran-doublons";
+import { pluriel } from "@/features/eleves/libelles";
 import type { DoublonsProbables, Tuteur } from "@/features/eleves/types";
-import { formatDate } from "@/lib/format";
 
 export type DialogueDoublonsProps = {
   doublons: DoublonsProbables | null;
+  /** Ce qu'il faut vérifier avant de confirmer. */
+  consigne?: string;
   /** Verbe de l'action confirmée, ex. « Créer une nouvelle fiche ». */
   libelleConfirmation: string;
   surAnnulation: () => void;
   surConfirmation: () => void;
   /** Remplace le tuteur saisi à cette position par la fiche trouvée. */
-  surReutilisation: (index: number, tuteur: Tuteur) => void;
+  surReutilisation?: (index: number, tuteur: Tuteur) => void;
 };
 
-/** Fiches ressemblantes trouvées par l'API : à comparer avant de créer. */
+/** Fiches ressemblantes trouvées par l'API : à comparer avant d'enregistrer. */
 export function DialogueDoublons({
   doublons,
+  consigne = "Comparez avant de créer une seconde fiche.",
   libelleConfirmation,
   surAnnulation,
   surConfirmation,
   surReutilisation,
 }: DialogueDoublonsProps) {
   const eleves = doublons?.duplicates ?? [];
+  const autres = doublons?.more_count ?? 0;
   const ailleurs = doublons?.outside_scope_count ?? 0;
   const tuteurs = doublons?.guardian_duplicates ?? [];
   const surEleve = eleves.length > 0 || ailleurs > 0;
@@ -52,7 +56,7 @@ export function DialogueDoublons({
           </DialogTitle>
           <DialogDescription>
             {surEleve
-              ? "Même nom et même date de naissance. Vérifiez la fiche avant d'en créer une seconde."
+              ? consigne
               : "Un tuteur porte le même nom. Réutilisez sa fiche s'il s'agit de la même personne."}
           </DialogDescription>
         </DialogHeader>
@@ -69,19 +73,13 @@ export function DialogueDoublons({
                     {eleve.display_name}
                   </span>
                   <span className="text-caption text-texte-2">
-                    {[
-                      eleve.matricule,
-                      eleve.birth_date
-                        ? `né(e) le ${formatDate(eleve.birth_date)}`
-                        : null,
-                      eleve.class?.display_name ?? "sans classe",
-                      eleve.status === "active"
-                        ? null
-                        : LIBELLES_STATUT_ELEVE[eleve.status].toLowerCase(),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
+                    {precisionsEleve(eleve)}
                   </span>
+                  {eleve.reasons?.length ? (
+                    <span className="text-caption font-medium text-texte-1">
+                      {eleve.reasons.join(", ")}
+                    </span>
+                  ) : null}
                 </div>
                 <Button asChild variant="ghost">
                   {/* Nouvel onglet : la saisie en cours n'est pas perdue. */}
@@ -99,6 +97,11 @@ export function DialogueDoublons({
                 </Button>
               </li>
             ))}
+            {autres > 0 ? (
+              <li className="border-b border-separateur py-2.5 text-small text-texte-2 last:border-b-0">
+                Et {pluriel(autres, "autre fiche semblable", "autres fiches semblables")}.
+              </li>
+            ) : null}
             {ailleurs > 0 ? (
               <li className="py-2.5 text-small text-texte-2">
                 Une fiche semblable existe dans une classe dont vous n&apos;avez
@@ -131,7 +134,7 @@ export function DialogueDoublons({
                   </div>
                   <Button
                     variant="ghost"
-                    onClick={() => surReutilisation(index, tuteur)}
+                    onClick={() => surReutilisation?.(index, tuteur)}
                   >
                     Utiliser cette fiche
                   </Button>

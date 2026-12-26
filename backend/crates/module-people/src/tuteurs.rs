@@ -18,6 +18,20 @@ use crate::commun::{
 };
 use crate::eleves::exiger_visible;
 
+/// Un enfant inscrit (`e`) dans l'une des classes `$visibles`, ou préinscrit dans une
+/// classe dont l'acteur a la charge (`$charge`) : la règle de `eleves_couverts`.
+macro_rules! enfant_couvert {
+    ($visibles:literal, $charge:literal) => {
+        concat!(
+            "(e.status = 'active' AND e.class_id = ANY(",
+            $visibles,
+            ") OR e.status = 'draft' AND e.class_id = ANY(",
+            $charge,
+            "))"
+        )
+    };
+}
+
 const RELATIONS: [&str; 7] = [
     "father",
     "mother",
@@ -28,6 +42,8 @@ const RELATIONS: [&str; 7] = [
     "other",
 ];
 const TUTEURS_MAX: usize = 6;
+/// Colonnes triables ; `-champ` pour l'ordre inverse.
+const TRIS: [&str; 4] = ["name", "phone", "children", "account"];
 
 /// Tuteur à rattacher : `guardian_id` pour une fiche existante, sinon
 /// l'identité d'un nouveau tuteur.
@@ -142,6 +158,15 @@ impl Lien {
             Source::Nouveau { .. } => None,
         }
     }
+
+    /// Ce qui fait reconnaître ce tuteur chez un autre élève : sa fiche ou son
+    /// nom, et son téléphone.
+    pub fn reperes(&self) -> (String, Option<String>) {
+        match &self.source {
+            Source::Existant(id) => (id.to_string(), None),
+            Source::Nouveau { identite, .. } => (identite.cle(), identite.telephone.clone()),
+        }
+    }
 }
 
 /// Tuteurs du périmètre déjà enregistrés sous le même nom, par position dans
@@ -156,7 +181,7 @@ pub async fn doublons(
         let Source::Nouveau { identite, .. } = &lien.source else {
             continue;
         };
-        let homonymes: Vec<Uuid> = sqlx::query_scalar(
+        let homonymes: Vec<Uuid> = sqlx::query_scalar(concat!(
             "SELECT g.id FROM guardians g
              JOIN persons p ON p.tenant_id = g.tenant_id AND p.id = g.person_id
              WHERE g.tenant_id = $1 AND g.status = 'active'
@@ -167,14 +192,16 @@ pub async fn doublons(
                     JOIN enrollments e
                       ON e.tenant_id = gs.tenant_id AND e.student_id = gs.student_id
                     WHERE gs.tenant_id = g.tenant_id AND gs.guardian_id = g.id
-                      AND gs.status = 'active' AND e.status = 'active'
-                      AND e.class_id = ANY($4)))
+                      AND gs.status = 'active' AND ",
+            enfant_couvert!("$4", "$5"),
+            "))
              ORDER BY g.created_at LIMIT 5",
-        )
+        ))
         .bind(op.acteur.tenant_id())
         .bind(identite.mots())
         .bind(perimetre.complet)
         .bind(perimetre.classes_visibles())
+        .bind(&perimetre.classes)
         .fetch_all(&mut **op)
         .await?;
         if !homonymes.is_empty() {
@@ -691,7 +718,7 @@ pub async fn charger(
     .bind(ids)
     .fetch_all(&mut **op)
     .await?;
-    let enfants: Vec<LigneEnfant> = sqlx::query_as(
+    let enfants: Vec<LigneEnfant> = sqlx::query_as(concat!(
         "SELECT gs.guardian_id, gs.id AS link_id, gs.relationship_type, gs.is_primary, gs.is_legal,
                 gs.verified_at, s.id AS student_id, s.matricule, s.status AS student_status,
                 p.last_name, p.middle_name, p.first_name,
@@ -700,21 +727,23 @@ pub async fn charger(
          JOIN students s ON s.tenant_id = gs.tenant_id AND s.id = gs.student_id
          JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
          LEFT JOIN academic_years y ON y.tenant_id = s.tenant_id AND y.status = 'active'
-         LEFT JOIN enrollments e ON e.tenant_id = s.tenant_id AND e.student_id = s.id
-              AND e.status = 'active' AND e.academic_year_id = y.id
-         LEFT JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
+         LEFT JOIN enrollments i ON i.tenant_id = s.tenant_id AND i.student_id = s.id
+              AND i.status = 'active' AND i.academic_year_id = y.id
+         LEFT JOIN classes c ON c.tenant_id = i.tenant_id AND c.id = i.class_id
          WHERE gs.tenant_id = $1 AND gs.guardian_id = ANY($2) AND gs.status = 'active'
            AND ($3 OR s.id = ANY($4) OR EXISTS (
-                SELECT 1 FROM enrollments v
-                WHERE v.tenant_id = s.tenant_id AND v.student_id = s.id
-                  AND v.status = 'active' AND v.class_id = ANY($5)))
+                SELECT 1 FROM enrollments e
+                WHERE e.tenant_id = s.tenant_id AND e.student_id = s.id AND ",
+        enfant_couvert!("$5", "$6"),
+        "))
          ORDER BY p.search_name",
-    )
+    ))
     .bind(tenant)
     .bind(ids)
     .bind(perimetre.complet)
     .bind(&perimetre.eleves)
     .bind(perimetre.classes_visibles())
+    .bind(&perimetre.classes)
     .fetch_all(&mut **op)
     .await?;
     Ok(tuteurs
@@ -777,19 +806,22 @@ pub async fn exiger_tuteur_visible(
     tuteur: Uuid,
 ) -> Result<Perimetre, ErreurApi> {
     let perimetre = op.perimetre(permission).await?;
-    let visible: bool = sqlx::query_scalar(
+    let visible: bool = sqlx::query_scalar(concat!(
         "SELECT EXISTS (
              SELECT 1 FROM guardians g
              WHERE g.tenant_id = $1 AND g.id = $2 AND ($3 OR EXISTS (
                  SELECT 1 FROM guardian_students gs
                  JOIN enrollments e ON e.tenant_id = gs.tenant_id AND e.student_id = gs.student_id
                  WHERE gs.tenant_id = g.tenant_id AND gs.guardian_id = g.id
-                   AND gs.status = 'active' AND e.status = 'active' AND e.class_id = ANY($4))))",
-    )
+                   AND gs.status = 'active' AND ",
+        enfant_couvert!("$4", "$5"),
+        ")))",
+    ))
     .bind(op.acteur.tenant_id())
     .bind(tuteur)
     .bind(perimetre.complet)
     .bind(perimetre.classes_visibles())
+    .bind(&perimetre.classes)
     .fetch_one(&mut **op)
     .await?;
     if visible {
@@ -807,6 +839,7 @@ pub struct Filtres {
     account: Option<String>,
     /// `true` : au moins un lien reste à vérifier.
     unverified: Option<String>,
+    sort: Option<String>,
 }
 
 macro_rules! depuis_tuteurs {
@@ -830,8 +863,9 @@ macro_rules! depuis_tuteurs {
                      JOIN enrollments e
                        ON e.tenant_id = gs.tenant_id AND e.student_id = gs.student_id
                      WHERE gs.tenant_id = g.tenant_id AND gs.guardian_id = g.id
-                       AND gs.status = 'active' AND e.status = 'active'
-                       AND e.class_id = ANY($8)))"
+                       AND gs.status = 'active' AND ",
+            enfant_couvert!("$8", "$9"),
+            "))"
         )
     };
 }
@@ -857,6 +891,7 @@ pub async fn lister(
             &["true", "false"],
         )
         .map(|valeur| valeur == "true");
+    let tri = controle.tri(filtres.sort.as_deref(), &TRIS);
     controle.terminer()?;
     let recherche = filtres
         .q
@@ -887,6 +922,7 @@ pub async fn lister(
                 .bind(a_verifier)
                 .bind(perimetre.complet)
                 .bind(&classes)
+                .bind(&perimetre.classes)
         };
     }
     let total: i64 = lier!(sqlx::query_scalar(concat!(
@@ -898,8 +934,22 @@ pub async fn lister(
     let ids: Vec<Uuid> = lier!(sqlx::query_scalar(concat!(
         "SELECT g.id",
         depuis_tuteurs!(),
-        " ORDER BY p.search_name, g.id LIMIT $9 OFFSET $10"
+        " ORDER BY CASE WHEN $10 = '-name' THEN p.search_name END DESC,
+                   CASE WHEN $10 = 'phone' THEN p.phone END ASC NULLS LAST,
+                   CASE WHEN $10 = '-phone' THEN p.phone END DESC NULLS LAST,
+                   CASE WHEN $10 IN ('children', '-children') THEN (
+                        SELECT count(*) FROM guardian_students n
+                        WHERE n.tenant_id = g.tenant_id AND n.guardian_id = g.id
+                          AND n.status = 'active') * CASE WHEN $10 = 'children' THEN 1 ELSE -1 END
+                   END ASC,
+                   CASE WHEN $10 IN ('account', '-account') THEN
+                        CASE WHEN compte.email IS NOT NULL THEN 2 WHEN i.id IS NOT NULL THEN 1
+                             ELSE 0 END * CASE WHEN $10 = 'account' THEN 1 ELSE -1 END
+                   END ASC,
+                   p.search_name, g.id
+          LIMIT $11 OFFSET $12"
     )))
+    .bind(&tri)
     .bind(pagination.limite())
     .bind(pagination.decalage())
     .fetch_all(&mut *op)

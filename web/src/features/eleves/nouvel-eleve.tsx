@@ -13,6 +13,7 @@ import type { z } from "zod";
 import { UserPlus } from "lucide-react";
 import {
   ActionsFormulaire,
+  ChampCase,
   ChampChoix,
   ChampDate,
   ChampTexte,
@@ -34,6 +35,7 @@ import {
 } from "@/features/eleves/champs-eleve";
 import { ChampsTuteur } from "@/features/eleves/champs-tuteur";
 import { DialogueDoublons } from "@/features/eleves/dialogue-doublons";
+import { AIDE_PREINSCRIPTION } from "@/features/eleves/dialogues-inscription";
 import {
   LECTURES_ELEVES,
   optionsClasses,
@@ -82,9 +84,15 @@ function Inscription() {
       guardians: [{ ...LIEN_VIDE, is_primary: true }],
       class_id: "",
       enrollment_date: aujourdhui(),
+      draft: false,
     },
   });
   const { control, formState, setValue, getValues } = formulaire;
+  const [classeChoisie, brouillon] = useWatch({
+    control,
+    name: ["class_id", "draft"],
+  });
+  const preinscription = brouillon && classeChoisie !== "";
   const tuteurs = useFieldArray({ control, name: "guardians" });
   // Seul le rang est suivi : la page ne se redessine pas à chaque lettre.
   const principal = useWatch({
@@ -107,10 +115,11 @@ function Inscription() {
   });
   useAvertissementSortie(formState.isDirty && !creer.isSuccess);
 
-  async function envoyer({ guardians, ...eleve }: Sortie) {
+  async function envoyer({ guardians, draft, ...eleve }: Sortie) {
     try {
       await creer.mutateAsync({
         ...eleve,
+        ...(draft && eleve.class_id ? { draft } : {}),
         guardians: guardians.map(lienPourApi),
         ...accords.current,
       });
@@ -287,26 +296,37 @@ function Inscription() {
                   depuis sa fiche.
                 </Alerte>
               ) : (
-                <RangeeChamps>
-                  <ChampChoix
-                    nom="class_id"
-                    libelle="Classe"
-                    options={optionsClasses(classes)}
-                    optionVide="Sans classe pour l'instant"
-                    invite="Choisir la classe"
-                    facultatif
-                  />
-                  <ChampDate
-                    nom="enrollment_date"
-                    libelle="Date d'inscription"
-                    max={aujourdhui()}
-                  />
-                </RangeeChamps>
+                <>
+                  <RangeeChamps>
+                    <ChampChoix
+                      nom="class_id"
+                      libelle="Classe"
+                      options={optionsClasses(classes)}
+                      optionVide="Sans classe pour l'instant"
+                      invite="Choisir la classe"
+                      facultatif
+                    />
+                    <ChampDate
+                      nom="enrollment_date"
+                      libelle="Date d'inscription"
+                      max={aujourdhui()}
+                    />
+                  </RangeeChamps>
+                  {classeChoisie ? (
+                    <ChampCase
+                      nom="draft"
+                      libelle="Préinscription, dossier incomplet"
+                      aide={AIDE_PREINSCRIPTION}
+                    />
+                  ) : null}
+                </>
               )}
             </SectionPage>
 
             <ActionsFormulaire
-              libelle="Inscrire l'élève"
+              libelle={
+                preinscription ? "Préinscrire l'élève" : "Inscrire l'élève"
+              }
               libelleEnCours="Inscription…"
               desactive={creer.isSuccess}
               surAnnulation={() => router.push("/eleves")}

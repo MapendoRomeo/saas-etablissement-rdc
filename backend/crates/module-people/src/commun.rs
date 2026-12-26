@@ -53,6 +53,11 @@ impl Controle {
         resultat
     }
 
+    /// Erreurs relevées, au format `champ : message` : l'import les range par colonne.
+    pub fn constats(self) -> Vec<String> {
+        self.erreurs
+    }
+
     pub fn terminer(self) -> Result<(), ErreurApi> {
         if self.erreurs.is_empty() {
             Ok(())
@@ -111,6 +116,13 @@ impl Controle {
             self.signaler(champ, "Choix inconnu.");
             None
         }
+    }
+
+    /// Colonne de tri d'une liste, `-champ` pour l'ordre inverse.
+    pub fn tri(&mut self, valeur: Option<&str>, admis: &[&str]) -> Option<String> {
+        let texte = valeur.map(str::trim).filter(|texte| !texte.is_empty())?;
+        self.choix("sort", texte.strip_prefix('-').or(Some(texte)), admis)
+            .map(|_| texte.to_string())
     }
 
     pub fn telephone(&mut self, champ: &str, valeur: Option<&str>) -> Option<String> {
@@ -288,12 +300,16 @@ impl Identite {
         }
     }
 
+    /// Nom complet normalisé, comme `persons.search_name`.
+    pub fn cle(&self) -> String {
+        cle_recherche(&self.nom, self.post_nom.as_deref(), &self.prenom)
+    }
+
     /// Mots du nom triés : « Kabila Aline » et « Aline Kabila » se valent,
     /// l'inversion du nom et du prénom étant l'erreur de saisie la plus
     /// fréquente.
     pub fn mots(&self) -> Vec<String> {
-        let cle = cle_recherche(&self.nom, self.post_nom.as_deref(), &self.prenom);
-        let mut mots: Vec<String> = cle.split(' ').map(str::to_string).collect();
+        let mut mots: Vec<String> = self.cle().split(' ').map(str::to_string).collect();
         mots.sort_unstable();
         mots
     }

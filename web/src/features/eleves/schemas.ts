@@ -113,6 +113,8 @@ export const schemaNouvelEleve = z.object({
     (date) => date <= aujourdhui(),
     "La date ne peut pas être dans le futur.",
   ),
+  /** Dossier incomplet ; sans classe choisie, la case ne se montre pas. */
+  draft: z.boolean(),
 });
 
 export const ELEVE_VIDE = {

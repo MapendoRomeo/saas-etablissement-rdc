@@ -1,12 +1,14 @@
 //! Dossier de l'élève : recherche, création avec tuteurs et inscription,
 //! correction, archivage (US-07-01, US-07-04, US-07-06).
 
+use std::collections::{HashMap, HashSet};
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
-use kernel::texte::nom_affiche;
+use kernel::texte::{cle_recherche, nom_affiche};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre, Resultat, page};
@@ -18,9 +20,14 @@ use crate::commun::{
     Controle, Identifiant, Identite, IdentiteSaisie, classe_ref, ecart, eleve_ref, motif_contenu,
     motifs_recherche,
 };
+use crate::doublons::{self, Candidat};
 use crate::{inscriptions, tuteurs};
 
 const STATUTS: [&str; 3] = ["active", "inactive", "archived"];
+/// Colonnes triables ; `-champ` pour l'ordre inverse.
+const TRIS: [&str; 5] = ["display_name", "class", "matricule", "birth_date", "status"];
+/// Doublons montrés au plus : au-delà, on ne compare plus, on cherche.
+const DOUBLONS_MONTRES: usize = 5;
 
 /// Exige que l'élève existe et soit dans le périmètre accordé par la
 /// permission ; sinon `404`, sans distinguer les deux cas.
@@ -38,11 +45,49 @@ pub async fn exiger_visible(
     .bind(eleve)
     .fetch_one(&mut **op)
     .await?;
-    if existe && perimetre.couvre_eleve(&mut *op, tenant, eleve).await? {
+    if existe && couvre(op, &perimetre, eleve).await? {
         Ok(perimetre)
     } else {
         Err(ErreurApi::introuvable("Élève introuvable."))
     }
+}
+
+/// Parmi ces élèves de l'école, ceux que l'acteur peut voir : les siens, ceux de
+/// ses classes, et les préinscrits d'une classe dont il a la charge. Enseigner
+/// dans une classe ne montre pas encore ses préinscrits.
+pub async fn eleves_couverts(
+    op: &mut Operation<'_>,
+    perimetre: &Perimetre,
+    eleves: &[Uuid],
+) -> Result<HashSet<Uuid>, ErreurApi> {
+    let couverts: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM students s
+         WHERE s.tenant_id = $1 AND s.id = ANY($2)
+           AND ($3 OR s.id = ANY($4) OR EXISTS (
+                SELECT 1 FROM enrollments v
+                WHERE v.tenant_id = s.tenant_id AND v.student_id = s.id
+                  AND (v.status = 'active' AND v.class_id = ANY($5)
+                       OR v.status = 'draft' AND v.class_id = ANY($6))))",
+    )
+    .bind(op.acteur.tenant_id())
+    .bind(eleves)
+    .bind(perimetre.complet)
+    .bind(&perimetre.eleves)
+    .bind(perimetre.classes_visibles())
+    .bind(&perimetre.classes)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(couverts.into_iter().collect())
+}
+
+pub async fn couvre(
+    op: &mut Operation<'_>,
+    perimetre: &Perimetre,
+    eleve: Uuid,
+) -> Result<bool, ErreurApi> {
+    Ok(eleves_couverts(op, perimetre, &[eleve])
+        .await?
+        .contains(&eleve))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -52,8 +97,10 @@ pub struct Filtres {
     class_id: Option<String>,
     status: Option<String>,
     year_id: Option<String>,
-    /// `true` : inscrits dans l'année ; `false` : sans classe.
+    /// `true` : inscrits dans l'année ; `false` : sans classe ; `draft` :
+    /// préinscrits.
     enrolled: Option<String>,
+    sort: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -71,6 +118,12 @@ struct LigneEleve {
     enrollment_id: Option<Uuid>,
     class_id: Option<Uuid>,
     class_name: Option<String>,
+    /// Préinscription qui attend d'être confirmée.
+    draft_id: Option<Uuid>,
+    draft_class_id: Option<Uuid>,
+    draft_class_name: Option<String>,
+    /// Change avec la photo.
+    photo_version: Option<String>,
 }
 
 impl LigneEleve {
@@ -87,6 +140,11 @@ impl LigneEleve {
         ligne["status"] = json!(self.status);
         ligne["class"] = classe_ref(self.class_id, self.class_name.as_deref());
         ligne["enrollment_id"] = json!(self.enrollment_id);
+        ligne["draft_enrollment"] = json!(self.draft_id.map(|id| json!({
+            "id": id,
+            "class": classe_ref(self.draft_class_id, self.draft_class_name.as_deref()),
+        })));
+        ligne["photo_version"] = json!(self.photo_version);
         ligne["category"] = categorie(self.category_id, self.category_name.as_deref());
         ligne
     }
@@ -96,8 +154,19 @@ fn categorie(id: Option<Uuid>, nom: Option<&str>) -> Value {
     id.map_or(Value::Null, |id| json!({ "id": id, "name": nom }))
 }
 
-/// Filtre commun au décompte et à la page.
-macro_rules! depuis_eleves {
+macro_rules! colonnes_eleve {
+    () => {
+        "SELECT s.id, s.matricule, s.status, p.last_name, p.middle_name, p.first_name, p.gender,
+                p.birth_date, k.id AS category_id, k.name AS category_name,
+                e.id AS enrollment_id, c.id AS class_id, c.display_name AS class_name,
+                b.id AS draft_id, d.id AS draft_class_id, d.display_name AS draft_class_name,
+                (SELECT left(f.sha256, 16) FROM student_photos f
+                  WHERE f.tenant_id = s.tenant_id AND f.student_id = s.id) AS photo_version"
+    };
+}
+
+/// `$1` : l'établissement ; `$2` : l'année des inscriptions.
+macro_rules! tables_eleve {
     () => {
         " FROM students s
           JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
@@ -105,16 +174,57 @@ macro_rules! depuis_eleves {
           LEFT JOIN enrollments e ON e.tenant_id = s.tenant_id AND e.student_id = s.id
                AND e.status = 'active' AND e.academic_year_id = $2
           LEFT JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
-          WHERE s.tenant_id = $1
-            AND CASE WHEN $3::text IS NULL THEN s.status <> 'archived' ELSE s.status = $3 END
-            AND ($4::uuid IS NULL OR e.class_id = $4)
-            AND ($5::boolean IS NULL OR (e.id IS NOT NULL) = $5)
-            AND (p.search_name LIKE ALL($6::text[]) OR lower(s.matricule) LIKE $7::text)
-            AND ($8 OR s.id = ANY($9) OR EXISTS (
-                 SELECT 1 FROM enrollments v
-                 WHERE v.tenant_id = s.tenant_id AND v.student_id = s.id
-                   AND v.status = 'active' AND v.class_id = ANY($10)))"
+          LEFT JOIN enrollments b ON b.tenant_id = s.tenant_id AND b.student_id = s.id
+               AND b.status = 'draft' AND b.academic_year_id = $2
+          LEFT JOIN classes d ON d.tenant_id = b.tenant_id AND d.id = b.class_id"
     };
+}
+
+/// Filtre commun au décompte et à la page.
+macro_rules! depuis_eleves {
+    () => {
+        concat!(
+            tables_eleve!(),
+            " WHERE s.tenant_id = $1
+                AND CASE WHEN $3::text IS NULL THEN s.status <> 'archived' ELSE s.status = $3 END
+                AND ($4::uuid IS NULL OR e.class_id = $4 OR ($5 = 'draft' AND b.class_id = $4))
+                AND CASE $5::text WHEN 'true' THEN e.id IS NOT NULL
+                                  WHEN 'false' THEN e.id IS NULL AND b.id IS NULL
+                                  WHEN 'draft' THEN b.id IS NOT NULL
+                                  ELSE true END
+                AND (p.search_name LIKE ALL($6::text[]) OR lower(s.matricule) LIKE $7::text)
+                AND ($8 OR s.id = ANY($9) OR EXISTS (
+                     SELECT 1 FROM enrollments v
+                     WHERE v.tenant_id = s.tenant_id AND v.student_id = s.id
+                       AND (v.status = 'active' AND v.class_id = ANY($10)
+                            OR v.status = 'draft' AND v.class_id = ANY($11))))"
+        )
+    };
+}
+
+/// Lignes d'élèves désignés, avec leur classe de l'année active.
+pub async fn lignes_des_eleves(
+    op: &mut Operation<'_>,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Value>, ErreurApi> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let annee = inscriptions::annee_active(op).await?;
+    let lignes: Vec<LigneEleve> = sqlx::query_as(concat!(
+        colonnes_eleve!(),
+        tables_eleve!(),
+        " WHERE s.tenant_id = $1 AND s.id = ANY($3)"
+    ))
+    .bind(op.acteur.tenant_id())
+    .bind(annee)
+    .bind(ids)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(lignes
+        .iter()
+        .map(|ligne| (ligne.id, ligne.json()))
+        .collect())
 }
 
 pub async fn lister(
@@ -129,9 +239,12 @@ pub async fn lister(
     let classe = controle.uuid("class_id", filtres.class_id.as_deref());
     let annee = controle.uuid("year_id", filtres.year_id.as_deref());
     let statut = controle.choix("status", filtres.status.as_deref(), &STATUTS);
-    let inscrit = controle
-        .choix("enrolled", filtres.enrolled.as_deref(), &["true", "false"])
-        .map(|valeur| valeur == "true");
+    let inscrit = controle.choix(
+        "enrolled",
+        filtres.enrolled.as_deref(),
+        &["true", "false", "draft"],
+    );
+    let tri = controle.tri(filtres.sort.as_deref(), &TRIS);
     controle.terminer()?;
 
     // Sans année active, l'annuaire reste consultable : la classe est vide.
@@ -164,12 +277,13 @@ pub async fn lister(
                 .bind(annee)
                 .bind(&statut)
                 .bind(classe)
-                .bind(inscrit)
+                .bind(&inscrit)
                 .bind(&motifs)
                 .bind(&matricule)
                 .bind(perimetre.complet)
                 .bind(&perimetre.eleves)
                 .bind(&classes)
+                .bind(&perimetre.classes)
         };
     }
     let total: i64 = lier!(sqlx::query_scalar(concat!(
@@ -179,12 +293,21 @@ pub async fn lister(
     .fetch_one(&mut *op)
     .await?;
     let lignes: Vec<LigneEleve> = lier!(sqlx::query_as(concat!(
-        "SELECT s.id, s.matricule, s.status, p.last_name, p.middle_name, p.first_name, p.gender,
-                p.birth_date, k.id AS category_id, k.name AS category_name,
-                e.id AS enrollment_id, c.id AS class_id, c.display_name AS class_name",
+        colonnes_eleve!(),
         depuis_eleves!(),
-        " ORDER BY p.search_name, s.matricule LIMIT $11 OFFSET $12"
+        " ORDER BY CASE WHEN $12 = '-display_name' THEN p.search_name END DESC,
+                   CASE WHEN $12 = 'class' THEN c.display_name END ASC NULLS LAST,
+                   CASE WHEN $12 = '-class' THEN c.display_name END DESC NULLS LAST,
+                   CASE WHEN $12 = 'matricule' THEN s.matricule END ASC,
+                   CASE WHEN $12 = '-matricule' THEN s.matricule END DESC,
+                   CASE WHEN $12 = 'birth_date' THEN p.birth_date END ASC NULLS LAST,
+                   CASE WHEN $12 = '-birth_date' THEN p.birth_date END DESC NULLS LAST,
+                   CASE WHEN $12 = 'status' THEN s.status END ASC,
+                   CASE WHEN $12 = '-status' THEN s.status END DESC,
+                   p.search_name, s.matricule, s.id
+          LIMIT $13 OFFSET $14"
     )))
+    .bind(&tri)
     .bind(pagination.limite())
     .bind(pagination.decalage())
     .fetch_all(&mut *op)
@@ -220,6 +343,7 @@ struct Dossier {
     account_email: Option<String>,
     invited_email: Option<String>,
     invitation_expires_at: Option<DateTime<Utc>>,
+    photo_version: Option<String>,
 }
 
 impl Dossier {
@@ -240,7 +364,9 @@ impl Dossier {
                     s.archive_reason, s.version, p.last_name, p.middle_name, p.first_name,
                     p.gender, p.birth_date, p.birth_place, p.nationality, p.phone, p.email,
                     p.address, compte.email AS account_email, i.email AS invited_email,
-                    i.expires_at AS invitation_expires_at
+                    i.expires_at AS invitation_expires_at,
+                    (SELECT left(f.sha256, 16) FROM student_photos f
+                      WHERE f.tenant_id = s.tenant_id AND f.student_id = s.id) AS photo_version
              FROM students s
              JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
              LEFT JOIN student_categories k
@@ -253,6 +379,14 @@ impl Dossier {
         .fetch_optional(&mut **op)
         .await?
         .ok_or_else(|| ErreurApi::introuvable("Élève introuvable."))
+    }
+
+    fn cle(&self) -> String {
+        cle_recherche(
+            &self.last_name,
+            self.middle_name.as_deref(),
+            &self.first_name,
+        )
     }
 
     fn affiche(&self) -> String {
@@ -284,9 +418,8 @@ async fn peut_pour(
     permission: &str,
     eleve: Uuid,
 ) -> Result<bool, ErreurApi> {
-    let tenant = op.acteur.tenant_id();
     let perimetre = op.perimetre(permission).await?;
-    Ok(perimetre.couvre_eleve(op, tenant, eleve).await?)
+    couvre(op, &perimetre, eleve).await
 }
 
 /// Fiche complète selon les droits de l'acteur : les tuteurs exigent
@@ -304,6 +437,13 @@ pub async fn fiche(
     if !peut_pour(op, "enrollment.read", eleve).await? {
         inscriptions.retain(|inscription| inscription["status"] == "active");
     }
+    let interne = peut_pour(op, "student.update", eleve).await?;
+    if !interne && !perimetre.complet {
+        // Une famille apprend l'inscription quand l'école la confirme.
+        inscriptions.retain(|inscription| {
+            inscription["status"] != "draft" && inscription["status"] != "archived"
+        });
+    }
     let tuteurs_visibles = peut_pour(op, "parent.read", eleve).await?;
     let tuteurs = if tuteurs_visibles {
         tuteurs::liens_de_l_eleve(op, eleve).await?
@@ -317,7 +457,6 @@ pub async fn fiche(
         dossier.middle_name.as_deref(),
         &dossier.first_name,
     );
-    let interne = peut_pour(op, "student.update", eleve).await?;
     let complement = json!({
         "person_id": dossier.person_id,
         "gender": dossier.gender,
@@ -339,6 +478,7 @@ pub async fn fiche(
         "status": dossier.status,
         "archived_at": dossier.archived_at,
         "archive_reason": dossier.archive_reason,
+        "photo_version": dossier.photo_version,
         "version": dossier.version,
         "current_enrollment": en_cours,
         "enrollments": inscriptions,
@@ -377,10 +517,13 @@ pub struct EleveSaisie {
     guardians: Vec<tuteurs::LienSaisie>,
     class_id: Option<String>,
     enrollment_date: Option<String>,
-    confirm_duplicate: bool,
+    /// Dossier incomplet : préinscrit dans la classe, à confirmer plus tard.
+    draft: bool,
     confirm_capacity: bool,
     // Modification seulement.
     version: Option<i64>,
+    /// La personne a comparé les fiches ressemblantes : ce sont deux élèves.
+    confirm_duplicate: bool,
 }
 
 struct EleveControle {
@@ -468,6 +611,9 @@ pub async fn creer(
             "Choisissez une classe dont vous avez la charge.",
         );
     }
+    if saisie.draft && classe.is_none() {
+        controle.signaler("class_id", "Choisissez la classe de la préinscription.");
+    }
     controle.terminer()?;
 
     signaler_doublons(
@@ -483,9 +629,11 @@ pub async fn creer(
             op.exiger("enrollment.create")?;
             let perimetre = op.perimetre("enrollment.create").await?;
             let classe = verrouiller_classe(&mut op, classe, &perimetre).await?;
-            classe
-                .controler_places(&mut op, 1, saisie.confirm_capacity)
-                .await?;
+            if !saisie.draft {
+                classe
+                    .controler_places(&mut op, 1, saisie.confirm_capacity)
+                    .await?;
+            }
             Some(classe)
         }
         None => None,
@@ -522,7 +670,11 @@ pub async fn creer(
         tuteurs::rattacher(&mut op, "student.create", id, lien).await?;
     }
     if let Some(classe) = classe {
-        inscriptions::inscrire(&mut op, id, &classe, entree).await?;
+        if saisie.draft {
+            inscriptions::preinscrire(&mut op, id, &classe, entree).await?;
+        } else {
+            inscriptions::inscrire(&mut op, id, &classe, entree).await?;
+        }
     }
     let corps = fiche(&mut op, id, &perimetre).await?;
     op.valider().await?;
@@ -546,7 +698,70 @@ async fn matricule_suivant(op: &mut Operation<'_>, annee: i32) -> Result<String,
     }
 }
 
-/// Même nom (quel que soit l'ordre des mots) et même date de naissance :
+/// Élèves qui ressemblent à la saisie, avec ce qui les rapproche ; ceux que
+/// l'acteur ne peut pas voir sont seulement comptés.
+struct Semblables {
+    montres: Vec<Value>,
+    /// Au-delà des premiers, l'écran dit combien d'autres il ne montre pas.
+    autres: usize,
+    hors_perimetre: usize,
+}
+
+impl Semblables {
+    fn aucun(&self) -> bool {
+        self.montres.is_empty() && self.hors_perimetre == 0
+    }
+
+    fn donnees(&self, tuteurs: &[Value]) -> Value {
+        json!({
+            "duplicates": self.montres,
+            "more_count": self.autres,
+            "outside_scope_count": self.hors_perimetre,
+            "guardian_duplicates": tuteurs,
+        })
+    }
+}
+
+async fn eleves_semblables(
+    op: &mut Operation<'_>,
+    candidat: Candidat,
+    perimetre: &Perimetre,
+) -> Result<Semblables, ErreurApi> {
+    let trouves = doublons::probables(op, vec![candidat])
+        .await?
+        .pop()
+        .unwrap_or_default();
+    let ids: Vec<Uuid> = trouves.iter().map(|trouve| trouve.eleve).collect();
+    let couverts = eleves_couverts(op, perimetre, &ids).await?;
+    let montres: Vec<_> = trouves
+        .iter()
+        .filter(|trouve| couverts.contains(&trouve.eleve))
+        .take(DOUBLONS_MONTRES)
+        .collect();
+    let mut lignes = lignes_des_eleves(
+        op,
+        &montres
+            .iter()
+            .map(|trouve| trouve.eleve)
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    let montres: Vec<Value> = montres
+        .iter()
+        .filter_map(|trouve| {
+            let mut ligne = lignes.remove(&trouve.eleve)?;
+            ligne["reasons"] = json!(trouve.motifs);
+            Some(ligne)
+        })
+        .collect();
+    Ok(Semblables {
+        autres: couverts.len() - montres.len(),
+        hors_perimetre: ids.len() - couverts.len(),
+        montres,
+    })
+}
+
+/// Un élève qui ressemble à un autre, ou un tuteur déjà connu :
 /// `409 POSSIBLE_DUPLICATE` avec les fiches trouvées, sauf confirmation.
 async fn signaler_doublons(
     op: &mut Operation<'_>,
@@ -569,51 +784,32 @@ async fn signaler_doublons(
     if confirme {
         return Ok(());
     }
-    let lignes: Vec<LigneEleve> = sqlx::query_as(
-        "SELECT s.id, s.matricule, s.status, p.last_name, p.middle_name, p.first_name, p.gender,
-                p.birth_date, NULL::uuid AS category_id, NULL::text AS category_name,
-                e.id AS enrollment_id, c.id AS class_id, c.display_name AS class_name
-         FROM persons p
-         JOIN students s ON s.tenant_id = p.tenant_id AND s.person_id = p.id
-         LEFT JOIN academic_years y ON y.tenant_id = s.tenant_id AND y.status = 'active'
-         LEFT JOIN enrollments e ON e.tenant_id = s.tenant_id AND e.student_id = s.id
-              AND e.status = 'active' AND e.academic_year_id = y.id
-         LEFT JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
-         WHERE p.tenant_id = $1 AND p.birth_date = $2
-           AND (SELECT array_agg(mot ORDER BY mot COLLATE \"C\")
-                FROM regexp_split_to_table(p.search_name, ' ') AS mot) = $3::text[]
-         ORDER BY s.created_at LIMIT 5",
-    )
-    .bind(tenant)
-    .bind(identite.naissance)
-    .bind(&mots)
-    .fetch_all(&mut **op)
-    .await?;
-    let mut doublons = Vec::new();
-    let mut hors_perimetre = 0;
-    for ligne in &lignes {
-        if perimetre.couvre_eleve(&mut *op, tenant, ligne.id).await? {
-            doublons.push(ligne.json());
-        } else {
-            hors_perimetre += 1;
-        }
-    }
+    let (tuteurs_connus, telephones): (Vec<String>, Vec<Option<String>>) =
+        liens.iter().map(tuteurs::Lien::reperes).unzip();
+    let candidat = Candidat {
+        eleve: None,
+        nom: identite.cle(),
+        genre: identite.genre.clone(),
+        naissance: identite.naissance,
+        tuteurs: tuteurs_connus,
+        telephones: telephones
+            .into_iter()
+            .chain([identite.telephone.clone()])
+            .flatten()
+            .collect(),
+    };
+    let semblables = eleves_semblables(op, candidat, perimetre).await?;
     let tuteurs = tuteurs::doublons(op, liens, perimetre).await?;
-    if lignes.is_empty() && tuteurs.is_empty() {
+    if semblables.aucun() && tuteurs.is_empty() {
         return Ok(());
     }
-    let message = if lignes.is_empty() {
+    let message = if semblables.aucun() {
         "Un tuteur portant ce nom est déjà enregistré. Réutilisez sa fiche, ou confirmez qu'il s'agit d'une autre personne."
     } else {
-        "Un élève portant ce nom et né le même jour est déjà enregistré. Vérifiez avant de créer une seconde fiche."
+        "Un élève semblable est déjà enregistré. Vérifiez avant de créer une seconde fiche."
     };
-    Err(
-        ErreurApi::conflit("POSSIBLE_DUPLICATE", message).avec_donnees(json!({
-            "duplicates": doublons,
-            "outside_scope_count": hors_perimetre,
-            "guardian_duplicates": tuteurs,
-        })),
-    )
+    Err(ErreurApi::conflit("POSSIBLE_DUPLICATE", message)
+        .avec_donnees(semblables.donnees(&tuteurs)))
 }
 
 pub async fn modifier(
@@ -640,6 +836,29 @@ pub async fn modifier(
         return Err(ErreurApi::version_perimee());
     }
     exiger_non_archive(&ancien.status)?;
+    // Corriger une adresse ne ramène pas la question ; changer le nom ou la date
+    // de naissance, si.
+    let identite = &eleve.identite;
+    if !saisie.confirm_duplicate
+        && (identite.cle() != ancien.cle() || identite.naissance != ancien.birth_date)
+    {
+        let candidat = Candidat {
+            eleve: Some(id),
+            nom: identite.cle(),
+            genre: identite.genre.clone(),
+            naissance: identite.naissance,
+            telephones: identite.telephone.iter().cloned().collect(),
+            tuteurs: Vec::new(),
+        };
+        let semblables = eleves_semblables(&mut op, candidat, &perimetre).await?;
+        if !semblables.aucun() {
+            return Err(ErreurApi::conflit(
+                "POSSIBLE_DUPLICATE",
+                "Un autre élève ressemble à cette fiche. Vérifiez qu'il ne s'agit pas de la même personne.",
+            )
+            .avec_donnees(semblables.donnees(&[])));
+        }
+    }
     sqlx::query(
         "UPDATE students
          SET matricule = $3, permit_number = $4, category_id = $5, admission_date = $6, notes = $7,
@@ -732,6 +951,7 @@ pub async fn archiver(
     .bind(&motif)
     .execute(&mut *op)
     .await?;
+    inscriptions::abandonner_celles_de(&mut op, id, &motif).await?;
     op.auditer(
         "student.archived",
         "student",
@@ -783,86 +1003,4 @@ pub async fn restaurer(
     let corps = fiche(&mut op, id, &perimetre).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
-}
-
-pub async fn lister_categories(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "student.read").await?;
-    let categories = categories(&mut op).await?;
-    op.valider().await?;
-    Ok(Json(json!({ "items": categories })).into_response())
-}
-
-async fn categories(op: &mut Operation<'_>) -> Result<Vec<Value>, ErreurApi> {
-    let lignes: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
-        "SELECT id, code, name, active FROM student_categories WHERE tenant_id = $1 ORDER BY name",
-    )
-    .bind(op.acteur.tenant_id())
-    .fetch_all(&mut **op)
-    .await?;
-    Ok(lignes
-        .iter()
-        .map(|(id, code, nom, active)| {
-            json!({ "id": id, "code": code, "name": nom, "active": active })
-        })
-        .collect())
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct CategorieSaisie {
-    code: Option<String>,
-    name: Option<String>,
-}
-
-pub async fn creer_categorie(
-    acteur: Acteur,
-    State(etat): State<AppState>,
-    Corps(saisie): Corps<CategorieSaisie>,
-) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "student.update").await?;
-    // Les catégories sont communes à l'école. Pas `ouvrir_etablissement` : le site
-    // en déduirait qu'un rôle limité ne modifie aucun élève (`PERMISSIONS_COMMUNES`).
-    if !op.perimetre("student.update").await?.complet {
-        return Err(ErreurApi::interdit());
-    }
-    let mut controle = Controle::default();
-    let nom = controle.requis(
-        "name",
-        saisie.name.as_deref(),
-        80,
-        "Indiquez le nom de la catégorie.",
-    );
-    let code = controle.requis(
-        "code",
-        saisie.code.as_deref(),
-        20,
-        "Indiquez un code court.",
-    );
-    controle.terminer()?;
-    let (id, code) = (Uuid::now_v7(), code.to_uppercase());
-    sqlx::query(
-        "INSERT INTO student_categories (id, tenant_id, code, name) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(id)
-    .bind(acteur.tenant_id())
-    .bind(&code)
-    .bind(&nom)
-    .execute(&mut *op)
-    .await
-    .map_err(|err| {
-        ErreurApi::contrainte(
-            err,
-            &[(
-                "student_categories_code_unique",
-                "CATEGORY_EXISTS",
-                "Une catégorie porte déjà ce code.",
-            )],
-        )
-    })?;
-    op.valider().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "id": id, "code": code, "name": nom, "active": true })),
-    )
-        .into_response())
 }

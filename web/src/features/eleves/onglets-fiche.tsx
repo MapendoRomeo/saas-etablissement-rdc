@@ -8,6 +8,7 @@
 
 import type { ReactNode } from "react";
 import { OngletAssiduite } from "@/features/attendance/assiduite";
+import { EmisPourUnEleve } from "@/features/documents/documents-emis";
 import { DocumentsLies } from "@/features/documents/documents-lies";
 import { DossierEleve } from "@/features/eleves/dossier-eleve";
 import { OngletSante } from "@/features/eleves/sante";
@@ -42,11 +43,14 @@ export const ONGLETS_FICHE_ELEVE: readonly OngletFicheEleve[] = [
     permission: "document.read",
     module: "documents",
     rendu: (eleve) => (
-      <DocumentsLies
-        type="student"
-        id={eleve.id}
-        libelle={eleve.display_name}
-      />
+      <div className="flex flex-col gap-8">
+        <DocumentsLies
+          type="student"
+          id={eleve.id}
+          libelle={eleve.display_name}
+        />
+        <EmisPourUnEleve id={eleve.id} />
+      </div>
     ),
   },
   {

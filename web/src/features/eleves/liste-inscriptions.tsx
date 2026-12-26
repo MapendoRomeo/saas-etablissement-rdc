@@ -2,7 +2,15 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowLeftRight, Flag, LogOut, School, UserRound } from "lucide-react";
+import {
+  ArrowLeftRight,
+  CircleCheck,
+  CircleX,
+  Flag,
+  LogOut,
+  School,
+  UserRound,
+} from "lucide-react";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { TableauListe, useListe } from "@/components/patterns/liste";
@@ -11,13 +19,16 @@ import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import type { Colonne } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import {
+  DialogueAbandonner,
   DialogueChangerClasse,
+  DialogueConfirmer,
   DialogueSortie,
   type Sortie,
 } from "@/features/eleves/dialogues-inscription";
 import { LECTURES_ELEVES, useClasses } from "@/features/eleves/donnees";
 import {
   LIBELLES_STATUT_INSCRIPTION,
+  enOptions,
   inscritsDans,
   pluriel,
 } from "@/features/eleves/libelles";
@@ -36,12 +47,19 @@ const COLONNES: readonly Colonne<LigneInscription>[] = [
   {
     cle: "student",
     titre: "Élève",
+    triable: true,
     rendu: (i) => <Personne nom={i.student.display_name} />,
   },
-  { cle: "class", titre: "Classe", rendu: (i) => i.class.display_name },
+  {
+    cle: "class",
+    titre: "Classe",
+    triable: true,
+    rendu: (i) => i.class.display_name,
+  },
   {
     cle: "matricule",
     titre: "Matricule",
+    triable: true,
     secondaire: true,
     mobile: "masquee",
     className: "whitespace-nowrap tabular",
@@ -50,14 +68,16 @@ const COLONNES: readonly Colonne<LigneInscription>[] = [
   {
     cle: "number",
     titre: "Inscription",
-    secondaire: true,
+    triable: true,
     mobile: "masquee",
-    className: "whitespace-nowrap tabular",
+    // Avant 1280 px, la place manque ; la fiche de l'élève donne ce numéro.
+    className: "hidden whitespace-nowrap tabular xl:table-cell",
     rendu: (i) => <span className="text-texte-2">{i.number}</span>,
   },
   {
     cle: "enrollment_date",
     titre: "Date",
+    triable: true,
     className: "tabular",
     mobile: "masquee",
     rendu: (i) => formatDate(i.enrollment_date),
@@ -65,6 +85,7 @@ const COLONNES: readonly Colonne<LigneInscription>[] = [
   {
     cle: "status",
     titre: "Statut",
+    triable: true,
     mobile: "valeur",
     // Au téléphone, l'état normal se tait : la place va au nom.
     rendu: (i) => (
@@ -80,7 +101,7 @@ export function ListeInscriptions() {
   const { peut } = usePermissions();
   const { classes } = useClasses();
   const [action, setAction] = React.useState<{
-    type: "changer" | Sortie;
+    type: "changer" | "confirmer" | "abandonner" | Sortie;
     inscription: LigneInscription;
   } | null>(null);
   const liste = useListe<LigneInscription>(annee ? "/enrollments" : null, {
@@ -168,12 +189,7 @@ export function ListeInscriptions() {
           {
             cle: "status",
             libelle: "Statut",
-            options: (
-              ["active", "transferred", "withdrawn", "completed"] as const
-            ).map((valeur) => ({
-              valeur,
-              libelle: LIBELLES_STATUT_INSCRIPTION[valeur],
-            })),
+            options: enOptions(LIBELLES_STATUT_INSCRIPTION),
           },
         ]}
         className={LIGNES_DE_PERSONNES}
@@ -182,6 +198,7 @@ export function ListeInscriptions() {
         colonnes={COLONNES}
         actions={(inscription) => {
           const enCours = inscription.status === "active" && !lectureSeule;
+          const preinscription = inscription.status === "draft";
           const nom = inscription.student.display_name;
           return (
             <MenuActions
@@ -192,6 +209,21 @@ export function ListeInscriptions() {
                   icone: UserRound,
                   href: `/eleves/${inscription.student.id}`,
                 },
+                preinscription &&
+                  !lectureSeule &&
+                  peut("enrollment.create") && {
+                    libelle: "Confirmer l'inscription",
+                    icone: CircleCheck,
+                    surChoix: () =>
+                      setAction({ type: "confirmer", inscription }),
+                  },
+                preinscription &&
+                  peut("enrollment.update") && {
+                    libelle: "Abandonner la préinscription",
+                    icone: CircleX,
+                    surChoix: () =>
+                      setAction({ type: "abandonner", inscription }),
+                  },
                 enCours &&
                   peut("enrollment.transfer") && {
                     libelle: "Changer de classe",
@@ -233,6 +265,18 @@ export function ListeInscriptions() {
       />
       {action?.type === "changer" ? (
         <DialogueChangerClasse
+          eleve={action.inscription.student}
+          inscription={action.inscription}
+          surFermeture={fermer}
+        />
+      ) : action?.type === "confirmer" ? (
+        <DialogueConfirmer
+          eleve={action.inscription.student}
+          inscription={action.inscription}
+          surFermeture={fermer}
+        />
+      ) : action?.type === "abandonner" ? (
+        <DialogueAbandonner
           eleve={action.inscription.student}
           inscription={action.inscription}
           surFermeture={fermer}

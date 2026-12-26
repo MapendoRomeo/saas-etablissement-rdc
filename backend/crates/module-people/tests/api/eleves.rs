@@ -153,10 +153,11 @@ async fn un_doublon_probable_est_signale_puis_confirme() {
     let jumelle = creer(&banc, copie).await;
     assert_ne!(jumelle["id"], original["id"]);
 
-    // Même nom, autre date de naissance : ce n'est pas un doublon.
+    // Même nom, autre date de naissance et autre famille : ce n'est pas un doublon.
     let mut autre = nouvel_eleve("Kabeya", "Élodie");
     autre["birth_date"] = json!("2010-01-01");
     autre["guardians"][0]["first_name"] = json!("Troisième tutrice");
+    autre["guardians"][0]["phone"] = json!("0998 765 432");
     creer(&banc, autre).await;
 }
 
@@ -275,6 +276,39 @@ async fn la_recherche_ignore_les_accents_et_les_filtres_se_combinent() {
     );
     assert_eq!(noms(&lister("?enrolled=false").await), ["N'Sele Élodie"]);
     assert_eq!(lister("?status=archived").await["total"], 0);
+    // Chaque colonne se trie dans les deux sens ; l'ordre habituel reste le nom.
+    let premiers = async |tri: &str| {
+        let liste = lister(&format!("?sort={tri}")).await;
+        noms(&liste)[0].to_string()
+    };
+    assert_eq!(premiers("display_name").await, "Ilunga Chantal");
+    assert_eq!(premiers("-display_name").await, "Tshibangu David");
+    assert_eq!(premiers("class").await, "Ilunga Chantal");
+    assert_eq!(premiers("-class").await, "Lukusa Esther");
+    assert_eq!(premiers("-birth_date").await, "N'Sele Élodie");
+    let matricules = async |tri: &str| -> Vec<String> {
+        lister(&format!("?sort={tri}")).await["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|eleve| eleve["matricule"].as_str().expect("matricule").to_string())
+            .collect()
+    };
+    let mut inverses = matricules("-matricule").await;
+    inverses.reverse();
+    assert_eq!(matricules("matricule").await, inverses);
+    for tri in ["birth_date", "status", "-status"] {
+        assert_eq!(lister(&format!("?sort={tri}")).await["total"], 7, "{tri}");
+    }
+    refuse(
+        &banc,
+        "GET",
+        "/api/v1/students?sort=phone",
+        &banc.directeur,
+        None,
+        (StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR"),
+    )
+    .await;
     let page = lister("?page=2&page_size=5").await;
     assert_eq!(
         (page["page"].as_i64(), page["total"].as_i64()),
@@ -530,14 +564,21 @@ async fn les_ecritures_exigent_leur_permission() {
                 format!("{fiche}/account"),
                 json!({ "email": "a@b.cd" }),
             ),
-            (
-                "POST",
-                "/api/v1/students/categories".into(),
-                json!({ "code": "B", "name": "Boursier" }),
-            ),
         ] {
             refuse(&banc, methode, &chemin, compte, Some(corps), interdit).await;
         }
+    }
+    // Le comptable, lui, tient les catégories que ses frais ciblent.
+    for compte in [&ecole.enseignant, &ecole.parent] {
+        refuse(
+            &banc,
+            "POST",
+            "/api/v1/students/categories",
+            compte,
+            Some(json!({ "code": "B", "name": "Boursier" })),
+            interdit,
+        )
+        .await;
     }
 }
 
@@ -892,4 +933,108 @@ async fn une_categorie_d_eleves_se_cree_avec_un_role_d_ecole_entiere() {
         (statut, liste["items"].as_array().map(Vec::len)),
         (StatusCode::OK, Some(1))
     );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_categorie_se_renomme_se_desactive_et_ne_s_ecrase_pas() {
+    let (banc, ecole) = banc().await;
+    let chemin = "/api/v1/students/categories";
+    let creer = async |nom: &str| {
+        let (statut, corps) = banc
+            .appeler(
+                "POST",
+                chemin,
+                &banc.directeur,
+                Some(json!({ "name": nom })),
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps
+    };
+    // Le nom suffit : le code s'en déduit.
+    let internes = creer("Élèves internes").await;
+    assert_eq!(internes["code"], "ELEVES-INTERNES");
+    // Le comptable, qui en cible un frais, tient aussi cette liste.
+    let comptable = banc.compte("COMPTABLE").await;
+    let (statut, corps) = banc
+        .appeler(
+            "POST",
+            chemin,
+            &comptable,
+            Some(json!({ "name": "Enfants du personnel" })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    creer("Boursiers").await;
+    assert_eq!(banc.audits("student_category.saved").await, 3);
+    let doublon = refuse(
+        &banc,
+        "POST",
+        chemin,
+        &banc.directeur,
+        Some(json!({ "name": "  eleves INTERNES " })),
+        (StatusCode::CONFLICT, "CATEGORY_EXISTS"),
+    )
+    .await;
+    assert_eq!(
+        doublon["details"],
+        json!(["name : Une catégorie porte déjà ce nom."])
+    );
+
+    sqlx::query("UPDATE students SET category_id = $2 WHERE id = $1")
+        .bind(ecole.eleves_a[0].id)
+        .bind(id(&internes["id"]))
+        .execute(&banc.admin)
+        .await
+        .expect("élève interne");
+    let adresse = format!("{chemin}/{}", id(&internes["id"]));
+    let saisie = json!({ "name": "Internat", "active": false, "version": 1 });
+    let (statut, modifiee) = banc
+        .appeler("PUT", &adresse, &banc.directeur, Some(saisie.clone()))
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{modifiee}");
+    assert_eq!(
+        (&modifiee["name"], &modifiee["active"], &modifiee["version"]),
+        (&json!("Internat"), &json!(false), &json!(2))
+    );
+    refuse(
+        &banc,
+        "PUT",
+        &adresse,
+        &banc.directeur,
+        Some(saisie),
+        (StatusCode::CONFLICT, "VERSION_CONFLICT"),
+    )
+    .await;
+    // Désactivée, elle reste sur l'élève qui la porte.
+    let fiche = format!("/api/v1/students/{}", ecole.eleves_a[0].id);
+    let (_, eleve) = banc.appeler("GET", &fiche, &banc.directeur, None).await;
+    assert_eq!(eleve["category"]["name"], "Internat");
+
+    // La direction voit combien d'élèves ; une famille n'a pas à le savoir.
+    let (_, liste) = banc.appeler("GET", chemin, &banc.directeur, None).await;
+    assert_eq!(liste["items"][2]["name"], "Internat");
+    assert_eq!(liste["items"][2]["student_count"], 1);
+    let (_, liste) = banc.appeler("GET", chemin, &ecole.parent, None).await;
+    assert_eq!(liste["items"][2].get("student_count"), None);
+
+    // Un rôle limité, ou une autre école, ne la modifie pas.
+    let limite = banc.compte_limite("DIRECTEUR", ecole.classe_a).await;
+    let (_, voisin) = banc.autre_etablissement().await;
+    let saisie = json!({ "name": "Autre", "version": 2 });
+    for (compte, attendu) in [
+        (&limite, (StatusCode::FORBIDDEN, "FORBIDDEN")),
+        (&voisin, (StatusCode::NOT_FOUND, "NOT_FOUND")),
+    ] {
+        refuse(
+            &banc,
+            "PUT",
+            &adresse,
+            compte,
+            Some(saisie.clone()),
+            attendu,
+        )
+        .await;
+    }
 }

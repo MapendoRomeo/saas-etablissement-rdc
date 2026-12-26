@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{banc, creer, dernier_audit, nouvel_eleve, refuse};
+use crate::{banc, creer, dernier_audit, id, nouvel_eleve, refuse};
 
 async fn lien_non_verifie(banc: &socle::banc::Banc, eleve: Uuid) -> Uuid {
     sqlx::query_scalar(
@@ -94,6 +94,56 @@ async fn un_tuteur_existant_se_recherche_et_se_reutilise() {
         &banc.directeur,
         Some(json!({ "guardian_id": Uuid::now_v7(), "relationship_type": "other" })),
         (StatusCode::NOT_FOUND, "NOT_FOUND"),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_familles_se_trient_par_leurs_colonnes() {
+    let (banc, ecole) = banc().await;
+    // Une seconde famille : un enfant de plus, un autre téléphone, aucun compte.
+    let mut saisie = nouvel_eleve("Zola", "Un");
+    saisie["guardians"][0]["phone"] = json!("0999 999 999");
+    let premier = crate::creer(&banc, saisie).await;
+    let tuteur = premier["guardians"][0]["guardian_id"].clone();
+    for prenom in ["Deux", "Trois"] {
+        let mut saisie = nouvel_eleve("Zola", prenom);
+        saisie["guardians"] = json!([{ "guardian_id": tuteur, "relationship_type": "mother" }]);
+        crate::creer(&banc, saisie).await;
+    }
+    let premiers = async |tri: &str| {
+        let (statut, liste) = banc
+            .appeler(
+                "GET",
+                &format!("/api/v1/guardians?sort={tri}"),
+                &banc.directeur,
+                None,
+            )
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{liste}");
+        assert_eq!(liste["total"], 2, "{tri}");
+        id(&liste["items"][0]["id"])
+    };
+    let (connu, nouveau) = (ecole.tuteur_id, id(&tuteur));
+    for (tri, attendu) in [
+        ("name", connu),
+        ("-name", nouveau),
+        ("children", connu),
+        ("-children", nouveau),
+        ("-account", connu),
+        ("account", nouveau),
+        ("-phone", nouveau),
+    ] {
+        assert_eq!(premiers(tri).await, attendu, "{tri}");
+    }
+    refuse(
+        &banc,
+        "GET",
+        "/api/v1/guardians?sort=email",
+        &banc.directeur,
+        None,
+        (StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR"),
     )
     .await;
 }

@@ -9,6 +9,7 @@ import * as React from "react";
 import { z } from "zod";
 import {
   ActionsFormulaire,
+  ChampCase,
   ChampChoix,
   ChampDate,
   ChampZoneTexte,
@@ -108,7 +109,12 @@ export function Fenetre({
 const schemaInscrire = z.object({
   class_id: choixRequis("Choisissez la classe."),
   enrollment_date: datePassee("Indiquez la date d'inscription."),
+  draft: z.boolean(),
 });
+
+/** Dossier incomplet : la place se prévoit, sans compter l'élève dans la classe. */
+export const AIDE_PREINSCRIPTION =
+  "Il manque une pièce ou une décision : l'élève n'entre dans la classe, l'appel et les factures qu'une fois sa préinscription confirmée.";
 
 export function DialogueInscrire({
   eleve,
@@ -121,9 +127,10 @@ export function DialogueInscrire({
   const { classes } = useClasses();
   const formulaire = useFormulaire({
     schema: schemaInscrire,
-    valeurs: { class_id: "", enrollment_date: aujourdhui() },
+    valeurs: { class_id: "", enrollment_date: aujourdhui(), draft: false },
   });
   const depassement = useDepassement(formulaire.watch("class_id"));
+  const preinscription = formulaire.watch("draft");
   const inscrire = useEcriture<
     z.output<typeof schemaInscrire> & { confirm_capacity: boolean },
     LigneInscription
@@ -132,7 +139,9 @@ export function DialogueInscrire({
     corps: (saisie) => ({ ...saisie, student_id: eleve.id }),
     invalide: LECTURES_ELEVES,
     succes: (inscription) =>
-      `${eleve.display_name} est inscrit en ${inscription.class.display_name}.`,
+      `${eleve.display_name} est ${
+        inscription.status === "draft" ? "préinscrit" : "inscrit"
+      } en ${inscription.class.display_name}.`,
     apresSucces: surFermeture,
   });
   return (
@@ -160,6 +169,91 @@ export function DialogueInscrire({
           libelle="Date d'inscription"
           max={aujourdhui()}
         />
+        <ChampCase
+          nom="draft"
+          libelle="Préinscription, dossier incomplet"
+          aide={AIDE_PREINSCRIPTION}
+        />
+        {depassement.avertissement && !preinscription ? (
+          <Alerte ton="attention" titre="Classe complète">
+            {depassement.avertissement}
+          </Alerte>
+        ) : null}
+        <ActionsFormulaire
+          libelle={
+            preinscription
+              ? "Préinscrire l'élève"
+              : depassement.confirme
+                ? "Inscrire quand même"
+                : "Inscrire l'élève"
+          }
+          surAnnulation={surFermeture}
+        />
+      </Formulaire>
+    </Fenetre>
+  );
+}
+
+const schemaConfirmer = z.object({
+  class_id: choixRequis("Choisissez la classe."),
+  enrollment_date: datePassee("Indiquez la date d'entrée dans la classe."),
+});
+
+/** Dossier complet : la préinscription devient l'inscription de l'année. */
+export function DialogueConfirmer({
+  eleve,
+  inscription,
+  surFermeture,
+}: {
+  eleve: { display_name: string };
+  inscription: InscriptionCiblee;
+  surFermeture: () => void;
+}) {
+  const { classes } = useClasses(inscription.academic_year.id);
+  const formulaire = useFormulaire({
+    schema: schemaConfirmer,
+    valeurs: {
+      class_id: inscription.class.id,
+      enrollment_date: aujourdhui(),
+    },
+  });
+  const depassement = useDepassement(formulaire.watch("class_id"));
+  const confirmer = useEcriture<
+    z.output<typeof schemaConfirmer> & { confirm_capacity: boolean },
+    LigneInscription
+  >({
+    chemin: `/enrollments/${inscription.id}/confirm`,
+    corps: (saisie) => ({ ...saisie, version: inscription.version }),
+    invalide: LECTURES_ELEVES,
+    succes: (reponse) =>
+      `${eleve.display_name} est inscrit en ${reponse.class.display_name}.`,
+    apresSucces: surFermeture,
+  });
+  return (
+    <Fenetre
+      titre={`Confirmer l'inscription de ${eleve.display_name}`}
+      description={`Préinscrit pour ${inscription.academic_year.name}. À la confirmation, il compte dans la classe, à l'appel et à la facturation.`}
+      surFermeture={surFermeture}
+    >
+      <Formulaire
+        formulaire={formulaire}
+        surEnvoi={(saisie) =>
+          confirmer
+            .mutateAsync({ ...saisie, confirm_capacity: depassement.confirme })
+            .catch(depassement.intercepter)
+        }
+      >
+        <ChampChoix
+          nom="class_id"
+          libelle="Classe"
+          options={optionsClasses(classes)}
+          invite="Choisir la classe"
+        />
+        <ChampDate
+          nom="enrollment_date"
+          libelle="Entrée dans la classe"
+          max={aujourdhui()}
+        />
         {depassement.avertissement ? (
           <Alerte ton="attention" titre="Classe complète">
             {depassement.avertissement}
@@ -167,8 +261,54 @@ export function DialogueInscrire({
         ) : null}
         <ActionsFormulaire
           libelle={
-            depassement.confirme ? "Inscrire quand même" : "Inscrire l'élève"
+            depassement.confirme
+              ? "Confirmer quand même"
+              : "Confirmer l'inscription"
           }
+          surAnnulation={surFermeture}
+        />
+      </Formulaire>
+    </Fenetre>
+  );
+}
+
+const schemaAbandonner = z.object({
+  reason: texteRequis(
+    "Indiquez pourquoi la préinscription est abandonnée.",
+    500,
+  ),
+});
+
+export function DialogueAbandonner({
+  eleve,
+  inscription,
+  surFermeture,
+}: {
+  eleve: { display_name: string };
+  inscription: InscriptionCiblee;
+  surFermeture: () => void;
+}) {
+  const formulaire = useFormulaire({
+    schema: schemaAbandonner,
+    valeurs: { reason: "" },
+  });
+  const abandonner = useEcriture<z.output<typeof schemaAbandonner>>({
+    chemin: `/enrollments/${inscription.id}/abandon`,
+    corps: (saisie) => ({ ...saisie, version: inscription.version }),
+    invalide: LECTURES_ELEVES,
+    succes: `La préinscription de ${eleve.display_name} est archivée.`,
+    apresSucces: surFermeture,
+  });
+  return (
+    <Fenetre
+      titre={`Abandonner la préinscription de ${eleve.display_name}`}
+      description="Elle est archivée avec son motif. La fiche de l'élève et celles de ses tuteurs restent."
+      surFermeture={surFermeture}
+    >
+      <Formulaire formulaire={formulaire} surEnvoi={abandonner.mutateAsync}>
+        <ChampZoneTexte nom="reason" libelle="Motif" lignes={2} />
+        <ActionsFormulaire
+          libelle="Abandonner la préinscription"
           surAnnulation={surFermeture}
         />
       </Formulaire>
