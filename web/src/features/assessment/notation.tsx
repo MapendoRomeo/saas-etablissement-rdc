@@ -103,7 +103,7 @@ function FormulaireCategorie({
         aide={
           categorie?.used
             ? "Des évaluations utilisent cette catégorie : sa nature ne change plus."
-            : "Les travaux journaliers comptent par période, l'examen par semestre ; le repêchage remplace l'examen."
+            : "Les travaux journaliers comptent par période ; l'examen, pour toutes les périodes qu'il conclut ; le repêchage remplace l'examen."
         }
         options={Object.entries(LIBELLES_NATURE).map(([valeur, libelle]) => ({
           valeur,

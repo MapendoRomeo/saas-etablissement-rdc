@@ -477,3 +477,145 @@ async fn la_synthese_annuelle_suit_la_regle_configuree() {
     // Les bulletins du semestre ne sont pas touchés par ceux de l'année.
     assert!(jeu.bulletins().await.is_empty());
 }
+
+/// FR-RCP-012, FR-TNT-004 : trois trimestres, dont un sans période à l'intérieur.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_ecole_en_trimestres_a_ses_bulletins_et_sa_synthese() {
+    let jeu = Jeu::nouveau().await;
+    let ([t1, t2], [p1, _, p3, t3]) = (jeu.ecole.semestres, jeu.ecole.periodes);
+    for (periode, nom, rang, fin) in [
+        (t1, "1er trimestre", 1, "2027-01-30"),
+        (t2, "2e trimestre", 2, "2027-04-10"),
+        (t3, "3e trimestre", 3, "2027-07-02"),
+    ] {
+        sqlx::query(
+            "UPDATE academic_periods
+             SET name = $2, sequence = $3, end_date = $4::date, period_type = 'trimester',
+                 parent_period_id = NULL, status = 'closed'
+             WHERE id = $1",
+        )
+        .bind(periode)
+        .bind(nom)
+        .bind(rang)
+        .bind(fin)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("trimestre");
+    }
+    sqlx::query("UPDATE academic_periods SET status = 'closed' WHERE academic_year_id = $1")
+        .bind(jeu.ecole.annee)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("année à clore");
+    // 18, 21 puis 24 points sur 30 : 60, 70 et 80 %.
+    for (trimestre, periode, travaux, examen) in [(t1, p1, 6, 12), (t2, p3, 7, 14), (t3, t3, 8, 16)]
+    {
+        let categorie = |id, code, nom, genre, periode: Option<uuid::Uuid>, note, maximum| {
+            json!({
+                "category_id": id, "code": code, "name": nom, "kind": genre,
+                "period_id": periode, "score": note, "max_score": maximum, "counted": true,
+                "evaluation_count": 1, "missing": 0, "absences": 0,
+            })
+        };
+        let categories = json!([
+            categorie(
+                jeu.travaux,
+                "TJ",
+                "Travaux journaliers",
+                "continuous",
+                Some(periode),
+                travaux.to_string(),
+                "10"
+            ),
+            categorie(
+                jeu.examen,
+                "EX",
+                "Examen",
+                "exam",
+                None,
+                examen.to_string(),
+                "20"
+            ),
+        ]);
+        sqlx::query(
+            "INSERT INTO subject_results
+                 (id, tenant_id, enrollment_id, class_subject_id, period_id, category_totals, total,
+                  max_total, percentage, coefficient, weighted_points, weighted_max, missing_marks)
+             SELECT gen_random_uuid(), $1, e.id, cs.id, $2, $3, $4, 30, $4 * 100.0 / 30,
+                    o.coefficient, $4 * o.coefficient, 30 * o.coefficient, 0
+             FROM enrollments e
+             JOIN class_subjects cs ON cs.tenant_id = e.tenant_id AND cs.class_id = e.class_id
+             JOIN subject_offerings o
+               ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
+             WHERE e.tenant_id = $1 AND e.class_id = $5",
+        )
+        .bind(jeu.banc.tenant)
+        .bind(trimestre)
+        .bind(categories)
+        .bind(travaux + examen)
+        .bind(jeu.ecole.classe_a)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("résultats");
+    }
+
+    // Le bulletin d'un trimestre, puis celui de l'année.
+    let classe = jeu.ecole.classe_a;
+    let trimestriel = json!({ "class_id": classe, "period_id": t3 });
+    let resume = jeu.reussir("POST", "/generate", Some(trimestriel)).await;
+    assert_eq!(resume["created"], 4, "{resume}");
+    let modele = jeu.reussir("GET", "/template", None).await;
+    jeu.reussir(
+        "PUT",
+        "/template",
+        Some(json!({
+            "annual_aggregation": "average_semester_percentages",
+            "settings": modele["settings"], "version": modele["version"],
+        })),
+    )
+    .await;
+    let synthese = jeu
+        .reussir("GET", &format!("/annual?class_id={classe}"), None)
+        .await;
+    assert_eq!(
+        synthese["rule_label"],
+        "moyenne des pourcentages trimestriels"
+    );
+    assert_eq!(synthese["items"][0]["percentage"], "70");
+    let resume = jeu
+        .reussir("POST", "/generate", Some(json!({ "class_id": classe })))
+        .await;
+    assert_eq!(resume["created"], 4, "{resume}");
+    let annuels = jeu
+        .reussir("GET", &format!("?class_id={classe}&type=annual"), None)
+        .await;
+    let id = &annuels["items"][0]["id"];
+    let detail = jeu.reussir("GET", &chemin(id), None).await;
+    let blocs = detail["snapshot"]["blocks"].as_array().expect("blocs");
+    assert_eq!(blocs.len(), 3);
+    assert_eq!(blocs[2]["total"]["percentage"], "80");
+
+    // Le PDF nomme les trimestres et ne parle pas de semestre.
+    let (statut, _, pdf) = jeu
+        .banc
+        .appeler_brut(
+            "GET",
+            &format!("/api/v1/report-cards{}/pdf", chemin(id)),
+            Some(&jeu.banc.directeur),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(statut.as_u16(), 200);
+    let textes = socle::banc::textes_du_pdf(&pdf).join(" | ");
+    for attendu in [
+        "1er trimestre",
+        "2e trimestre",
+        "3e trimestre",
+        "trimestriels",
+    ] {
+        assert!(textes.contains(attendu), "{attendu} absent de {textes}");
+    }
+    assert!(!textes.to_lowercase().contains("semestr"), "{textes}");
+}

@@ -4,7 +4,14 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { CircleCheck, Pencil, Trash2, TriangleAlert } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  Pencil,
+  Table2,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { Alerte, AlerteErreur } from "@/components/patterns/alerte";
 import {
   BarreActions,
@@ -17,16 +24,21 @@ import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { Initiales } from "@/components/patterns/initiales";
+import { ChampRechercheListe } from "@/components/patterns/liste";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
-import { StatusBadge, Statut } from "@/components/patterns/status-badge";
+import { Statut } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { FeuilleNote } from "@/features/assessment/correction";
 import { FormulaireEvaluation } from "@/features/assessment/formulaire-evaluation";
-import { GrilleSaisie } from "@/features/assessment/grille-saisie";
+import {
+  eleveCorrespond,
+  GrilleSaisie,
+} from "@/features/assessment/grille-saisie";
 import { PastilleMatiere } from "@/features/assessment/matiere";
 import { compter, enChamp } from "@/features/assessment/outils";
 import { ABSENT, useSaisieNotes } from "@/features/assessment/saisie-notes";
@@ -36,6 +48,12 @@ import type {
   GrilleApi,
   NoteEleve,
 } from "@/features/assessment/types";
+import {
+  BadgePubliee,
+  DialoguesVisibilite,
+  type ChangementVisibilite,
+} from "@/features/assessment/visibilite";
+import { BlocRepliable } from "@/features/eleves/champs-eleve";
 import { useEcriture, useLecture, type ErreurApi } from "@/lib/api/requetes";
 import { formatDate, formatDecimal, formatTime } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
@@ -139,10 +157,18 @@ function Publication({
   ouvert: boolean;
   surFermeture: () => void;
 }) {
-  const publier = useEcriture<{ accept_missing: boolean }, Evaluation>({
+  const idVisible = React.useId();
+  const [visible, setVisible] = React.useState(true);
+  const publier = useEcriture<
+    { accept_missing: boolean; visible_to_families?: false },
+    Evaluation
+  >({
     chemin: `/assessment/evaluations/${evaluation.id}/publish`,
     invalide: ["/assessment"],
-    succes: "Notes publiées. Les familles sont prévenues.",
+    succes: ({ visible_to_families }) =>
+      visible_to_families
+        ? "Notes publiées. Les familles sont prévenues."
+        : "Notes publiées pour le bulletin. Les familles ne les voient pas.",
     apresSucces: surFermeture,
   });
   const manquantes = manquantesDe(publier.error);
@@ -188,9 +214,25 @@ function Publication({
               </span>
             </div>
             <p>
-              Les élèves et leurs familles pourront voir leur note. La saisie
-              sera verrouillée : une correction demandera ensuite un motif.
+              {visible
+                ? "Les élèves et leurs familles pourront voir leur note. "
+                : "Ces notes compteront au bulletin, sans que les familles les voient ni en soient prévenues. "}
+              La saisie sera verrouillée : une correction demandera ensuite un
+              motif.
             </p>
+            <BlocRepliable titre="Plus d'options">
+              <span className="flex items-start gap-3 text-small text-texte-1">
+                <Checkbox
+                  id={idVisible}
+                  checked={visible}
+                  onCheckedChange={(coche) => setVisible(coche === true)}
+                  className="mt-0.5"
+                />
+                <label htmlFor={idVisible}>
+                  Montrer ces notes aux familles dès maintenant
+                </label>
+              </span>
+            </BlocRepliable>
           </>
         )
       }
@@ -200,7 +242,12 @@ function Publication({
       error={
         publier.error && !manquantes ? publier.error.message : undefined
       }
-      onConfirm={() => publier.mutate({ accept_missing: manquantes !== null })}
+      onConfirm={() =>
+        publier.mutate({
+          accept_missing: manquantes !== null,
+          ...(visible ? {} : { visible_to_families: false }),
+        })
+      }
     />
   );
 }
@@ -259,6 +306,7 @@ function Saisie({
   const { evaluation } = grille;
   const saisie = useSaisieNotes(grille);
   const refGrille = React.useRef<HTMLDivElement>(null);
+  const [recherche, setRecherche] = React.useState("");
   const { nonEnregistre } = saisie;
   useAvertissementSortie(nonEnregistre);
   React.useEffect(() => {
@@ -298,12 +346,22 @@ function Saisie({
 
   function enregistrer() {
     void saisie.enregistrer();
-    // Une note refusée ne part pas : on y ramène, elle peut être hors de l'écran.
-    const aCorriger = refGrille.current?.querySelector<HTMLInputElement>(
-      "input[data-note][aria-invalid=true]",
+    if (saisie.invalides === 0) return;
+    // Une note refusée ne part pas : on y ramène. Elle peut être hors de l'écran, ou
+    // écartée par la recherche.
+    const invalide = lignes.find(
+      (note) =>
+        saisie.lignes[note.enrollment_id]?.etat === "invalide" &&
+        !eleveCorrespond(note.student, recherche),
     );
-    aCorriger?.scrollIntoView({ block: "center" });
-    aCorriger?.focus({ preventScroll: true });
+    if (invalide) setRecherche("");
+    window.setTimeout(() => {
+      const aCorriger = refGrille.current?.querySelector<HTMLInputElement>(
+        "input[data-note][aria-invalid=true]",
+      );
+      aCorriger?.scrollIntoView({ block: "center" });
+      aCorriger?.focus({ preventScroll: true });
+    });
   }
 
   return (
@@ -349,12 +407,18 @@ function Saisie({
           </p>
         }
       >
-        <div ref={refGrille}>
+        <div ref={refGrille} className="flex flex-col gap-3">
+          <ChampRechercheListe
+            valeur={recherche}
+            surChangement={setRecherche}
+            invite="Rechercher un élève"
+          />
           <GrilleSaisie
             legende={`Notes de ${evaluation.title}, ${evaluation.subject.name}`}
             maximum={Number(evaluation.max_score)}
             notes={grille.marks}
             saisie={saisie}
+            recherche={recherche}
           />
         </div>
       </FeuilleDeNotes>
@@ -393,6 +457,7 @@ function Consultation({
 }) {
   const { evaluation } = grille;
   const publiee = evaluation.status === "published";
+  const commentees = grille.marks.some((note) => note.comment);
   return (
     <FeuilleDeNotes
       panneau={
@@ -442,6 +507,16 @@ function Consultation({
                 </span>
               ),
           },
+          ...(commentees
+            ? [
+                {
+                  cle: "commentaire",
+                  titre: "Commentaire",
+                  className: "max-w-70 pl-6 break-words",
+                  rendu: (note: NoteEleve) => note.comment ?? "—",
+                },
+              ]
+            : []),
           {
             cle: "etat",
             titre: "État",
@@ -482,6 +557,8 @@ function ContenuEvaluation({ grille }: { grille: GrilleApi }) {
   const [dialogue, setDialogue] = React.useState<
     "publier" | "modifier" | "supprimer" | null
   >(null);
+  const [visibilite, setVisibilite] =
+    React.useState<ChangementVisibilite>(null);
   const [note, setNote] = React.useState<NoteEleve | null>(null);
   const [avenant, setAvenant] = React.useState<string | null>(null);
   const [enSuspens, setEnSuspens] = React.useState(false);
@@ -510,9 +587,7 @@ function ContenuEvaluation({ grille }: { grille: GrilleApi }) {
           formatDate(evaluation.evaluation_date),
           `sur ${formatDecimal(evaluation.max_score)}`,
           publiee ? (
-            <StatusBadge key="statut" tone="success" icon={CircleCheck}>
-              Publiée
-            </StatusBadge>
+            <BadgePubliee key="statut" evaluation={evaluation} />
           ) : (
             "En cours de saisie"
           ),
@@ -533,6 +608,25 @@ function ContenuEvaluation({ grille }: { grille: GrilleApi }) {
               contour
               libelle="Autres actions sur l'évaluation"
               actions={[
+                {
+                  libelle: "Carnet du cours",
+                  icone: Table2,
+                  href: `/enseignement/carnet?class_subject_id=${evaluation.class_subject_id}&period_id=${evaluation.period.id}`,
+                },
+                publiee &&
+                  peut("grade.publish") &&
+                  evaluation.visible_to_families && {
+                    libelle: "Masquer aux familles",
+                    icone: EyeOff,
+                    surChoix: () => setVisibilite("masquer"),
+                  },
+                publiee &&
+                  peut("grade.publish") &&
+                  !evaluation.visible_to_families && {
+                    libelle: "Publier de nouveau",
+                    icone: Eye,
+                    surChoix: () => setVisibilite("montrer"),
+                  },
                 modifiable && {
                   libelle: "Modifier l'évaluation",
                   icone: Pencil,
@@ -549,6 +643,13 @@ function ContenuEvaluation({ grille }: { grille: GrilleApi }) {
           </>
         }
       />
+      {publiee && !evaluation.visible_to_families ? (
+        <Alerte titre="Ces notes comptent au bulletin, mais les familles ne les voient pas.">
+          {evaluation.hidden_reason
+            ? `Motif : ${evaluation.hidden_reason}`
+            : "Elles ont été publiées sans être montrées."}
+        </Alerte>
+      ) : null}
       {grille.lock_reason ? (
         <Alerte titre={grille.lock_reason} />
       ) : null}
@@ -596,6 +697,11 @@ function ContenuEvaluation({ grille }: { grille: GrilleApi }) {
         evaluation={evaluation}
         ouvert={dialogue === "publier"}
         surFermeture={fermer}
+      />
+      <DialoguesVisibilite
+        evaluation={evaluation}
+        geste={visibilite}
+        surFermeture={() => setVisibilite(null)}
       />
       <Suppression
         evaluation={evaluation}

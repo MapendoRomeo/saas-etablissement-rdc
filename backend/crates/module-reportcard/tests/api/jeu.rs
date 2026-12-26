@@ -188,6 +188,55 @@ impl Jeu {
         .expect("résultat");
     }
 
+    /// Change le contenu d'un bulletin publié directement en base, protections contournées
+    /// par le propriétaire. Un seul : les autres essais partagent la table.
+    pub async fn alterer(&self, id: &Value) {
+        let mut tx = self.banc.admin.begin().await.expect("transaction");
+        sqlx::query("ALTER TABLE report_cards DISABLE TRIGGER report_cards_immuables")
+            .execute(&mut *tx)
+            .await
+            .expect("déclencheur");
+        sqlx::query(
+            "UPDATE report_cards
+             SET snapshot = jsonb_set(snapshot, '{result,percentage}', '\"99\"')
+             WHERE id = $1::uuid",
+        )
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .expect("altération");
+        sqlx::query("ALTER TABLE report_cards ENABLE TRIGGER report_cards_immuables")
+            .execute(&mut *tx)
+            .await
+            .expect("déclencheur");
+        tx.commit().await.expect("validation");
+    }
+
+    /// Douze cours de plus dans la classe A : quinze, comme dans une vraie classe.
+    pub async fn douze_cours_de_plus(&self) {
+        sqlx::query(
+            "WITH matieres AS (
+                 INSERT INTO subjects (id, tenant_id, code, name)
+                 SELECT gen_random_uuid(), $1, 'M' || n, 'Matière ' || n
+                 FROM generate_series(1, 12) n RETURNING id),
+             offres AS (
+                 INSERT INTO subject_offerings
+                     (id, tenant_id, academic_year_id, grade_id, section_id, subject_id,
+                      coefficient)
+                 SELECT gen_random_uuid(), $1, $2, $3, $4, id, 2 FROM matieres RETURNING id)
+             INSERT INTO class_subjects (id, tenant_id, class_id, subject_offering_id)
+             SELECT gen_random_uuid(), $1, $5, id FROM offres",
+        )
+        .bind(self.banc.tenant)
+        .bind(self.ecole.annee)
+        .bind(self.ecole.grade)
+        .bind(self.ecole.section)
+        .bind(self.ecole.classe_a)
+        .execute(&self.banc.admin)
+        .await
+        .expect("cours");
+    }
+
     pub async fn cloturer(&self, semestre: usize) {
         self.statut_periode(semestre, "closed").await;
     }

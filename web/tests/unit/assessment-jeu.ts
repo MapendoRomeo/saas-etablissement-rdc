@@ -22,6 +22,9 @@ export const EVALUATION: Evaluation = {
   weight: "1.00",
   status: "open",
   published_at: null,
+  // Sans effet tant qu'elle n'est pas publiée.
+  visible_to_families: true,
+  hidden_reason: null,
   entered_count: 1,
   absent_count: 0,
   missing_count: 2,
@@ -51,6 +54,7 @@ export function note(
     updated_at: null,
     enrolled: true,
     joined_after: false,
+    remedial_closed_at: null,
     ...partiel,
   };
 }
@@ -94,6 +98,7 @@ export const DETAIL_COURS: DetailCours = {
         name: "Travaux journaliers",
         kind: "continuous",
         max_score: "10.00",
+        period_maxima: [],
       },
       {
         id: "ca-2",
@@ -101,6 +106,7 @@ export const DETAIL_COURS: DetailCours = {
         name: "Examen",
         kind: "exam",
         max_score: "20.00",
+        period_maxima: [],
       },
     ],
   },

@@ -68,6 +68,9 @@ const schema = z.object({
   subject_id: z.string(),
   maxima_scheme: choixRequis("Choisissez un modèle de maxima."),
   maxima: z.record(z.string(), z.string()),
+  par_periode: z.boolean(),
+  /** Par catégorie puis par période ; vide : le maximum commun. */
+  propres: z.record(z.string(), z.record(z.string(), z.string())),
   pass_threshold: decimalRequis("Indiquez un pourcentage entre 0 et 100.", 100),
   absence_rule: choixRequis("Choisissez comment compter une absence."),
   remedial_enabled: z.boolean(),
@@ -77,6 +80,72 @@ const schema = z.object({
 });
 
 type Valeurs = z.input<typeof schema>;
+
+export type PeriodeBareme = {
+  id: string;
+  name: string;
+  parent_period_id: string | null;
+};
+
+/**
+ * Où un maximum peut différer : un travail journalier appartient à une période, un
+ * examen au semestre entier. Le repêchage suit l'examen.
+ */
+function periodesDe(
+  nature: Categorie["kind"],
+  periodes: readonly PeriodeBareme[],
+): readonly PeriodeBareme[] {
+  if (nature === "remedial") return [];
+  if (nature === "exam") {
+    return periodes.filter((p) => p.parent_period_id === null);
+  }
+  const parents = new Set(periodes.map((p) => p.parent_period_id));
+  return periodes.filter((p) => !parents.has(p.id));
+}
+
+/** Un champ par période : vide, elle garde le maximum commun. */
+function MaximaParPeriode({
+  categories,
+  periodes,
+  utilises,
+}: {
+  categories: Categorie[];
+  periodes: readonly PeriodeBareme[];
+  utilises: Bareme["used_maxima"];
+}) {
+  const maxima = useWatch<Valeurs, "maxima">({ name: "maxima" });
+  return categories.map((categorie) => {
+    const concernees = periodesDe(categorie.kind, periodes);
+    if (concernees.length === 0) return null;
+    return (
+      <fieldset key={categorie.id} className="flex flex-col gap-3">
+        <legend className="pb-1 text-small font-medium">
+          {categorie.name}
+        </legend>
+        <div className="grid grid-cols-2 gap-3">
+          {concernees.map((periode) => {
+            const utilise = utilises.some(
+              (u) =>
+                u.category_id === categorie.id && u.period_id === periode.id,
+            );
+            return (
+              <ChampTexte
+                key={periode.id}
+                nom={`propres.${categorie.id}.${periode.id}`}
+                libelle={periode.name}
+                inputMode="decimal"
+                facultatif
+                placeholder={maxima[categorie.id] || undefined}
+                desactive={utilise}
+                aide={utilise ? "Des notes y sont publiées." : undefined}
+              />
+            );
+          })}
+        </div>
+      </fieldset>
+    );
+  });
+}
 
 /** Maxima proposés : le premier de chaque nature porte tout le modèle. */
 function maximaProposes(
@@ -102,6 +171,7 @@ function maximaProposes(
 function FormulaireBareme({
   bareme,
   categories,
+  periodes,
   grades,
   matieres,
   anneeId,
@@ -109,12 +179,15 @@ function FormulaireBareme({
 }: {
   bareme?: Bareme;
   categories: Categorie[];
+  periodes: readonly PeriodeBareme[];
   grades: GradeNotation[];
   matieres: Reference[];
   anneeId: string;
   surFin: () => void;
 }) {
   const verrouille = bareme?.locked ?? false;
+  const avaitDesPropres =
+    bareme?.categories.some((c) => c.period_maxima.length > 0) ?? false;
   const formulaire = useFormulaire({
     schema,
     valeurs: {
@@ -133,6 +206,23 @@ function FormulaireBareme({
             ]),
           )
         : maximaProposes(categories, "10_10_20_40"),
+      par_periode: avaitDesPropres,
+      propres: Object.fromEntries(
+        categories.map((c) => [
+          c.id,
+          Object.fromEntries(
+            periodesDe(c.kind, periodes).map((p) => [
+              p.id,
+              enChamp(
+                bareme?.categories
+                  .find((m) => m.category_id === c.id)
+                  ?.period_maxima.find((propre) => propre.period_id === p.id)
+                  ?.max_score,
+              ),
+            ]),
+          ),
+        ]),
+      ),
       pass_threshold: enChamp(bareme?.pass_threshold ?? "50"),
       absence_rule: bareme?.absence_rule ?? "",
       remedial_enabled: bareme?.remedial_enabled ?? false,
@@ -146,7 +236,7 @@ function FormulaireBareme({
     chemin: bareme
       ? `/assessment/schemes/${bareme.id}`
       : "/assessment/schemes",
-    corps: ({ maxima, ...saisie }) => ({
+    corps: ({ maxima, propres, par_periode, ...saisie }) => ({
       ...saisie,
       section_id: saisie.section_id || null,
       subject_id: saisie.subject_id || null,
@@ -158,7 +248,21 @@ function FormulaireBareme({
         .filter((c) => saisie.remedial_enabled || c.kind !== "remedial")
         .map((c) => ({
           category_id: c.id,
-          max_score: (maxima[c.id] ?? "").replace(/\s/g, "").replace(",", "."),
+          max_score: enDecimal(maxima[c.id] ?? ""),
+          // Le barème qui n'en a jamais eu n'en parle pas ; sans le calendrier, le
+          // formulaire ne les montre pas : le serveur garde alors ceux qu'il a.
+          ...(periodes.length > 0 && (par_periode || avaitDesPropres)
+            ? {
+                period_maxima: par_periode
+                  ? Object.entries(propres[c.id] ?? {})
+                      .filter(([, texte]) => texte.trim() !== "")
+                      .map(([period_id, texte]) => ({
+                        period_id,
+                        max_score: enDecimal(texte),
+                      }))
+                  : [],
+              }
+            : {}),
         }))
         .filter((c) => c.max_score !== ""),
       academic_year_id: anneeId,
@@ -169,9 +273,9 @@ function FormulaireBareme({
     apresSucces: surFin,
   });
 
-  const [gradeId, repechage, modele] = useWatch({
+  const [gradeId, repechage, modele, parPeriode] = useWatch({
     control: formulaire.control,
-    name: ["grade_id", "remedial_enabled", "maxima_scheme"],
+    name: ["grade_id", "remedial_enabled", "maxima_scheme", "par_periode"],
   });
   const gradeChoisi = grades.find((g) => g.id === gradeId);
   const { setValue } = formulaire;
@@ -191,16 +295,29 @@ function FormulaireBareme({
   async function envoyer(valeurs: z.output<typeof schema>) {
     // Chaque maximum saisi doit être un nombre ; l'API contrôle les sommes.
     let valide = true;
-    for (const categorie of categories) {
-      const texte = valeurs.maxima[categorie.id] ?? "";
-      if (texte.trim() === "") continue;
+    const controler = (
+      champ: `maxima.${string}` | `propres.${string}.${string}`,
+      texte: string,
+    ) => {
+      if (texte.trim() === "") return;
       const lu = maximum.safeParse(texte);
-      if (!lu.success || Number(lu.data) <= 0) {
-        valide = false;
-        formulaire.setError(`maxima.${categorie.id}`, {
-          type: "saisie",
-          message: "Indiquez un maximum supérieur à zéro.",
-        });
+      if (lu.success && Number(lu.data) > 0) return;
+      valide = false;
+      formulaire.setError(champ, {
+        type: "saisie",
+        message: "Indiquez un maximum supérieur à zéro.",
+      });
+    };
+    for (const categorie of categories) {
+      controler(
+        `maxima.${categorie.id}`,
+        valeurs.maxima[categorie.id] ?? "",
+      );
+      if (!valeurs.par_periode) continue;
+      for (const [periode, texte] of Object.entries(
+        valeurs.propres[categorie.id] ?? {},
+      )) {
+        controler(`propres.${categorie.id}.${periode}`, texte);
       }
     }
     if (valide) await enregistrer.mutateAsync(valeurs);
@@ -210,8 +327,9 @@ function FormulaireBareme({
     <Formulaire formulaire={formulaire} surEnvoi={envoyer}>
       {verrouille ? (
         <Alerte titre="Des notes publiées dépendent de ce barème.">
-          Ses maxima, son seuil et ses règles ne changent plus. Seul le
-          repêchage peut encore être activé.
+          Ses maxima, son seuil et ses règles ne changent plus. Restent
+          possibles : activer le repêchage, et régler le maximum d&apos;une
+          période qui n&apos;a pas encore de note publiée.
         </Alerte>
       ) : null}
       <ChampChoix
@@ -248,7 +366,7 @@ function FormulaireBareme({
         nom="maxima_scheme"
         libelle="Maxima du bulletin"
         desactive={verrouille}
-        aide="Travaux journaliers d'une période / examen du semestre."
+        aide="Travaux journaliers d'une période / examen."
         segments={Object.entries(MODELES).map(([valeur, m]) => ({
           valeur,
           libelle: m.libelle,
@@ -275,6 +393,20 @@ function FormulaireBareme({
             />
           ))}
       </fieldset>
+      {periodes.length > 1 ? (
+        <ChampInterrupteur
+          nom="par_periode"
+          libelle="Un maximum différent selon la période"
+          aide="Par exemple, des travaux sur 10 en première période et sur 20 en seconde."
+        />
+      ) : null}
+      {parPeriode ? (
+        <MaximaParPeriode
+          categories={categories}
+          periodes={periodes}
+          utilises={bareme?.used_maxima ?? []}
+        />
+      ) : null}
       <ChampTexte
         nom="pass_threshold"
         libelle="Seuil de réussite d'un cours (%)"
@@ -421,10 +553,22 @@ function CopieBareme({
   );
 }
 
-const maximaDe = (bareme: Bareme) =>
-  bareme.categories
-    .map((c) => `${c.name} ${formatDecimal(c.max_score)}`)
+/** « Travaux journaliers 10 (Période 2 : 20) · Examen 20 ». */
+function maximaDe(
+  bareme: Bareme,
+  periodes: readonly PeriodeBareme[],
+): string {
+  return bareme.categories
+    .map((c) => {
+      const propres = c.period_maxima.map(({ period_id, max_score }) => {
+        const nom = periodes.find((p) => p.id === period_id)?.name;
+        return `${nom ?? "une période"} : ${formatDecimal(max_score)}`;
+      });
+      const suite = propres.length > 0 ? ` (${propres.join(", ")})` : "";
+      return `${c.name} ${formatDecimal(c.max_score)}${suite}`;
+    })
     .join(" · ");
+}
 
 export function EcranBaremes({
   anneeId,
@@ -442,6 +586,10 @@ export function EcranBaremes({
   const matieres = useLecture<Liste<Reference & { active?: boolean }>>(
     modifiable ? "/academics/subjects" : null,
   );
+  const calendrier = useLecture<{ periods: PeriodeBareme[] }>(
+    `/academics/years/${anneeId}`,
+  );
+  const periodes = calendrier.data?.periods ?? [];
   const { grades } = useGrades();
   const [edition, setEdition] = React.useState<Bareme | "nouveau" | null>(null);
   const [copie, setCopie] = React.useState<Bareme | null>(null);
@@ -499,7 +647,11 @@ export function EcranBaremes({
                       .filter(Boolean)
                       .join(", ") || "Tout le grade",
                 },
-                { cle: "maxima", titre: "Maxima", rendu: maximaDe },
+                {
+                  cle: "maxima",
+                  titre: "Maxima",
+                  rendu: (b) => maximaDe(b, periodes),
+                },
                 {
                   cle: "seuil",
                   titre: "Seuil",
@@ -568,9 +720,11 @@ export function EcranBaremes({
         >
           {edition !== null ? (
             <FormulaireBareme
-              key={edition === "nouveau" ? "nouveau" : edition.id}
+              // Les champs par période naissent avec le calendrier.
+              key={`${edition === "nouveau" ? "nouveau" : edition.id}-${periodes.length}`}
               bareme={edition === "nouveau" ? undefined : edition}
               categories={actives}
+              periodes={periodes}
               grades={grades}
               matieres={(matieres.data?.items ?? []).filter(
                 (m) => m.active !== false,

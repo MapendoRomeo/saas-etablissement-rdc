@@ -48,6 +48,17 @@ pub struct Instantane {
     pub schema: u32,
     pub format_code: String,
     pub template_version: i32,
+    /// Empreinte du modèle et de ses réglages (§ 14.1). Absente d'un bulletin composé
+    /// avant elle : il garde la sienne, et se réimprime tel qu'il a été remis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_checksum: Option<String>,
+    /// Sens du papier, seulement s'il n'est pas en portrait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
+    /// Une place est réservée à la photo de l'élève. L'image, elle, n'est pas gardée ici :
+    /// c'est celle d'un enfant, et l'école peut la retirer pour de bon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub student_photo: bool,
     pub conformity_status: String,
     #[serde(rename = "type")]
     pub genre: Genre,
@@ -78,6 +89,15 @@ pub struct Instantane {
     pub generated_at: DateTime<Utc>,
     pub generated_by: String,
     pub publication: Option<Publication>,
+    /// Mène à la page publique de vérification ; tiré au sort à la publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Landscape,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +289,16 @@ pub struct Assiduite {
     pub late: i64,
     /// Appels validés sur la période ; zéro : présences non suivies.
     pub calls: i64,
+    /// Part des absences qui sont des cours manqués, non des journées. Nulle, elle ne
+    /// s'écrit pas : l'empreinte d'un bulletin déjà émis reste la même.
+    #[serde(default, skip_serializing_if = "est_nul")]
+    pub absent_lessons: i64,
+    #[serde(default, skip_serializing_if = "est_nul")]
+    pub justified_lessons: i64,
+}
+
+fn est_nul(nombre: &i64) -> bool {
+    *nombre == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +308,9 @@ pub struct Signature {
     /// Signature enregistrée par l'école, absente si l'on signe à la main.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_id: Option<Uuid>,
+    /// La case porte une date ; celle du sceau, non.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,10 +324,46 @@ impl Instantane {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
 
+    /// Cours obligatoires sans aucune note, sur toute l'étendue du bulletin.
+    pub fn cours_sans_note(&self) -> Vec<&str> {
+        let Some(premier) = self.blocks.first() else {
+            return Vec::new();
+        };
+        premier
+            .subjects
+            .iter()
+            .enumerate()
+            .filter(|(rang, ligne)| {
+                !ligne.is_optional
+                    && self.blocks.iter().all(|bloc| {
+                        bloc.subjects
+                            .get(*rang)
+                            .is_none_or(|ligne| ligne.result.is_none())
+                    })
+            })
+            .map(|(_, ligne)| ligne.name.as_str())
+            .collect()
+    }
+
     /// Même bulletin, hors numéro, dates et appréciations saisies à la main :
-    /// sert à savoir si les résultats ont changé depuis la génération.
+    /// sert à savoir si les résultats ont changé depuis la génération. Un bulletin
+    /// composé avant que le modèle ait une empreinte n'est pas dépassé pour autant :
+    /// ce que la mise en page a gagné depuis ne compte pas.
     pub fn memes_resultats(&self, autre: &Self) -> bool {
+        let ancien = self.template_checksum.is_none() || autre.template_checksum.is_none();
         let epurer = |bulletin: &Self| Self {
+            template_checksum: bulletin.template_checksum.clone().filter(|_| !ancien),
+            orientation: bulletin.orientation.filter(|_| !ancien),
+            student_photo: bulletin.student_photo && !ancien,
+            signatures: bulletin
+                .signatures
+                .iter()
+                .map(|signature| Signature {
+                    dated: signature.dated && !ancien,
+                    ..signature.clone()
+                })
+                .collect(),
+            verification_code: None,
             number: String::new(),
             revision: 0,
             amendment: None,

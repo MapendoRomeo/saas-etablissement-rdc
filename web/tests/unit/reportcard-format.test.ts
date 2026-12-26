@@ -32,15 +32,32 @@ describe("nombres du bulletin", () => {
     ]);
     expect(place(7, 42)).toBe("7e / 42");
     expect(place(null, 42)).toBe("—");
-    expect(absences({ absent: 1, justified: 3, late: 2, calls: 80 })).toBe(
-      "3 justifiées, 1 non justifiée, 2 retards",
-    );
+    expect(absences({ absent: 1, justified: 3, late: 2, calls: 80 })).toEqual({
+      titre: "Absences",
+      texte: "3 justifiées, 1 non justifiée, 2 retards",
+    });
     // Sans appel validé, « 0 absence » serait un faux renseignement.
-    expect(absences({ absent: 0, justified: 0, late: 0, calls: 0 })).toBe(
-      "Non suivies",
-    );
+    expect(absences({ absent: 0, justified: 0, late: 0, calls: 0 })).toEqual({
+      titre: "Absences",
+      texte: "Non suivies",
+    });
     expect(manques({ missing_marks: 1, ungraded_subjects: 2 })).toBe(
       "1 note manquante, 2 cours sans note",
     );
+  });
+
+  it("dit « cours manqués » quand l'école n'appelle que ses cours, comme le PDF", () => {
+    const cours = { absent: 5, justified: 1, late: 0, calls: 40 };
+    expect(
+      absences({ ...cours, absent_lessons: 5, justified_lessons: 1 }),
+    ).toEqual({
+      titre: "Cours manqués",
+      texte: "1 justifié, 5 non justifiés, 0 retard",
+    });
+    // Des journées et des cours : la part des cours est dite.
+    expect(absences({ ...cours, absent_lessons: 3 })).toEqual({
+      titre: "Absences",
+      texte: "1 justifiée, 5 non justifiées dont 3 cours, 0 retard",
+    });
   });
 });

@@ -15,7 +15,7 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Perimetre, Resultat};
 use uuid::Uuid;
 
 use crate::calcul::{self, LigneResultat, arrondir, arrondir_affichage, comparable};
-use crate::dossier::{Dossier, InfoCours, classe_introuvable, reserver};
+use crate::dossier::{Comptees, Dossier, InfoCours, classe_introuvable, reserver};
 use crate::erreurs::{Echec, PERIODE_VERROUILLEE};
 
 /// Résultat enregistré, relu pour la matrice.
@@ -384,7 +384,14 @@ pub async fn lire(
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "grade.read").await?;
     let perimetre = perimetre_de_classe(&mut op, "grade.read", filtres.class_id).await?;
-    let dossier = Dossier::charger(&mut op, filtres.class_id, filtres.period_id, None).await?;
+    let dossier = Dossier::charger(
+        &mut op,
+        filtres.class_id,
+        filtres.period_id,
+        None,
+        Comptees::Publiees,
+    )
+    .await?;
     let vue = Vue::nouvelle(&perimetre, dossier.classe.id, &dossier.cours);
     let corps = matrice(
         &mut op,
@@ -414,7 +421,14 @@ pub async fn calculer(
     let mut op = acteur.ouvrir(&etat, "grade.update").await?;
     let perimetre = perimetre_de_classe(&mut op, "grade.update", demande.class_id).await?;
     reserver(&mut op, demande.class_id).await?;
-    let dossier = Dossier::charger(&mut op, demande.class_id, demande.period_id, None).await?;
+    let dossier = Dossier::charger(
+        &mut op,
+        demande.class_id,
+        demande.period_id,
+        None,
+        Comptees::Publiees,
+    )
+    .await?;
     let vue = Vue::nouvelle(&perimetre, dossier.classe.id, &dossier.cours);
     if !vue.complete {
         return Err(Echec::interdit(

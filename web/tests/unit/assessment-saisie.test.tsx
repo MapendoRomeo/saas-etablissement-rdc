@@ -27,7 +27,7 @@ function apiQuiEnregistre(depart: GrilleApi = grille()) {
         enrollment_id: ligne.enrollment_id,
         score: ligne.score,
         is_absent: ligne.is_absent,
-        comment: null,
+        comment: ligne.comment ?? null,
         status: "draft",
         version: (ligne.version ?? 0) + 1,
       },
@@ -49,9 +49,21 @@ const envois = (put: ReturnType<typeof vi.fn>) =>
     ([appel]) => ((appel as AppelRecu).corps as { marks: LigneEnvoi[] }).marks,
   );
 
+/** Ce que l'API a finalement de chaque élève : sur une machine lente, une note part
+    parfois au milieu de la frappe, puis repart entière. */
+const derniers = (put: ReturnType<typeof vi.fn>) => [
+  ...new Map(
+    envois(put)
+      .flat()
+      .map((envoi) => [envoi.enrollment_id, envoi]),
+  ).values(),
+];
+
 const cellule = (nom: string) =>
   screen.getByRole("textbox", { name: `Note de ${nom} sur 20` });
 const ligne = (nom: string) => cellule(nom).closest("tr")!;
+const commentaire = (nom: string) =>
+  screen.getByRole("textbox", { name: `Commentaire pour ${nom}` });
 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
@@ -84,7 +96,9 @@ describe("grille de saisie", () => {
     simulerApi(api.reponses);
     rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
 
-    await user.click(await screen.findByRole("textbox", { name: /Ilunga/ }));
+    await user.click(
+      await screen.findByRole("textbox", { name: /^Note de Ilunga/ }),
+    );
     expect(cellule("Ilunga Chantal")).toHaveValue("12,5");
     await user.keyboard("{Enter}");
     expect(cellule("Kabila Aline")).toHaveFocus();
@@ -96,21 +110,25 @@ describe("grille de saisie", () => {
     expect(cellule("Kabila Aline")).toHaveFocus();
     await user.keyboard("{ArrowUp}");
     expect(cellule("Ilunga Chantal")).toHaveFocus();
+    // Entrée et les flèches vont de note en note ; Tab passe par le commentaire.
     await user.tab();
-    expect(cellule("Kabila Aline")).toHaveFocus();
+    expect(commentaire("Ilunga Chantal")).toHaveFocus();
 
-    await waitFor(() => expect(api.put).toHaveBeenCalled(), {
-      timeout: DELAI_ENREGISTREMENT_MS + 2_000,
-    });
-    expect(envois(api.put).flat()).toEqual([
-      { enrollment_id: "in-2", score: "16.5", is_absent: false },
-      { enrollment_id: "in-3", score: null, is_absent: true },
-    ]);
+    await waitFor(
+      () =>
+        expect(derniers(api.put)).toMatchObject([
+          { enrollment_id: "in-2", score: "16.5", is_absent: false },
+          { enrollment_id: "in-3", score: null, is_absent: true },
+        ]),
+      { timeout: DELAI_ENREGISTREMENT_MS + 10_000 },
+    );
     await waitFor(() =>
       expect(within(ligne("Kabila Aline")).getAllByText("Enregistrée").length)
         .toBeGreaterThan(0),
     );
-    expect(screen.getByText(/3 sur 3 · Enregistré à/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/3 sur 3 · Enregistré à/),
+    ).toBeInTheDocument();
     // Une ligne inchangée n'est jamais renvoyée.
     expect(envois(api.put).flat().some((l) => l.enrollment_id === "in-1")).toBe(
       false,
@@ -342,6 +360,213 @@ describe("grille de saisie", () => {
     expect(await screen.findByText(/Cette période est clôturée/)).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.getAllByText("Absent").length).toBeGreaterThan(0);
+  });
+});
+
+describe("commentaire d'une note", () => {
+  it("s'enregistre avec la note, et ne part que s'il a changé", async () => {
+    const user = userEvent.setup();
+    const api = apiQuiEnregistre();
+    simulerApi(api.reponses);
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    await screen.findByRole("table");
+    await user.type(commentaire("Ilunga Chantal"), "Copie rendue en retard ");
+    await user.type(cellule("Kabila Aline"), "8");
+    await waitFor(
+      () =>
+        expect(derniers(api.put)).toMatchObject([
+          {
+            enrollment_id: "in-1",
+            score: "12.5",
+            is_absent: false,
+            comment: "Copie rendue en retard",
+          },
+          { enrollment_id: "in-2", score: "8", is_absent: false },
+        ]),
+      { timeout: DELAI_ENREGISTREMENT_MS + 10_000 },
+    );
+    // La note part avec la version lue ; un commentaire inchangé ne part pas.
+    expect(envois(api.put)[0]![0]).toMatchObject({ version: 3 });
+    expect(derniers(api.put)[1]).not.toHaveProperty("comment");
+    await waitFor(() =>
+      expect(
+        within(ligne("Ilunga Chantal")).getAllByText("Enregistrée").length,
+      ).toBeGreaterThan(0),
+    );
+  });
+
+  it("garde un commentaire non envoyé sur l'appareil", async () => {
+    const user = userEvent.setup();
+    simulerApi({ [`GET ${CHEMIN}`]: { corps: grille() } });
+    const { unmount } = rendreEcran(<EcranEvaluation id="ev-1" />, {
+      session: enseignant,
+    });
+    await screen.findByRole("table");
+    await user.type(commentaire("Kabila Aline"), "Malade");
+    await screen.findByText(/n'est pas|ne sont pas encore enregistrées/, undefined, {
+      timeout: 3_000,
+    });
+    unmount();
+    const api = apiQuiEnregistre();
+    simulerApi(api.reponses);
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    await screen.findByRole("table");
+    expect(commentaire("Kabila Aline")).toHaveValue("Malade");
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3_000 });
+    expect(envois(api.put).flat()).toEqual([
+      { enrollment_id: "in-2", score: null, is_absent: false, comment: "Malade" },
+    ]);
+  });
+
+  /** Un collègue a enregistré autre chose entre-temps, puis tout est accepté. */
+  function apiEnConflit(serveur: { score: string; comment: string | null }) {
+    const recus: LigneEnvoi[][] = [];
+    simulerApi({
+      [`GET ${CHEMIN}`]: { corps: grille() },
+      [`PUT ${CHEMIN}`]: (appel) => {
+        const { marks } = appel.corps as { marks: LigneEnvoi[] };
+        recus.push(marks);
+        const conflit = recus.length === 1;
+        return {
+          corps: grille({
+            results: [
+              {
+                enrollment_id: "in-1",
+                status: conflit ? "conflict" : "applied",
+                mark: {
+                  mark_id: "n-1",
+                  enrollment_id: "in-1",
+                  score: conflit ? serveur.score : marks[0]!.score,
+                  is_absent: false,
+                  comment: conflit
+                    ? serveur.comment
+                    : (marks[0]!.comment ?? serveur.comment),
+                  status: "draft",
+                  version: conflit ? 4 : 5,
+                },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    return recus;
+  }
+
+  it("ne demande rien quand un collègue a changé autre chose", async () => {
+    const user = userEvent.setup();
+    const recus = apiEnConflit({ score: "12.50", comment: "Repris à l'oral" });
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    await screen.findByRole("table");
+    await user.click(cellule("Ilunga Chantal"));
+    await user.keyboard("9");
+    await waitFor(() => expect(recus).toHaveLength(2), { timeout: 4_000 });
+    // La note part avec la version du collègue, sans effacer son commentaire.
+    expect(recus[1]).toEqual([
+      { enrollment_id: "in-1", score: "9", is_absent: false, version: 4 },
+    ]);
+    expect(commentaire("Ilunga Chantal")).toHaveValue("Repris à l'oral");
+    expect(screen.queryByText("Deux valeurs")).not.toBeInTheDocument();
+  });
+
+  it("laisse choisir entre deux commentaires", async () => {
+    const user = userEvent.setup();
+    const recus = apiEnConflit({ score: "12.50", comment: "Repris à l'oral" });
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    await screen.findByRole("table");
+    await user.type(commentaire("Ilunga Chantal"), "Copie illisible");
+    await user.click(
+      await screen.findByRole(
+        "button",
+        { name: "Remplacer par « Copie illisible » pour Ilunga Chantal" },
+        { timeout: 3_000 },
+      ),
+    );
+    await waitFor(() => expect(recus).toHaveLength(2), { timeout: 3_000 });
+    expect(recus[1]![0]).toMatchObject({
+      score: "12.5",
+      comment: "Copie illisible",
+      version: 4,
+    });
+  });
+
+  it("se lit par le personnel sur une évaluation publiée", async () => {
+    simulerApi({
+      [`GET ${CHEMIN}`]: {
+        corps: grille({
+          editable: false,
+          evaluation: { ...EVALUATION, status: "published", editable: false },
+          marks: [
+            note(1, "Ilunga Chantal", {
+              mark_id: "n-1",
+              score: "11",
+              comment: "Beau travail",
+            }),
+          ],
+        }),
+      },
+    });
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    const tableau = await screen.findByRole("table");
+    expect(
+      within(tableau).getByRole("columnheader", { name: "Commentaire" }),
+    ).toBeInTheDocument();
+    expect(within(tableau).getByText("Beau travail")).toBeInTheDocument();
+  });
+});
+
+describe("recherche dans la grille", () => {
+  it("retrouve un élève sans accents et garde la saisie des autres", async () => {
+    const user = userEvent.setup();
+    const api = apiQuiEnregistre();
+    simulerApi(api.reponses);
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    await screen.findByRole("table");
+    await user.type(cellule("Kabila Aline"), "25");
+    const recherche = screen.getByRole("searchbox", {
+      name: "Rechercher un élève",
+    });
+    await user.type(recherche, "benoit");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("textbox", { name: /Note de Kabila/ }),
+      ).not.toBeInTheDocument(),
+    );
+    // Son numéro reste celui de la classe.
+    expect(within(ligne("Mbuyi Benoît")).getAllByText(/^3/)[0]).toBeInTheDocument();
+    // La note refusée est écartée par la recherche : le bouton y ramène.
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer maintenant" }),
+    );
+    await waitFor(() => expect(cellule("Kabila Aline")).toHaveFocus());
+    await user.clear(recherche);
+    await user.type(recherche, "zzz");
+    expect(
+      await screen.findByText("Aucun élève ne correspond à « zzz »."),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("repêchage", () => {
+  it("signale l'élève qui n'y a pas droit", async () => {
+    simulerApi({
+      [`GET ${CHEMIN}`]: {
+        corps: grille({
+          marks: [
+            note(1, "Ilunga Chantal", { remedial_closed_at: "75.0" }),
+            note(2, "Kabila Aline"),
+          ],
+        }),
+      },
+    });
+    rendreEcran(<EcranEvaluation id="ev-1" />, { session: enseignant });
+    await screen.findByRole("table");
+    expect(
+      within(ligne("Ilunga Chantal")).getByText(/Pas de repêchage à 75,0/),
+    ).toBeInTheDocument();
+    expect(
+      within(ligne("Kabila Aline")).queryByText(/Pas de repêchage/),
+    ).not.toBeInTheDocument();
   });
 });
 

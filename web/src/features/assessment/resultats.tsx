@@ -127,7 +127,10 @@ const PREMIERE = "sticky left-0 z-1 bg-fond pr-4 text-left";
 const LIGNE =
   "border-b border-separateur transition-colors duration-100 group-hover:bg-survol";
 
-/** Combien d'élèves dans chaque tranche ; une colonne par tranche. */
+/**
+ * Combien d'élèves dans chaque tranche ; une colonne par tranche. Au téléphone, une
+ * ligne chacune : sept colonnes n'y laissent lire que « Insuf… » et « Satis… ».
+ */
 function Repartition({
   tranches,
 }: {
@@ -135,30 +138,39 @@ function Repartition({
 }) {
   const plus = Math.max(1, ...tranches.map(({ count }) => count));
   return (
-    <ol className="flex h-full min-h-28 items-end gap-2">
+    <ol className="flex h-full gap-2 max-md:flex-col md:min-h-28 md:items-end">
       {tranches.map((tranche) => {
         const bornes = `${formatDecimal(tranche.from)}–${formatDecimal(tranche.to)} %`;
+        const part = tranche.count / plus;
         return (
           <li
             key={tranche.from}
-            className="flex min-w-0 flex-1 flex-col items-center gap-1"
+            className="min-w-0 items-center max-md:grid max-md:grid-cols-[8.5rem_minmax(0,1fr)_1.5rem] max-md:gap-3 md:flex md:flex-1 md:flex-col md:gap-1"
           >
-            <span className="text-small font-semibold tabular">
+            <span className="text-small font-semibold tabular max-md:order-last max-md:text-right">
               {tranche.count}
             </span>
             <span
               aria-hidden="true"
               className={cn(
-                "w-full max-w-12 origin-bottom animate-pousse rounded-sm",
+                "origin-bottom animate-pousse rounded-sm max-md:h-3 max-md:w-(--longueur) max-md:min-w-1.5 md:h-(--hauteur) md:w-full md:max-w-12",
                 tranche.count > 0 ? "bg-current" : "hachure opacity-45",
               )}
-              style={{ height: `${Math.max(6, (tranche.count / plus) * 56)}px` }}
+              style={
+                {
+                  "--hauteur": `${Math.max(6, part * 56)}px`,
+                  "--longueur": `${part * 100}%`,
+                } as React.CSSProperties
+              }
             />
             <span
-              className="w-full truncate text-center text-micro"
+              className="max-md:order-first max-md:text-caption md:-mx-1 md:w-[calc(100%+0.5rem)] md:truncate md:text-center md:text-micro"
               title={tranche.label ? `${tranche.label}, ${bornes}` : bornes}
             >
               {tranche.label ?? bornes}
+              {tranche.label ? (
+                <span className="md:hidden">, {bornes}</span>
+              ) : null}
             </span>
           </li>
         );
@@ -287,7 +299,7 @@ function Matrice({
                       APLATS[aplatMatiere(cours.subject.name)],
                     )}
                   />
-                  <span className="line-clamp-2 text-texte-1">
+                  <span className="line-clamp-3 text-texte-1">
                     {cours.subject.name}
                     {cours.is_optional ? " (O)" : ""}
                   </span>
@@ -489,7 +501,7 @@ function repartition(cours: CoursResultats): string {
   return cours.stats.distribution
     .map(
       (tranche) =>
-        `${tranche.label ?? `${formatDecimal(tranche.from)}–${formatDecimal(tranche.to)} %`} : ${tranche.count}`,
+        `${tranche.label ?? `${formatDecimal(tranche.from)}–${formatDecimal(tranche.to)} %`}\u00a0:\u00a0${tranche.count}`,
     )
     .join(" · ");
 }
@@ -664,30 +676,33 @@ export function EcranResultats() {
   const { annee, lectureSeule } = useAnnee();
   const { peut } = usePermissions();
   const recherche = useSearchParams();
-  const voitClasses = peut("academic.class.read");
   const parametres = { year_id: annee?.id };
-  const toutes = useLecture<Liste<ClasseRef>>(
-    annee && voitClasses ? "/academics/classes" : null,
-    { parametres },
-  );
-  // Sans droit sur les classes, les cours suivis disent lesquelles proposer.
+  // Les cours suivis disent de quelles classes on voit les notes : un
+  // surveillant qui enseigne voit toutes les classes, pas tous les résultats.
   const cours = useLecture<PageApi<Cours>>(
     annee ? "/assessment/courses" : null,
-    { parametres: { ...parametres, page_size: voitClasses ? 1 : 100 } },
+    { parametres: { ...parametres, page_size: 100 } },
   );
   const suivis = cours.data?.items ?? [];
-  const classes = voitClasses
-    ? (toutes.data?.items ?? [])
-    : [...new Map(suivis.map((c) => [c.class.id, c.class])).values()];
-  const coupee = !voitClasses && (cours.data?.total ?? 0) > suivis.length;
-  const premier = suivis[0]?.class_subject_id;
+  // Au-delà d'une page de cours, la liste des classes prend le relais.
+  const coupee = (cours.data?.total ?? 0) > suivis.length;
+  const voitClasses = peut("academic.class.read");
+  const toutes = useLecture<Liste<ClasseRef>>(
+    annee && coupee && voitClasses ? "/academics/classes" : null,
+    { parametres },
+  );
+  const classes =
+    coupee && voitClasses
+      ? (toutes.data?.items ?? [])
+      : [...new Map(suivis.map((c) => [c.class.id, c.class])).values()];
+  const premier = suivis[0];
   // Les périodes de l'année choisie, y compris passée, viennent d'un cours.
   const detail = useLecture<{ periods: Periode[] }>(
-    premier ? `/assessment/courses/${premier}` : null,
+    premier ? `/assessment/courses/${premier.class_subject_id}` : null,
   );
   const periodes = detail.data?.periods ?? [];
   // Un paramètre vide dans l'adresse vaut un paramètre absent.
-  const classe = recherche.get("class_id") || classes[0]?.id || "";
+  const classe = recherche.get("class_id") || premier?.class.id || "";
   const periode =
     recherche.get("period_id") || periodeInitiale(periodes);
 
@@ -772,7 +787,7 @@ export function EcranResultats() {
             }))}
             surChangement={(valeur) => choisir("period_id", valeur)}
           />
-          {coupee ? (
+          {coupee && !voitClasses ? (
             <p className="text-small text-texte-2">
               Classes de vos {suivis.length} premiers cours sur{" "}
               {cours.data?.total}. Pour les voir toutes, demandez l&apos;accès
@@ -796,7 +811,7 @@ export function EcranResultats() {
       >
         {() => (
           <EtatLecture<unknown>
-            lecture={voitClasses ? toutes : cours}
+            lecture={coupee && voitClasses ? toutes : cours}
             titreErreur="Les classes n'ont pas pu être chargées."
             estVide={() => classes.length === 0}
             vide={aucuneClasse}

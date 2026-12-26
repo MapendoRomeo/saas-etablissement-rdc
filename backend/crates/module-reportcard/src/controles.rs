@@ -3,6 +3,8 @@
 //! Un contrôle **bloquant** empêche l'opération ; un **avertissement** la
 //! laisse possible. Chacun dit quoi corriger et mène à l'écran concerné.
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
@@ -15,6 +17,7 @@ use crate::acces::exiger_classe;
 use crate::composition::{Bulletin, composer};
 use crate::dossier::{Dossier, Eleve};
 use crate::instantane::{Genre, Instantane};
+use crate::modele::CoursSansNote;
 
 /// Élèves cités dans un contrôle ; au-delà, seul le nombre est donné.
 const CITES: usize = 60;
@@ -247,6 +250,30 @@ pub fn controler(dossier: &Dossier, bulletins: &[Bulletin], perimes: i64) -> Bil
             )
             .vers(resultats.clone()),
         );
+    }
+
+    if dossier.modele.reglages.ungraded_subjects == CoursSansNote::Block {
+        let fautifs: Vec<(&Eleve, Vec<&str>)> = bulletins
+            .iter()
+            .filter_map(|b| Some((&b.eleve, b.contenu.as_ref()?.cours_sans_note())))
+            .filter(|(_, cours)| !cours.is_empty())
+            .collect();
+        if !fautifs.is_empty() {
+            let cours: BTreeSet<&str> = fautifs.iter().flat_map(|(_, c)| c).copied().collect();
+            bilan.publication.push(
+                Controle::nouveau(
+                    "SUBJECT_UNGRADED",
+                    format!(
+                        "Cours obligatoire sans aucune note : {}. Le modèle de bulletin refuse \
+                         alors la publication.",
+                        cours.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                    fautifs.len(),
+                )
+                .vers(resultats.clone())
+                .pour(fautifs.into_iter().map(|(eleve, _)| eleve)),
+            );
+        }
     }
 
     if !dossier.resultats.is_empty() {

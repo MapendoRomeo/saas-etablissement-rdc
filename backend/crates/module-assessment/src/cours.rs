@@ -10,8 +10,8 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::{
-    Acteur, AppState, Pagination, PaginationLarge, Resultat, contient_les_mots, mots_recherche,
-    page,
+    Acteur, AppState, ErreurApi, Operation, Pagination, PaginationLarge, Resultat,
+    contient_les_mots, mots_recherche, page,
 };
 use uuid::Uuid;
 
@@ -19,13 +19,14 @@ use crate::acces::{CoursModifiables, Fenetre, cours_introuvable};
 use crate::annee::annee_demandee;
 use crate::bareme::{self, BaremeConfigure};
 use crate::calcul::Nature;
+use crate::erreurs::Echec;
 
 #[derive(sqlx::FromRow)]
-struct CoursListe {
-    id: Uuid,
-    class_id: Uuid,
+pub struct CoursListe {
+    pub id: Uuid,
+    pub class_id: Uuid,
     class_name: String,
-    academic_year_id: Uuid,
+    pub academic_year_id: Uuid,
     grade_id: Uuid,
     section_id: Option<Uuid>,
     subject_id: Uuid,
@@ -81,7 +82,7 @@ macro_rules! cours_visibles {
 }
 
 impl CoursListe {
-    fn json(&self, creation: &CoursModifiables) -> Value {
+    pub fn json(&self, creation: &CoursModifiables) -> Value {
         let enseignant = match (
             &self.teacher_id,
             &self.teacher_last_name,
@@ -165,32 +166,23 @@ pub async fn lister(
     Ok(Json(page(items, total, &pagination)).into_response())
 }
 
-/// `GET /assessment/courses/{id}` : le cours, son barème et les périodes de son
-/// année, pour préparer une évaluation.
-pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "exam.read").await?;
-    if !op.perimetre("exam.read").await?.couvre_cours(id) {
-        return Err(cours_introuvable().into());
-    }
-    let cours: CoursListe = sqlx::query_as(concat!(
+/// Cours actif, après contrôle d'accès par l'appelant.
+pub async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<CoursListe, Echec> {
+    sqlx::query_as(concat!(
         colonnes_cours!(),
         cours_actifs!(),
         "AND cs.id = $2"
     ))
-    .bind(acteur.tenant_id())
+    .bind(op.acteur.tenant_id())
     .bind(id)
-    .fetch_optional(&mut *op)
+    .fetch_optional(&mut **op)
     .await?
-    .ok_or_else(cours_introuvable)?;
-    let creation = CoursModifiables::charger(&mut op, "exam.create").await?;
-    let baremes = bareme::charger(
-        &mut op,
-        cours.academic_year_id,
-        cours.grade_id,
-        cours.section_id,
-    )
-    .await?;
-    let periodes: Vec<PeriodeCours> = sqlx::query_as(
+    .ok_or_else(cours_introuvable)
+}
+
+/// Périodes d'une année, un semestre avant celles qu'il contient.
+pub async fn periodes(op: &mut Operation<'_>, annee: Uuid) -> Result<Vec<PeriodeCours>, ErreurApi> {
+    Ok(sqlx::query_as(
         "SELECT p.id, p.name, p.status, p.parent_period_id, p.start_date, p.end_date,
                 p.grading_open_at, p.grading_close_at, y.status AS year_status,
                 parente.status AS parent_status, now() AS maintenant
@@ -201,10 +193,29 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
          WHERE p.tenant_id = $1 AND p.academic_year_id = $2
          ORDER BY p.start_date, p.parent_period_id IS NOT NULL, p.sequence",
     )
-    .bind(acteur.tenant_id())
-    .bind(cours.academic_year_id)
-    .fetch_all(&mut *op)
+    .bind(op.acteur.tenant_id())
+    .bind(annee)
+    .fetch_all(&mut **op)
+    .await?)
+}
+
+/// `GET /assessment/courses/{id}` : le cours, son barème et les périodes de son
+/// année, pour préparer une évaluation.
+pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "exam.read").await?;
+    if !op.perimetre("exam.read").await?.couvre_cours(id) {
+        return Err(cours_introuvable().into());
+    }
+    let cours = charger(&mut op, id).await?;
+    let creation = CoursModifiables::charger(&mut op, "exam.create").await?;
+    let baremes = bareme::charger(
+        &mut op,
+        cours.academic_year_id,
+        cours.grade_id,
+        cours.section_id,
+    )
     .await?;
+    let periodes = periodes(&mut op, cours.academic_year_id).await?;
     op.valider().await?;
     let mut corps = cours.json(&creation);
     corps["scheme"] =
@@ -223,19 +234,24 @@ fn decrire_bareme(bareme: &BaremeConfigure) -> Value {
             .map(|c| json!({
                 "id": c.id, "code": c.code, "name": c.nom, "kind": c.nature.code(),
                 "max_score": c.maximum,
+                "period_maxima": c.par_periode.iter()
+                    .map(|(periode, maximum)| json!({
+                        "period_id": periode, "max_score": maximum,
+                    }))
+                    .collect::<Vec<_>>(),
             }))
             .collect::<Vec<_>>(),
     })
 }
 
 #[derive(sqlx::FromRow)]
-struct PeriodeCours {
-    id: Uuid,
+pub struct PeriodeCours {
+    pub id: Uuid,
     name: String,
     status: String,
-    parent_period_id: Option<Uuid>,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    pub parent_period_id: Option<Uuid>,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
     grading_open_at: Option<DateTime<Utc>>,
     grading_close_at: Option<DateTime<Utc>>,
     year_status: String,
@@ -244,7 +260,24 @@ struct PeriodeCours {
 }
 
 impl PeriodeCours {
-    fn json(&self) -> Value {
+    #[cfg(test)]
+    pub fn essai(id: Uuid, parent: Option<Uuid>, dates: (NaiveDate, NaiveDate)) -> Self {
+        Self {
+            id,
+            name: String::new(),
+            status: "open".into(),
+            parent_period_id: parent,
+            start_date: dates.0,
+            end_date: dates.1,
+            grading_open_at: None,
+            grading_close_at: None,
+            year_status: "active".into(),
+            parent_status: None,
+            maintenant: Utc::now(),
+        }
+    }
+
+    pub fn json(&self) -> Value {
         let ouverte = Fenetre {
             year_status: &self.year_status,
             period_status: &self.status,
@@ -252,6 +285,7 @@ impl PeriodeCours {
             ouverture: self.grading_open_at,
             fermeture: self.grading_close_at,
             maintenant: self.maintenant,
+            bulletins_publies: false,
         }
         .periode_ouverte()
         .is_ok();

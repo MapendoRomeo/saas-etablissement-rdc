@@ -17,7 +17,11 @@ import {
 import { Alerte } from "@/components/patterns/alerte";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { enChamp, lireSaisie } from "@/features/assessment/outils";
+import {
+  enChamp,
+  lireSaisie,
+  memeDecimal,
+} from "@/features/assessment/outils";
 import type {
   Evaluation,
   Liste,
@@ -32,6 +36,7 @@ function schemaCorrection(maximum: number) {
     .object({
       score: z.string(),
       is_absent: z.boolean(),
+      comment: z.string().trim().max(500, "500 caractères au maximum."),
       reason: texteRequis("Expliquez la correction.", 500).refine(
         (motif) => motif.length >= 5,
         "Expliquez la correction en cinq caractères au moins.",
@@ -56,6 +61,7 @@ function schemaCorrection(maximum: number) {
         score:
           !valeurs.is_absent && saisie.type === "note" ? saisie.valeur : null,
         is_absent: valeurs.is_absent,
+        comment: valeurs.comment,
         reason: valeurs.reason,
       };
     });
@@ -64,6 +70,35 @@ function schemaCorrection(maximum: number) {
 function valeurAffichee(score: string | null, absent: boolean): string {
   if (absent) return "absent";
   return score === null ? "sans note" : enChamp(score);
+}
+
+/** Ce qu'une correction a changé : la note, son commentaire, ou les deux. */
+function Changements({ revision }: { revision: Revision }) {
+  const note =
+    revision.old_absent !== revision.new_absent ||
+    !memeDecimal(revision.old_score, revision.new_score);
+  const commentaire = revision.old_comment !== revision.new_comment;
+  return (
+    <>
+      {note || !commentaire ? (
+        <span className="text-texte-1 tabular">
+          {valeurAffichee(revision.old_score, revision.old_absent)} →{" "}
+          <strong>
+            {valeurAffichee(revision.new_score, revision.new_absent)}
+          </strong>
+        </span>
+      ) : null}
+      {commentaire ? (
+        <span className="break-words text-texte-1">
+          Commentaire :{" "}
+          {revision.old_comment ? `« ${revision.old_comment} »` : "aucun"} →{" "}
+          <strong>
+            {revision.new_comment ? `« ${revision.new_comment} »` : "aucun"}
+          </strong>
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 export function Historique({ noteId }: { noteId: string }) {
@@ -89,12 +124,7 @@ export function Historique({ noteId }: { noteId: string }) {
               key={revision.id}
               className="flex flex-col gap-0.5 border-b border-separateur py-2.5 text-small last:border-b-0"
             >
-              <span className="text-texte-1 tabular">
-                {valeurAffichee(revision.old_score, revision.old_absent)} →{" "}
-                <strong>
-                  {valeurAffichee(revision.new_score, revision.new_absent)}
-                </strong>
-              </span>
+              <Changements revision={revision} />
               <span className="text-texte-1">{revision.reason}</span>
               <span className="text-caption text-texte-2">
                 {revision.changed_by.label ?? "Compte supprimé"},{" "}
@@ -125,17 +155,26 @@ function FormulaireCorrection({
     valeurs: {
       score: enChamp(note.score),
       is_absent: note.is_absent,
+      comment: note.comment ?? "",
       reason: "",
     },
   });
   const corriger = useEcriture<
     z.output<typeof schema>,
-    { published_report_cards: number }
+    { published_report_cards: number; family_notified: boolean }
   >({
     chemin: `/assessment/marks/${noteId}/correct`,
-    corps: (saisie) => ({ ...saisie, version: note.version }),
+    // Un commentaire que l'on n'a pas touché n'est pas renvoyé.
+    corps: ({ comment, ...saisie }) => ({
+      ...saisie,
+      ...(comment === (note.comment ?? "") ? {} : { comment: comment || null }),
+      version: note.version,
+    }),
     invalide: ["/assessment"],
-    succes: "Note corrigée. La famille est prévenue.",
+    succes: ({ family_notified }) =>
+      family_notified
+        ? "Note corrigée. La famille est prévenue."
+        : "Note corrigée. Cette évaluation est masquée aux familles.",
     apresSucces: ({ published_report_cards }) =>
       surFin(published_report_cards),
   });
@@ -159,6 +198,12 @@ function FormulaireCorrection({
         className="max-w-45"
       />
       <ChampCase nom="is_absent" libelle="Absent à cette évaluation" />
+      <ChampTexte
+        nom="comment"
+        libelle="Commentaire (facultatif)"
+        maxLength={500}
+        aide="La famille le lit avec la note."
+      />
       <ChampZoneTexte
         nom="reason"
         libelle="Motif"

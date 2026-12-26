@@ -18,7 +18,13 @@ import {
   pourcentage,
   uneDecimale,
 } from "./format";
-import type { BlocNotes, CaseNote, Instantane, StatutBulletin } from "./types";
+import type {
+  BlocNotes,
+  CaseNote,
+  Instantane,
+  StatutBulletin,
+  Total,
+} from "./types";
 
 const FILIGRANES: Partial<Record<StatutBulletin, string>> = {
   draft: "BROUILLON",
@@ -26,6 +32,13 @@ const FILIGRANES: Partial<Record<StatutBulletin, string>> = {
   reviewed: "BROUILLON",
   amended: "REMPLACÉ",
 };
+
+/** Les mots du PDF (`RegleAnnuelle::libelle`) : une école en trimestres lit « trimestriels ». */
+function regleMoyenne(parties: number): string {
+  if (parties === 2) return "moyenne des pourcentages semestriels";
+  if (parties === 3) return "moyenne des pourcentages trimestriels";
+  return "moyenne des pourcentages de chaque partie de l'année";
+}
 
 function joindre(parties: (string | null | undefined)[]): string {
   return parties.filter(Boolean).join(" · ");
@@ -189,15 +202,75 @@ function TableauNotes({ bloc, titre }: { bloc: BlocNotes; titre: boolean }) {
   );
 }
 
+/** Maxima généraux et totaux de chaque partie de l'année et de l'année, comme au PDF. */
+function TotauxAnnuels({ bulletin }: { bulletin: Instantane }) {
+  const colonnes = [
+    ...bulletin.blocks.map((bloc) => ({
+      cle: bloc.period.id,
+      nom: bloc.period.name,
+      total: bloc.total,
+    })),
+    { cle: "annee", nom: "Année", total: bulletin.result },
+  ];
+  const lignes: [string, (total: Total) => string][] = [
+    ["Total des points pondérés", (total) => uneDecimale(total.points)],
+    ["Maxima généraux", (total) => uneDecimale(total.max)],
+    ["Pourcentage", (total) => pourcentage(total.percentage)],
+  ];
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full tabular">
+        <caption className="sr-only">Totaux de l&apos;année</caption>
+        <thead>
+          <tr className="text-right">
+            <td />
+            {colonnes.map(({ cle, nom }) => (
+              <th key={cle} scope="col" className="px-1.5 py-1">
+                {nom}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {lignes.map(([libelle, valeur]) => (
+            <tr key={libelle} className="text-right">
+              <th
+                scope="row"
+                className="border-t border-separateur py-1 pr-1.5 text-left font-normal"
+              >
+                {libelle}
+              </th>
+              {colonnes.map(({ cle, total }) => (
+                <td
+                  key={cle}
+                  className="border-t border-separateur px-1.5 py-1 font-semibold"
+                >
+                  {total ? valeur(total) : TIRET}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function FeuilleBulletin({
   bulletin,
   statut,
+  photo,
 }: {
   bulletin: Instantane;
   statut: StatutBulletin;
+  /** Photo de l'élève, si le modèle l'imprime et qu'il en a une. */
+  photo?: React.ReactNode;
 }) {
   const { school: ecole, student: eleve, result: resultat } = bulletin;
   const filigrane = FILIGRANES[statut];
+  // Remplacé, un bulletin a tout de même été signé le jour où il a été publié.
+  const emis = statut === "published" || statut === "amended";
+  const assiduite = absences(bulletin.attendance);
   const classement =
     resultat.rank === null
       ? TIRET
@@ -266,25 +339,28 @@ export function FeuilleBulletin({
         ) : null}
       </div>
 
-      <dl className="grid gap-x-8 gap-y-1 border border-separateur p-3 md:grid-cols-2">
-        <Champ libelle="Élève" valeur={eleve.display_name} />
-        <Champ libelle="Matricule" valeur={eleve.matricule} />
-        <Champ
-          libelle="Sexe"
-          valeur={
-            eleve.gender === "F"
-              ? "Féminin"
-              : eleve.gender === "M"
-                ? "Masculin"
-                : null
-          }
-        />
-        <Champ libelle="Naissance" valeur={naissance} />
-        <Champ libelle="Classe" valeur={bulletin.class.display_name} />
-        <Champ libelle="Effectif" valeur={bulletin.class_size} />
-        <Champ libelle="Titulaire" valeur={bulletin.class.homeroom_teacher} />
-        <Champ libelle="N° permis" valeur={eleve.permit_number} />
-      </dl>
+      <div className="flex items-start gap-4 border border-separateur p-3">
+        <dl className="grid min-w-0 flex-1 gap-x-8 gap-y-1 md:grid-cols-2">
+          <Champ libelle="Élève" valeur={eleve.display_name} />
+          <Champ libelle="Matricule" valeur={eleve.matricule} />
+          <Champ
+            libelle="Sexe"
+            valeur={
+              eleve.gender === "F"
+                ? "Féminin"
+                : eleve.gender === "M"
+                  ? "Masculin"
+                  : null
+            }
+          />
+          <Champ libelle="Naissance" valeur={naissance} />
+          <Champ libelle="Classe" valeur={bulletin.class.display_name} />
+          <Champ libelle="Effectif" valeur={bulletin.class_size} />
+          <Champ libelle="Titulaire" valeur={bulletin.class.homeroom_teacher} />
+          <Champ libelle="N° permis" valeur={eleve.permit_number} />
+        </dl>
+        {photo}
+      </div>
 
       {bulletin.blocks.map((bloc) => (
         <TableauNotes
@@ -301,20 +377,25 @@ export function FeuilleBulletin({
       {bulletin.annual ? (
         <section className="border border-separateur p-3">
           <h3 className="font-semibold">SYNTHÈSE ANNUELLE</h3>
-          <dl className="grid gap-x-8 gap-y-1 md:grid-cols-3">
-            {bulletin.annual.semesters.map((semestre) => (
-              <Champ
-                key={semestre.period_id}
-                libelle={semestre.name}
-                valeur={pourcentage(semestre.percentage)}
-              />
-            ))}
-          </dl>
+          {/* Un bulletin remis avant ces totaux se réimprime sans eux. */}
+          {bulletin.template_checksum ? (
+            <TotauxAnnuels bulletin={bulletin} />
+          ) : (
+            <dl className="grid gap-x-8 gap-y-1 md:grid-cols-3">
+              {bulletin.annual.semesters.map((semestre) => (
+                <Champ
+                  key={semestre.period_id}
+                  libelle={semestre.name}
+                  valeur={pourcentage(semestre.percentage)}
+                />
+              ))}
+            </dl>
+          )}
           <p className="text-texte-2">
             Règle annuelle :{" "}
             {bulletin.annual.rule === "annual_weighted_percentage"
               ? "pourcentage pondéré annuel"
-              : "moyenne des pourcentages semestriels"}
+              : regleMoyenne(bulletin.annual.semesters.length)}
             .
           </p>
         </section>
@@ -336,7 +417,7 @@ export function FeuilleBulletin({
         ) : null}
         <Champ libelle="Conduite" valeur={bulletin.conduct} />
         <Champ libelle="Application" valeur={bulletin.application} />
-        <Champ libelle="Absences" valeur={absences(bulletin.attendance)} />
+        <Champ libelle={assiduite.titre} valeur={assiduite.texte} />
       </dl>
       {bulletin.footer_note ? (
         <p className="text-texte-2">{bulletin.footer_note}</p>
@@ -349,7 +430,17 @@ export function FeuilleBulletin({
             className="flex min-h-24 flex-col justify-between p-2 text-center"
           >
             <p className="font-semibold">{signature.title}</p>
-            <p>{signature.name}</p>
+            <div>
+              <p>{signature.name}</p>
+              {signature.dated ? (
+                <p>
+                  Date :{" "}
+                  {signature.image_id && emis
+                    ? formatDate(bulletin.issued_on)
+                    : "…………………"}
+                </p>
+              ) : null}
+            </div>
           </div>
         ))}
       </div>

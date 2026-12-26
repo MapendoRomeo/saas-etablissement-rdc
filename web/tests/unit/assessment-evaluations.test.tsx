@@ -149,10 +149,14 @@ describe("évaluations", () => {
     });
     const choix = within(feuille).getByRole("combobox", { name: "Cours" });
     expect(choix).toHaveValue("");
-    await user.type(choix, "français 6e");
-    await user.click(
-      await screen.findByRole("option", { name: "Français, 6e Pédagogie B" }),
-    );
+    await user.click(choix);
+    await screen.findByRole("option", { name: /Mathématiques/ });
+    // Entrée avant la réponse : la liste montre encore l'ancienne recherche.
+    await user.type(choix, "français 6e{Enter}");
+    expect(choix).toHaveValue("français 6e");
+    await screen.findByRole("option", { name: "Français, 6e Pédagogie B" });
+    await user.keyboard("{Enter}");
+    expect(choix).toHaveValue("Français, 6e Pédagogie B");
     expect(await within(feuille).findByLabelText("Titre")).toBeInTheDocument();
     const recherches = appels.mock.calls
       .map(([appel]) => appel)
@@ -236,6 +240,256 @@ describe("évaluations", () => {
     );
   });
 
+  it("publie pour le bulletin sans montrer les notes aux familles", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /assessment/evaluations/ev-1/marks": { corps: grille() },
+      "POST /assessment/evaluations/ev-1/publish": {
+        corps: {
+          ...EVALUATION,
+          status: "published",
+          visible_to_families: false,
+        },
+      },
+    });
+    rendreEcran(<EcranEvaluation id="ev-1" />, {
+      session: { permissions: ["grade.publish", "grade.update"] },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Publier les notes" }),
+    );
+    const dialogue = await screen.findByRole("alertdialog");
+    await user.click(within(dialogue).getByText("Plus d'options"));
+    await user.click(
+      within(dialogue).getByRole("checkbox", {
+        name: "Montrer ces notes aux familles dès maintenant",
+      }),
+    );
+    expect(
+      within(dialogue).getByText(/compteront au bulletin, sans que les familles/),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Publier les notes" }),
+    );
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.find(([a]) => a.methode === "POST")?.[0].corps,
+      ).toEqual({ accept_missing: false, visible_to_families: false }),
+    );
+  });
+
+  it("masque aux familles avec un motif, l'explique, puis publie de nouveau", async () => {
+    const user = userEvent.setup();
+    let evaluation = {
+      ...EVALUATION,
+      status: "published" as const,
+      version: 4,
+      editable: false,
+    };
+    const recus: [string, unknown][] = [];
+    const changer = (suite: Partial<typeof EVALUATION>) =>
+      (appel: { chemin: string; corps: unknown }) => {
+        recus.push([appel.chemin, appel.corps]);
+        evaluation = {
+          ...evaluation,
+          ...suite,
+          status: "published",
+          version: evaluation.version + 1,
+        };
+        return { corps: evaluation };
+      };
+    simulerApi({
+      "GET /assessment/evaluations/ev-1/marks": () => ({
+        corps: grille({ editable: false, evaluation }),
+      }),
+      "POST /assessment/evaluations/ev-1/hide": changer({
+        visible_to_families: false,
+        hidden_reason: "Barème à revoir",
+      }),
+      "POST /assessment/evaluations/ev-1/show": changer({
+        visible_to_families: true,
+        hidden_reason: null,
+      }),
+    });
+    rendreEcran(<EcranEvaluation id="ev-1" />, {
+      session: { permissions: ["grade.publish"] },
+    });
+    const menu = () =>
+      screen.findByRole("button", { name: "Autres actions sur l'évaluation" });
+    await user.click(await menu());
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Masquer aux familles" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    expect(
+      within(dialogue).getByText(/comptent toujours au bulletin/),
+    ).toBeInTheDocument();
+    await user.type(
+      within(dialogue).getByLabelText("Motif"),
+      "Barème à revoir",
+    );
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Masquer aux familles" }),
+    );
+    expect(
+      await screen.findByText(
+        "Ces notes comptent au bulletin, mais les familles ne les voient pas.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Masquée aux familles")).toBeInTheDocument();
+    expect(screen.getByText("Motif : Barème à revoir")).toBeInTheDocument();
+
+    await user.click(await menu());
+    expect(
+      screen.queryByRole("menuitem", { name: "Masquer aux familles" }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Publier de nouveau" }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Publier de nouveau",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Masquée aux familles")).not.toBeInTheDocument(),
+    );
+    expect(recus).toEqual([
+      [
+        "/assessment/evaluations/ev-1/hide",
+        { reason: "Barème à revoir", version: 4 },
+      ],
+      ["/assessment/evaluations/ev-1/show", { version: 5 }],
+    ]);
+  });
+
+  it("trie la liste par ses colonnes et filtre les évaluations masquées", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /assessment/courses": page([COURS]),
+      "GET /assessment/evaluations": page([
+        {
+          ...EVALUATION,
+          status: "published",
+          visible_to_families: false,
+        },
+      ]),
+    });
+    rendreEcran(<EcranEvaluations />, {
+      url: "/enseignement/evaluations",
+      session: { permissions: ["exam.read"] },
+    });
+    const tableau = await screen.findByRole("table", { name: "Évaluations" });
+    expect(
+      within(tableau).getByText("Masquée aux familles"),
+    ).toBeInTheDocument();
+    const lectures = () =>
+      appels.mock.calls
+        .map(([a]) => a)
+        .filter((a) => a.chemin === "/assessment/evaluations");
+    for (const [colonne, tri] of [
+      ["Évaluation", "title"],
+      ["Date", "date"],
+      ["Date", "-date"],
+    ] as const) {
+      await user.click(
+        within(screen.getByRole("table", { name: "Évaluations" })).getByRole(
+          "button",
+          { name: colonne },
+        ),
+      );
+      await waitFor(() =>
+        expect(lectures().at(-1)?.recherche.get("sort")).toBe(tri),
+      );
+    }
+    await user.click(
+      screen.getByRole("button", { name: "Autres écrans de notes" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Carnet d'un cours" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Notes manquantes" }),
+    ).toBeInTheDocument();
+  });
+
+  it("corrige le commentaire d'une note publiée", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /assessment/evaluations/ev-1/marks": {
+        corps: grille({
+          editable: false,
+          can_correct: true,
+          evaluation: { ...EVALUATION, status: "published" },
+          marks: [
+            note(1, "Ilunga Chantal", {
+              mark_id: "n-1",
+              score: "11.00",
+              comment: "Bon travail",
+              status: "published",
+              version: 2,
+            }),
+          ],
+        }),
+      },
+      "GET /assessment/marks/n-1/history": {
+        corps: {
+          items: [
+            {
+              id: "r-1",
+              old_score: "11.00",
+              new_score: "11.00",
+              old_absent: false,
+              new_absent: false,
+              old_comment: null,
+              new_comment: "Bon travail",
+              reason: "Commentaire oublié",
+              changed_by: { user_id: "u-1", label: "Grâce Kalala" },
+              changed_at: "2026-10-20T08:00:00Z",
+            },
+          ],
+        },
+      },
+      "POST /assessment/marks/n-1/correct": {
+        corps: { published_report_cards: 0, family_notified: true },
+      },
+    });
+    rendreEcran(<EcranEvaluation id="ev-1" />, {
+      session: { permissions: ["grade.update"] },
+    });
+    await user.click(
+      within(await screen.findByRole("table")).getByRole("button", {
+        name: "Corriger la note de Ilunga Chantal",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog", {
+      name: "Ilunga Chantal",
+    });
+    // Seul le commentaire avait changé : l'historique ne répète pas la note.
+    const revision = (
+      await within(feuille).findByText("Commentaire oublié")
+    ).closest("li")!;
+    expect(revision).toHaveTextContent("Commentaire : aucun → « Bon travail »");
+    expect(revision).not.toHaveTextContent("11 → 11");
+    const champ = within(feuille).getByLabelText(/Commentaire/);
+    await user.clear(champ);
+    await user.type(within(feuille).getByLabelText("Motif"), "Sans objet");
+    await user.click(
+      within(feuille).getByRole("button", { name: "Corriger la note" }),
+    );
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.find(([a]) => a.methode === "POST")?.[0].corps,
+      ).toEqual({
+        score: "11",
+        is_absent: false,
+        comment: null,
+        reason: "Sans objet",
+        version: 2,
+      }),
+    );
+  });
+
   it("corrige une note publiée avec un motif et montre son historique", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
@@ -265,6 +519,8 @@ describe("évaluations", () => {
               new_score: "11.00",
               old_absent: false,
               new_absent: false,
+              old_comment: null,
+              new_comment: null,
               reason: "Erreur de total",
               changed_by: { user_id: "u-1", label: "Grâce Kalala" },
               changed_at: "2026-10-20T08:00:00Z",

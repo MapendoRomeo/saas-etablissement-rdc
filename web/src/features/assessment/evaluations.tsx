@@ -5,16 +5,18 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
-  CircleCheck,
+  CircleAlert,
   CircleDashed,
   Clock,
   NotebookPen,
   Plus,
   Send,
+  Table2,
 } from "lucide-react";
 import { Avancement } from "@/components/patterns/avancement";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { TableauListe, useListe } from "@/components/patterns/liste";
+import { MenuActions } from "@/components/patterns/menu-actions";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +29,7 @@ import type {
   Evaluation,
   Liste,
 } from "@/features/assessment/types";
+import { MASQUEE, StatutPubliee } from "@/features/assessment/visibilite";
 import { useLecture, type PageApi } from "@/lib/api/requetes";
 import { formatDate, formatDecimal } from "@/lib/format";
 import { useAnnee, usePermissions, useSession } from "@/lib/session";
@@ -37,11 +40,7 @@ const COURS_FILTRABLES = 20;
 /** Où en est l'évaluation, en un mot : une forme par étape, jamais la couleur seule. */
 function EtatEvaluation({ evaluation }: { evaluation: Evaluation }) {
   if (evaluation.status === "published") {
-    return (
-      <Statut ton="success" icone={CircleCheck}>
-        Publiée
-      </Statut>
-    );
+    return <StatutPubliee evaluation={evaluation} />;
   }
   if (evaluation.missing_count === 0 && evaluation.entered_count > 0) {
     return (
@@ -167,7 +166,29 @@ export function EcranEvaluations() {
       <EntetePage
         titre="Évaluations"
         precision={annee.name}
-        actions={ajouter}
+        actions={
+          <>
+            {ajouter}
+            <MenuActions
+              contour
+              libelle="Autres écrans de notes"
+              actions={[
+                {
+                  libelle: "Carnet d'un cours",
+                  icone: Table2,
+                  href: liste.valeurs.class_subject_id
+                    ? `/enseignement/carnet?class_subject_id=${liste.valeurs.class_subject_id}`
+                    : "/enseignement/carnet",
+                },
+                {
+                  libelle: "Notes manquantes",
+                  icone: CircleAlert,
+                  href: "/enseignement/notes-manquantes",
+                },
+              ]}
+            />
+          </>
+        }
       />
       <TableauListe
         liste={liste}
@@ -193,6 +214,7 @@ export function EcranEvaluations() {
             options: [
               { valeur: "open", libelle: "En saisie" },
               { valeur: "published", libelle: "Publiée" },
+              { valeur: "hidden", libelle: MASQUEE },
             ],
           },
         ]}
@@ -202,6 +224,7 @@ export function EcranEvaluations() {
           {
             cle: "title",
             titre: "Évaluation",
+            triable: true,
             rendu: (e) => (
               <span className="flex items-center gap-3">
                 <PastilleMatiere nom={e.subject.name} />
@@ -212,6 +235,7 @@ export function EcranEvaluations() {
           {
             cle: "subject",
             titre: "Cours",
+            triable: true,
             rendu: (e) => (
               <span className="flex flex-wrap items-baseline gap-x-1.5 md:flex-col">
                 <span className="md:text-texte-1">{e.subject.name}</span>
@@ -227,6 +251,7 @@ export function EcranEvaluations() {
           {
             cle: "date",
             titre: "Date",
+            triable: true,
             className: "whitespace-nowrap",
             rendu: (e) => (
               <span className="flex flex-wrap items-baseline gap-x-1.5 tabular md:flex-col">
@@ -240,9 +265,11 @@ export function EcranEvaluations() {
           {
             cle: "max",
             titre: "Sur",
+            triable: true,
             alignement: "droite",
-            secondaire: true,
             mobile: "masquee",
+            // Avant 1280 px, la place manque ; l'évaluation ouverte le dit.
+            className: "hidden xl:table-cell",
             rendu: (e) => formatDecimal(e.max_score),
           },
           {

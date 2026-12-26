@@ -33,7 +33,7 @@ async fn un_parent_ne_lit_que_les_bulletins_publies_de_ses_enfants() {
 
     // Non publié : il n'existe pas pour la famille.
     let (_, vide) = jeu.appeler("GET", &liste(0), parent, None).await;
-    assert_eq!(vide["items"], json!([]));
+    assert_eq!((&vide["items"], &vide["total"]), (&json!([]), &json!(0)));
     assert_eq!(
         jeu.appeler("GET", &chemin(kabila), parent, None).await.0,
         StatusCode::NOT_FOUND
@@ -46,6 +46,7 @@ async fn un_parent_ne_lit_que_les_bulletins_publies_de_ses_enfants() {
         let (statut, liste_visible) = jeu.appeler("GET", &liste(0), compte, None).await;
         assert_eq!(statut, StatusCode::OK);
         assert_eq!(liste_visible["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(liste_visible["total"], 1, "le total de ce qu'il voit");
         let (statut, detail) = jeu.appeler("GET", &chemin(kabila), compte, None).await;
         assert_eq!(statut, StatusCode::OK);
         assert_eq!(
@@ -312,25 +313,7 @@ async fn le_pdf_se_regenere_a_l_identique_et_refuse_un_contenu_altere() {
     assert!(classe.len() > publie.len());
     assert_eq!(jeu.banc.audits("reportcard.downloaded").await, avant + 4);
 
-    // Altération directe en base, protections contournées par le propriétaire.
-    let mut tx = jeu.banc.admin.begin().await.expect("transaction");
-    sqlx::query("ALTER TABLE report_cards DISABLE TRIGGER report_cards_immuables")
-        .execute(&mut *tx)
-        .await
-        .expect("déclencheur");
-    sqlx::query(
-        "UPDATE report_cards SET snapshot = jsonb_set(snapshot, '{result,percentage}', '\"99\"')
-         WHERE id = $1::uuid",
-    )
-    .bind(ids[0].as_str())
-    .execute(&mut *tx)
-    .await
-    .expect("altération");
-    sqlx::query("ALTER TABLE report_cards ENABLE TRIGGER report_cards_immuables")
-        .execute(&mut *tx)
-        .await
-        .expect("déclencheur");
-    tx.commit().await.expect("validation");
+    jeu.alterer(&ids[0]).await;
     let detail = jeu.reussir("GET", &chemin(&ids[0]), None).await;
     assert_eq!(detail["checksum_valid"], false);
     assert_eq!(pdf(&jeu, directeur, &ids[0]).await.0, StatusCode::CONFLICT);

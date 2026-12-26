@@ -53,6 +53,38 @@ describe("réglages du modèle de bulletin", () => {
     });
   });
 
+  it("règle les cours sans note, le paysage de l'année et le code QR", async () => {
+    const user = userEvent.setup();
+    const envois = rendre(modele());
+    await user.click(
+      await screen.findByLabelText("Cours obligatoire sans aucune note"),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Refuser la publication du bulletin",
+      }),
+    );
+    await user.click(screen.getByLabelText("Synthèse annuelle en paysage"));
+    const code = screen.getByLabelText("Code QR de vérification");
+    expect(code, "activé par défaut").toBeChecked();
+    await user.click(code);
+    const photo = screen.getByLabelText("Photo de l'élève");
+    expect(photo, "seulement si l'école le veut").not.toBeChecked();
+    await user.click(photo);
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer le modèle" }),
+    );
+    await waitFor(() => expect(envois()).toHaveLength(1));
+    expect(envois()[0]!.corps).toMatchObject({
+      settings: {
+        ungraded_subjects: "block",
+        annual_landscape: true,
+        verification_code: false,
+        student_photo: true,
+      },
+    });
+  });
+
   it("refuse deux échelons de même code avant tout envoi", async () => {
     const user = userEvent.setup();
     const envois = rendre(

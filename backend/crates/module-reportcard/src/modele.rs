@@ -16,6 +16,7 @@ use sqlx::types::Json as JsonSql;
 use uuid::Uuid;
 
 use crate::calcul::RegleAnnuelle;
+use crate::instantane::empreinte;
 
 pub const FORMAT: &str = "RDC-REF-V1";
 const MINISTERE: &str = "Ministère de l'Enseignement primaire, secondaire et technique";
@@ -43,6 +44,24 @@ pub struct Reglages {
     pub conduct_scale: Vec<Echelon>,
     pub application_scale: Vec<Echelon>,
     pub footer_note: Option<String>,
+    /// Que faire d'un cours obligatoire sans aucune note (FR-RCP-016).
+    pub ungraded_subjects: CoursSansNote,
+    /// Synthèse annuelle en A4 paysage, semestres côte à côte.
+    pub annual_landscape: bool,
+    /// Code QR de vérification sur le bulletin publié.
+    pub verification_code: bool,
+    /// Photo de l'élève, s'il en a une, près de son identité.
+    pub student_photo: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoursSansNote {
+    /// Imprimer « — » et l'exclure des totaux.
+    #[default]
+    Exclude,
+    /// Refuser la publication du bulletin.
+    Block,
 }
 
 impl Default for Reglages {
@@ -57,6 +76,10 @@ impl Default for Reglages {
             conduct_scale: Vec::new(),
             application_scale: Vec::new(),
             footer_note: None,
+            ungraded_subjects: CoursSansNote::Exclude,
+            annual_landscape: false,
+            verification_code: true,
+            student_photo: false,
         }
     }
 }
@@ -173,6 +196,18 @@ impl Modele {
         Ok(id)
     }
 
+    /// Empreinte de ce qui décide de l'aspect et du calcul d'un bulletin, gardée dans
+    /// chacun : deux bulletins de même empreinte suivent les mêmes règles.
+    pub fn empreinte(&self) -> String {
+        empreinte(&json!({
+            "format_code": FORMAT,
+            "template_version": self.version_format,
+            "conformity_status": self.conformite,
+            "annual_aggregation": self.regle_annuelle.code(),
+            "settings": self.reglages,
+        }))
+    }
+
     fn json(&self) -> Value {
         json!({
             "id": self.id,
@@ -182,6 +217,7 @@ impl Modele {
             "conformity_status": self.conformite,
             "annual_aggregation": self.regle_annuelle.code(),
             "settings": self.reglages,
+            "checksum": self.empreinte(),
             "used_at": self.utilise_le,
             "version": self.version,
         })

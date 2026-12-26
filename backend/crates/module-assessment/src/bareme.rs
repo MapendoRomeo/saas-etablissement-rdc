@@ -4,8 +4,11 @@
 //! matière, section, grade. Une valeur propre à une branche prime ainsi sur la
 //! règle de la section (domain-model § 10.8).
 
+use std::collections::BTreeMap;
+
 use rust_decimal::Decimal;
 use socle::{ErreurApi, Operation};
+use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::calcul::{Bareme, CategorieBareme, Nature, RegleAbsence, RegleRepechage};
@@ -17,6 +20,8 @@ pub struct CategorieConfiguree {
     pub nom: String,
     pub nature: Nature,
     pub maximum: Decimal,
+    /// Périodes ou semestres dont le maximum diffère.
+    pub par_periode: Vec<(Uuid, Decimal)>,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +49,7 @@ impl BaremeConfigure {
                     id: categorie.id,
                     nature: categorie.nature,
                     maximum: categorie.maximum,
+                    par_periode: categorie.par_periode.clone(),
                 })
                 .collect(),
             absence: self.absence,
@@ -72,6 +78,7 @@ struct Ligne {
     name: Option<String>,
     kind: Option<String>,
     max_score: Option<Decimal>,
+    par_periode: Option<Json<BTreeMap<Uuid, Decimal>>>,
 }
 
 /// Barèmes actifs d'une classe (année, grade, section), en une requête.
@@ -84,7 +91,11 @@ pub async fn charger(
     let lignes: Vec<Ligne> = sqlx::query_as(
         "SELECT s.id, s.section_id, s.subject_id, s.pass_threshold, s.absence_rule,
                 s.remedial_enabled, s.remedial_rule, s.remedial_max_percentage,
-                k.id AS category_id, k.code, k.name, k.kind, w.max_score
+                k.id AS category_id, k.code, k.name, k.kind, w.max_score,
+                (SELECT jsonb_object_agg(x.period_id, x.max_score::text)
+                 FROM category_period_maxima x
+                 WHERE x.tenant_id = w.tenant_id AND x.category_id = w.category_id
+                   AND x.assessment_scheme_id = w.assessment_scheme_id) AS par_periode
          FROM assessment_schemes s
          LEFT JOIN category_weights w
            ON w.tenant_id = s.tenant_id AND w.assessment_scheme_id = s.id
@@ -133,6 +144,10 @@ pub async fn charger(
                 nom,
                 nature,
                 maximum,
+                par_periode: ligne
+                    .par_periode
+                    .map(|Json(maxima)| maxima.into_iter().collect())
+                    .unwrap_or_default(),
             },
             _ => continue,
         };

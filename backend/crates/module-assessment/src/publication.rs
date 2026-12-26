@@ -1,5 +1,6 @@
 //! Publication d'une évaluation : verrouillage des notes, familles prévenues et
-//! résultats mis à jour (US-11-04).
+//! résultats mis à jour (US-11-04). Ce que les familles en voient se règle à part
+//! ([`crate::visibilite`]).
 
 use axum::Json;
 use axum::body::Bytes;
@@ -23,6 +24,9 @@ struct Publication {
     /// Publier malgré des notes manquantes : elles restent signalées.
     #[serde(default)]
     accept_missing: bool,
+    /// `false` : la note entre au bulletin, mais les familles ne la voient pas
+    /// encore. Absent : elles la voient, comme toujours.
+    visible_to_families: Option<bool>,
     version: Option<i64>,
 }
 
@@ -48,9 +52,12 @@ pub async fn publier(
         Publication::default()
     } else {
         serde_json::from_slice(&corps).map_err(|_| {
-            ErreurApi::validation(vec!["accept_missing : vrai ou faux est attendu.".into()])
+            ErreurApi::validation(vec![
+                "accept_missing et visible_to_families : vrai ou faux est attendu.".into(),
+            ])
         })?
     };
+    let visible = demande.visible_to_families.unwrap_or(true);
     let mut op = acteur.ouvrir(&etat, "grade.publish").await?;
     let evaluation = EvaluationCiblee::charger(&mut op, id, Usage::Modification).await?;
     evaluation.exiger_ecriture(&mut op, "grade.publish").await?;
@@ -171,12 +178,15 @@ pub async fn publier(
     .await?;
     sqlx::query(
         "UPDATE evaluations SET status = 'published', published_at = now(), published_by = $3,
+                hidden_at = CASE WHEN $4 THEN NULL ELSE now() END,
+                hidden_by = CASE WHEN $4 THEN NULL ELSE $3 END,
                 updated_at = now(), version = version + 1
          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant)
     .bind(id)
     .bind(acteur.user_id())
+    .bind(visible)
     .execute(&mut *op)
     .await?;
     op.auditer(
@@ -187,11 +197,13 @@ pub async fn publier(
         Some(&json!({
             "status": "published", "title": evaluation.title, "subject": evaluation.subject_name,
             "class": evaluation.class_name, "entered": saisies, "absent": absences,
-            "missing": manquants.len(),
+            "missing": manquants.len(), "visible_to_families": visible,
         })),
     )
     .await?;
-    prevenir_familles(&mut op, &evaluation).await?;
+    if visible {
+        prevenir_familles(&mut op, &evaluation).await?;
+    }
     dossier::actualiser_cours(&mut op, &evaluation).await?;
 
     let modifiables = CoursModifiables::charger(&mut op, "grade.update").await?;
@@ -202,7 +214,7 @@ pub async fn publier(
 
 /// Les familles apprennent qu'une note est disponible, jamais sa valeur : elle
 /// se lit dans l'application, après contrôle des droits.
-async fn prevenir_familles(
+pub async fn prevenir_familles(
     op: &mut Operation<'_>,
     evaluation: &EvaluationCiblee,
 ) -> Result<(), ErreurApi> {

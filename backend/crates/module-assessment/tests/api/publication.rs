@@ -252,6 +252,91 @@ async fn une_note_publiee_se_corrige_avec_un_motif_historise() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn le_commentaire_d_une_note_publiee_se_corrige_et_s_historise() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let directeur = &contexte.banc.directeur;
+    let id = contexte.publiee(ecole.cours_a[0], &["11"], json!({})).await;
+    contexte
+        .bulletin_publie(ecole.eleves_a[0].inscription, Some(ecole.periodes[0]))
+        .await;
+    let notes = format!("/evaluations/{id}/marks");
+    let (_, grille) = contexte.appeler("GET", &notes, directeur, None).await;
+    let note = mark_id(&grille, "Kabila Aline");
+    let corriger = |corps: Value| {
+        let chemin = format!("/marks/{note}/correct");
+        let contexte = &contexte;
+        async move {
+            contexte
+                .appeler("POST", &chemin, directeur, Some(corps))
+                .await
+        }
+    };
+
+    // Le commentaire seul se corrige ; aucun bulletin n'est à refaire pour autant.
+    let (statut, corps) = corriger(json!({
+        "score": "11", "comment": " Copie rendue en retard ", "reason": "Commentaire oublié",
+        "version": 2,
+    }))
+    .await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["comment"], "Copie rendue en retard");
+    assert_eq!(corps["published_report_cards"], 0);
+    let recues = contexte.notifications(&ecole.parent).await;
+    let (_, titre, texte, _) = recues.last().expect("avis");
+    assert!(texte.contains("commentaire"), "{texte}");
+    assert!(!format!("{titre}{texte}").contains("Copie"), "{texte}");
+
+    // Sans la clé, il reste ; vide, il s'efface.
+    let (_, corps) = corriger(json!({
+        "score": "12", "reason": "Erreur de report", "version": 3,
+    }))
+    .await;
+    assert_eq!(corps["comment"], "Copie rendue en retard");
+    assert_eq!(corps["published_report_cards"], 1, "la note, elle, compte");
+    let (statut, corps) = corriger(json!({
+        "score": "12", "comment": "x".repeat(501), "reason": "Erreur de report", "version": 4,
+    }))
+    .await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(champs(&corps), ["comment"]);
+    let (_, corps) = corriger(json!({
+        "score": "12", "comment": "", "reason": "Commentaire sans objet", "version": 4,
+    }))
+    .await;
+    assert_eq!(corps["comment"], Value::Null, "{corps}");
+    let (statut, corps) = corriger(json!({
+        "score": "12", "comment": null, "reason": "Rien ne change", "version": 5,
+    }))
+    .await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(champs(&corps), ["score"]);
+
+    let (_, historique) = contexte
+        .appeler("GET", &format!("/marks/{note}/history"), directeur, None)
+        .await;
+    let commentaires: Vec<(&Value, &Value)> = historique["items"]
+        .as_array()
+        .expect("historique")
+        .iter()
+        .map(|revision| (&revision["old_comment"], &revision["new_comment"]))
+        .collect();
+    let texte = json!("Copie rendue en retard");
+    assert_eq!(
+        commentaires,
+        [
+            (&texte, &Value::Null),
+            (&texte, &texte),
+            (&Value::Null, &texte)
+        ],
+        "du plus récent au plus ancien"
+    );
+    let (avant, _) = contexte.audit("mark.corrected").await;
+    assert_eq!(avant["comment"], texte);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn corriger_suit_la_periode_et_le_perimetre() {
     let contexte = Contexte::nouveau().await;
     let ecole = &contexte.ecole;
@@ -432,32 +517,8 @@ async fn un_bulletin_publie_est_signale_lors_d_une_correction() {
     let contexte = Contexte::nouveau().await;
     let ecole = &contexte.ecole;
     let id = contexte.publiee(ecole.cours_a[0], &["11"], json!({})).await;
-    let modele = uuid::Uuid::now_v7();
     contexte
-        .executer(
-            "INSERT INTO report_card_templates (id, tenant_id, name, created_by)
-             VALUES ($2, $1, 'Référence', $3)",
-            &[modele, contexte.banc.directeur.user_id],
-        )
-        .await;
-    contexte
-        .executer(
-            "INSERT INTO report_cards
-                 (id, tenant_id, number, enrollment_id, academic_year_id, class_id, period_id,
-                  report_card_type, template_id, template_version, status, subject_count,
-                  general_total, general_max, general_percentage, class_size, snapshot, checksum,
-                  generated_by)
-             VALUES (gen_random_uuid(), $1, 'BUL-1', $2, $3, $4, $5, 'periodic', $6, 1,
-                     'published', 1, 11, 20, 55, 4, '{}', 'x', $7)",
-            &[
-                ecole.eleves_a[0].inscription,
-                ecole.annee,
-                ecole.classe_a,
-                ecole.periodes[0],
-                modele,
-                contexte.banc.directeur.user_id,
-            ],
-        )
+        .bulletin_publie(ecole.eleves_a[0].inscription, Some(ecole.periodes[0]))
         .await;
     let (_, grille) = contexte
         .appeler(

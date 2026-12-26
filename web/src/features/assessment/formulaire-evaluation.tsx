@@ -24,6 +24,7 @@ import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { enChamp } from "@/features/assessment/outils";
 import type {
+  CategorieCours,
   Cours,
   DetailCours,
   Evaluation,
@@ -46,6 +47,22 @@ const schema = z.object({
 
 const nomCours = (cours: Cours) =>
   `${cours.subject.name}, ${cours.class.display_name}`;
+
+/** Le maximum propre à la période s'il y en a un ; celui d'un examen vaut pour tout
+    son semestre. */
+function maximumDeLaPeriode(
+  { kind, max_score, period_maxima }: CategorieCours,
+  periode: PeriodeCours | undefined,
+): string {
+  const cible =
+    kind === "continuous"
+      ? periode?.id
+      : (periode?.parent_period_id ?? periode?.id);
+  return (
+    period_maxima.find((propre) => propre.period_id === cible)?.max_score ??
+    max_score
+  );
+}
 
 /** Période de travaux journaliers ouverte à la date du jour, sinon la première. */
 function periodeProposee(periodes: PeriodeCours[]): PeriodeCours | undefined {
@@ -112,6 +129,9 @@ function Champs({
   });
   const categorie = categories.find((c) => c.id === categorieId);
   const periode = cours.periods.find((p) => p.id === periodeId);
+  const maximum = categorie
+    ? maximumDeLaPeriode(categorie, periode)
+    : undefined;
   const parents = new Set(cours.periods.map((p) => p.parent_period_id));
 
   if (!cours.scheme || categories.length === 0) {
@@ -136,8 +156,8 @@ function Champs({
         libelle="Catégorie"
         options={categories.map((c) => ({ valeur: c.id, libelle: c.name }))}
         aide={
-          categorie
-            ? `Ramenée à ${formatDecimal(categorie.max_score)} points au bulletin, avec les autres évaluations de la catégorie.`
+          maximum
+            ? `Ramenée à ${formatDecimal(maximum)} points au bulletin, avec les autres évaluations de la catégorie.`
             : undefined
         }
       />

@@ -273,16 +273,167 @@ describe("fiche d'un bulletin", () => {
     );
   });
 
+  it("montre l'appréciation de chaque cours et les résultats de la classe", async () => {
+    const { snapshot } = detail({ status: "published" });
+    const bloc = snapshot.blocks[0]!;
+    const maths = bloc.subjects[0]!;
+    rendre({
+      "GET /report-cards/b-1": {
+        corps: detail({
+          status: "published",
+          snapshot: {
+            ...snapshot,
+            statistics: { average: "67.525", minimum: "61.2", maximum: "73.85" },
+            verification_code: "0f8fad5b-d9cb-469f-a165-70867728950e",
+            blocks: [
+              {
+                ...bloc,
+                subjects: [
+                  {
+                    ...maths,
+                    result: { ...maths.result!, appreciation: "Bien" },
+                  },
+                  bloc.subjects[1]!,
+                ],
+              },
+            ],
+          },
+        } as Parameters<typeof detail>[0]),
+      },
+    });
+    const classe = await screen.findByRole("region", {
+      name: "Résultats de la classe",
+    });
+    expect(classe).toHaveTextContent("Moyenne67,5 %");
+    expect(classe).toHaveTextContent("Le plus haut73,9 %");
+    expect(classe).toHaveTextContent("Le plus bas61,2 %");
+    const cours = screen.getByRole("region", { name: "Appréciation par cours" });
+    expect(cours).toHaveTextContent("MathématiquesBien");
+    expect(cours).toHaveTextContent("Informatique—");
+    expect(
+      screen.getByRole("link", { name: "la page de vérification" }),
+    ).toHaveAttribute("href", "/verifier/0f8fad5bd9cb469fa16570867728950e");
+  });
+
+  it("montre la photo de l'élève quand le modèle l'imprime", async () => {
+    const { snapshot } = detail({ status: "published" });
+    const publier = (student_photo?: boolean) => {
+      const appels = simulerApi({
+        "GET /report-cards": { corps: { items: [] } },
+        "GET /report-cards/b-1": {
+          corps: detail({
+            status: "published",
+            snapshot: { ...snapshot, student_photo },
+          } as Parameters<typeof detail>[0]),
+        },
+        "GET /students/photos": {
+          corps: { items: [{ student_id: "e-1", photo_version: "ab12" }] },
+        },
+      });
+      const { container, unmount } = rendreEcran(<FicheBulletin id="b-1" />, {
+        url: "/enseignement/bulletins/b-1",
+        session: { permissions: ["reportcard.read", "student.read"] },
+      });
+      return { appels, container, unmount };
+    };
+    const avec = publier(true);
+    await waitFor(() =>
+      expect(avec.container.querySelector("article img")).toHaveAttribute(
+        "src",
+        expect.stringContaining("/students/e-1/photo?v=ab12"),
+      ),
+    );
+    avec.unmount();
+    const sans = publier();
+    await screen.findByRole("article");
+    expect(sans.container.querySelector("article img")).toBeNull();
+    expect(
+      sans.appels.mock.calls.some(([a]) => a.chemin === "/students/photos"),
+      "rien n'est demandé pour rien",
+    ).toBe(false);
+  });
+
+  it("donne les maxima généraux et les totaux de l'année, comme au PDF", async () => {
+    const { snapshot } = detail({ status: "published" });
+    const [bloc] = snapshot.blocks;
+    const annuel = {
+      ...snapshot,
+      type: "annual" as const,
+      period: null,
+      blocks: [
+        bloc!,
+        {
+          ...bloc!,
+          period: { id: "s-2", name: "Semestre 2" },
+          total: { points: "50", max: "60", percentage: "83.3333" },
+        },
+      ],
+      result: {
+        ...snapshot.result,
+        points: "94.31",
+        max: "120",
+        percentage: "78.5917",
+      },
+      annual: {
+        rule: "annual_weighted_percentage" as const,
+        semesters: [
+          { period_id: "s-1", name: "Semestre 1", percentage: "73.85" },
+          { period_id: "s-2", name: "Semestre 2", percentage: "83.3333" },
+        ],
+      },
+      signatures: [
+        { title: "Le Préfet", name: null, dated: true, image_id: "im-1" },
+        { title: "Sceau de l'établissement", name: null },
+      ],
+    };
+    const publier = (contenu: typeof annuel & { template_checksum?: string }) =>
+      rendre({
+        "GET /report-cards/b-1": {
+          corps: detail({
+            status: "published",
+            snapshot: contenu,
+          } as Parameters<typeof detail>[0]),
+        },
+      });
+    publier({ ...annuel, template_checksum: "f".repeat(64) });
+    const totaux = await screen.findByRole("table", {
+      name: "Totaux de l'année",
+    });
+    const ligne = (nom: string) =>
+      within(
+        within(totaux).getByRole("rowheader", { name: nom }).closest("tr")!,
+      )
+        .getAllByRole("cell")
+        .map((cellule) => cellule.textContent);
+    expect(ligne("Total des points pondérés")).toEqual(["44,3", "50,0", "94,3"]);
+    expect(ligne("Maxima généraux")).toEqual(["60,0", "60,0", "120,0"]);
+    expect(ligne("Pourcentage")).toEqual(["73,9 %", "83,3 %", "78,6 %"]);
+    // Signé à la publication, ce jour-là ; le sceau n'a pas de date.
+    expect(screen.getByText(/^Date :/)).toHaveTextContent("Date : 20/12/2026");
+  });
+
   it("signale un contenu altéré et une version remplacée", async () => {
     rendre({
       "GET /report-cards/b-1": {
-        corps: detail({ status: "amended", published_id: "b-9" }),
+        corps: detail({
+          status: "amended",
+          published_id: "b-9",
+          snapshot: {
+            ...detail().snapshot,
+            signatures: [
+              { title: "Le Préfet", name: "Mbuyi", image_id: "im-1", dated: true },
+            ],
+            issued_on: "2026-12-20",
+          },
+        }),
       },
     });
     expect(
       await screen.findByRole("link", { name: "Voir la version publiée" }),
     ).toHaveAttribute("href", "/enseignement/bulletins/b-9");
     expect(screen.getByText("REMPLACÉ")).toBeInTheDocument();
+    // Signé le jour de sa publication, comme sur le papier déjà remis.
+    expect(screen.getByText(/^Date :/)).toHaveTextContent("Date : 20/12/2026");
   });
 
   it("dit qu'un bulletin inconnu ou non publié n'est pas accessible", async () => {

@@ -131,6 +131,12 @@ export type RegleDecision = {
 export type Instantane = {
   format_code: string;
   template_version: number;
+  /** Empreinte du modèle ; absente d'un bulletin composé avant elle. */
+  template_checksum?: string;
+  /** Sens du papier, seulement s'il n'est pas en portrait. */
+  orientation?: "landscape";
+  /** La photo du jour de l'élève s'imprime près de son identité. */
+  student_photo?: boolean;
   type: GenreBulletin;
   number: string;
   revision: number;
@@ -188,12 +194,43 @@ export type Instantane = {
     label: string;
     failed_subjects: number;
   } | null;
-  attendance: { absent: number; justified: number; late: number; calls: number };
+  /** Sur les pourcentages de la classe ; absentes si personne n'a de résultat. */
+  statistics?: { average: string; minimum: string; maximum: string } | null;
+  attendance: {
+    absent: number;
+    justified: number;
+    late: number;
+    calls: number;
+    /** Part des absences qui sont des cours manqués ; absente si elle est nulle. */
+    absent_lessons?: number;
+    justified_lessons?: number;
+  };
   conduct: string | null;
   application: string | null;
-  signatures: { title: string; name: string | null }[];
+  signatures: {
+    title: string;
+    name: string | null;
+    image_id?: string;
+    /** La case porte une date. */
+    dated?: boolean;
+  }[];
   footer_note: string | null;
   issued_on: string;
+  /** Mène à la page publique de vérification ; posé à la publication. */
+  verification_code?: string;
+};
+
+/** Ce que la page publique de vérification dit d'un bulletin. */
+export type BulletinVerifie = {
+  status: "authentic" | "amended";
+  school: string;
+  year: string;
+  period: string;
+  class: string;
+  number: string;
+  issued_on: string;
+  percentage: string;
+  student_initials: string;
 };
 
 export type VersionBulletin = {
@@ -237,7 +274,35 @@ export type Modele = {
     conduct_scale: Echelon[];
     application_scale: Echelon[];
     footer_note: string | null;
+    /** Cours obligatoire sans aucune note : l'exclure, ou refuser la publication. */
+    ungraded_subjects: "exclude" | "block";
+    annual_landscape: boolean;
+    verification_code: boolean;
+    student_photo: boolean;
   };
   used_at: string | null;
   version: number;
+};
+
+/** Un élève de la grille de conduite ; sans bulletin, rien ne s'y saisit encore. */
+export type LigneConduite = {
+  id: string | null;
+  enrollment_id: string;
+  student: RefEleve;
+  status: StatutBulletin | null;
+  conduct: string | null;
+  application: string | null;
+  version: number | null;
+  editable: boolean;
+};
+
+export type GrilleConduite = {
+  class: { id: string; display_name: string };
+  year: Reference;
+  period: Reference | null;
+  conduct_scale: Echelon[];
+  application_scale: Echelon[];
+  not_generated: number;
+  total: number;
+  items: LigneConduite[];
 };

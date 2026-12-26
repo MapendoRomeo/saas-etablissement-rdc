@@ -11,8 +11,8 @@ use crate::calcul::{
 };
 use crate::dossier::{Dossier, Eleve, Periode, TotalCategorie};
 use crate::instantane::{
-    Annuel, Bloc, Case, Classe, Colonne, Decision, Ecole, Genre, Instantane, Ligne, Reference,
-    Regles, Resultat, ResultatCours, SCHEMA, Semestre, Signature,
+    Annuel, Bloc, Case, Classe, Colonne, Decision, Ecole, Genre, Instantane, Ligne, Orientation,
+    Reference, Regles, Resultat, ResultatCours, SCHEMA, Semestre, Signature,
 };
 use crate::modele::FORMAT;
 
@@ -71,6 +71,7 @@ pub fn composer(dossier: &Dossier) -> Vec<Bulletin> {
         effectif: entier(dossier.eleves.len()),
         classes: entier(pourcentages.len()),
         statistiques: statistiques(&pourcentages),
+        modele: dossier.modele.empreinte(),
     };
 
     dossier
@@ -89,6 +90,8 @@ struct Ensemble {
     effectif: i32,
     classes: i32,
     statistiques: Option<Statistiques>,
+    /// Empreinte du modèle, la même pour toute la classe.
+    modele: String,
 }
 
 fn entier(nombre: usize) -> i32 {
@@ -272,6 +275,14 @@ fn pourcentages_par_cours(blocs: &[Bloc], nombre: usize) -> Vec<Decimal> {
         .collect()
 }
 
+/// Côte à côte, chaque partie de l'année prend 25,5 mm de totaux et au moins 9 mm par
+/// colonne (`pdf::tableau_annuel`). Au-delà de 210 mm, le nom des cours n'a plus de
+/// place : en portrait, chaque partie garde son tableau.
+fn tient_en_paysage(blocs: &[Bloc]) -> bool {
+    let colonnes: usize = blocs.iter().map(|bloc| bloc.columns.len()).sum();
+    25.5 * blocs.len() as f64 + 9.0 * colonnes as f64 <= 210.0
+}
+
 fn assembler(
     dossier: &Dossier,
     eleve: &Eleve,
@@ -304,11 +315,13 @@ fn assembler(
             title: ecole.signatory_title.clone().unwrap_or_default(),
             name: ecole.signatory_name.clone(),
             image_id: Some(image),
+            dated: true,
         },
         None => Signature {
             title: reglages.head_title.clone(),
             name: reglages.head_name.clone(),
             image_id: None,
+            dated: true,
         },
     };
     let mut signatures = vec![
@@ -316,6 +329,7 @@ fn assembler(
             title: "Le Titulaire".to_owned(),
             name: titulaire.clone(),
             image_id: None,
+            dated: true,
         },
         direction,
     ];
@@ -324,12 +338,14 @@ fn assembler(
             title: "Le Parent ou Tuteur".to_owned(),
             name: None,
             image_id: None,
+            dated: true,
         });
     }
     signatures.push(Signature {
         title: "Sceau de l'établissement".to_owned(),
         name: None,
         image_id: None,
+        dated: false,
     });
 
     let c = &dossier.classe;
@@ -337,6 +353,12 @@ fn assembler(
         schema: SCHEMA,
         format_code: FORMAT.to_owned(),
         template_version: dossier.modele.version_format,
+        template_checksum: Some(classe.modele.clone()),
+        orientation: (dossier.genre == Genre::Annual
+            && reglages.annual_landscape
+            && tient_en_paysage(&blocs))
+        .then_some(Orientation::Landscape),
+        student_photo: reglages.student_photo,
         conformity_status: dossier.modele.conformite.clone(),
         genre: dossier.genre,
         number: String::new(),
@@ -433,5 +455,40 @@ fn assembler(
         generated_at: chrono::DateTime::UNIX_EPOCH,
         generated_by: String::new(),
         publication: None,
+        verification_code: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_paysage_laisse_toujours_leur_place_aux_noms_des_cours() {
+        let annee = |parties: usize, colonnes: usize| {
+            let colonne = Colonne {
+                kind: "continuous".to_owned(),
+                label: "TJ".to_owned(),
+                category_id: Uuid::nil(),
+                category: "Travaux journaliers".to_owned(),
+                period_id: None,
+            };
+            let bloc = Bloc {
+                period: Reference {
+                    id: Uuid::nil(),
+                    name: "Partie".to_owned(),
+                },
+                columns: vec![colonne; colonnes],
+                subjects: Vec::new(),
+                total: None,
+            };
+            vec![bloc; parties]
+        };
+        // Deux semestres ou trois trimestres de deux périodes, avec examen et repêchage.
+        assert!(tient_en_paysage(&annee(2, 4)));
+        assert!(tient_en_paysage(&annee(3, 4)));
+        // Six parties nommées par l'école, ou quatre de trois périodes : en portrait.
+        assert!(!tient_en_paysage(&annee(6, 2)));
+        assert!(!tient_en_paysage(&annee(4, 4)));
     }
 }

@@ -43,6 +43,7 @@ import { CorpsPage, EntetePage, SectionPage } from "@/components/patterns/page";
 import { StatusBadge, type StatusTone } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { PhotoEleve, usePhotosDeClasse } from "@/features/eleves/photo-eleve";
 import { telecharger, type EchecApi } from "@/lib/api/client";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { formatDate } from "@/lib/format";
@@ -304,6 +305,77 @@ function DetailCalcul({ bulletin }: { bulletin: Instantane }) {
         ) : null}
       </dl>
     </details>
+  );
+}
+
+/** Celle de la fiche de l'élève, comme au PDF ; rien s'il n'en a pas. */
+function PhotoDuBulletin({ bulletin }: { bulletin: DetailBulletin }) {
+  const { id, display_name: nom } = bulletin.student;
+  const version = usePhotosDeClasse(bulletin.class.id).get(id);
+  return version ? (
+    <PhotoEleve id={id} nom={nom} version={version} className="size-20 rounded-md" />
+  ) : null;
+}
+
+/** Où se situe la classe : l'élève se lit à côté, dans le grand chiffre. */
+function ResultatsDeLaClasse({ bulletin }: { bulletin: Instantane }) {
+  const { statistics: statistiques } = bulletin;
+  if (!statistiques) return null;
+  const reperes = [
+    ["Moyenne", statistiques.average],
+    ["Le plus haut", statistiques.maximum],
+    ["Le plus bas", statistiques.minimum],
+  ] as const;
+  return (
+    <SectionPage titre="Résultats de la classe">
+      <dl className="flex flex-col text-small">
+        {reperes.map(([libelle, valeur]) => (
+          <div
+            key={libelle}
+            className="flex justify-between gap-4 border-b border-separateur py-2 last:border-b-0"
+          >
+            <dt className="text-texte-2">{libelle}</dt>
+            <dd className="font-semibold tabular">{pourcentage(valeur)}</dd>
+          </div>
+        ))}
+      </dl>
+    </SectionPage>
+  );
+}
+
+/** L'appréciation de chaque cours, selon l'échelle de l'école ; une colonne par partie
+    de l'année sur un bulletin annuel. */
+function AppreciationsParCours({ bulletin }: { bulletin: Instantane }) {
+  const appreciation = (rangBloc: number, rang: number) =>
+    bulletin.blocks[rangBloc]?.subjects[rang]?.result?.appreciation ?? null;
+  const cours = bulletin.blocks[0]?.subjects ?? [];
+  const aucune = !cours.some((_, rang) =>
+    bulletin.blocks.some((_, bloc) => appreciation(bloc, rang)),
+  );
+  if (aucune) return null;
+  return (
+    <SectionPage titre="Appréciation par cours">
+      <dl className="flex flex-col text-small">
+        {cours.map((ligne, rang) => (
+          <div
+            key={ligne.class_subject_id}
+            className="flex justify-between gap-4 border-b border-separateur py-2 last:border-b-0"
+          >
+            <dt className="min-w-0 break-words text-texte-2">{ligne.name}</dt>
+            <dd className="text-right font-semibold">
+              {bulletin.blocks.length > 1
+                ? bulletin.blocks.map((bloc, rangBloc) => (
+                    <span key={bloc.period.id} className="block">
+                      {bloc.period.name} :{" "}
+                      {appreciation(rangBloc, rang) ?? "—"}
+                    </span>
+                  ))
+                : (appreciation(0, rang) ?? "—")}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </SectionPage>
   );
 }
 
@@ -606,8 +678,9 @@ function Contenu({ bulletin }: { bulletin: DetailBulletin }) {
       {/* Le document à gauche, ce que l'on y porte à droite ; l'un sous l'autre
           sur un écran étroit. */}
       <div className="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_17.5rem]">
-        <aside className="flex min-w-0 flex-col gap-7 xl:sticky xl:top-20 xl:order-2 print:hidden">
+        <aside className="flex min-w-0 flex-col gap-7 xl:order-2 print:hidden">
           <Resultat bulletin={bulletin} />
+          <ResultatsDeLaClasse bulletin={bulletin.snapshot} />
           {actions.appraise && !lectureSeule && modele.data ? (
             <SectionPage
               titre="Conduite et application"
@@ -633,6 +706,21 @@ function Contenu({ bulletin }: { bulletin: DetailBulletin }) {
               />
             </SectionPage>
           ) : null}
+          <AppreciationsParCours bulletin={bulletin.snapshot} />
+          {bulletin.snapshot.verification_code ? (
+            <p className="text-small text-texte-2">
+              Le code QR imprimé mène à{" "}
+              <Link
+                href={`/verifier/${bulletin.snapshot.verification_code.replaceAll("-", "")}`}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-action underline underline-offset-3"
+              >
+                la page de vérification
+              </Link>
+              , sans le nom de l&apos;élève.
+            </p>
+          ) : null}
         </aside>
         <div className="min-w-0">
           <Onglets
@@ -648,6 +736,11 @@ function Contenu({ bulletin }: { bulletin: DetailBulletin }) {
                       <FeuilleBulletin
                         bulletin={bulletin.snapshot}
                         statut={bulletin.status}
+                        photo={
+                          bulletin.snapshot.student_photo ? (
+                            <PhotoDuBulletin bulletin={bulletin} />
+                          ) : null
+                        }
                       />
                     </div>
                     <DetailCalcul bulletin={bulletin.snapshot} />

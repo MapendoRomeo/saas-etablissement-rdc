@@ -212,6 +212,42 @@ impl Contexte {
             .expect("préparation");
     }
 
+    /// Bulletin publié d'un élève de la classe A ; sans période, le bulletin annuel.
+    pub async fn bulletin_publie(&self, inscription: Uuid, periode: Option<Uuid>) {
+        let auteur = self.banc.directeur.user_id;
+        let modele: Uuid = sqlx::query_scalar(
+            "INSERT INTO report_card_templates (id, tenant_id, name, created_by)
+             VALUES (gen_random_uuid(), $1, 'Référence', $2)
+             ON CONFLICT ON CONSTRAINT report_card_templates_unique DO UPDATE SET name = 'Référence'
+             RETURNING id",
+        )
+        .bind(self.banc.tenant)
+        .bind(auteur)
+        .fetch_one(&self.banc.admin)
+        .await
+        .expect("modèle");
+        sqlx::query(
+            "INSERT INTO report_cards
+                 (id, tenant_id, number, enrollment_id, academic_year_id, class_id, period_id,
+                  report_card_type, template_id, template_version, status, subject_count,
+                  general_total, general_max, general_percentage, class_size, snapshot, checksum,
+                  generated_by)
+             VALUES (gen_random_uuid(), $1, gen_random_uuid()::text, $2, $3, $4, $5,
+                     CASE WHEN $5::uuid IS NULL THEN 'annual' ELSE 'periodic' END, $6, 1,
+                     'published', 1, 11, 20, 55, 4, '{}', 'x', $7)",
+        )
+        .bind(self.banc.tenant)
+        .bind(inscription)
+        .bind(self.ecole.annee)
+        .bind(self.ecole.classe_a)
+        .bind(periode)
+        .bind(modele)
+        .bind(auteur)
+        .execute(&self.banc.admin)
+        .await
+        .expect("bulletin");
+    }
+
     /// Dernier événement d'audit d'une action : (avant, après).
     pub async fn audit(&self, action: &str) -> (Value, Value) {
         let (avant, apres): (Option<Value>, Option<Value>) = sqlx::query_as(

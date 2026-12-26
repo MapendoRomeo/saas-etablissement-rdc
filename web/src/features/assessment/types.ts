@@ -23,6 +23,9 @@ export type Evaluation = {
   weight: string;
   status: StatutEvaluation;
   published_at: string | null;
+  /** Publiée, elle compte au bulletin ; les familles la voient seulement si c'est vrai. */
+  visible_to_families: boolean;
+  hidden_reason: string | null;
   entered_count: number;
   absent_count: number;
   missing_count: number;
@@ -42,10 +45,14 @@ export type Cours = {
   can_create: boolean;
 };
 
+/** Maximum propre à une période, ou à un semestre pour un examen. */
+export type MaximumDePeriode = { period_id: string; max_score: string };
+
 export type CategorieCours = Reference & {
   code: string;
   kind: NatureCategorie;
   max_score: string;
+  period_maxima: MaximumDePeriode[];
 };
 
 export type PeriodeCours = {
@@ -80,6 +87,8 @@ export type NoteEleve = {
   updated_at: string | null;
   enrolled: boolean;
   joined_after: boolean;
+  /** Repêchage seulement : son pourcentage, s'il est trop haut pour y avoir droit. */
+  remedial_closed_at: string | null;
 };
 
 export type NoteServeur = {
@@ -112,7 +121,60 @@ export type LigneEnvoi = {
   enrollment_id: string;
   score: string | null;
   is_absent: boolean;
+  /** Absent : inchangé ; nul : effacé. */
+  comment?: string | null;
   version?: number;
+};
+
+/** Une évaluation du carnet : ses droits de saisie en plus. */
+export type ColonneCarnet = Evaluation & { lock_reason: string | null };
+
+export type NoteCarnet = {
+  evaluation_id: string;
+  mark_id: string;
+  score: string | null;
+  is_absent: boolean;
+  comment: string | null;
+  status: string;
+  version: number;
+};
+
+export type LigneCarnet = {
+  enrollment_id: string;
+  student: EleveRef;
+  joined_on: string;
+  marks: NoteCarnet[];
+  total: string | null;
+  max_total: string | null;
+  percentage: string | null;
+  missing_marks: number;
+};
+
+/** Carnet d'un cours : une période, ses évaluations et tous les élèves. */
+export type Carnet = Cours & {
+  period: PeriodeCours;
+  periods: PeriodeCours[];
+  evaluations: ColonneCarnet[];
+  students: LigneCarnet[];
+  /** Des notes comptées ici ne sont pas encore publiées. */
+  provisional: boolean;
+};
+
+export type EvaluationIncomplete = {
+  id: string;
+  title: string;
+  evaluation_date: string;
+  status: StatutEvaluation;
+  class_subject_id: string;
+  class: ClasseRef;
+  subject: Reference;
+  period: Reference & { end_date: string; open: boolean };
+  teacher: (PersonneRef & { has_account: boolean }) | null;
+  missing_count: number;
+  student_count: number;
+  reminded_at: string | null;
+  reminded_today: boolean;
+  can_remind: boolean;
 };
 
 export type Revision = {
@@ -121,6 +183,8 @@ export type Revision = {
   new_score: string | null;
   old_absent: boolean;
   new_absent: boolean;
+  old_comment: string | null;
+  new_comment: string | null;
   reason: string;
   changed_by: { user_id: string; label: string | null };
   changed_at: string;
@@ -234,8 +298,12 @@ export type Bareme = {
     name: string;
     kind: NatureCategorie;
     max_score: string;
+    /** Périodes où le maximum diffère ; ailleurs, `max_score`. */
+    period_maxima: MaximumDePeriode[];
   }[];
   locked: boolean;
+  /** Où des notes sont publiées : ce maximum-là ne change plus. */
+  used_maxima: { category_id: string; period_id: string }[];
   version: number;
 };
 

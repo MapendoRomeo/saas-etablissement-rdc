@@ -15,6 +15,7 @@ import {
   Download,
   FileClock,
   ListChecks,
+  PenLine,
   Printer,
   RefreshCw,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import { MenuActions } from "@/components/patterns/menu-actions";
 import { CorpsPage, EntetePage, SectionPage } from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
 import { Tableau, type Colonne } from "@/components/patterns/tableau";
+import { useTriLocal } from "@/components/patterns/tri-local";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -91,6 +93,18 @@ type Ligne = {
   effectif: number;
   decision: string | null;
   semestres: Record<string, string | null>;
+};
+
+/** La classe entière est dans la page : elle se trie sans la redemander. */
+const VALEURS_TRI: Readonly<
+  Record<string, (ligne: Ligne) => string | number | null>
+> = {
+  eleve: (ligne) => ligne.eleve.display_name,
+  percentage: (ligne) =>
+    ligne.pourcentage === null ? null : Number(ligne.pourcentage),
+  rank: (ligne) => ligne.rang,
+  decision: (ligne) => ligne.decision,
+  status: ({ bulletin }) => bulletin && LIBELLES_STATUT[bulletin.status],
 };
 
 const enPreparation = (bulletin: Bulletin) =>
@@ -360,13 +374,15 @@ function Atelier({
   const prepare = peut("reportcard.generate");
   const publie = peut("reportcard.publish");
   const annuel = periode === ANNUEL;
+  const hrefConduite = `/enseignement/bulletins/conduite?class_id=${classe.id}&period_id=${periode}`;
   const cible = {
     class_id: classe.id,
     period_id: annuel ? undefined : periode,
   };
-  const liste = useLecture<{ items: Bulletin[] }>("/report-cards", {
-    parametres: { ...cible, type: annuel ? "annual" : undefined },
-  });
+  const liste = useLecture<{ items: Bulletin[]; can_appraise?: boolean }>(
+    "/report-cards",
+    { parametres: { ...cible, type: annuel ? "annual" : undefined } },
+  );
   const controles = useLecture<Controles>(
     prepare ? "/report-cards/checks" : null,
     { parametres: cible },
@@ -458,6 +474,13 @@ function Atelier({
       );
     } else if (bulletins.length === 0 && prepare) {
       etape = boutonGenerer("primary");
+    } else if (liste.data.can_appraise && !prepare) {
+      // Le titulaire, ou son remplaçant du jour, sans préparer les bulletins.
+      etape = (
+        <Button asChild variant="secondary">
+          <Link href={hrefConduite}>Conduite et application</Link>
+        </Button>
+      );
     }
   }
 
@@ -490,11 +513,13 @@ function Atelier({
           decision: bulletin.decision,
           semestres: {},
         }));
+  const triees = useTriLocal(lignes, VALEURS_TRI);
 
   const colonnes: Colonne<Ligne>[] = [
     {
       cle: "eleve",
       titre: "Élève",
+      triable: true,
       rendu: ({ eleve, bulletin }) => (
         <span className="flex items-center gap-3">
           <Initiales nom={eleve.display_name} />
@@ -533,6 +558,7 @@ function Atelier({
     {
       cle: "percentage",
       titre: annuel ? "Année" : "Résultat",
+      triable: true,
       alignement: "droite",
       mobile: "valeur",
       rendu: (ligne) => (
@@ -544,12 +570,14 @@ function Atelier({
     {
       cle: "rank",
       titre: "Place",
+      triable: true,
       alignement: "droite",
       rendu: (ligne) => place(ligne.rang, ligne.effectif),
     },
     {
       cle: "decision",
       titre: "Décision",
+      triable: true,
       rendu: (ligne) => ligne.decision ?? "—",
     },
     {
@@ -562,6 +590,7 @@ function Atelier({
     {
       cle: "status",
       titre: "Statut",
+      triable: true,
       rendu: ({ bulletin }) => (
         <StatutBulletinTexte
           statut={bulletin?.status ?? null}
@@ -620,6 +649,12 @@ function Atelier({
               contour
               libelle="Autres opérations sur la classe"
               actions={[
+                prepare &&
+                  !lectureSeule && {
+                    libelle: "Conduite et application",
+                    icone: PenLine,
+                    href: hrefConduite,
+                  },
                 prepare &&
                   !lectureSeule &&
                   bulletins.length > 0 && {
@@ -680,7 +715,9 @@ function Atelier({
             ) : (
               <Tableau
                 legende={`Bulletins de ${classe.display_name}`}
-                lignes={lignes}
+                lignes={triees.lignes}
+                tri={triees.tri}
+                surTri={triees.surTri}
                 cle={(ligne) => ligne.cle}
                 colonnes={colonnes}
                 actions={({ bulletin, eleve }) =>

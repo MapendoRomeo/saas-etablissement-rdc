@@ -12,27 +12,8 @@ use crate::jeu::Jeu;
 async fn une_classe_de_soixante_eleves_et_quinze_cours_se_genere_en_secondes() {
     let jeu = Jeu::nouveau().await;
     let tenant = jeu.banc.tenant;
-    // Douze cours et cinquante-six élèves de plus dans la classe A.
-    sqlx::query(
-        "WITH matieres AS (
-             INSERT INTO subjects (id, tenant_id, code, name)
-             SELECT gen_random_uuid(), $1, 'M' || n, 'Matière ' || n FROM generate_series(1, 12) n
-             RETURNING id),
-         offres AS (
-             INSERT INTO subject_offerings
-                 (id, tenant_id, academic_year_id, grade_id, section_id, subject_id, coefficient)
-             SELECT gen_random_uuid(), $1, $2, $3, $4, id, 2 FROM matieres RETURNING id)
-         INSERT INTO class_subjects (id, tenant_id, class_id, subject_offering_id)
-         SELECT gen_random_uuid(), $1, $5, id FROM offres",
-    )
-    .bind(tenant)
-    .bind(jeu.ecole.annee)
-    .bind(jeu.ecole.grade)
-    .bind(jeu.ecole.section)
-    .bind(jeu.ecole.classe_a)
-    .execute(&jeu.banc.admin)
-    .await
-    .expect("cours");
+    // Cinquante-six élèves de plus dans la classe A.
+    jeu.douze_cours_de_plus().await;
     sqlx::query(
         "WITH personnes AS (
              INSERT INTO persons (id, tenant_id, last_name, first_name, search_name)

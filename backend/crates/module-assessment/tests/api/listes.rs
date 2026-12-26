@@ -1,8 +1,48 @@
 //! US-25-01 : les cours se lisent page par page et se cherchent.
 
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::commun::{BASE, Contexte};
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_evaluations_se_trient_par_leurs_colonnes() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let directeur = &contexte.banc.directeur;
+    for (rang, titre, jour, maximum) in [
+        (0, "Contrôle", "2026-10-12", "10"),
+        (1, "Dictée", "2026-10-05", "20"),
+        (0, "Algèbre", "2026-10-19", "40"),
+    ] {
+        let change = json!({ "title": titre, "evaluation_date": jour, "max_score": maximum });
+        contexte.creer(directeur, ecole.cours_a[rang], change).await;
+    }
+    for (tri, attendu) in [
+        ("", ["Algèbre", "Contrôle", "Dictée"]),
+        ("date", ["Dictée", "Contrôle", "Algèbre"]),
+        ("title", ["Algèbre", "Contrôle", "Dictée"]),
+        ("-title", ["Dictée", "Contrôle", "Algèbre"]),
+        ("subject", ["Dictée", "Algèbre", "Contrôle"]),
+        ("max", ["Contrôle", "Dictée", "Algèbre"]),
+        ("-max", ["Algèbre", "Dictée", "Contrôle"]),
+        // Un tri inconnu garde l'ordre habituel, la plus récente d'abord.
+        ("e.id;--", ["Algèbre", "Contrôle", "Dictée"]),
+    ] {
+        let (statut, corps) = contexte
+            .appeler("GET", &format!("/evaluations?sort={tri}"), directeur, None)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        let titres: Vec<&str> = corps["items"]
+            .as_array()
+            .expect("évaluations")
+            .iter()
+            .filter_map(|evaluation| evaluation["title"].as_str())
+            .collect();
+        assert_eq!(titres, attendu, "tri « {tri} »");
+    }
+}
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]

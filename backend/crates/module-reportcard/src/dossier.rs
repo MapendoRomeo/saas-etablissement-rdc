@@ -209,6 +209,8 @@ struct LigneAssiduite {
     justified: i64,
     late: i64,
     calls: i64,
+    absent_lessons: i64,
+    justified_lessons: i64,
 }
 
 #[derive(Debug)]
@@ -352,18 +354,22 @@ impl Dossier {
             blocs.iter().map(|bloc| bloc.start_date).min(),
             blocs.iter().map(|bloc| bloc.end_date).max(),
         );
-        // Une feuille encore ouverte ne compte pas, comme dans l'historique
-        // d'assiduité.
+        // Une feuille encore ouverte ne compte pas, et une journée ne se compte
+        // qu'une fois, comme dans l'historique d'assiduité.
         let assiduite: Vec<LigneAssiduite> = sqlx::query_as(
             "SELECT r.enrollment_id,
                     count(*) FILTER (WHERE r.status = 'absent') AS absent,
                     count(*) FILTER (WHERE r.status = 'absent_justified') AS justified,
                     count(*) FILTER (WHERE r.status = 'late') AS late,
-                    count(*) AS calls
+                    count(*) AS calls,
+                    count(*) FILTER (WHERE r.status = 'absent' AND a.session_type = 'course')
+                        AS absent_lessons,
+                    count(*) FILTER (WHERE r.status = 'absent_justified'
+                                       AND a.session_type = 'course') AS justified_lessons
              FROM attendance_records r
-             JOIN attendance_sessions a ON a.tenant_id = r.tenant_id AND a.id = r.session_id
+             JOIN appels_comptes($1) a ON a.tenant_id = r.tenant_id AND a.id = r.session_id
              WHERE r.tenant_id = $1 AND r.enrollment_id = ANY($2)
-               AND a.status IN ('submitted', 'locked') AND a.session_date BETWEEN $3 AND $4
+               AND a.session_date BETWEEN $3 AND $4
              GROUP BY r.enrollment_id",
         )
         .bind(tenant)
@@ -435,6 +441,8 @@ impl Dossier {
                         justified: ligne.justified,
                         late: ligne.late,
                         calls: ligne.calls,
+                        absent_lessons: ligne.absent_lessons,
+                        justified_lessons: ligne.justified_lessons,
                     };
                     (ligne.enrollment_id, bilan)
                 })

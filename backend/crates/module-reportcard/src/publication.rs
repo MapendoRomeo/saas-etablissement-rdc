@@ -25,9 +25,9 @@ use crate::dossier::Dossier;
 use crate::generation::{Ecriture, apprecier, inserer, nom_auteur, verrouiller};
 use crate::instantane::{Avenant, Genre, Instantane, Publication, empreinte};
 use crate::lecture::detailler;
-use crate::modele::{Echelon, Modele};
+use crate::modele::{CoursSansNote, Reglages};
 
-const LOT_MAX: usize = 200;
+pub const LOT_MAX: usize = 200;
 
 #[derive(Debug, Deserialize)]
 pub struct Lot {
@@ -38,29 +38,29 @@ pub struct Lot {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct Fiche {
-    id: Uuid,
+pub struct Fiche {
+    pub id: Uuid,
     enrollment_id: Uuid,
     student_id: Uuid,
-    class_id: Uuid,
-    period_id: Option<Uuid>,
+    pub class_id: Uuid,
+    pub period_id: Option<Uuid>,
     number: String,
     revision: i32,
     status: String,
     supersedes_id: Option<Uuid>,
     template_id: Uuid,
-    conduct: Option<String>,
-    application: Option<String>,
+    pub conduct: Option<String>,
+    pub application: Option<String>,
     snapshot: Value,
-    version: i64,
+    pub version: i64,
 }
 
 impl Fiche {
-    fn instantane(&self) -> Result<Instantane, ErreurApi> {
+    pub fn instantane(&self) -> Result<Instantane, ErreurApi> {
         serde_json::from_value(self.snapshot.clone()).map_err(|err| ErreurApi::interne(&err))
     }
 
-    fn reference(&self) -> Value {
+    pub fn reference(&self) -> Value {
         json!({
             "id": self.id, "number": self.number,
             "display_name": self.snapshot["student"]["display_name"],
@@ -68,9 +68,26 @@ impl Fiche {
     }
 }
 
+/// Verrouille ces bulletins, après contrôle d'accès par l'appelant.
+pub async fn charger_fiches(op: &mut Operation<'_>, ids: &[Uuid]) -> Result<Vec<Fiche>, ErreurApi> {
+    Ok(sqlx::query_as(
+        "SELECT rc.id, rc.enrollment_id, e.student_id, rc.class_id, rc.period_id, rc.number,
+                rc.revision, rc.status, rc.supersedes_id, rc.template_id, rc.conduct,
+                rc.application, rc.snapshot, rc.version
+         FROM report_cards rc
+         JOIN enrollments e ON e.tenant_id = rc.tenant_id AND e.id = rc.enrollment_id
+         WHERE rc.tenant_id = $1 AND rc.id = ANY($2)
+         ORDER BY rc.id FOR UPDATE OF rc",
+    )
+    .bind(op.acteur.tenant_id())
+    .bind(ids)
+    .fetch_all(&mut **op)
+    .await?)
+}
+
 /// Verrouille les bulletins et vérifie que chacun est dans le périmètre de
 /// `permission`.
-async fn verrouiller_fiches(
+pub async fn verrouiller_fiches(
     op: &mut Operation<'_>,
     permission: &str,
     ids: &[Uuid],
@@ -84,19 +101,7 @@ async fn verrouiller_fiches(
         )]));
     }
     let perimetre = op.perimetre(permission).await?;
-    let fiches: Vec<Fiche> = sqlx::query_as(
-        "SELECT rc.id, rc.enrollment_id, e.student_id, rc.class_id, rc.period_id, rc.number,
-                rc.revision, rc.status, rc.supersedes_id, rc.template_id, rc.conduct,
-                rc.application, rc.snapshot, rc.version
-         FROM report_cards rc
-         JOIN enrollments e ON e.tenant_id = rc.tenant_id AND e.id = rc.enrollment_id
-         WHERE rc.tenant_id = $1 AND rc.id = ANY($2)
-         ORDER BY rc.id FOR UPDATE OF rc",
-    )
-    .bind(op.acteur.tenant_id())
-    .bind(&ids)
-    .fetch_all(&mut **op)
-    .await?;
+    let fiches = charger_fiches(op, &ids).await?;
     let couvertes = fiches
         .iter()
         .all(|fiche| perimetre.complet || perimetre.classes.contains(&fiche.class_id));
@@ -108,7 +113,7 @@ async fn verrouiller_fiches(
 }
 
 /// Refuse un lot dont certains bulletins sont dans un autre état.
-fn refuser(
+pub fn refuser(
     fiches: &[Fiche],
     code: &'static str,
     message: &'static str,
@@ -127,9 +132,9 @@ fn refuser(
     }
 }
 
-const DEJA_PUBLIE: &str = "Un bulletin publié ne se modifie plus. Corrigez-le par un avenant.";
+pub const DEJA_PUBLIE: &str = "Un bulletin publié ne se modifie plus. Corrigez-le par un avenant.";
 
-fn figee(fiche: &Fiche) -> bool {
+pub fn figee(fiche: &Fiche) -> bool {
     matches!(fiche.status.as_str(), "published" | "amended")
 }
 
@@ -219,6 +224,7 @@ async fn verifier_actualite(
         }
     }
     if depasses.is_empty() {
+        exiger_cours_notes(&dossier.modele.reglages, fiches)?;
         Ok(dossier)
     } else {
         Err(ErreurApi::conflit(
@@ -228,6 +234,33 @@ async fn verifier_actualite(
         )
         .avec_donnees(json!({ "count": depasses.len(), "report_cards": depasses })))
     }
+}
+
+/// Règle de l'école pour un cours obligatoire sans aucune note (FR-RCP-016).
+/// Accepter un bulletin incomplet ne la contourne pas.
+fn exiger_cours_notes(reglages: &Reglages, fiches: &[&Fiche]) -> Result<(), ErreurApi> {
+    if reglages.ungraded_subjects != CoursSansNote::Block {
+        return Ok(());
+    }
+    let mut fautifs = Vec::new();
+    for fiche in fiches {
+        let contenu = fiche.instantane()?;
+        let cours = contenu.cours_sans_note();
+        if !cours.is_empty() {
+            let mut reference = fiche.reference();
+            reference["subjects"] = json!(cours);
+            fautifs.push(reference);
+        }
+    }
+    if fautifs.is_empty() {
+        return Ok(());
+    }
+    Err(ErreurApi::conflit(
+        "REPORTCARD_SUBJECT_UNGRADED",
+        "Un cours obligatoire n'a aucune note, et le modèle de bulletin refuse alors la \
+         publication. Notez ce cours, ou changez cette règle dans le modèle.",
+    )
+    .avec_donnees(json!({ "count": fautifs.len(), "report_cards": fautifs })))
 }
 
 pub async fn publier(
@@ -265,10 +298,11 @@ pub async fn publier(
             .or_default()
             .push(fiche);
     }
-    let mut jour = None;
+    let (mut jour, mut verifiable) = (None, false);
     for ((classe, periode), groupe) in &groupes {
         let dossier = verifier_actualite(&mut op, *classe, *periode, groupe).await?;
         jour = Some(dossier.etablissement.jour);
+        verifiable = dossier.modele.reglages.verification_code;
     }
 
     let publication = Publication {
@@ -280,10 +314,12 @@ pub async fn publier(
         let mut contenu = fiche.instantane()?;
         contenu.issued_on = jour.unwrap_or(contenu.issued_on);
         contenu.publication = Some(publication.clone());
+        let code = verifiable.then(Uuid::new_v4);
+        contenu.verification_code = code;
         let contenu = contenu.valeur();
         lignes.push(json!({
             "id": fiche.id, "version": fiche.version, "checksum": empreinte(&contenu),
-            "snapshot": contenu,
+            "snapshot": contenu, "code": code,
         }));
     }
     let remplaces: Vec<Uuid> = fiches
@@ -302,8 +338,10 @@ pub async fn publier(
     let publies = sqlx::query(
         "UPDATE report_cards r
          SET status = 'published', snapshot = l.snapshot, checksum = l.checksum,
-             published_by = $2, published_at = $3, updated_at = now(), version = r.version + 1
-         FROM jsonb_to_recordset($4) AS l(id uuid, version bigint, snapshot jsonb, checksum text)
+             verification_code = l.code, published_by = $2, published_at = $3,
+             updated_at = now(), version = r.version + 1
+         FROM jsonb_to_recordset($4)
+              AS l(id uuid, version bigint, snapshot jsonb, checksum text, code uuid)
          WHERE r.tenant_id = $1 AND r.id = l.id AND r.version = l.version",
     )
     .bind(op.acteur.tenant_id())
@@ -535,104 +573,6 @@ pub async fn amender(
     Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
 
-#[derive(Debug, Deserialize)]
-pub struct SaisieAppreciation {
-    #[serde(default)]
-    conduct: Option<String>,
-    #[serde(default)]
-    application: Option<String>,
-    version: i64,
-}
-
-/// Valeur saisie, réduite ; elle doit appartenir à l'échelle si l'école en a
-/// une.
-fn valeur_admise(
-    erreurs: &mut Vec<String>,
-    champ: &str,
-    valeur: Option<String>,
-    echelle: &[Echelon],
-) -> Option<String> {
-    let valeur = valeur?.split_whitespace().collect::<Vec<_>>().join(" ");
-    if valeur.is_empty() {
-        return None;
-    }
-    if !echelle.is_empty() && !echelle.iter().any(|echelon| echelon.code == valeur) {
-        erreurs.push(format!("{champ} : choisissez une valeur de l'échelle."));
-    } else if valeur.chars().count() > 60 {
-        erreurs.push(format!("{champ} : 60 caractères au plus."));
-    }
-    Some(valeur)
-}
-
-pub async fn saisir_appreciation(
-    acteur: Acteur,
-    State(etat): State<AppState>,
-    Path(id): Path<Uuid>,
-    Corps(saisie): Corps<SaisieAppreciation>,
-) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "reportcard.generate").await?;
-    let fiches = verrouiller_fiches(&mut op, "reportcard.generate", &[id]).await?;
-    let fiche = &fiches[0];
-    refuser(&fiches, "REPORTCARD_ALREADY_PUBLISHED", DEJA_PUBLIE, figee)?;
-    if fiche.version != saisie.version {
-        return Err(ErreurApi::version_perimee());
-    }
-    let reglages = Modele::charger(&mut op).await?.reglages;
-    let mut erreurs = Vec::new();
-    let conduite = valeur_admise(
-        &mut erreurs,
-        "conduct",
-        saisie.conduct,
-        &reglages.conduct_scale,
-    );
-    let application = valeur_admise(
-        &mut erreurs,
-        "application",
-        saisie.application,
-        &reglages.application_scale,
-    );
-    if !erreurs.is_empty() {
-        return Err(ErreurApi::validation(erreurs));
-    }
-    if (&conduite, &application) != (&fiche.conduct, &fiche.application) {
-        let mut contenu = fiche.instantane()?;
-        apprecier(
-            &mut contenu,
-            &reglages,
-            conduite.as_deref(),
-            application.as_deref(),
-        );
-        let contenu = contenu.valeur();
-        // Un bulletin relu puis modifié doit être relu à nouveau.
-        sqlx::query(
-            "UPDATE report_cards
-             SET conduct = $3, application = $4, snapshot = $5, checksum = $6,
-                 status = 'generated', reviewed_by = NULL, reviewed_at = NULL,
-                 updated_at = now(), version = version + 1
-             WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(op.acteur.tenant_id())
-        .bind(id)
-        .bind(&conduite)
-        .bind(&application)
-        .bind(&contenu)
-        .bind(empreinte(&contenu))
-        .execute(&mut *op)
-        .await?;
-        op.auditer(
-            "reportcard.appraised",
-            "report_card",
-            Some(id),
-            Some(&json!({ "conduct": fiche.conduct, "application": fiche.application })),
-            Some(&json!({ "conduct": conduite, "application": application })),
-        )
-        .await?;
-    }
-    let corps = detailler(&mut op, id).await?;
-    op.valider().await?;
-    Ok(Json(corps).into_response())
-}
-
 /// Synthèse annuelle d'une classe, calculée à la demande : elle montre où en
 /// est l'année avant de générer les bulletins annuels (US-12-08).
 pub async fn synthese(
@@ -668,7 +608,7 @@ pub async fn synthese(
         "year": { "id": dossier.classe.academic_year_id, "name": dossier.classe.year_name },
         "type": Genre::Annual,
         "rule": regle.code(),
-        "rule_label": regle.libelle(),
+        "rule_label": regle.libelle(dossier.blocs.len()),
         "semesters": dossier.blocs.iter().map(|bloc| json!({
             "id": bloc.id, "name": bloc.name, "status": bloc.status,
             "has_results": dossier.resultats.keys().any(|(_, periode, _)| *periode == bloc.id),

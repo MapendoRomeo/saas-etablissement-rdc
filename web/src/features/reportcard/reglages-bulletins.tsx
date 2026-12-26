@@ -66,6 +66,10 @@ const schema = z.object({
     show_rank: z.boolean(),
     show_interim_decision: z.boolean(),
     parent_signature: z.boolean(),
+    ungraded_subjects: z.enum(["exclude", "block"]),
+    annual_landscape: z.boolean(),
+    verification_code: z.boolean(),
+    student_photo: z.boolean(),
     conduct_scale: echelle,
     application_scale: echelle,
   }),
@@ -206,6 +210,18 @@ function FormulaireModele({ modele }: { modele: Modele }) {
             ([valeur, { libelle }]) => ({ valeur, libelle }),
           )}
         />
+        <ChampChoix
+          nom="settings.ungraded_subjects"
+          libelle="Cours obligatoire sans aucune note"
+          aide="Un cours optionnel sans note est toujours imprimé avec un tiret."
+          options={[
+            {
+              valeur: "exclude",
+              libelle: "Imprimer un tiret et l'exclure des totaux",
+            },
+            { valeur: "block", libelle: "Refuser la publication du bulletin" },
+          ]}
+        />
         <p className="text-small text-texte-2">
           Les seuils et les libellés de décision se règlent dans{" "}
           <Link
@@ -216,6 +232,24 @@ function FormulaireModele({ modele }: { modele: Modele }) {
           </Link>
           .
         </p>
+      </SectionPage>
+
+      <SectionPage titre="Impression">
+        <ChampInterrupteur
+          nom="settings.annual_landscape"
+          libelle="Synthèse annuelle en paysage"
+          aide="Une ligne par cours, les parties de l'année côte à côte. Trop nombreuses pour la page, elles restent en portrait, comme les autres bulletins."
+        />
+        <ChampInterrupteur
+          nom="settings.student_photo"
+          libelle="Photo de l'élève"
+          aide="Près de son identité, s'il en a une. Une photo retirée de sa fiche disparaît aussi des réimpressions."
+        />
+        <ChampInterrupteur
+          nom="settings.verification_code"
+          libelle="Code QR de vérification"
+          aide="Imprimé sur chaque bulletin publié. Il mène à une page qui dit si le document est authentique, sans nommer l'élève."
+        />
       </SectionPage>
 
       <SectionPage titre="Conduite et application">

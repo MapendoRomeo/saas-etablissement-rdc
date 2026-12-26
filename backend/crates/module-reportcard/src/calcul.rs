@@ -22,13 +22,17 @@ fn comparable(valeur: Decimal) -> Decimal {
     valeur.round_dp(PRECISION_COMPARAISON).normalize()
 }
 
-/// Nombre affiché en français, arrondi au plus proche (demi supérieur) :
-/// 73,8888… % s'écrit « 73,9 ».
-pub fn afficher(valeur: Decimal, decimales: u32) -> String {
+/// Arrondi au plus proche (demi supérieur), avec exactement ces décimales.
+pub fn arrondir(valeur: Decimal, decimales: u32) -> Decimal {
     let mut arrondi = comparable(valeur)
         .round_dp_with_strategy(decimales, RoundingStrategy::MidpointAwayFromZero);
     arrondi.rescale(decimales);
-    arrondi.to_string().replace('.', ",")
+    arrondi
+}
+
+/// Nombre affiché en français : 73,8888… % s'écrit « 73,9 ».
+pub fn afficher(valeur: Decimal, decimales: u32) -> String {
+    arrondir(valeur, decimales).to_string().replace('.', ",")
 }
 
 /// Maximum ou coefficient : sans décimale inutile (« 40 », « 1,5 »).
@@ -85,10 +89,16 @@ impl RegleAnnuelle {
         }
     }
 
-    pub const fn libelle(self) -> &'static str {
-        match self {
-            Self::AnnualWeightedPercentage => "pourcentage pondéré annuel",
-            Self::AverageSemesterPercentages => "moyenne des pourcentages semestriels",
+    /// Une école en trimestres ne lit pas « semestriels » : le mot suit le nombre de
+    /// parties de l'année.
+    pub const fn libelle(self, parties: usize) -> &'static str {
+        match (self, parties) {
+            (Self::AnnualWeightedPercentage, _) => "pourcentage pondéré annuel",
+            (Self::AverageSemesterPercentages, 2) => "moyenne des pourcentages semestriels",
+            (Self::AverageSemesterPercentages, 3) => "moyenne des pourcentages trimestriels",
+            (Self::AverageSemesterPercentages, _) => {
+                "moyenne des pourcentages de chaque partie de l'année"
+            }
         }
     }
 }

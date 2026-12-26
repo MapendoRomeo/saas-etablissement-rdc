@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::commun::{Contexte, champs, details, identifiant};
+use crate::commun::{Contexte, champs, details, eleve, identifiant};
 
 fn bareme(contexte: &Contexte) -> Value {
     json!({
@@ -289,6 +289,153 @@ async fn un_bareme_utilise_ne_change_plus_retroactivement() {
     assert_eq!(
         (statut, corps["code"].as_str()),
         (StatusCode::CONFLICT, Some("CATEGORY_IN_USE"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_maximum_peut_differer_d_une_periode_a_l_autre() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let directeur = &contexte.banc.directeur;
+    let chemin = format!("/schemes/{}", contexte.bareme);
+    let [tj, examen, _] = contexte.categories;
+    let [p1, p2, p3, _] = ecole.periodes;
+    let saisie = |version: i64, propres: Value| {
+        json!({
+            "grade_id": ecole.grade, "pass_threshold": "50", "maxima_scheme": "custom",
+            "absence_rule": "exclude", "version": version,
+            "categories": [
+                { "category_id": tj, "max_score": "10", "period_maxima": propres },
+                { "category_id": examen, "max_score": "20" },
+            ],
+        })
+    };
+    let enregistrer = |corps: Value| {
+        let contexte = &contexte;
+        let chemin = &chemin;
+        async move {
+            contexte
+                .appeler("PUT", chemin, directeur, Some(corps))
+                .await
+        }
+    };
+
+    let mauvaise = json!([{ "period_id": ecole.semestres[0], "max_score": "20" }]);
+    let (statut, corps) = enregistrer(saisie(1, mauvaise)).await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        champs(&corps),
+        ["categories[0].period_maxima[0].period_id"],
+        "un travail journalier ne se règle pas au semestre"
+    );
+    // TJ1 sur 10, TJ2 sur 20 ; le maximum de P1, égal au commun, n'est pas une exception.
+    let propres = json!([
+        { "period_id": p1, "max_score": "10" }, { "period_id": p2, "max_score": "20" },
+    ]);
+    let (statut, corps) = enregistrer(saisie(1, propres)).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(
+        corps["categories"][0]["period_maxima"],
+        json!([{ "period_id": p2, "max_score": "20.00" }])
+    );
+    let (_, trace) = contexte.audit("grading.scheme_saved").await;
+    assert_eq!(
+        trace["categories"][0]["period_maxima"][0]["max_score"],
+        "20.00"
+    );
+    let (_, cours) = contexte
+        .appeler(
+            "GET",
+            &format!("/courses/{}", ecole.cours_a[0]),
+            &ecole.enseignant,
+            None,
+        )
+        .await;
+    assert_eq!(
+        cours["scheme"]["categories"][0]["period_maxima"][0]["period_id"],
+        json!(p2),
+        "{cours}"
+    );
+
+    // Notes sur 20 : 16 en P1 vaut 8/10, 10 en P2 vaut 10/20.
+    contexte.publiee(ecole.cours_a[0], &["16"], json!({})).await;
+    contexte
+        .publiee(
+            ecole.cours_a[0],
+            &["10"],
+            json!({ "period_id": p2, "evaluation_date": "2026-11-20" }),
+        )
+        .await;
+    let maths = |corps: &Value| {
+        let rang = corps["courses"]
+            .as_array()
+            .expect("cours")
+            .iter()
+            .position(|cours| cours["subject"]["name"] == "Mathématiques")
+            .expect("maths");
+        let resultat = &eleve(corps, "Kabila Aline")["results"][rang];
+        (resultat["total"].clone(), resultat["max_total"].clone())
+    };
+    for (periode, attendu) in [
+        (p1, ("8.00", "10")),
+        (p2, ("10.00", "20")),
+        (ecole.semestres[0], ("18.00", "30")),
+    ] {
+        let corps = contexte.resultats(directeur, ecole.classe_a, periode).await;
+        assert_eq!(maths(&corps), (json!(attendu.0), json!(attendu.1)));
+    }
+
+    // Là où des notes sont publiées, le maximum ne bouge plus ; ailleurs, si.
+    let refusee = json!([{ "period_id": p2, "max_score": "30" }]);
+    let (statut, corps) = enregistrer(saisie(2, refusee)).await;
+    assert_eq!(
+        (statut, corps["code"].as_str()),
+        (StatusCode::CONFLICT, Some("SCHEME_LOCKED"))
+    );
+    let admise = json!([
+        { "period_id": p2, "max_score": "20" }, { "period_id": p3, "max_score": "40" },
+    ]);
+    let (statut, corps) = enregistrer(saisie(2, admise)).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    // Un appelant qui ignore ces maxima ne les efface pas.
+    let mut muette = saisie(3, Value::Null);
+    muette["categories"][0]
+        .as_object_mut()
+        .expect("catégorie")
+        .remove("period_maxima");
+    let (statut, corps) = enregistrer(muette).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(
+        corps["categories"][0]["period_maxima"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+
+    // La copie sur un autre grade les emporte.
+    let autre = uuid::Uuid::now_v7();
+    contexte
+        .executer(
+            "INSERT INTO grades (id, tenant_id, cycle_id, code, name, sequence)
+             VALUES ($2, $1, $3, 'S2', '2e année secondaire', 2)",
+            &[autre, ecole.cycle],
+        )
+        .await;
+    let (statut, corps) = contexte
+        .appeler(
+            "POST",
+            &format!("{chemin}/duplicate"),
+            directeur,
+            Some(json!({ "grade_ids": [autre] })),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    assert_eq!(
+        corps["items"][0]["categories"][0]["period_maxima"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
     );
 }
 

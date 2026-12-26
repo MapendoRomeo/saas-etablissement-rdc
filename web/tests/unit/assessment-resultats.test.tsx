@@ -74,10 +74,36 @@ describe("résultats de classe", () => {
     expect(feuille).toHaveTextContent("Sans résultat");
   });
 
-  it("propose toutes les classes, lues dans leur propre liste", async () => {
+  it("écrit chaque tranche de la répartition en entier au téléphone, bornes comprises", async () => {
+    const distribution = [
+      { from: "0", to: "49.9", label: "Insuffisant", count: 0 },
+      { from: "50", to: "59.9", label: "Satisfaisant", count: 3 },
+    ];
+    simulerApi({
+      ...base,
+      "GET /assessment/results": {
+        corps: { ...RESULTATS, stats: { ...RESULTATS.stats!, distribution } },
+      },
+    });
+    rendreEcran(<EcranResultats />, {
+      url: "/enseignement/resultats",
+      session: direction,
+    });
+    const titre = await screen.findByText("Répartition des élèves");
+    expect(
+      within(titre.parentElement!)
+        .getAllByRole("listitem")
+        .map((tranche) => tranche.textContent),
+    ).toEqual(["0Insuffisant, 0–49,9 %", "3Satisfaisant, 50–59,9 %"]);
+  });
+
+  it("propose toutes les classes, même quand les cours dépassent une page", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       ...base,
+      "GET /assessment/courses": {
+        corps: { items: [COURS], page: 1, page_size: 100, total: 1300 },
+      },
       "GET /academics/classes": {
         corps: {
           items: Array.from({ length: 101 }, (_, rang) => ({
@@ -103,11 +129,40 @@ describe("résultats de classe", () => {
         ),
       ).toBe(true),
     );
-    // Un seul cours suffit alors : il donne les périodes de l'année.
-    const cours = appels.mock.calls.filter(
-      ([a]) => a.chemin === "/assessment/courses",
-    );
-    expect(cours.map(([a]) => a.recherche.get("page_size"))).toEqual(["1"]);
+    expect(screen.queryByText(/demandez l'accès/)).not.toBeInTheDocument();
+  });
+
+  it("s'ouvre sur une classe dont on voit les notes, même à qui voit toutes les classes", async () => {
+    // Un surveillant qui enseigne : toute l'école d'un côté, son cours de l'autre.
+    const user = userEvent.setup();
+    simulerApi({
+      ...base,
+      "GET /academics/classes": {
+        corps: {
+          items: [{ id: "cl-0", display_name: "1re Commerciale" }, COURS.class],
+        },
+      },
+      "GET /assessment/results": ({ recherche }) =>
+        recherche.get("class_id") === COURS.class.id
+          ? { corps: RESULTATS }
+          : {
+              statut: 404,
+              corps: { code: "NOT_FOUND", message: "Classe introuvable." },
+            },
+    });
+    rendreEcran(<EcranResultats />, {
+      url: "/enseignement/resultats",
+      session: { permissions: ["grade.read", "academic.class.read"] },
+    });
+    expect(
+      await screen.findByRole("table", {
+        name: /Points de chaque élève par cours/,
+      }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "Classe" }));
+    expect(
+      (await screen.findAllByRole("option")).map((choix) => choix.textContent),
+    ).toEqual([COURS.class.display_name]);
   });
 
   it("dit quand les cours suivis ne donnent pas toutes les classes", async () => {

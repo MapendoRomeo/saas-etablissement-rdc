@@ -99,6 +99,26 @@ pub struct CategorieBareme {
     /// Maximum de la catégorie au bulletin, pour une période (travaux
     /// journaliers) ou pour le semestre (examen, repêchage).
     pub maximum: Decimal,
+    /// Périodes ou semestres dont le maximum diffère (FR-RCP-012).
+    pub par_periode: Vec<(Uuid, Decimal)>,
+}
+
+impl CategorieBareme {
+    fn maximum_pour(&self, periode: Option<Uuid>) -> Decimal {
+        maximum_pour(self.maximum, &self.par_periode, periode)
+    }
+}
+
+/// Maximum d'une période : le sien s'il est réglé, sinon celui de l'année.
+pub fn maximum_pour(
+    maximum: Decimal,
+    par_periode: &[(Uuid, Decimal)],
+    periode: Option<Uuid>,
+) -> Decimal {
+    par_periode
+        .iter()
+        .find(|(propre, _)| Some(*propre) == periode)
+        .map_or(maximum, |(_, propre)| *propre)
 }
 
 /// Règles applicables à un cours. Les catégories suivent l'ordre du bulletin.
@@ -114,6 +134,26 @@ pub struct Bareme {
 }
 
 impl Bareme {
+    /// Maximum d'une colonne. Le repêchage remplace l'examen : il suit son
+    /// maximum, même quand un semestre a le sien.
+    fn maximum(&self, categorie: &CategorieBareme, periode: Option<Uuid>) -> Decimal {
+        if categorie.nature != Nature::Repechage {
+            return categorie.maximum_pour(periode);
+        }
+        let (propre, annuel) = self
+            .categories
+            .iter()
+            .filter(|c| c.nature == Nature::Examen)
+            .fold((Decimal::ZERO, Decimal::ZERO), |(propre, annuel), c| {
+                (propre + c.maximum_pour(periode), annuel + c.maximum)
+            });
+        if annuel > Decimal::ZERO {
+            canonique(categorie.maximum * propre / annuel)
+        } else {
+            categorie.maximum
+        }
+    }
+
     /// L'élève peut-il être repêché dans ce cours ? Sans note d'examen, son
     /// résultat n'est pas encore établi : il le peut.
     fn ouvre_le_repechage(
@@ -206,6 +246,9 @@ pub struct ResultatCours {
     pub avant_repechage: Option<TotalCours>,
     pub manquantes: u32,
     pub absences: u32,
+    /// Le repêchage existe dans ce barème, mais l'élève a déjà réussi le cours :
+    /// une note de repêchage n'y compterait pas.
+    pub repechage_ferme: bool,
 }
 
 /// Forme stockée d'une valeur calculée ([`PRECISION`] décimales).
@@ -268,14 +311,18 @@ pub struct Etendue {
     /// Période de premier niveau qui porte l'examen ; `None` pour une période
     /// interne à un semestre.
     pub semestre: Option<Uuid>,
+    /// Semestre dont les maxima d'examen s'appliquent, y compris à une période
+    /// interne.
+    racine: Option<Uuid>,
 }
 
 impl Etendue {
-    /// Période interne à un semestre.
-    pub fn periode(id: Uuid) -> Self {
+    /// Période interne au semestre `racine`.
+    pub fn periode(id: Uuid, racine: Option<Uuid>) -> Self {
         Self {
             periodes: vec![id],
             semestre: None,
+            racine,
         }
     }
 
@@ -289,6 +336,7 @@ impl Etendue {
                 periodes
             },
             semestre: Some(id),
+            racine: Some(id),
         }
     }
 
@@ -342,13 +390,14 @@ pub fn resultat_cours(bareme: &Bareme, etendue: &Etendue, epreuves: &[Epreuve]) 
                 Nature::Repechage => RegleAbsence::Exclure,
                 _ => bareme.absence,
             };
-            let points = points_du_groupe(categorie.maximum, &groupe, absence);
+            let maximum = bareme.maximum(categorie, periode.or(etendue.racine));
+            let points = points_du_groupe(maximum, &groupe, absence);
             categories.push(TotalCategorie {
                 categorie: categorie.id,
                 nature: categorie.nature,
                 periode,
                 points,
-                maximum: categorie.maximum,
+                maximum,
                 retenue: points.is_some() && categorie.nature != Nature::Repechage,
                 epreuves: u32::try_from(groupe.len()).unwrap_or(u32::MAX),
                 manquantes: compter(&groupe, Note::Manquante),
@@ -368,7 +417,9 @@ pub fn resultat_cours(bareme: &Bareme, etendue: &Etendue, epreuves: &[Epreuve]) 
     };
     let initial = sommer(&categories);
     // Pour un élève non éligible, le repêchage n'existe pas : ni note, ni colonne.
-    if !bareme.ouvre_le_repechage(&categories, initial.as_ref()) {
+    let repechage_ferme =
+        bareme.repechage.is_some() && !bareme.ouvre_le_repechage(&categories, initial.as_ref());
+    if repechage_ferme {
         categories.retain(|c| c.nature != Nature::Repechage);
     }
     let repeche = bareme
@@ -393,6 +444,7 @@ pub fn resultat_cours(bareme: &Bareme, etendue: &Etendue, epreuves: &[Epreuve]) 
         avant_repechage: if repeche { initial } else { None },
         categories,
         total,
+        repechage_ferme,
     }
 }
 

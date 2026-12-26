@@ -279,6 +279,7 @@ pub async fn generer(
         );
         let identique = ancien.is_some_and(|ancien| {
             ancien.memes_resultats(&contenu)
+                && ancien.template_checksum == contenu.template_checksum
                 && (&ancien.conduct, &ancien.application)
                     == (&contenu.conduct, &contenu.application)
         });

@@ -13,8 +13,8 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat,
 use uuid::Uuid;
 
 use crate::acces::{
-    CoursModifiables, EvaluationCiblee, Fenetre, Usage, cours_introuvable, cours_non_affecte,
-    evaluation_introuvable,
+    CoursModifiables, EvaluationCiblee, Fenetre, Usage, bulletins_de_la_periode, cours_introuvable,
+    evaluation_introuvable, exiger_cours_modifiable,
 };
 use crate::annee::annee_demandee;
 use crate::bareme;
@@ -51,6 +51,9 @@ pub struct Evaluation {
     weight: Decimal,
     status: String,
     published_at: Option<DateTime<Utc>>,
+    hidden_at: Option<DateTime<Utc>>,
+    hidden_reason: Option<String>,
+    published_cards: bool,
     version: i64,
     student_count: i64,
     entered_count: i64,
@@ -58,13 +61,19 @@ pub struct Evaluation {
     missing_count: i64,
 }
 
-/// `$1` établissement ; `$choix` filtre, trie et coupe la page. Les notes se
-/// comptent ensuite, pour les seules évaluations retenues : compter d'abord
-/// parcourait toutes les notes de l'année à chaque affichage. Les élèves arrivés
-/// après l'évaluation n'ont pas de note manquante ; le repêchage ne concerne que
-/// ceux qui le passent.
+/// `$1` établissement ; `$choix` filtre et coupe la page, dans l'ordre de `$rang`.
+/// Les notes se comptent ensuite, pour les seules évaluations retenues : compter
+/// d'abord parcourait toutes les notes de l'année à chaque affichage. Les élèves
+/// arrivés après l'évaluation n'ont pas de note manquante ; le repêchage ne concerne
+/// que ceux qui le passent.
 macro_rules! sql_evaluations {
     ($choix:literal) => {
+        sql_evaluations!(
+            "row_number() OVER (ORDER BY e.evaluation_date, e.created_at, e.id)",
+            $choix
+        )
+    };
+    ($rang:literal, $choix:literal) => {
         concat!(
             "SELECT e.id, e.title, e.class_subject_id, cs.class_id, c.display_name AS class_name,
                     m.id AS subject_id, m.name AS subject_name, e.period_id, p.name AS period_name,
@@ -72,12 +81,22 @@ macro_rules! sql_evaluations {
                     y.status AS year_status, p.grading_open_at, p.grading_close_at,
                     now() AS maintenant, e.category_id, k.name AS category_name, k.kind,
                     e.evaluation_date, e.max_score, e.weight, e.status, e.published_at, e.version,
+                    e.hidden_at, e.hidden_reason,
+                    EXISTS (SELECT 1 ",
+            bulletins_de_la_periode!(),
+            ") AS published_cards,
                     compte.student_count, compte.entered_count, compte.absent_count,
                     compte.missing_count
-             FROM (SELECT e.*
+             FROM (SELECT e.*, ",
+            $rang,
+            " AS rang
                    FROM evaluations e
                    JOIN class_subjects cs
                      ON cs.tenant_id = e.tenant_id AND cs.id = e.class_subject_id
+                   JOIN classes c ON c.tenant_id = cs.tenant_id AND c.id = cs.class_id
+                   JOIN subject_offerings o
+                     ON o.tenant_id = cs.tenant_id AND o.id = cs.subject_offering_id
+                   JOIN subjects m ON m.tenant_id = o.tenant_id AND m.id = o.subject_id
                    WHERE e.tenant_id = $1 ",
             $choix,
             ") e
@@ -108,9 +127,25 @@ macro_rules! sql_evaluations {
                        AND j.class_id = i.class_id) h ON true
                  WHERE i.tenant_id = e.tenant_id AND i.class_id = cs.class_id
                    AND i.status IN ('active', 'completed')) compte
-             ORDER BY e.evaluation_date DESC, e.created_at DESC, e.id"
+             ORDER BY e.rang"
         )
     };
+}
+
+/// Évaluations d'un cours dans ces périodes, de la plus ancienne à la plus récente.
+pub async fn du_cours(
+    op: &mut Operation<'_>,
+    cours: Uuid,
+    periodes: &[Uuid],
+) -> Result<Vec<Evaluation>, ErreurApi> {
+    Ok(sqlx::query_as(sql_evaluations!(
+        "AND e.class_subject_id = $2 AND e.period_id = ANY($3)"
+    ))
+    .bind(op.acteur.tenant_id())
+    .bind(cours)
+    .bind(periodes)
+    .fetch_all(&mut **op)
+    .await?)
 }
 
 impl Evaluation {
@@ -122,6 +157,7 @@ impl Evaluation {
             ouverture: self.grading_open_at,
             fermeture: self.grading_close_at,
             maintenant: self.maintenant,
+            bulletins_publies: self.published_cards,
         }
     }
 
@@ -133,6 +169,14 @@ impl Evaluation {
         self.evaluation_date
     }
 
+    pub fn periode(&self) -> Uuid {
+        self.period_id
+    }
+
+    pub fn est_un_repechage(&self) -> bool {
+        self.kind == Nature::Repechage.code()
+    }
+
     /// Pourquoi la saisie directe est impossible, ou `None`.
     pub fn verrou(&self, modifiables: &CoursModifiables) -> Option<String> {
         let refus = if self.publiee() {
@@ -141,7 +185,7 @@ impl Evaluation {
                 "Notes publiées : une correction se fait note par note, avec un motif.",
             ))
         } else if !modifiables.couvre(self.class_subject_id, self.class_id) {
-            Some(cours_non_affecte())
+            Some(modifiables.refus(self.class_subject_id))
         } else {
             self.fenetre().saisie_ouverte().err()
         };
@@ -166,6 +210,11 @@ impl Evaluation {
             "weight": self.weight,
             "status": self.status,
             "published_at": self.published_at,
+            // Une évaluation publiée compte au bulletin, même masquée aux familles.
+            "visible_to_families": self.publiee() && self.hidden_at.is_none(),
+            "hidden_at": self.hidden_at,
+            "hidden_reason": self.hidden_reason,
+            "in_published_report_cards": self.published_cards,
             "entered_count": self.entered_count,
             "absent_count": self.absent_count,
             "missing_count": self.missing_count,
@@ -191,8 +240,11 @@ pub struct Filtres {
     class_subject_id: Option<Uuid>,
     class_id: Option<Uuid>,
     period_id: Option<Uuid>,
+    /// `open`, `published`, ou `hidden` : publiée, mais masquée aux familles.
     status: Option<String>,
     year_id: Option<Uuid>,
+    /// `date`, `title`, `subject` ou `max`, précédé de `-` pour l'ordre inverse.
+    sort: Option<String>,
 }
 
 /// `GET /assessment/evaluations` : la plus récente d'abord, dans le périmètre.
@@ -212,14 +264,23 @@ pub async fn lister(
     };
     let modifiables = CoursModifiables::charger(&mut op, "grade.update").await?;
     let evaluations: Vec<Evaluation> = sqlx::query_as(sql_evaluations!(
+        "row_number() OVER (ORDER BY
+             CASE $11 WHEN 'title' THEN lower(e.title)
+                      WHEN 'subject' THEN m.name || ' ' || c.display_name END ASC NULLS LAST,
+             CASE $11 WHEN '-title' THEN lower(e.title)
+                      WHEN '-subject' THEN m.name || ' ' || c.display_name END DESC NULLS LAST,
+             CASE $11 WHEN 'max' THEN e.max_score END ASC NULLS LAST,
+             CASE $11 WHEN '-max' THEN e.max_score END DESC NULLS LAST,
+             CASE $11 WHEN 'date' THEN e.evaluation_date END ASC NULLS LAST,
+             e.evaluation_date DESC, e.created_at DESC, e.id)",
         "AND ($2 OR e.class_subject_id = ANY($3))
          AND ($4::uuid IS NULL OR e.class_subject_id = $4)
          AND ($5::uuid IS NULL OR cs.class_id = $5)
          AND ($6::uuid IS NULL OR e.period_id = $6)
-         AND ($7::text IS NULL OR e.status = $7)
+         AND ($7::text IS NULL OR e.status = $7
+              OR ($7 = 'hidden' AND e.hidden_at IS NOT NULL))
          AND ($8::uuid IS NULL OR e.academic_year_id = $8)
-         ORDER BY e.evaluation_date DESC, e.created_at DESC, e.id
-         LIMIT $9 OFFSET $10"
+         ORDER BY rang LIMIT $9 OFFSET $10"
     ))
     .bind(acteur.tenant_id())
     .bind(perimetre.complet)
@@ -231,6 +292,7 @@ pub async fn lister(
     .bind(annee)
     .bind(pagination.limite())
     .bind(pagination.decalage())
+    .bind(filtres.sort.unwrap_or_default())
     .fetch_all(&mut *op)
     .await?;
     let total: i64 = sqlx::query_scalar(
@@ -241,7 +303,8 @@ pub async fn lister(
            AND ($4::uuid IS NULL OR e.class_subject_id = $4)
            AND ($5::uuid IS NULL OR cs.class_id = $5)
            AND ($6::uuid IS NULL OR e.period_id = $6)
-           AND ($7::text IS NULL OR e.status = $7)
+           AND ($7::text IS NULL OR e.status = $7
+                OR ($7 = 'hidden' AND e.hidden_at IS NOT NULL))
            AND ($8::uuid IS NULL OR e.academic_year_id = $8)",
     )
     .bind(acteur.tenant_id())
@@ -323,24 +386,30 @@ struct Periode {
     grading_close_at: Option<DateTime<Utc>>,
     maintenant: DateTime<Utc>,
     a_des_periodes: bool,
+    published_cards: bool,
 }
 
-async fn periode(op: &mut Operation<'_>, id: Uuid) -> Result<Option<Periode>, Echec> {
-    Ok(sqlx::query_as(
+async fn periode(op: &mut Operation<'_>, id: Uuid, classe: Uuid) -> Result<Option<Periode>, Echec> {
+    Ok(sqlx::query_as(concat!(
         "SELECT p.name, p.academic_year_id, p.start_date, p.end_date, p.status,
                 parente.status AS parent_status, y.status AS year_status, p.grading_open_at,
                 p.grading_close_at, now() AS maintenant,
                 EXISTS (SELECT 1 FROM academic_periods f
                         WHERE f.tenant_id = p.tenant_id AND f.parent_period_id = p.id)
-                    AS a_des_periodes
+                    AS a_des_periodes,
+                EXISTS (SELECT 1 ",
+        bulletins_de_la_periode!(),
+        ") AS published_cards
          FROM academic_periods p
          JOIN academic_years y ON y.tenant_id = p.tenant_id AND y.id = p.academic_year_id
          LEFT JOIN academic_periods parente
            ON parente.tenant_id = p.tenant_id AND parente.id = p.parent_period_id
-         WHERE p.tenant_id = $1 AND p.id = $2",
-    )
+         CROSS JOIN (SELECT $3::uuid AS class_id) cs
+         WHERE p.tenant_id = $1 AND p.id = $2"
+    ))
     .bind(op.acteur.tenant_id())
     .bind(id)
+    .bind(classe)
     .fetch_optional(&mut **op)
     .await?)
 }
@@ -383,7 +452,7 @@ async fn controler(op: &mut Operation<'_>, cours: &Cours, valeurs: &Valeurs) -> 
             "weight : indiquez un poids supérieur à zéro, avec deux décimales au plus.".to_string(),
         );
     }
-    let periode = periode(op, valeurs.periode)
+    let periode = periode(op, valeurs.periode, cours.class_id)
         .await?
         .filter(|periode| periode.academic_year_id == cours.academic_year_id);
     match &periode {
@@ -417,7 +486,7 @@ async fn controler(op: &mut Operation<'_>, cours: &Cours, valeurs: &Valeurs) -> 
     };
     if nature == Some(Nature::Continu) && periode.as_ref().is_some_and(|p| p.a_des_periodes) {
         erreurs.push(
-            "period_id : les travaux journaliers se rattachent à une période, pas au semestre."
+            "period_id : choisissez une période à l'intérieur : les travaux journaliers s'y rattachent."
                 .to_string(),
         );
     }
@@ -434,6 +503,7 @@ async fn controler(op: &mut Operation<'_>, cours: &Cours, valeurs: &Valeurs) -> 
         ouverture: periode.grading_open_at,
         fermeture: periode.grading_close_at,
         maintenant: periode.maintenant,
+        bulletins_publies: periode.published_cards,
     }
     .periode_ouverte()?;
     verifier_bareme(op, cours, valeurs.categorie, nature).await
@@ -476,15 +546,13 @@ async fn exiger_cours(
     cours: &Cours,
     permission: &str,
 ) -> Result<(), Echec> {
-    if !op.perimetre(permission).await?.couvre_cours(cours.id) {
-        return Err(cours_introuvable());
-    }
-    if !CoursModifiables::charger(op, permission)
-        .await?
-        .couvre(cours.id, cours.class_id)
-    {
-        return Err(cours_non_affecte());
-    }
+    exiger_cours_modifiable(
+        op,
+        permission,
+        (cours.id, cours.class_id),
+        cours_introuvable,
+    )
+    .await?;
     if !cours.active || cours.class_status == "archived" {
         return Err(Echec::regle(
             "COURSE_INACTIVE",

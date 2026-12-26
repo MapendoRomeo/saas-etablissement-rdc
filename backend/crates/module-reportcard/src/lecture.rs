@@ -12,6 +12,7 @@ use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::acces::{Acces, bulletin_introuvable};
+use crate::appreciations::peut_saisir;
 use crate::calcul::canonique;
 use crate::instantane::{Genre, empreinte};
 
@@ -206,9 +207,19 @@ pub async fn lister(
     .bind(&acces.lecture.eleves)
     .fetch_all(&mut *op)
     .await?;
+    // Le nom du titulaire ne le dirait pas : absent, c'est son remplaçant qui remplit la
+    // grille de conduite.
+    let conduite = match filtres.class_id {
+        Some(classe) => peut_saisir(&mut op, classe).await?,
+        None => false,
+    };
     op.valider().await?;
     let items: Vec<Value> = cartes.iter().map(Carte::json).collect();
-    Ok(Json(json!({ "items": items })).into_response())
+    // Jamais coupée : le total le dit à qui la lit.
+    Ok(
+        Json(json!({ "total": items.len(), "can_appraise": conduite, "items": items }))
+            .into_response(),
+    )
 }
 
 #[derive(Debug, sqlx::FromRow)]

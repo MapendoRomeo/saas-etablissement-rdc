@@ -1,6 +1,7 @@
 //! Données d'une classe et enregistrement de ses résultats (US-11-05).
 //!
-//! Seules les notes publiées comptent. Une classe entière se charge, se calcule
+//! Seules les notes publiées comptent, sauf pour le carnet d'un cours, qui montre où en
+//! est l'enseignant ([`Comptees`]). Une classe entière se charge, se calcule
 //! et s'enregistre en un nombre constant de requêtes, quel que soit son effectif.
 
 use std::collections::{BTreeMap, HashMap};
@@ -72,6 +73,8 @@ pub struct InfoEvaluation {
     pub weight: Decimal,
     pub evaluation_date: NaiveDate,
     pub publiee: bool,
+    /// Son jour est arrivé : avant, aucune note n'y est attendue.
+    passee: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -99,6 +102,16 @@ pub struct Dossier {
     pub calcul: Classe,
 }
 
+/// Notes prises en compte par un calcul.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comptees {
+    /// Ce qui entre au bulletin.
+    Publiees,
+    /// Aussi les évaluations encore en saisie : une moyenne provisoire, jamais
+    /// enregistrée.
+    Toutes,
+}
+
 pub fn classe_introuvable() -> Echec {
     Echec::introuvable("Classe introuvable.")
 }
@@ -110,7 +123,9 @@ impl Dossier {
         classe: Uuid,
         periode: Uuid,
         cours: Option<Uuid>,
+        comptees: Comptees,
     ) -> Result<Self, Echec> {
+        let toutes = comptees == Comptees::Toutes;
         let tenant = op.acteur.tenant_id();
         let classe: InfoClasse = sqlx::query_as(
             "SELECT c.id, c.display_name, c.academic_year_id, c.grade_id, c.section_id,
@@ -190,11 +205,12 @@ impl Dossier {
         let ids_periodes: Vec<Uuid> = periodes.iter().map(|periode| periode.id).collect();
         let ids_eleves: Vec<Uuid> = eleves.iter().map(|eleve| eleve.enrollment_id).collect();
         let evaluations: Vec<InfoEvaluation> = sqlx::query_as(
-            "SELECT id, class_subject_id, period_id, category_id, max_score, weight,
-                    evaluation_date, status = 'published' AS publiee
-             FROM evaluations
-             WHERE tenant_id = $1 AND class_subject_id = ANY($2) AND period_id = ANY($3)
-             ORDER BY evaluation_date, id",
+            "SELECT e.id, e.class_subject_id, e.period_id, e.category_id, e.max_score, e.weight,
+                    e.evaluation_date, e.status = 'published' AS publiee,
+                    e.evaluation_date <= (now() AT TIME ZONE t.timezone)::date AS passee
+             FROM evaluations e CROSS JOIN tenant_courant() t
+             WHERE e.tenant_id = $1 AND e.class_subject_id = ANY($2) AND e.period_id = ANY($3)
+             ORDER BY e.evaluation_date, e.id",
         )
         .bind(tenant)
         .bind(&ids_cours)
@@ -208,7 +224,7 @@ impl Dossier {
                     e.category_id, e.max_score, e.weight, n.score, n.is_absent
              FROM marks n
              JOIN evaluations e ON e.tenant_id = n.tenant_id AND e.id = n.evaluation_id
-                  AND e.status = 'published' AND e.period_id = ANY($4)
+                  AND (e.status = 'published' OR $5) AND e.period_id = ANY($4)
              JOIN class_subjects origine
                ON origine.tenant_id = e.tenant_id AND origine.id = e.class_subject_id
              JOIN class_subjects actuel ON actuel.tenant_id = origine.tenant_id
@@ -221,6 +237,7 @@ impl Dossier {
         .bind(&ids_eleves)
         .bind(&ids_cours)
         .bind(&ids_periodes)
+        .bind(toutes)
         .fetch_all(&mut **op)
         .await?;
 
@@ -249,7 +266,7 @@ impl Dossier {
                 .collect(),
             evaluations: evaluations
                 .iter()
-                .filter(|evaluation| evaluation.publiee)
+                .filter(|evaluation| evaluation.publiee || (toutes && evaluation.passee))
                 .map(|evaluation| EvaluationClasse {
                     id: evaluation.id,
                     cours: evaluation.class_subject_id,
@@ -294,7 +311,9 @@ impl Dossier {
     /// Une période sans parent agrège ses périodes internes.
     pub fn etendue(&self, periode: Uuid) -> Etendue {
         match self.periode(periode) {
-            Some(info) if info.parent_period_id.is_some() => Etendue::periode(periode),
+            Some(info) if info.parent_period_id.is_some() => {
+                Etendue::periode(periode, info.parent_period_id)
+            }
             _ => Etendue::semestre(
                 periode,
                 self.periodes
@@ -497,7 +516,14 @@ pub async fn actualiser_cours(
         reserver(op, *classe).await?;
     }
     for (classe, cours) in cours {
-        let dossier = Dossier::charger(op, classe, evaluation.period_id, Some(cours)).await?;
+        let dossier = Dossier::charger(
+            op,
+            classe,
+            evaluation.period_id,
+            Some(cours),
+            Comptees::Publiees,
+        )
+        .await?;
         dossier.recalculer(op).await?;
     }
     Ok(())

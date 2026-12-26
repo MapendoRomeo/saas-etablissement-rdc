@@ -75,6 +75,27 @@ describe("écran des bulletins d'une classe", () => {
     expect(envois("/report-cards/checks")).toHaveLength(2);
   });
 
+  it("trie la classe entière par résultat, dans les deux sens", async () => {
+    const user = userEvent.setup();
+    const { envois } = rendre({
+      "GET /report-cards": { corps: { items: [bulletin(), MBUYI], total: 2 } },
+    });
+    const tableau = await screen.findByRole("table", {
+      name: "Bulletins de 1re Électronique A",
+    });
+    const noms = () =>
+      within(tableau)
+        .getAllByRole("link")
+        .map((lien) => lien.textContent);
+    expect(noms()).toEqual(["Kabila Aline", "Mbuyi Benoît"]);
+    const titre = within(tableau).getByRole("button", { name: "Résultat" });
+    await user.click(titre);
+    expect(noms()).toEqual(["Mbuyi Benoît", "Kabila Aline"]);
+    await user.click(titre);
+    expect(noms()).toEqual(["Kabila Aline", "Mbuyi Benoît"]);
+    expect(envois("/report-cards"), "rien n'est redemandé").toHaveLength(1);
+  });
+
   it("n'autorise une génération provisoire qu'après confirmation", async () => {
     const user = userEvent.setup();
     const { envois } = rendre({

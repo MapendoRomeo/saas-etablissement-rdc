@@ -99,13 +99,33 @@ export function intitule(bulletin: {
   return bulletin.period?.name ?? "Synthèse annuelle";
 }
 
-export function absences(bilan: Instantane["attendance"]): string {
-  if (bilan.calls === 0) return "Non suivies";
-  return [
-    pluriel(bilan.justified, "justifiée", "justifiées"),
-    pluriel(bilan.absent, "non justifiée", "non justifiées"),
-    pluriel(bilan.late, "retard", "retards"),
-  ].join(", ");
+/**
+ * Titre et texte des absences, comme au PDF. Un cours manqué n'est pas une journée
+ * d'absence : une école qui n'appelle que ses cours lit « Cours manqués ».
+ */
+export function absences({
+  absent,
+  justified,
+  late,
+  calls,
+  absent_lessons = 0,
+  justified_lessons = 0,
+}: Instantane["attendance"]): { titre: string; texte: string } {
+  if (calls === 0) return { titre: "Absences", texte: "Non suivies" };
+  const cours = absent_lessons + justified_lessons;
+  const queDesCours = cours > 0 && cours === absent + justified;
+  const compter = (qualite: string, nombre: number, part: number) => {
+    const accord = `${queDesCours ? "" : "e"}${nombre > 1 ? "s" : ""}`;
+    return `${nombre} ${qualite}${accord}${part > 0 && !queDesCours ? ` dont ${part} cours` : ""}`;
+  };
+  return {
+    titre: queDesCours ? "Cours manqués" : "Absences",
+    texte: [
+      compter("justifié", justified, justified_lessons),
+      compter("non justifié", absent, absent_lessons),
+      pluriel(late, "retard", "retards"),
+    ].join(", "),
+  };
 }
 
 export const REGLES_ANNUELLES = {
@@ -114,7 +134,7 @@ export const REGLES_ANNUELLES = {
     aide: "Tous les points de l'année sur tous les maxima, coefficients compris. Règle de référence.",
   },
   average_semester_percentages: {
-    libelle: "Moyenne des semestres",
-    aide: "Moyenne simple des pourcentages de chaque semestre.",
+    libelle: "Moyenne des parties de l'année",
+    aide: "Moyenne simple des pourcentages de chaque semestre ou trimestre.",
   },
 } as const;

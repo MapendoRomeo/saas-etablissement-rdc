@@ -14,6 +14,7 @@ const REPECHAGE: u128 = 3;
 const P1: u128 = 11;
 const P2: u128 = 12;
 const S1: u128 = 21;
+const S2: u128 = 22;
 
 fn bareme(tj: &str, examen: &str) -> Bareme {
     Bareme {
@@ -22,11 +23,13 @@ fn bareme(tj: &str, examen: &str) -> Bareme {
                 id: id(TJ),
                 nature: Nature::Continu,
                 maximum: d(tj),
+                par_periode: Vec::new(),
             },
             CategorieBareme {
                 id: id(EXAMEN),
                 nature: Nature::Examen,
                 maximum: d(examen),
+                par_periode: Vec::new(),
             },
         ],
         absence: RegleAbsence::Exclure,
@@ -41,6 +44,7 @@ fn avec_repechage(regle: RegleRepechage) -> Bareme {
         id: id(REPECHAGE),
         nature: Nature::Repechage,
         maximum: d("20"),
+        par_periode: Vec::new(),
     });
     bareme.repechage = Some(regle);
     bareme
@@ -85,7 +89,7 @@ fn l_exemple_de_reference_donne_73_89_pour_cent() {
     for (obtenus, maximum, coefficient, pourcentage, points, maximum_pondere) in cours {
         let resultat = resultat_cours(
             &bareme(maximum, "20"),
-            &Etendue::periode(id(P1)),
+            &Etendue::periode(id(P1), Some(id(S1))),
             &[epreuve(P1, TJ, maximum, "1", note(obtenus))],
         );
         assert_eq!(
@@ -136,7 +140,7 @@ fn les_evaluations_sont_ramenees_au_maximum_au_prorata_des_poids() {
     // 12/20 (poids 1) et 45/50 (poids 3) : (0,6 + 3 × 0,9) / 4 = 0,825.
     let resultat = resultat_cours(
         &bareme("10", "20"),
-        &Etendue::periode(id(P1)),
+        &Etendue::periode(id(P1), Some(id(S1))),
         &[
             epreuve(P1, TJ, "20", "1", note("12")),
             epreuve(P1, TJ, "50", "3", note("45")),
@@ -186,8 +190,51 @@ fn le_semestre_agrege_ses_periodes_et_l_examen() {
         ]
     );
     // Chaque période seule ne porte que ses travaux journaliers.
-    let periode = resultat_cours(&bareme, &Etendue::periode(id(P2)), &epreuves);
+    let periode = resultat_cours(&bareme, &Etendue::periode(id(P2), Some(id(S1))), &epreuves);
     assert_eq!(total(&periode), ("8".into(), "10".into(), "80.00".into()));
+}
+
+/// FR-RCP-012 : TJ1 sur 10 et TJ2 sur 20 ; l'examen du second semestre sur 40.
+#[test]
+fn un_maximum_peut_differer_d_une_periode_et_d_un_semestre_a_l_autre() {
+    let mut regles = avec_repechage(RegleRepechage::Remplace);
+    regles.categories[0].par_periode = vec![(id(P2), d("20"))];
+    regles.categories[1].par_periode = vec![(id(S2), d("40"))];
+    let epreuves = [
+        epreuve(P1, TJ, "10", "1", note("7")),
+        epreuve(P2, TJ, "10", "1", note("8")),
+        epreuve(P2, EXAMEN, "20", "1", note("13")),
+    ];
+    // 7/10 + 16/20 + 13/20.
+    let premier = Etendue::semestre(id(S1), vec![id(P1), id(P2)]);
+    let resultat = resultat_cours(&regles, &premier, &epreuves);
+    assert_eq!(total(&resultat), ("36".into(), "50".into(), "72.00".into()));
+    let maxima: Vec<_> = resultat.categories.iter().map(|c| c.maximum).collect();
+    assert_eq!(maxima, [d("10"), d("20"), d("20")]);
+    // La période seule garde le sien, et la première n'a pas bougé.
+    let seule = |periode| {
+        let etendue = Etendue::periode(id(periode), Some(id(S1)));
+        resultat_cours(&regles, &etendue, &epreuves[..2])
+    };
+    assert_eq!(total(&seule(P1)).1, "10");
+    assert_eq!(total(&seule(P2)).1, "20");
+
+    // Le repêchage suit le maximum de l'examen qu'il remplace.
+    let second = Etendue::semestre(id(S2), Vec::new());
+    let epreuves = [
+        epreuve(S2, TJ, "10", "1", note("5")),
+        epreuve(S2, EXAMEN, "20", "1", note("6")),
+        epreuve(S2, REPECHAGE, "20", "1", note("15")),
+    ];
+    let resultat = resultat_cours(&regles, &second, &epreuves);
+    assert_eq!(total(&resultat), ("35".into(), "50".into(), "70.00".into()));
+    let avant = resultat.avant_repechage.expect("total initial");
+    assert_eq!((avant.total, avant.maximum), (d("17"), d("50")));
+    let repechage = resultat.categories.last().expect("repêchage");
+    assert_eq!(
+        (repechage.points, repechage.maximum),
+        (Some(d("30")), d("40"))
+    );
 }
 
 #[test]
@@ -250,7 +297,7 @@ fn un_semestre_sans_periode_interne_porte_ses_travaux_journaliers() {
 fn une_note_manquante_est_signalee_et_jamais_comptee_comme_zero() {
     let resultat = resultat_cours(
         &bareme("10", "20"),
-        &Etendue::periode(id(P1)),
+        &Etendue::periode(id(P1), Some(id(S1))),
         &[
             epreuve(P1, TJ, "20", "1", note("16")),
             epreuve(P1, TJ, "20", "1", Note::Manquante),
@@ -267,10 +314,10 @@ fn une_absence_est_neutralisee_ou_vaut_zero_selon_la_regle() {
         epreuve(P1, TJ, "20", "1", Note::Absent),
     ];
     let mut regles = bareme("10", "20");
-    let neutralisee = resultat_cours(&regles, &Etendue::periode(id(P1)), &epreuves);
+    let neutralisee = resultat_cours(&regles, &Etendue::periode(id(P1), Some(id(S1))), &epreuves);
     assert_eq!(total(&neutralisee).0, "8");
     regles.absence = RegleAbsence::Zero;
-    let zero = resultat_cours(&regles, &Etendue::periode(id(P1)), &epreuves);
+    let zero = resultat_cours(&regles, &Etendue::periode(id(P1), Some(id(S1))), &epreuves);
     assert_eq!(total(&zero).0, "4");
     for resultat in [neutralisee, zero] {
         assert_eq!((resultat.manquantes, resultat.absences), (0, 1));
@@ -282,7 +329,7 @@ fn un_zero_saisi_compte_contrairement_a_une_absence() {
     let calculer = |note: Note| {
         resultat_cours(
             &bareme("10", "20"),
-            &Etendue::periode(id(P1)),
+            &Etendue::periode(id(P1), Some(id(S1))),
             &[epreuve(P1, TJ, "20", "1", note)],
         )
     };
@@ -295,7 +342,11 @@ fn un_zero_saisi_compte_contrairement_a_une_absence() {
 #[test]
 fn un_cours_sans_note_sort_du_total_general() {
     assert_eq!(total_general([]), None);
-    let sans_note = resultat_cours(&bareme("10", "20"), &Etendue::periode(id(P1)), &[]);
+    let sans_note = resultat_cours(
+        &bareme("10", "20"),
+        &Etendue::periode(id(P1), Some(id(S1))),
+        &[],
+    );
     assert_eq!(sans_note.total, None);
     assert_eq!(sans_note.categories.len(), 1, "colonne attendue, vide");
 }
@@ -340,6 +391,7 @@ fn le_repechage_ne_concerne_que_les_eleves_eligibles() {
             .iter()
             .any(|c| c.nature == Nature::Repechage);
         assert_eq!(colonne, resultat.avant_repechage.is_some());
+        assert_eq!(colonne, !resultat.repechage_ferme);
         colonne
     };
     // 15/30 avant repêchage, soit exactement 50 %.
@@ -416,10 +468,14 @@ fn deux_fractions_egales_sont_ex_aequo_quel_que_soit_le_chemin() {
             .iter()
             .map(|(obtenus, maximum)| epreuve(P1, TJ, maximum, "1", note(obtenus)))
             .collect();
-        resultat_cours(&bareme("7", "20"), &Etendue::periode(id(P1)), &epreuves)
-            .total
-            .expect("noté")
-            .pourcentage
+        resultat_cours(
+            &bareme("7", "20"),
+            &Etendue::periode(id(P1), Some(id(S1))),
+            &epreuves,
+        )
+        .total
+        .expect("noté")
+        .pourcentage
     };
     let (tiers, demis) = (
         resultat([("1", "3"), ("2", "3")]),
@@ -515,7 +571,7 @@ fn une_classe_d_un_seul_eleve_est_classee_premiere() {
         evaluations: vec![evaluation(500, 100, 5)],
         notes: vec![note_classe(1, 500, 100, note("11"))],
     };
-    let lignes = calculer_classe(&classe, &Etendue::periode(id(P1)));
+    let lignes = calculer_classe(&classe, &Etendue::periode(id(P1), Some(id(S1))));
     assert_eq!(lignes[0].rang, Some(1));
     let classement = classer_classe(&classe.eleves, &lignes);
     assert_eq!(classement[0].rang, Some(1));
@@ -531,7 +587,7 @@ fn les_notes_attendues_dependent_de_la_date_d_entree() {
         evaluations: vec![evaluation(500, 100, 5), evaluation(501, 100, 12)],
         notes: vec![note_classe(1, 500, 100, note("10"))],
     };
-    let lignes = calculer_classe(&classe, &Etendue::periode(id(P1)));
+    let lignes = calculer_classe(&classe, &Etendue::periode(id(P1), Some(id(S1))));
     assert_eq!(
         lignes[0].resultat.manquantes, 1,
         "présent aux deux, une seule note"
@@ -553,7 +609,7 @@ fn les_notes_de_l_ancienne_classe_suivent_l_eleve() {
         evaluations: vec![evaluation(500, 100, 5)],
         notes: vec![note_classe(2, 900, 100, note("15"))],
     };
-    let ligne = &calculer_classe(&classe, &Etendue::periode(id(P1)))[0];
+    let ligne = &calculer_classe(&classe, &Etendue::periode(id(P1), Some(id(S1))))[0];
     assert_eq!(total(&ligne.resultat).0, "15");
     assert_eq!(ligne.resultat.manquantes, 0);
 }
@@ -568,7 +624,7 @@ fn un_cours_sans_bareme_n_est_pas_calcule() {
         evaluations: vec![evaluation(500, 100, 5)],
         notes: vec![note_classe(1, 500, 100, note("10"))],
     };
-    assert!(calculer_classe(&classe, &Etendue::periode(id(P1))).is_empty());
+    assert!(calculer_classe(&classe, &Etendue::periode(id(P1), Some(id(S1)))).is_empty());
 }
 
 /// 60 élèves × 15 cours × 6 évaluations : 5 400 notes.
@@ -606,7 +662,7 @@ fn une_grande_classe_se_calcule_vite_et_de_facon_deterministe() {
     let mut classe = grande_classe();
     assert_eq!(classe.notes.len(), 5_400);
     let debut = std::time::Instant::now();
-    let lignes = calculer_classe(&classe, &Etendue::periode(id(P1)));
+    let lignes = calculer_classe(&classe, &Etendue::periode(id(P1), Some(id(S1))));
     let classement = classer_classe(&classe.eleves, &lignes);
     let duree = debut.elapsed();
     println!("calcul de 60 × 15 × 6 : {duree:?}");
@@ -620,7 +676,7 @@ fn une_grande_classe_se_calcule_vite_et_de_facon_deterministe() {
     assert_eq!(
         classer_classe(
             &classe.eleves,
-            &calculer_classe(&classe, &Etendue::periode(id(P1)))
+            &calculer_classe(&classe, &Etendue::periode(id(P1), Some(id(S1))))
         ),
         classement
     );

@@ -2,19 +2,28 @@
 
 /**
  * Grille de saisie des notes au clavier (direction artistique § 8.6) : une
- * colonne, aucune animation, l'état de chaque ligne à droite.
+ * colonne de notes, aucune animation, l'état de chaque ligne à droite. Le
+ * commentaire a sa colonne sur un grand écran, et se tape sous le nom ailleurs.
  */
 
 import * as React from "react";
-import { Check, CircleAlert, CircleDashed, LoaderCircle } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  CircleDashed,
+  LoaderCircle,
+  MessageSquarePlus,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { correspond } from "@/features/academic/filtres-url";
 import {
   ABSENT,
   type LigneSaisie,
   type SaisieNotes,
 } from "@/features/assessment/saisie-notes";
-import { enChamp } from "@/features/assessment/outils";
+import { enChamp, pourcentage } from "@/features/assessment/outils";
 import type { NoteEleve } from "@/features/assessment/types";
 import { formatDecimal } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -39,12 +48,12 @@ function voisine(depuis: HTMLElement, pas: number): void {
   cible.select();
 }
 
-function EtatDeLigne({
+export function EtatDeLigne({
   ligne,
-  note,
+  arriveApres,
 }: {
   ligne: LigneSaisie;
-  note: NoteEleve;
+  arriveApres: boolean;
 }) {
   switch (ligne.etat) {
     case "enregistree":
@@ -92,29 +101,35 @@ function EtatDeLigne({
     default:
       return (
         <span className="text-texte-3">
-          {note.joined_after ? "Arrivé après l'évaluation" : "Manquante"}
+          {arriveApres ? "Arrivé après l'évaluation" : "Manquante"}
         </span>
       );
   }
 }
 
-function Conflit({
+export function Conflit({
   ligne,
   nom,
   saisie,
 }: {
   ligne: LigneSaisie;
   nom: string;
-  saisie: SaisieNotes;
+  saisie: Pick<SaisieNotes, "garderServeur" | "imposer">;
 }) {
   const serveur = ligne.serveur;
   if (!serveur) return null;
-  const autre = serveur.is_absent
-    ? "absent"
-    : serveur.score === null
-      ? "aucune note"
-      : enChamp(serveur.score);
-  const mienne = ligne.texte === ABSENT ? "absent" : ligne.texte || "aucune note";
+  const autre = ligne.conflitDeCommentaire
+    ? `« ${serveur.comment ?? "aucun commentaire"} »`
+    : serveur.is_absent
+      ? "absent"
+      : serveur.score === null
+        ? "aucune note"
+        : enChamp(serveur.score);
+  const mienne = ligne.conflitDeCommentaire
+    ? `« ${ligne.commentaire.trim() || "aucun commentaire"} »`
+    : ligne.texte === ABSENT
+      ? "absent"
+      : ligne.texte || "aucune note";
   return (
     <div
       role="alert"
@@ -150,11 +165,78 @@ const EN_TETE =
   "sticky top-13 z-10 h-10 border-b border-separateur bg-fond px-3 text-caption font-medium whitespace-nowrap text-texte-2";
 const CELLULE = "px-3 py-2 align-top";
 
+/** Le nom ou le matricule, sans accents ni casse. */
+export function eleveCorrespond(
+  eleve: { display_name: string; matricule: string },
+  recherche: string,
+): boolean {
+  return correspond(`${eleve.display_name} ${eleve.matricule}`, recherche);
+}
+
+/** Une ligne libre, facultative ; la famille la lit avec la note. */
+function ChampCommentaire({
+  ligne,
+  nom,
+  note,
+  saisie,
+  ...reste
+}: {
+  ligne: LigneSaisie;
+  nom: string;
+  note: NoteEleve;
+  saisie: SaisieNotes;
+} & Pick<React.ComponentProps<"input">, "autoFocus" | "className">) {
+  return (
+    <Input
+      type="text"
+      autoComplete="off"
+      maxLength={500}
+      aria-label={`Commentaire pour ${nom}`}
+      value={ligne.commentaire}
+      readOnly={!note.enrolled || ligne.etat === "conflit"}
+      onChange={(evenement) =>
+        saisie.commenter(ligne.id, evenement.target.value)
+      }
+      {...reste}
+    />
+  );
+}
+
+/** Sous le nom, quand l'écran n'a pas la place d'une colonne. */
+function CommentaireSousLeNom(
+  props: Omit<React.ComponentProps<typeof ChampCommentaire>, "autoFocus">,
+) {
+  const { ligne, nom, note } = props;
+  const [ouvert, setOuvert] = React.useState(false);
+  if (!note.enrolled && !ligne.commentaire) return null;
+  return (
+    <span className="block pt-1.5 xl:hidden">
+      {ouvert ? (
+        <ChampCommentaire {...props} autoFocus />
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOuvert(true)}
+          className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md text-left text-caption font-medium text-texte-2 hover:text-texte-1 pointer-coarse:min-h-11"
+        >
+          <MessageSquarePlus aria-hidden="true" className="size-4 shrink-0" />
+          <span className="min-w-0 break-words">
+            {ligne.commentaire || "Commenter"}
+          </span>
+          <span className="sr-only">, {nom}</span>
+        </button>
+      )}
+    </span>
+  );
+}
+
 export type GrilleSaisieProps = {
   legende: string;
   maximum: number;
   notes: readonly NoteEleve[];
   saisie: SaisieNotes;
+  /** Ne montre que les élèves qui correspondent ; la saisie des autres reste. */
+  recherche?: string;
 };
 
 export function GrilleSaisie({
@@ -162,9 +244,14 @@ export function GrilleSaisie({
   maximum,
   notes,
   saisie,
+  recherche = "",
 }: GrilleSaisieProps) {
   const prefixe = React.useId();
   const bareme = formatDecimal(maximum);
+  // Chacun garde son numéro d'ordre dans la classe.
+  const visibles = notes
+    .map((note, rang) => ({ note, numero: rang + 1 }))
+    .filter(({ note }) => eleveCorrespond(note.student, recherche));
   // Une case cochée par erreur ne doit pas coûter la note qu'elle remplace.
   const avantAbsence = React.useRef<Record<string, string>>({});
 
@@ -207,13 +294,22 @@ export function GrilleSaisie({
       .map((texte) => texte.split("\t")[0]!.trim());
     if (valeurs.length < 2) return;
     evenement.preventDefault();
-    const cibles = notes.slice(index).filter((note) => note.enrolled);
+    const cibles = visibles
+      .slice(index)
+      .filter(({ note }) => note.enrolled)
+      .map(({ note }) => saisie.lignes[note.enrollment_id]);
     valeurs.slice(0, cibles.length).forEach((valeur, rang) => {
-      saisie.saisir(
-        cibles[rang]!.enrollment_id,
-        interpreterFrappe("", valeur),
-      );
+      const cible = cibles[rang];
+      if (cible) saisie.saisir(cible.id, interpreterFrappe("", valeur));
     });
+  }
+
+  if (visibles.length === 0) {
+    return (
+      <p role="status" className="py-6 text-small text-texte-2">
+        Aucun élève ne correspond à « {recherche.trim()} ».
+      </p>
+    );
   }
 
   return (
@@ -226,7 +322,13 @@ export function GrilleSaisie({
       </caption>
       <thead>
         <tr className="text-left">
-          <th scope="col" className={cn(EN_TETE, "hidden w-12 md:table-cell")}>
+          <th
+            scope="col"
+            className={cn(
+              EN_TETE,
+              "hidden w-12 md:table-cell xl:hidden 2xl:table-cell",
+            )}
+          >
             N°
           </th>
           <th scope="col" className={EN_TETE}>
@@ -238,13 +340,19 @@ export function GrilleSaisie({
           <th scope="col" className={cn(EN_TETE, "w-16 text-center md:w-24")}>
             Absent
           </th>
-          <th scope="col" className={cn(EN_TETE, "hidden w-52 md:table-cell")}>
+          <th scope="col" className={cn(EN_TETE, "hidden w-52 xl:table-cell")}>
+            Commentaire
+          </th>
+          <th
+            scope="col"
+            className={cn(EN_TETE, "hidden w-52 md:table-cell xl:w-40")}
+          >
             État
           </th>
         </tr>
       </thead>
       <tbody>
-        {notes.map((note, index) => {
+        {visibles.map(({ note, numero }, index) => {
           const nom = note.student.display_name;
           const ligne = saisie.lignes[note.enrollment_id];
           if (!ligne) return null;
@@ -260,24 +368,34 @@ export function GrilleSaisie({
               <td
                 className={cn(
                   CELLULE,
-                  "hidden pt-5 text-texte-3 tabular group-focus-within/ligne:rounded-l-lg md:table-cell",
+                  "hidden pt-5 text-texte-3 tabular group-focus-within/ligne:rounded-l-lg md:table-cell xl:hidden 2xl:table-cell",
                 )}
               >
-                {index + 1}
+                {numero}
               </td>
               <th
                 scope="row"
                 className={cn(
                   CELLULE,
-                  "text-left font-normal max-md:group-focus-within/ligne:rounded-l-lg",
+                  "text-left font-normal max-md:group-focus-within/ligne:rounded-l-lg xl:max-2xl:group-focus-within/ligne:rounded-l-lg",
                 )}
               >
                 <span className="block text-body font-medium break-words text-texte-1">
                   {nom}
                 </span>
                 <span className="block text-caption text-texte-2 tabular">
+                  {/* Sans colonne pour lui, le numéro d'ordre reste lisible. */}
+                  <span aria-hidden="true" className="hidden xl:max-2xl:inline">
+                    {numero} ·{" "}
+                  </span>
                   {note.student.matricule}
                 </span>
+                {note.remedial_closed_at !== null ? (
+                  <span className="block text-caption font-medium text-alerte">
+                    Pas de repêchage à {pourcentage(note.remedial_closed_at)} :
+                    une note ici ne compterait pas.
+                  </span>
+                ) : null}
                 {invalide ? (
                   <span
                     id={idErreur}
@@ -292,13 +410,19 @@ export function GrilleSaisie({
                 ) : null}
                 <span className="block pt-0.5 text-caption md:hidden">
                   {note.enrolled ? (
-                    <EtatDeLigne ligne={ligne} note={note} />
+                    <EtatDeLigne ligne={ligne} arriveApres={note.joined_after} />
                   ) : (
                     <span className="text-texte-3">
                       N&apos;est plus dans la classe
                     </span>
                   )}
                 </span>
+                <CommentaireSousLeNom
+                  ligne={ligne}
+                  nom={nom}
+                  note={note}
+                  saisie={saisie}
+                />
               </th>
               <td className={cn(CELLULE, "text-right")}>
                 <span className="relative inline-flex rounded-md bg-fond">
@@ -358,6 +482,15 @@ export function GrilleSaisie({
                   />
                 </span>
               </td>
+              <td className={cn(CELLULE, "hidden xl:table-cell")}>
+                <ChampCommentaire
+                  ligne={ligne}
+                  nom={nom}
+                  note={note}
+                  saisie={saisie}
+                  className="h-11"
+                />
+              </td>
               <td
                 className={cn(
                   CELLULE,
@@ -365,7 +498,7 @@ export function GrilleSaisie({
                 )}
               >
                 {note.enrolled ? (
-                  <EtatDeLigne ligne={ligne} note={note} />
+                  <EtatDeLigne ligne={ligne} arriveApres={note.joined_after} />
                 ) : (
                   <span className="text-texte-3">
                     N&apos;est plus dans la classe

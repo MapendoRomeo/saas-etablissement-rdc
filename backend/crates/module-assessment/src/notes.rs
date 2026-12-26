@@ -1,6 +1,8 @@
 //! Grille de saisie, correction d'une note publiée et son historique
 //! (US-11-03, US-11-04).
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
@@ -14,14 +16,29 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::acces::{CoursModifiables, EvaluationCiblee, Usage};
-use crate::dossier;
+use crate::calcul::arrondir_affichage;
+use crate::dossier::{self, Comptees, Dossier};
 use crate::erreurs::{Echec, NOTE_HORS_BORNES, PERIODE_VERROUILLEE};
 use crate::evaluations::{Evaluation, relire};
-use crate::saisie::{Issue, LigneSaisie, LigneTraitee, ecrire_notes, verifier_note};
+use crate::saisie::{
+    COMMENTAIRE_MAX, Issue, LigneSaisie, LigneTraitee, champ_present, ecrire_notes, verifier_note,
+};
 
 const LIGNES_MAX: usize = 300;
 const MOTIF_MIN: usize = 5;
 const MOTIF_MAX: usize = 500;
+
+/// Motif saisi, nettoyé, assez long pour être relu un an plus tard.
+pub fn motif(texte: &str, invite: &str) -> Result<String, ErreurApi> {
+    let texte = texte.trim();
+    if (MOTIF_MIN..=MOTIF_MAX).contains(&texte.chars().count()) {
+        Ok(texte.to_string())
+    } else {
+        Err(ErreurApi::validation(vec![format!(
+            "reason : {invite}, en {MOTIF_MIN} à {MOTIF_MAX} caractères."
+        )]))
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct LigneGrille {
@@ -74,6 +91,35 @@ async fn grille(
     .await?)
 }
 
+/// Élèves qui n'ont pas droit au repêchage, avec leur pourcentage dans le cours : la
+/// note qu'on leur donnerait ne compterait pas.
+async fn exclus_du_repechage(
+    op: &mut Operation<'_>,
+    evaluation: &Evaluation,
+) -> Result<HashMap<Uuid, Decimal>, ErreurApi> {
+    if !evaluation.est_un_repechage() {
+        return Ok(HashMap::new());
+    }
+    let dossier = Dossier::charger(
+        op,
+        evaluation.class_id,
+        evaluation.periode(),
+        Some(evaluation.class_subject_id),
+        Comptees::Publiees,
+    )
+    .await?;
+    // L'éligibilité se juge sur le semestre, premier du dossier.
+    let Some(semestre) = dossier.periodes.first().map(|periode| periode.id) else {
+        return Ok(HashMap::new());
+    };
+    Ok(dossier
+        .calculer(semestre)
+        .into_iter()
+        .filter(|ligne| ligne.resultat.repechage_ferme)
+        .filter_map(|ligne| Some((ligne.inscription, ligne.resultat.total?.pourcentage)))
+        .collect())
+}
+
 async fn repondre(
     op: &mut Operation<'_>,
     id: Uuid,
@@ -83,6 +129,7 @@ async fn repondre(
     let saisie = CoursModifiables::charger(op, "grade.update").await?;
     let verrou = evaluation.verrou(&saisie);
     let eleves = grille(op, &evaluation).await?;
+    let exclus = exclus_du_repechage(op, &evaluation).await?;
     let mut corps = json!({
         "evaluation": evaluation.json(&saisie),
         "editable": verrou.is_none(),
@@ -107,6 +154,8 @@ async fn repondre(
             "enrolled": ligne.inscrit,
             // Arrivé après l'évaluation : sa note n'est pas attendue.
             "joined_after": ligne.entree > evaluation.date(),
+            // Repêchage fermé à cet élève : son pourcentage, au-dessus du seuil.
+            "remedial_closed_at": exclus.get(&ligne.enrollment_id).copied().map(arrondir_affichage),
         })).collect::<Vec<_>>(),
     });
     if let Some(lignes) = lignes {
@@ -210,13 +259,16 @@ pub struct Correction {
     score: Option<Decimal>,
     #[serde(default)]
     is_absent: bool,
+    /// Absent : commentaire inchangé ; nul ou vide : effacé.
+    #[serde(default, deserialize_with = "champ_present")]
+    comment: Option<Option<String>>,
     reason: String,
     version: i64,
 }
 
 /// `POST /assessment/marks/{id}/correct` : seule façon de changer une note
-/// publiée. L'ancienne valeur, l'auteur, le motif et la date sont conservés
-/// (`mark_revisions`), et la famille est prévenue.
+/// publiée, ou son commentaire. L'ancienne valeur, l'auteur, le motif et la date sont
+/// conservés (`mark_revisions`), et la famille est prévenue si elle voit la note.
 pub async fn corriger(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -261,15 +313,22 @@ pub async fn corriger(
             "La saisie de cette période est fermée : adressez-vous à la direction.",
         ));
     }
-    let motif = correction.reason.trim();
-    let mut erreurs = Vec::new();
-    if !(MOTIF_MIN..=MOTIF_MAX).contains(&motif.chars().count()) {
-        erreurs.push(format!(
-            "reason : expliquez la correction en {MOTIF_MIN} à {MOTIF_MAX} caractères."
-        ));
-    }
-    if !erreurs.is_empty() {
-        return Err(ErreurApi::validation(erreurs));
+    let motif = motif(&correction.reason, "expliquez la correction")?;
+    let commentaire = match &correction.comment {
+        None => actuelle.comment.clone(),
+        Some(nouveau) => nouveau
+            .as_deref()
+            .map(str::trim)
+            .filter(|texte| !texte.is_empty())
+            .map(str::to_string),
+    };
+    if commentaire
+        .as_deref()
+        .is_some_and(|texte| texte.chars().count() > COMMENTAIRE_MAX)
+    {
+        return Err(ErreurApi::validation(vec![format!(
+            "comment : {COMMENTAIRE_MAX} caractères au plus."
+        )]));
     }
     verifier_note(
         "score",
@@ -287,20 +346,22 @@ pub async fn corriger(
     if correction.version != actuelle.version {
         return Err(ErreurApi::version_perimee().avec_donnees(json!({
             "mark_id": id, "score": actuelle.score, "is_absent": actuelle.is_absent,
-            "status": actuelle.status, "version": actuelle.version,
+            "comment": actuelle.comment, "status": actuelle.status, "version": actuelle.version,
         })));
     }
-    if correction.score == actuelle.score && correction.is_absent == actuelle.is_absent {
+    let note_changee =
+        correction.score != actuelle.score || correction.is_absent != actuelle.is_absent;
+    if !note_changee && commentaire == actuelle.comment {
         return Err(ErreurApi::validation(vec![
-            "score : la note est déjà enregistrée avec cette valeur.".to_string(),
+            "score : la note est déjà enregistrée avec cette valeur et ce commentaire.".to_string(),
         ]));
     }
     let tenant = acteur.tenant_id();
     sqlx::query(
         "INSERT INTO mark_revisions
              (id, tenant_id, mark_id, old_score, new_score, old_absent, new_absent, reason,
-              changed_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+              changed_by, old_comment, new_comment)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(Uuid::now_v7())
     .bind(tenant)
@@ -309,13 +370,15 @@ pub async fn corriger(
     .bind(correction.score)
     .bind(actuelle.is_absent)
     .bind(correction.is_absent)
-    .bind(motif)
+    .bind(&motif)
     .bind(acteur.user_id())
+    .bind(&actuelle.comment)
+    .bind(&commentaire)
     .execute(&mut *op)
     .await?;
     let (version, modifiee): (i64, DateTime<Utc>) = sqlx::query_as(
         "UPDATE marks
-         SET score = $3, is_absent = $4, status = 'corrected', updated_at = now(),
+         SET score = $3, is_absent = $4, comment = $5, status = 'corrected', updated_at = now(),
              version = version + 1
          WHERE tenant_id = $1 AND id = $2
          RETURNING version, updated_at",
@@ -324,46 +387,63 @@ pub async fn corriger(
     .bind(id)
     .bind(correction.score)
     .bind(correction.is_absent)
+    .bind(&commentaire)
     .fetch_one(&mut *op)
     .await?;
     op.auditer(
         "mark.corrected",
         "mark",
         Some(id),
-        Some(&json!({ "score": actuelle.score, "is_absent": actuelle.is_absent })),
         Some(&json!({
-            "score": correction.score, "is_absent": correction.is_absent, "reason": motif,
+            "score": actuelle.score, "is_absent": actuelle.is_absent, "comment": actuelle.comment,
+        })),
+        Some(&json!({
+            "score": correction.score, "is_absent": correction.is_absent, "comment": commentaire,
+            "reason": motif,
             "evaluation": evaluation.title, "subject": evaluation.subject_name,
             "enrollment_id": actuelle.enrollment_id,
         })),
     )
     .await?;
-    let comptes = comptes_des_eleves(&mut op, tenant, &[actuelle.student_id]).await?;
-    op.notifier(
-        &comptes,
-        &Notification {
-            type_code: "mark.corrected",
-            titre: "Note corrigée",
-            corps: &format!(
-                "{} : une note de « {} » a été corrigée.",
-                evaluation.subject_name, evaluation.title
-            ),
-            lien: Some("/famille"),
-            donnees: json!({ "evaluation_id": evaluation.id, "mark_id": id }),
-        },
-    )
-    .await?;
+    // Masquée aux familles, la note n'a pas à leur être annoncée.
+    let visible = evaluation.hidden_at.is_none();
+    if visible {
+        let comptes = comptes_des_eleves(&mut op, tenant, &[actuelle.student_id]).await?;
+        let objet = if note_changee {
+            "une note"
+        } else {
+            "le commentaire d'une note"
+        };
+        op.notifier(
+            &comptes,
+            &Notification {
+                type_code: "mark.corrected",
+                titre: "Note corrigée",
+                corps: &format!(
+                    "{} : {objet} de « {} » a été corrigé{}.",
+                    evaluation.subject_name,
+                    evaluation.title,
+                    if note_changee { "e" } else { "" }
+                ),
+                lien: Some("/famille"),
+                donnees: json!({ "evaluation_id": evaluation.id, "mark_id": id }),
+            },
+        )
+        .await?;
+    }
     dossier::actualiser_cours(&mut op, &evaluation).await?;
-    // Un bulletin déjà publié ne change pas : il se corrige par avenant.
+    // Un bulletin déjà publié ne change pas : il se corrige par avenant. Il ne porte
+    // pas les commentaires.
     let bulletins: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM report_cards
-         WHERE tenant_id = $1 AND enrollment_id = $2 AND status = 'published'
+         WHERE tenant_id = $1 AND enrollment_id = $2 AND status = 'published' AND $5
            AND (period_id IS NULL OR period_id = $3 OR period_id = $4)",
     )
     .bind(tenant)
     .bind(actuelle.enrollment_id)
     .bind(evaluation.period_id)
     .bind(evaluation.parent_period_id)
+    .bind(note_changee)
     .fetch_one(&mut *op)
     .await?;
     op.valider().await?;
@@ -373,11 +453,12 @@ pub async fn corriger(
         "enrollment_id": actuelle.enrollment_id,
         "score": correction.score,
         "is_absent": correction.is_absent,
-        "comment": actuelle.comment,
+        "comment": commentaire,
         "status": "corrected",
         "version": version,
         "updated_at": modifiee,
         "published_report_cards": bulletins,
+        "family_notified": visible,
     }))
     .into_response())
 }
@@ -389,6 +470,8 @@ struct Revision {
     new_score: Option<Decimal>,
     old_absent: bool,
     new_absent: bool,
+    old_comment: Option<String>,
+    new_comment: Option<String>,
     reason: String,
     changed_by: Uuid,
     label: Option<String>,
@@ -410,8 +493,8 @@ pub async fn historique(
         .await
         .map_err(masquer)?;
     let revisions: Vec<Revision> = sqlx::query_as(
-        "SELECT r.id, r.old_score, r.new_score, r.old_absent, r.new_absent, r.reason,
-                r.changed_by, l.label, r.changed_at
+        "SELECT r.id, r.old_score, r.new_score, r.old_absent, r.new_absent, r.old_comment,
+                r.new_comment, r.reason, r.changed_by, l.label, r.changed_at
          FROM mark_revisions r
          LEFT JOIN libelles_comptes(ARRAY(
              SELECT DISTINCT changed_by FROM mark_revisions
@@ -427,7 +510,7 @@ pub async fn historique(
     Ok(Json(json!({
         "mark": {
             "mark_id": id, "score": note.score, "is_absent": note.is_absent,
-            "status": note.status, "version": note.version,
+            "comment": note.comment, "status": note.status, "version": note.version,
         },
         "items": revisions.iter().map(|revision| json!({
             "id": revision.id,
@@ -435,6 +518,8 @@ pub async fn historique(
             "new_score": revision.new_score,
             "old_absent": revision.old_absent,
             "new_absent": revision.new_absent,
+            "old_comment": revision.old_comment,
+            "new_comment": revision.new_comment,
             "reason": revision.reason,
             "changed_by": { "user_id": revision.changed_by, "label": revision.label },
             "changed_at": revision.changed_at,

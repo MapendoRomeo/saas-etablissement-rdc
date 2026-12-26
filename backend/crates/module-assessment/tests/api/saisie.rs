@@ -450,3 +450,87 @@ async fn un_eleve_arrive_apres_l_evaluation_n_a_pas_de_note_manquante() {
         .await;
     assert_eq!(ligne(&corps, "Tshibangu David")["score"], "8.00");
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_remplacant_saisit_les_notes_et_la_personne_remplacee_les_lit() {
+    let contexte = Contexte::nouveau().await;
+    let ecole = &contexte.ecole;
+    let maths = ecole.cours_a[0];
+    let (joel, joel_id) = contexte.banc.enseignant("Mwamba", "Joël", "ENS-C").await;
+    let interrogation = contexte.creer(&ecole.enseignant, maths, json!({})).await;
+    let notes = format!("/evaluations/{interrogation}/marks");
+    let marques = || Some(json!({ "marks": contexte.lignes(&["9"]) }));
+    let (statut, _) = contexte.appeler("PUT", &notes, &joel, marques()).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "avant le remplacement");
+
+    let remplacement = contexte
+        .banc
+        .remplacer(
+            (ecole.classe_a, Some(maths)),
+            ecole.enseignant_id,
+            joel_id,
+            (0, 3),
+        )
+        .await;
+    contexte.noter(&joel, interrogation, &["9", "14"]).await;
+    contexte
+        .creer(&joel, maths, json!({ "title": "Interrogation 2" }))
+        .await;
+    // Elle lit tout, et n'écrit plus : le refus le dit, au lieu de nier l'évaluation.
+    let (statut, lues) = contexte
+        .appeler("GET", &notes, &ecole.enseignant, None)
+        .await;
+    assert_eq!((statut, &lues["editable"]), (StatusCode::OK, &json!(false)));
+    for (methode, chemin, corps) in [
+        ("PUT", notes.as_str(), marques()),
+        ("POST", "/evaluations", Some(contexte.evaluation(maths))),
+    ] {
+        let (statut, refus) = contexte
+            .appeler(methode, chemin, &ecole.enseignant, corps)
+            .await;
+        assert_eq!(statut, StatusCode::FORBIDDEN, "{refus}");
+        assert!(
+            refus["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Quelqu'un vous remplace en ce moment")),
+            "{refus}"
+        );
+    }
+    // Son autre cours lui reste.
+    contexte
+        .creer(&ecole.enseignant, ecole.cours_a[1], json!({}))
+        .await;
+
+    // La direction relance la personne qui peut saisir.
+    let (statut, manquantes) = contexte
+        .appeler("GET", "/missing-marks", &contexte.banc.directeur, None)
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{manquantes}");
+    let de_maths = manquantes["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|ligne| ligne["class_subject_id"] == json!(maths))
+        .map(|ligne| ligne["teacher"]["display_name"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(de_maths, [json!("Mwamba Joël"), json!("Mwamba Joël")]);
+
+    // Le lendemain du dernier jour, tout revient.
+    let fin = contexte.banc.jour(-1).await;
+    sqlx::query(
+        "UPDATE assignment_replacements SET start_date = $3, end_date = $3
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(contexte.banc.tenant)
+    .bind(remplacement)
+    .bind(fin)
+    .execute(&contexte.banc.admin)
+    .await
+    .expect("fin du remplacement");
+    let (statut, _) = contexte.appeler("GET", &notes, &joel, None).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND);
+    contexte
+        .noter(&ecole.enseignant, interrogation, &["", "", "12"])
+        .await;
+}

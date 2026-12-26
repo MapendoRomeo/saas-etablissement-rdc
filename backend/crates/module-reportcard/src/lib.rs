@@ -2,14 +2,16 @@
 //!
 //! Chaîne : [`dossier`] lit les données d'une classe, [`composition`] en tire
 //! les instantanés (sans base), [`generation`] les écrit, [`publication`] les
-//! fige, [`pdf`] les imprime. Tout ce qu'un bulletin affiche est dans son
-//! instantané ([`instantane`]).
+//! fige, [`pdf`] les imprime, [`verification`] dit au public si un papier est
+//! authentique. Tout ce qu'un bulletin affiche est dans son instantané
+//! ([`instantane`]).
 
 use axum::Router;
 use axum::routing::{get, post, put};
 use socle::AppState;
 
 mod acces;
+mod appreciations;
 pub mod calcul;
 mod composition;
 mod controles;
@@ -20,6 +22,8 @@ mod lecture;
 mod modele;
 pub mod pdf;
 mod publication;
+mod qr;
+mod verification;
 
 /// Routes du module, assemblées par le binaire `api`.
 pub fn routes() -> Router<AppState> {
@@ -35,11 +39,19 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/report-cards/template",
             get(modele::lire).put(modele::enregistrer),
         )
+        .route(
+            "/api/v1/report-cards/appraisals",
+            get(appreciations::lire_classe).put(appreciations::saisir_classe),
+        )
+        .route(
+            "/api/v1/report-card-verifications/{code}",
+            get(verification::verifier),
+        )
         .route("/api/v1/report-cards/{id}", get(lecture::lire))
         .route("/api/v1/report-cards/{id}/pdf", get(pdf::imprimer))
         .route(
             "/api/v1/report-cards/{id}/appraisal",
-            put(publication::saisir_appreciation),
+            put(appreciations::saisir),
         )
         .route(
             "/api/v1/report-cards/{id}/amend",
