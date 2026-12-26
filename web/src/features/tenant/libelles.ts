@@ -23,12 +23,38 @@ export const STATUTS_PERIODE: Record<StatutPeriode, string> = {
   locked: "Verrouillée",
 };
 
-export const TYPES_PERIODE: Record<TypePeriode, string> = {
-  semester: "Semestre",
-  trimester: "Trimestre",
-  term: "Période",
-  custom: "Autre",
-};
+/** Grandes parties d'une année, dans les mots de l'école. */
+export const DECOUPAGES = {
+  semester: {
+    choix: "Semestres",
+    nom: "Semestre",
+    ajouter: "Ajouter un semestre",
+    proposer: "Proposer deux semestres de deux périodes",
+    aide: "Chaque semestre contient ses périodes, sans chevauchement.",
+  },
+  trimester: {
+    choix: "Trimestres",
+    nom: "Trimestre",
+    ajouter: "Ajouter un trimestre",
+    proposer: "Proposer trois trimestres de deux périodes",
+    aide: "Chaque trimestre contient ses périodes, sans chevauchement.",
+  },
+  custom: {
+    choix: "Autre",
+    nom: "Nom",
+    ajouter: "Ajouter une partie de l'année",
+    proposer: null,
+    aide: "Nommez vous-même les parties de l'année. Chacune peut contenir des périodes, sans chevauchement.",
+  },
+} as const;
+
+export type Decoupage = keyof typeof DECOUPAGES;
+
+/** Découpage d'une année d'après ses parties ; une période seule se nomme librement. */
+export function decoupageDe(types: readonly TypePeriode[]): Decoupage {
+  const [premier = "semester"] = types;
+  return premier === "term" ? "custom" : premier;
+}
 
 /** « Du 7 septembre 2026 au 2 juillet 2027 ». */
 export function intervalleLong(debut: string, fin: string): string {

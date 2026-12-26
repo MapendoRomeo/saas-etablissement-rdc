@@ -21,13 +21,25 @@ import {
   texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
+import { Alerte } from "@/components/patterns/alerte";
 import {
   BarreActions,
   useAvertissementSortie,
 } from "@/components/patterns/barre-actions";
+import { ChoixSegmente } from "@/components/patterns/choix-segmente";
 import { SectionPage } from "@/components/patterns/page";
 import { Button } from "@/components/ui/button";
-import type { Annee, ModeleAnnee, PeriodeProposee } from "@/features/tenant/types";
+import {
+  DECOUPAGES,
+  decoupageDe,
+  type Decoupage,
+} from "@/features/tenant/libelles";
+import type {
+  Annee,
+  ModeleAnnee,
+  PeriodeProposee,
+  TypePeriode,
+} from "@/features/tenant/types";
 import { useLecture } from "@/lib/api/requetes";
 import { cn } from "@/lib/utils";
 
@@ -168,8 +180,21 @@ function Dates({ prefixe }: { prefixe: string }) {
 
 const DATE_COMPLETE = /^(19|20)\d{2}-\d{2}-\d{2}$/;
 
+const SEGMENTS = Object.entries(DECOUPAGES).map(([valeur, { choix }]) => ({
+  valeur,
+  libelle: choix,
+}));
+
+const partieVide = (type: Decoupage) => ({
+  period_type: type,
+  name: "",
+  start_date: "",
+  end_date: "",
+  periods: [],
+});
+
 function Periodes() {
-  const { control, getValues } = useFormContext<SaisieCalendrier>();
+  const { control, getValues, setValue } = useFormContext<SaisieCalendrier>();
   const { fields, append, remove, replace } = useFieldArray({
     control,
     name: "periods",
@@ -181,9 +206,18 @@ function Periodes() {
   const nouvelles = fields.every((periode) => !periode.id);
   const datesValides =
     DATE_COMPLETE.test(debut) && DATE_COMPLETE.test(fin) && debut < fin;
+  const [decoupage, setDecoupage] = React.useState(() =>
+    decoupageDe(getValues("periods").map((p) => p.period_type as TypePeriode)),
+  );
+  const mots = DECOUPAGES[decoupage];
   const modele = useLecture<ModeleAnnee>(
-    nouvelles && datesValides ? "/academics/years/template" : null,
-    { parametres: { start_date: debut, end_date: fin }, fraicheur: Infinity },
+    nouvelles && datesValides && mots.proposer
+      ? "/academics/years/template"
+      : null,
+    {
+      parametres: { start_date: debut, end_date: fin, division: decoupage },
+      fraicheur: Infinity,
+    },
   );
 
   // Les périodes proposées suivent les dates de l'année tant que personne ne
@@ -205,13 +239,30 @@ function Periodes() {
     if (intactes) appliquer(modele.data);
   }, [modele.data, nouvelles, getValues, appliquer]);
 
+  function changerDecoupage(choix: string) {
+    const suivant = choix as Decoupage;
+    setDecoupage(suivant);
+    if (!nouvelles) {
+      // Déjà enregistrées, les parties gardent leurs noms et leurs dates.
+      fields.forEach((_, rang) =>
+        setValue(`periods.${rang}.period_type`, suivant, { shouldDirty: true }),
+      );
+    } else {
+      // Rien ne reste de l'ancien découpage, même si aucune proposition n'arrive. Elle
+      // remplit la partie vide, jamais ce que l'école y a déjà écrit.
+      const vide = [partieVide(suivant)];
+      proposees.current = JSON.stringify(vide);
+      replace(vide);
+    }
+  }
+
   return (
     <SectionPage
       titre="Périodes"
       aide={
-        nouvelles && fields.length > 0
+        nouvelles && fields.length > 0 && mots.proposer && !modele.error
           ? "Dates calculées d'après celles de l'année. Ajustez-les selon votre calendrier."
-          : "Chaque semestre contient ses périodes, sans chevauchement."
+          : mots.aide
       }
       actions={
         nouvelles && modele.data ? (
@@ -224,45 +275,69 @@ function Periodes() {
           >
             {fields.length > 0
               ? "Recalculer les dates"
-              : "Proposer deux semestres de deux périodes"}
+              : mots.proposer}
           </Button>
         ) : null
       }
       className="gap-6"
     >
-      {fields.map((semestre, rang) => (
-        <Semestre
-          key={semestre.cle}
+      <ChoixSegmente
+        libelle="Découpage de l'année"
+        segments={SEGMENTS}
+        valeur={decoupage}
+        surChangement={changerDecoupage}
+        className="self-start"
+      />
+      {modele.error ? (
+        <Alerte
+          ton="attention"
+          titre={modele.error.message}
+          action={
+            modele.error.statut === 422 ? undefined : (
+              <Button
+                variant="secondary"
+                loading={modele.isFetching}
+                loadingText="Calcul…"
+                onClick={() => void modele.refetch()}
+              >
+                Réessayer
+              </Button>
+            )
+          }
+        >
+          Aucune date n&apos;est proposée pour les périodes : indiquez-les
+          vous-même.
+        </Alerte>
+      ) : null}
+      {fields.map((partie, rang) => (
+        <Partie
+          key={partie.cle}
           rang={rang}
-          surRetrait={semestre.id ? undefined : () => remove(rang)}
+          libelle={mots.nom}
+          surRetrait={partie.id ? undefined : () => remove(rang)}
         />
       ))}
       <div>
         <Button
           variant="secondary"
-          onClick={() =>
-            append({
-              period_type: "semester",
-              name: "",
-              start_date: "",
-              end_date: "",
-              periods: [],
-            })
-          }
+          onClick={() => append(partieVide(decoupage))}
         >
           <Plus aria-hidden="true" className="size-4.5" />
-          Ajouter un semestre
+          {mots.ajouter}
         </Button>
       </div>
     </SectionPage>
   );
 }
 
-function Semestre({
+/** Un semestre, un trimestre ou une partie que l'école nomme, et ses périodes. */
+function Partie({
   rang,
+  libelle,
   surRetrait,
 }: {
   rang: number;
+  libelle: string;
   surRetrait?: () => void;
 }) {
   const { control } = useFormContext<SaisieCalendrier>();
@@ -273,13 +348,14 @@ function Semestre({
   });
   const nom = useWatch({ control, name: `periods.${rang}.name` });
   const prefixe = `periods.${rang}.`;
-  const appellation = nom || `Semestre ${rang + 1}`;
+  const appellation =
+    nom || `${libelle === "Nom" ? "Partie" : libelle} ${rang + 1}`;
   return (
     <fieldset className="flex flex-col gap-4 border-t border-separateur pt-5">
       <legend className="sr-only">{appellation}</legend>
       <LignePeriode
         prefixe={prefixe}
-        libelle="Semestre"
+        libelle={libelle}
         appellation={appellation}
         surRetrait={surRetrait}
       />

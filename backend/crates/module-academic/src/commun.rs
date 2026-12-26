@@ -81,6 +81,26 @@ where
     }
 }
 
+/// Tri demandé, `champ` ou `-champ` (FR-API-003) : la clé et `true` s'il est
+/// décroissant. Sans demande, l'ordre de la liste ne change pas.
+pub fn tri<'a>(
+    demande: Option<&'a str>,
+    champs: &[&str],
+) -> Result<Option<(&'a str, bool)>, ErreurApi> {
+    let Some(demande) = demande.filter(|champ| !champ.is_empty()) else {
+        return Ok(None);
+    };
+    let champ = demande.strip_prefix('-').unwrap_or(demande);
+    if champs.contains(&champ) {
+        Ok(Some((champ, champ.len() < demande.len())))
+    } else {
+        Err(ErreurApi::validation(vec![format!(
+            "sort : choisissez {}.",
+            champs.join(", ")
+        )]))
+    }
+}
+
 /// Règle métier (`422`) rattachée à un champ du formulaire.
 pub fn regle_champ(code: &'static str, champ: &str, message: &str) -> ErreurApi {
     ErreurApi::regle(code, message.to_string()).avec_details(vec![format!("{champ} : {message}")])
@@ -310,6 +330,17 @@ mod tests {
         ] {
             assert!(coefficient(valeur.clone()).is_err(), "{valeur}");
         }
+    }
+
+    #[test]
+    fn un_tri_suit_un_champ_connu_dans_un_sens_ou_dans_l_autre() {
+        let champs = ["name", "code"];
+        assert_eq!(tri(None, &champs).ok(), Some(None));
+        assert_eq!(tri(Some(""), &champs).ok(), Some(None));
+        assert_eq!(tri(Some("name"), &champs).ok(), Some(Some(("name", false))));
+        assert_eq!(tri(Some("-code"), &champs).ok(), Some(Some(("code", true))));
+        assert!(tri(Some("--code"), &champs).is_err());
+        assert!(tri(Some("tenant_id"), &champs).is_err());
     }
 
     #[test]

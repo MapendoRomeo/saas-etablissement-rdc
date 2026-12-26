@@ -30,6 +30,8 @@ struct Cycle {
     sequence: i32,
     active: bool,
     version: i64,
+    /// Années clôturées qui s'en servent : un nouveau nom s'y lira aussi (BR-ACD-09).
+    closed_years: Vec<String>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -45,6 +47,7 @@ struct Grade {
     section_ids: Vec<Uuid>,
     /// Classes non archivées d'une année en préparation ou en cours.
     class_count: i64,
+    closed_years: Vec<String>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -58,15 +61,24 @@ struct Section {
     version: i64,
     grade_ids: Vec<Uuid>,
     class_count: i64,
+    closed_years: Vec<String>,
 }
 
 async fn charger_cycles(op: &mut Operation<'_>, id: Option<Uuid>) -> Result<Vec<Cycle>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     Ok(sqlx::query_as(
-        "SELECT id, education_level_id, code, name, sequence, active, version
-         FROM cycles
-         WHERE tenant_id = $1 AND ($2::uuid IS NULL OR id = $2)
-         ORDER BY sequence, name",
+        "SELECT k.id, k.education_level_id, k.code, k.name, k.sequence, k.active, k.version,
+                ARRAY(SELECT y.name FROM academic_years y
+                       WHERE y.tenant_id = k.tenant_id AND y.status IN ('closed', 'archived')
+                         AND EXISTS (SELECT 1 FROM classes c
+                                       JOIN grades g
+                                         ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
+                                      WHERE c.tenant_id = y.tenant_id
+                                        AND c.academic_year_id = y.id AND g.cycle_id = k.id)
+                       ORDER BY y.start_date DESC) AS closed_years
+         FROM cycles k
+         WHERE k.tenant_id = $1 AND ($2::uuid IS NULL OR k.id = $2)
+         ORDER BY k.sequence, k.name",
     )
     .bind(tenant_id)
     .bind(id)
@@ -88,7 +100,13 @@ async fn charger_grades(op: &mut Operation<'_>, id: Option<Uuid>) -> Result<Vec<
                     ON y.tenant_id = c.tenant_id AND y.id = c.academic_year_id
                   WHERE c.tenant_id = g.tenant_id AND c.grade_id = g.id
                     AND c.status <> 'archived' AND y.status IN ('planned', 'active'))
-                    AS class_count
+                    AS class_count,
+                ARRAY(SELECT y.name FROM academic_years y
+                       WHERE y.tenant_id = g.tenant_id AND y.status IN ('closed', 'archived')
+                         AND EXISTS (SELECT 1 FROM classes c
+                                      WHERE c.tenant_id = y.tenant_id
+                                        AND c.academic_year_id = y.id AND c.grade_id = g.id)
+                       ORDER BY y.start_date DESC) AS closed_years
          FROM grades g
          WHERE g.tenant_id = $1 AND ($2::uuid IS NULL OR g.id = $2)
          ORDER BY g.sequence, g.name",
@@ -115,7 +133,13 @@ async fn charger_sections(
                     ON y.tenant_id = c.tenant_id AND y.id = c.academic_year_id
                   WHERE c.tenant_id = s.tenant_id AND c.section_id = s.id
                     AND c.status <> 'archived' AND y.status IN ('planned', 'active'))
-                    AS class_count
+                    AS class_count,
+                ARRAY(SELECT y.name FROM academic_years y
+                       WHERE y.tenant_id = s.tenant_id AND y.status IN ('closed', 'archived')
+                         AND EXISTS (SELECT 1 FROM classes c
+                                      WHERE c.tenant_id = y.tenant_id
+                                        AND c.academic_year_id = y.id AND c.section_id = s.id)
+                       ORDER BY y.start_date DESC) AS closed_years
          FROM sections s
          WHERE s.tenant_id = $1 AND ($2::uuid IS NULL OR s.id = $2)
          ORDER BY s.sequence, s.name",

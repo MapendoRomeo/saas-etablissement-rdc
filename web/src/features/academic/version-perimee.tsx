@@ -25,7 +25,14 @@ export function useRelecture(): (erreur: ErreurApi) => void {
  * Quelqu'un d'autre a enregistré pendant la saisie. Relire les données change
  * la version de l'élément, donc la clé du formulaire, qui repart à neuf.
  */
-export function VersionPerimee({ erreur }: { erreur: ErreurApi | null }) {
+export function VersionPerimee({
+  erreur,
+  chemin = "/academics",
+}: {
+  erreur: ErreurApi | null;
+  /** Ce qui se relit pour connaître la version actuelle. */
+  chemin?: string;
+}) {
   const invalider = useInvalider();
   const [enCours, setEnCours] = React.useState(false);
   if (erreur?.code !== CONFLIT_VERSION) return null;
@@ -40,7 +47,7 @@ export function VersionPerimee({ erreur }: { erreur: ErreurApi | null }) {
           loadingText="Chargement…"
           onClick={() => {
             setEnCours(true);
-            void invalider("/academics").finally(() => setEnCours(false));
+            void invalider(chemin).finally(() => setEnCours(false));
           }}
         >
           Charger la version actuelle

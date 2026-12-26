@@ -14,6 +14,8 @@ export type Grade = {
   section_ids: string[];
   /** Classes en cours ou en préparation. */
   class_count: number;
+  /** Années clôturées qui s'en servent : un nouveau nom s'y lira aussi. */
+  closed_years: string[];
 };
 
 export type Cycle = {
@@ -24,6 +26,7 @@ export type Cycle = {
   sequence: number;
   active: boolean;
   version: number;
+  closed_years: string[];
   grades: Grade[];
 };
 
@@ -44,6 +47,7 @@ export type Section = {
   version: number;
   grade_ids: string[];
   class_count: number;
+  closed_years: string[];
 };
 
 export type Structure = { levels: Niveau[]; sections: Section[] };
@@ -56,12 +60,16 @@ export type StatutClasse = "planned" | "active" | "locked" | "archived";
 export type Classe = {
   id: string;
   display_name: string;
+  /** Choisi à la main, et non composé selon le modèle de l'école. */
+  custom_name: boolean;
   academic_year_id: string;
   year: { id: string; name: string; status: string };
   level_code: CodeNiveau;
   grade: Reference;
   section: Reference | null;
   campus: Reference | null;
+  /** Sur un seul site, le nom du campus n'apprend rien. */
+  several_campuses: boolean;
   parallel_code: string;
   capacity: number | null;
   status: StatutClasse;
@@ -88,6 +96,7 @@ export type Matiere = {
   active: boolean;
   version: number;
   offering_count: number;
+  closed_years: string[];
 };
 
 export type Offre = {

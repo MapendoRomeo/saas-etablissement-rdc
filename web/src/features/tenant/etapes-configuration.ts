@@ -33,7 +33,7 @@ const LIBELLES: Record<string, Libelles> = {
     unite: ["année", "années"],
   },
   periods: {
-    but: "Les semestres et les périodes où se saisissent les notes.",
+    but: "Le découpage de l'année où se saisissent les notes.",
     action: "Définir les périodes",
     unite: ["période", "périodes"],
   },
@@ -56,6 +56,27 @@ const LIBELLES: Record<string, Libelles> = {
     but: "Les maxima, les seuils et les appréciations.",
     action: "Régler la notation",
     unite: ["barème", "barèmes"],
+  },
+  staff: {
+    but: "Les enseignants et les cours qu'ils donnent.",
+    action: "Ajouter le personnel",
+    unite: ["membre du personnel", "membres du personnel"],
+  },
+  students: {
+    but: "Les élèves, leurs parents et leur classe.",
+    action: "Inscrire les élèves",
+    unite: ["élève inscrit", "élèves inscrits"],
+  },
+  timetable: {
+    but: "Les heures de cours de chaque classe.",
+    action: "Préparer l'emploi du temps",
+    unite: ["emploi du temps publié", "emplois du temps publiés"],
+  },
+  first_period: {
+    but: "Les enseignants saisissent leurs notes dès qu'elle est ouverte.",
+    action: "Ouvrir la période",
+    // Une période close depuis compte encore : elle n'est plus « ouverte ».
+    unite: ["période commencée", "périodes commencées"],
   },
   fees: {
     but: "Le minerval et les autres frais, avec leurs échéances.",

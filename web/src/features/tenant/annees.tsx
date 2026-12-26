@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { CalendarDays, CalendarX2, LockOpen } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
@@ -19,7 +20,11 @@ import {
   type DemandeMotif,
 } from "@/features/tenant/dialogue-motif";
 import { Frise } from "@/features/tenant/frise";
-import { STATUTS_ANNEE, intervalleLong } from "@/features/tenant/libelles";
+import {
+  STATUTS_ANNEE,
+  dateCourte,
+  intervalleLong,
+} from "@/features/tenant/libelles";
 import {
   LECTURES_CALENDRIER,
   TableauPeriodes,
@@ -112,6 +117,30 @@ export function EcranAnnees() {
         }
       </EtatLecture>
     </CorpsPage>
+  );
+}
+
+/** Des jours hors de toute période : normal en vacances, sinon à corriger. */
+function Trous({ annee }: { annee: Annee }) {
+  const trous = annee.gaps ?? [];
+  if (trous.length === 0) return null;
+  return (
+    <Alerte ton="attention" titre="Des jours ne sont dans aucune période.">
+      <ul className="flex flex-col gap-0.5">
+        {trous.map((trou) => (
+          <li key={trou.start_date + trou.after}>
+            {trou.start_date === trou.end_date
+              ? `Le ${dateCourte(trou.start_date)}`
+              : `Du ${dateCourte(trou.start_date)} au ${dateCourte(trou.end_date)}`}
+            , entre « {trou.after} » et « {trou.before} ».
+          </li>
+        ))}
+      </ul>
+      <p>
+        C&apos;est normal pour des vacances. Sinon, modifiez le calendrier : une
+        évaluation de ces jours-là ne compterait nulle part.
+      </p>
+    </Alerte>
   );
 }
 
@@ -246,6 +275,7 @@ function Calendrier({
         />
       ) : (
         <>
+          {gerable && modifiable ? <Trous annee={annee} /> : null}
           <Frise annee={annee} />
           <TableauPeriodes annee={annee} gerable={gerable} />
         </>

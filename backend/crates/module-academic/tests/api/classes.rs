@@ -426,3 +426,81 @@ async fn une_classe_vide_s_archive_et_se_rouvre() {
     assert_eq!(classe["status"], "active");
     assert_eq!(banc.audits("academic.class_archived").await, 1);
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_classe_garde_toujours_un_campus() {
+    let (banc, ecole) = preparer().await;
+    let (principal, annexe) = (Uuid::now_v7(), Uuid::now_v7());
+    executer(
+        &banc,
+        "INSERT INTO campuses (id, tenant_id, code, name, is_main)
+         VALUES ($2, $1, 'PRINC', 'Principal', true), ($3, $1, 'ANNEXE', 'Annexe', false)",
+        &[principal, annexe],
+    )
+    .await;
+    let chemin = format!("/classes/{}", ecole.classe_a);
+    let modifier = async |campus: Value, version: i64| {
+        let saisie = json!({
+            "section_id": ecole.section, "parallel_code": "A", "campus_id": campus,
+            "version": version,
+        });
+        direction(&banc, "PUT", &chemin, Some(saisie), 200).await["campus"]["id"].clone()
+    };
+    // Sans campus jusque-là, elle rejoint le principal ; ne rien dire garde le sien.
+    assert_eq!(modifier(Value::Null, 1).await, json!(principal));
+    assert_eq!(modifier(json!(annexe), 2).await, json!(annexe));
+    assert_eq!(modifier(Value::Null, 3).await, json!(annexe));
+    let lue = direction(&banc, "GET", &chemin, None, 200).await;
+    assert_eq!(lue["several_campuses"], true);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_liste_se_trie_par_ses_colonnes() {
+    let (banc, _) = preparer().await;
+    for (tri, attendu) in [
+        ("display_name", ["1re Électronique A", "1re Électronique B"]),
+        (
+            "-display_name",
+            ["1re Électronique B", "1re Électronique A"],
+        ),
+        (
+            "student_count",
+            ["1re Électronique B", "1re Électronique A"],
+        ),
+        // Sans titulaire d'abord : c'est ce qui reste à faire.
+        (
+            "homeroom_teacher",
+            ["1re Électronique A", "1re Électronique B"],
+        ),
+        (
+            "-homeroom_teacher",
+            ["1re Électronique B", "1re Électronique A"],
+        ),
+    ] {
+        let liste = direction(&banc, "GET", &format!("/classes?sort={tri}"), None, 200).await;
+        assert_eq!(noms(elements(&liste), "/display_name"), attendu, "{tri}");
+    }
+    let (statut, corps) = appel(
+        &banc,
+        &banc.directeur,
+        "GET",
+        "/classes?sort=campus_id",
+        None,
+    )
+    .await;
+    assert_eq!((statut, detail(&corps, "sort")), (422, true), "{corps}");
+    let matieres = direction(
+        &banc,
+        "GET",
+        "/subjects?sort=-default_coefficient",
+        None,
+        200,
+    )
+    .await;
+    assert_eq!(
+        noms(elements(&matieres), "/name"),
+        ["Mathématiques", "Informatique", "Français"]
+    );
+}

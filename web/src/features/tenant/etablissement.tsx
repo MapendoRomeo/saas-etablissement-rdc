@@ -10,17 +10,19 @@ import {
 } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
+import { StatutEcole } from "@/features/roles/statut-ecole";
 import { SectionCampus } from "@/features/tenant/campus";
 import { MONNAIES } from "@/features/tenant/libelles";
 import { SectionNumerotations } from "@/features/tenant/numerotations";
 import type { Ecole } from "@/features/tenant/types";
 import { useLecture } from "@/lib/api/requetes";
-import { SiPermission } from "@/lib/session";
+import { SiPermission, usePermissions } from "@/lib/session";
 
 /** Identité, campus et numérotations de l'établissement (UX-SET-04). */
 export function EcranEtablissement() {
   const lecture = useLecture<Ecole>("/school");
   const ecole = lecture.data;
+  const { peut, souscrit } = usePermissions();
   return (
     <CorpsPage largeur="fiche">
       <EntetePage
@@ -61,7 +63,7 @@ export function EcranEtablissement() {
                   libelle: "Province éducationnelle",
                   valeur: valeurs.education_province,
                 },
-                { libelle: "District", valeur: valeurs.district },
+                { libelle: "Sous-division", valeur: valeurs.district },
                 { libelle: "Commune", valeur: valeurs.commune },
                 { libelle: "Adresse", valeur: valeurs.address },
                 { libelle: "Téléphone", valeur: valeurs.phone },
@@ -70,11 +72,32 @@ export function EcranEtablissement() {
                   libelle: "Monnaie de référence",
                   valeur: MONNAIES[valeurs.base_currency],
                 },
+                ...(souscrit("finance")
+                  ? [
+                      {
+                        libelle: "Taux de change",
+                        valeur: (
+                          <span className="flex flex-wrap gap-x-2">
+                            Saisi, puis validé par l&apos;école
+                            {peut("exchange_rate.manage") ? (
+                              <Link
+                                href="/finances/taux"
+                                className="text-action underline-offset-4 hover:underline"
+                              >
+                                Voir les taux
+                              </Link>
+                            ) : null}
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
             />
           )}
         </EtatLecture>
       </SectionPage>
+      <StatutEcole />
       <SectionCampus />
       <SectionNumerotations />
     </CorpsPage>

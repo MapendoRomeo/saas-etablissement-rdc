@@ -50,6 +50,48 @@ describe("matières", () => {
   });
 });
 
+describe("liste des matières", () => {
+  it("se trie par ses colonnes, et prévient des années clôturées", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /academics/subjects": {
+        corps: {
+          items: [
+            ...MATIERES,
+            matiere("m-latin", "LAT", "Latin", { closed_years: ["2025-2026"] }),
+          ],
+        },
+      },
+    });
+    rendreEcran(<EcranMatieres />, {
+      url: "/configuration/matieres",
+      session: GESTION,
+    });
+    const tableau = await screen.findByRole("table", {
+      name: "Matières de l'établissement",
+    });
+    await user.click(
+      within(tableau).getByRole("button", { name: "Coefficient proposé" }),
+    );
+    await waitFor(() =>
+      expect(appels.mock.calls.at(-1)![0].recherche.get("sort")).toBe(
+        "default_coefficient",
+      ),
+    );
+    // Toujours à l'écran pendant que l'API trie.
+    await user.click(within(tableau).getByRole("button", { name: "Latin" }));
+    const feuille = await screen.findByRole("dialog");
+    // Un coefficient ne se lit pas dans une année passée ; un nom, si.
+    const coefficient = within(feuille).getByLabelText(/Coefficient/);
+    await user.clear(coefficient);
+    await user.type(coefficient, "3");
+    const avis = "L'année 2025-2026, clôturée, montrera aussi ce changement.";
+    expect(within(feuille).queryByText(avis)).not.toBeInTheDocument();
+    await user.type(within(feuille).getByLabelText("Nom"), " et grec");
+    expect(await within(feuille).findByText(avis)).toBeInTheDocument();
+  });
+});
+
 describe("offre d'un grade", () => {
   const reponses = {
     "GET /academics/structure": { corps: STRUCTURE },

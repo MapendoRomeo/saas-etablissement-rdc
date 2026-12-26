@@ -18,6 +18,7 @@ async fn sans_la_permission_l_acces_est_refuse() {
         format!("/classes/{}/subjects", ecole.classe_a),
         "/subjects".into(),
         "/offerings".into(),
+        "/class-settings".into(),
     ];
     for chemin in &lectures {
         for compte in [&sans_role, &ecole.parent] {

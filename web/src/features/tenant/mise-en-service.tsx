@@ -40,7 +40,7 @@ export function EcranMiseEnService() {
         lecture={lecture}
         titreErreur="L'avancement n'a pas pu être calculé."
         chargement={
-          <SkeletonCards count={9} label="Chargement des étapes…" />
+          <SkeletonCards count={12} label="Chargement des étapes…" />
         }
       >
         {(etat) => <Parcours etat={etat} terminees={terminees} />}

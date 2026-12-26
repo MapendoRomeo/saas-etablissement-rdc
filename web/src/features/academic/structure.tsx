@@ -23,6 +23,7 @@ import {
   FormulaireNiveaux,
   FormulaireSection,
 } from "@/features/academic/formulaires-structure";
+import { SectionReglesClasses } from "@/features/academic/regles-classes";
 import {
   compter,
   gradesDe,
@@ -464,6 +465,8 @@ function ContenuStructure({
           )}
         </SectionPage>
       ) : null}
+
+      {surEdition ? <SectionReglesClasses structure={structure} /> : null}
     </>
   );
 }
@@ -537,7 +540,7 @@ export function EcranStructure() {
             description={sousTitreEdition(edition)}
           >
             {edition.type === "niveaux" ? (
-              <FormulaireNiveaux niveaux={structure.levels} surFin={fermer} />
+              <FormulaireNiveaux surFin={fermer} />
             ) : edition.type === "cycle" ? (
               <FormulaireCycle
                 key={edition.cycle?.version}

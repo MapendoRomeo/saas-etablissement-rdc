@@ -42,6 +42,9 @@ export type CampusEcole = {
   version: number;
 };
 
+/** Donnée de `PERIOD_NOT_READY` : ce qui manque pour noter, et où l'ajouter. */
+export type ManquePeriode = { code: string; label: string; href: string };
+
 export type Numerotation = {
   document_type: string;
   label: string;
@@ -87,6 +90,13 @@ export type Annee = {
   closed_at: string | null;
   version: number;
   periods: Periode[];
+  /** Jours sans période entre deux périodes qui se suivent. */
+  gaps?: {
+    after: string;
+    before: string;
+    start_date: string;
+    end_date: string;
+  }[];
 };
 
 /** Proposition de `GET /academics/years/template`, à relire avant envoi. */

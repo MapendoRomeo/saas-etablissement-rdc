@@ -387,3 +387,76 @@ async fn une_matiere_a_un_code_unique_et_se_desactive() {
     assert_eq!(elements(&toutes)[0]["active"], false);
     assert_eq!(banc.audits("academic.subject_saved").await, 2);
 }
+
+/// BR-ACD-09 : ce qu'une année clôturée utilise se renomme, mais on le sait avant, et le
+/// journal garde l'ancien nom.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn renommer_ce_qu_une_annee_cloturee_utilise_se_sait_avant_et_se_retrouve_au_journal() {
+    let (banc, ecole) = preparer().await;
+    let structure = direction(&banc, "GET", "/structure", None, 200).await;
+    let cycle = &structure["levels"][2]["cycles"][0];
+    for element in [cycle, &cycle["grades"][0], &structure["sections"][0]] {
+        assert_eq!(element["closed_years"], json!([]), "année en cours");
+    }
+    let annee: String = sqlx::query_scalar(
+        "UPDATE academic_years SET status = 'closed' WHERE tenant_id = $1 RETURNING name",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("année clôturée");
+    // Une matière jamais enseignée ne concerne aucune année passée.
+    let neuve = matiere(&banc, "ARTS", "Arts", "1").await;
+
+    let structure = direction(&banc, "GET", "/structure", None, 200).await;
+    let cycle = &structure["levels"][2]["cycles"][0];
+    for element in [cycle, &cycle["grades"][0], &structure["sections"][0]] {
+        assert_eq!(element["closed_years"], json!([annee]), "{element}");
+    }
+    let matieres = direction(&banc, "GET", "/subjects", None, 200).await;
+    for lue in elements(&matieres) {
+        let attendues = if lue["id"] == json!(neuve) {
+            json!([])
+        } else {
+            json!([annee])
+        };
+        assert_eq!(lue["closed_years"], attendues, "{lue}");
+    }
+
+    for (chemin, corps, action) in [
+        (
+            format!("/cycles/{}", ecole.cycle),
+            json!({ "code": "HUM", "name": "Humanités", "version": 1 }),
+            "academic.cycle_saved",
+        ),
+        (
+            format!("/grades/{}", ecole.grade),
+            json!({ "code": "1H", "name": "1re humanités", "version": 1 }),
+            "academic.grade_saved",
+        ),
+        (
+            format!("/sections/{}", ecole.section),
+            json!({ "code": "ELN", "name": "Électronique appliquée", "version": 1 }),
+            "academic.section_saved",
+        ),
+        (
+            format!("/subjects/{}", ecole.matieres[0]),
+            json!({ "code": "MAT", "name": "Mathématique", "version": 1 }),
+            "academic.subject_saved",
+        ),
+    ] {
+        direction(&banc, "PUT", &chemin, Some(corps.clone()), 200).await;
+        let (avant, apres): (String, String) = sqlx::query_as(
+            "SELECT before_data ->> 'name', after_data ->> 'name' FROM audit_events
+             WHERE tenant_id = $1 AND action = $2 AND before_data IS NOT NULL",
+        )
+        .bind(banc.tenant)
+        .bind(action)
+        .fetch_one(&banc.admin)
+        .await
+        .expect("trace");
+        assert_ne!(avant, apres, "{action}");
+        assert_eq!(json!(apres), corps["name"]);
+    }
+}

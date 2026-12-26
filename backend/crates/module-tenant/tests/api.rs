@@ -87,6 +87,54 @@ fn id(ressource: &Value) -> &str {
     ressource["id"].as_str().expect("identifiant")
 }
 
+/// De quoi noter dans cette année : une classe et son cours, un barème, un élève.
+async fn rendre_prete(banc: &Banc, annee: &str) {
+    sqlx::query(
+        "WITH cycle AS (
+             INSERT INTO cycles (id, tenant_id, education_level_id, code, name)
+             SELECT gen_random_uuid(), $1, id, 'ELEM', 'Degré élémentaire'
+               FROM tenant_education_levels WHERE tenant_id = $1 AND level_code = 'primaire'
+             RETURNING id
+         ), grade AS (
+             INSERT INTO grades (id, tenant_id, cycle_id, code, name)
+             SELECT gen_random_uuid(), $1, id, '1P', '1re primaire' FROM cycle RETURNING id
+         ), classe AS (
+             INSERT INTO classes (id, tenant_id, academic_year_id, grade_id, parallel_code,
+                                  display_name)
+             SELECT gen_random_uuid(), $1, $2, id, 'A', '1re primaire A' FROM grade RETURNING id
+         ), matiere AS (
+             INSERT INTO subjects (id, tenant_id, code, name)
+             VALUES (gen_random_uuid(), $1, 'FR', 'Français') RETURNING id
+         ), offre AS (
+             INSERT INTO subject_offerings (id, tenant_id, academic_year_id, grade_id, subject_id,
+                                            coefficient)
+             SELECT gen_random_uuid(), $1, $2, g.id, m.id, 1 FROM grade g, matiere m RETURNING id
+         ), cours AS (
+             INSERT INTO class_subjects (id, tenant_id, class_id, subject_offering_id)
+             SELECT gen_random_uuid(), $1, c.id, o.id FROM classe c, offre o
+         ), bareme AS (
+             INSERT INTO assessment_schemes (id, tenant_id, academic_year_id, grade_id)
+             SELECT gen_random_uuid(), $1, $2, id FROM grade
+         ), personne AS (
+             INSERT INTO persons (id, tenant_id, last_name, first_name, search_name)
+             VALUES (gen_random_uuid(), $1, 'Ilunga', 'Sarah', 'ilunga sarah') RETURNING id
+         ), eleve AS (
+             INSERT INTO students (id, tenant_id, person_id, matricule)
+             SELECT gen_random_uuid(), $1, id, 'E-1' FROM personne RETURNING id
+         )
+         INSERT INTO enrollments (id, tenant_id, academic_year_id, student_id, class_id,
+                                  created_by, number, enrollment_date)
+         SELECT gen_random_uuid(), $1, $2, e.id, c.id, $3, 'I-1', DATE '2026-09-07'
+           FROM eleve e, classe c",
+    )
+    .bind(banc.tenant)
+    .bind(annee.parse::<Uuid>().expect("uuid"))
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("école prête à noter");
+}
+
 async fn statut_periode(banc: &Banc, periode: &str, corps: Value) -> Value {
     ok(
         banc,
@@ -605,6 +653,34 @@ async fn les_campus_gardent_un_principal_et_un_code_unique() {
     assert_eq!(banc.audits("campus.updated").await, 1);
 }
 
+/// Toute école naît « en configuration » (0018) : la base lui donne son campus.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_ecole_nait_avec_un_campus_principal() {
+    let banc = banc().await;
+    let ecole = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO tenants (id, code, name, status, establishment_type, country, domain)
+         VALUES ($1, $2, 'École neuve', 'configuration', 'secondaire', 'CD', $3)",
+    )
+    .bind(ecole)
+    .bind(format!("neuve-{}", ecole.simple()))
+    .bind(format!("neuve-{}.example.cd", ecole.simple()))
+    .execute(&banc.admin)
+    .await
+    .expect("école neuve");
+    let campus: Vec<(String, String, bool, bool)> =
+        sqlx::query_as("SELECT code, name, is_main, active FROM campuses WHERE tenant_id = $1")
+            .bind(ecole)
+            .fetch_all(&banc.admin)
+            .await
+            .expect("campus");
+    assert_eq!(
+        campus,
+        [("PRINCIPAL".to_string(), "Principal".to_string(), true, true)]
+    );
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn un_campus_occupe_ne_se_desactive_pas() {
@@ -815,6 +891,74 @@ async fn une_annee_se_cree_avec_deux_semestres_de_deux_periodes() {
     assert_eq!(liste["items"].as_array().map(Vec::len), Some(1));
     let detail = ok(&banc, "GET", &format!("{ANNEES}/{}", id(&annee)), None).await;
     assert_eq!(detail["periods"][1]["evaluation_count"], 0);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_annee_se_decoupe_en_trimestres_ou_autrement() {
+    let banc = banc().await;
+    let dates = "start_date=2026-09-07&end_date=2027-07-02";
+    let modele = ok(
+        &banc,
+        "GET",
+        &format!("{ANNEES}/template?{dates}&division=trimester"),
+        None,
+    )
+    .await;
+    let annee = ok(&banc, "POST", ANNEES, Some(modele)).await;
+    let periodes = annee["periods"].as_array().expect("périodes");
+    let trimestres: Vec<&str> = periodes
+        .iter()
+        .filter(|p| p["period_type"] == "trimester")
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert_eq!(
+        trimestres,
+        ["1er trimestre", "2e trimestre", "3e trimestre"]
+    );
+    assert_eq!(periodes.len(), 9);
+    assert_eq!(annee["gaps"], json!([]));
+    // L'année d'après se propose avec le même découpage.
+    let proposee = ok(&banc, "GET", &format!("{ANNEES}/template"), None).await;
+    assert_eq!(proposee["periods"][0]["name"], "1er trimestre");
+    let (statut, reponse) = banc
+        .appeler(
+            "GET",
+            &format!("{ANNEES}/template?{dates}&division=quarter"),
+            &banc.directeur,
+            None,
+        )
+        .await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{reponse}");
+
+    // « Autre » : une partie que l'école nomme, sans périodes dedans.
+    let suivante = ok(
+        &banc,
+        "POST",
+        ANNEES,
+        Some(json!({
+            "name": "2027-2028", "start_date": "2027-09-06", "end_date": "2028-07-02",
+            "periods": [
+                { "name": "Session d'automne", "period_type": "custom",
+                  "start_date": "2027-09-06", "end_date": "2027-12-17" },
+                { "name": "Session de printemps", "period_type": "custom",
+                  "start_date": "2028-01-10", "end_date": "2028-07-02" },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(
+        periode(&suivante, "Session d'automne")["period_type"],
+        "custom"
+    );
+    // Trois semaines sans période : permis, et signalé.
+    let trou = json!([{
+        "after": "Session d'automne", "before": "Session de printemps",
+        "start_date": "2027-12-18", "end_date": "2028-01-09",
+    }]);
+    assert_eq!(suivante["gaps"], trou);
+    let lue = ok(&banc, "GET", &format!("{ANNEES}/{}", id(&suivante)), None).await;
+    assert_eq!(lue["gaps"], trou);
 }
 
 #[tokio::test]
@@ -1059,7 +1203,7 @@ async fn les_periodes_s_ajoutent_une_a_une_dans_leur_semestre() {
         (
             json!({ "name": "Semaine", "parent_period_id": premiere["id"],
                     "start_date": "2026-09-07", "end_date": "2026-09-12" }),
-            "parent_period_id : Une période ne se subdivise pas : choisissez un semestre.",
+            "parent_period_id : Une période ne se subdivise pas.",
         ),
         (
             json!({ "name": "1re PÉRIODE", "parent_period_id": semestre["id"],
@@ -1074,7 +1218,7 @@ async fn les_periodes_s_ajoutent_une_a_une_dans_leur_semestre() {
         (
             json!({ "name": "Trimestre", "parent_period_id": semestre["id"], "period_type": "trimester",
                     "start_date": "2026-11-08", "end_date": "2027-01-30" }),
-            "period_type : Un semestre ne contient que des périodes.",
+            "period_type : Seules des périodes se placent à l'intérieur.",
         ),
         (
             json!({ "name": "2e semestre", "start_date": "2027-02-01", "end_date": "2027-07-02" }),
@@ -1175,6 +1319,7 @@ async fn une_seule_annee_est_active_a_la_fois() {
     .await;
 
     // Une période ouverte retient la clôture de l'année.
+    rendre_prete(&banc, id(&premiere)).await;
     let p1 = id(periode(&premiere, "1re période")).to_string();
     let s1 = id(periode(&premiere, "1er semestre")).to_string();
     statut_periode(&banc, &p1, json!({ "status": "open" })).await;
@@ -1291,6 +1436,50 @@ async fn les_periodes_suivent_leurs_transitions() {
     )
     .await;
 
+    // L'école n'a pas encore de quoi noter : la réponse dit ce qui manque.
+    let reponse = refus(
+        &banc,
+        "POST",
+        &chemin,
+        Some(json!({ "status": "open" })),
+        (409, "PERIOD_NOT_READY"),
+    )
+    .await;
+    assert_eq!(
+        reponse["message"],
+        "« 1re période » ne peut pas encore s'ouvrir. Il manque : une classe et ses cours, \
+         un barème de notation pour une classe, des élèves inscrits."
+    );
+    let manques = reponse["data"]["missing"].as_array().expect("manques");
+    assert_eq!(
+        manques.iter().map(|m| &m["code"]).collect::<Vec<_>>(),
+        ["classes", "grading", "students"]
+    );
+    rendre_prete(&banc, id(&annee)).await;
+    // Sans élève inscrit, c'est encore trop tôt ; le reste est là.
+    let inscriptions = |statut: &'static str| {
+        sqlx::query("UPDATE enrollments SET status = $2 WHERE tenant_id = $1")
+            .bind(banc.tenant)
+            .bind(statut)
+            .execute(&banc.admin)
+    };
+    inscriptions("completed").await.expect("élève parti");
+    let reponse = refus(
+        &banc,
+        "POST",
+        &chemin,
+        Some(json!({ "status": "open" })),
+        (409, "PERIOD_NOT_READY"),
+    )
+    .await;
+    assert_eq!(
+        reponse["data"]["missing"],
+        json!([{
+            "code": "students", "label": "Des élèves inscrits", "href": "/eleves/inscriptions",
+        }])
+    );
+    inscriptions("active").await.expect("élève revenu");
+
     // Ouvrir la première période ouvre son semestre.
     assert_eq!(
         statut_periode(&banc, &p1, json!({ "status": "open" })).await["status"],
@@ -1385,6 +1574,100 @@ async fn les_periodes_suivent_leurs_transitions() {
     .await
     .expect("audit");
     assert_eq!(motifs, 2);
+}
+
+/// FR-RCP-008 : on ne rouvre pas en silence une période que des familles tiennent déjà
+/// en bulletin.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn rouvrir_une_periode_aux_bulletins_publies_dit_combien_avant() {
+    let banc = banc().await;
+    let ecole = banc.ecole().await;
+    let modele = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO report_card_templates (id, tenant_id, name, created_by)
+         VALUES ($1, $2, 'Référence', $3)",
+    )
+    .bind(modele)
+    .bind(banc.tenant)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("modèle");
+    let [s1, s2] = ecole.semestres;
+    // Deux bulletins publiés du semestre, un encore à relire, un d'un autre semestre.
+    for (rang, periode, statut) in [
+        (0, s1, "published"),
+        (1, s1, "published"),
+        (2, s1, "generated"),
+        (0, s2, "published"),
+    ] {
+        sqlx::query(
+            "INSERT INTO report_cards
+                 (id, tenant_id, number, enrollment_id, academic_year_id, class_id, period_id,
+                  report_card_type, template_id, template_version, status, subject_count,
+                  general_total, general_max, general_percentage, class_size, snapshot, checksum,
+                  generated_by)
+             VALUES (gen_random_uuid(), $1, gen_random_uuid()::text, $2, $3, $4, $5, 'periodic',
+                     $6, 1, $7, 1, 11, 20, 55, 4, '{}', 'x', $8)",
+        )
+        .bind(banc.tenant)
+        .bind(ecole.eleves_a[rang].inscription)
+        .bind(ecole.annee)
+        .bind(ecole.classe_a)
+        .bind(periode)
+        .bind(modele)
+        .bind(statut)
+        .bind(banc.directeur.user_id)
+        .execute(&banc.admin)
+        .await
+        .expect("bulletin");
+    }
+    let p1 = ecole.periodes[0].to_string();
+    let chemin = format!("{PERIODES}/{p1}/status");
+    statut_periode(&banc, &p1, json!({ "status": "closed" })).await;
+
+    // Le motif d'abord, puis l'avertissement : rien ne bouge avant les deux.
+    refus(
+        &banc,
+        "POST",
+        &chemin,
+        Some(json!({ "status": "open", "accept_published": true })),
+        (422, "VALIDATION_ERROR"),
+    )
+    .await;
+    let motif = json!({ "status": "open", "reason": "Note de français oubliée" });
+    let reponse = refus(
+        &banc,
+        "POST",
+        &chemin,
+        Some(motif.clone()),
+        (409, "REPORTCARDS_PUBLISHED"),
+    )
+    .await;
+    assert_eq!(reponse["data"]["report_cards"], 2);
+    assert!(
+        reponse["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("2 bulletins publiés s'appuient")),
+        "{reponse}"
+    );
+    let mut confirme = motif;
+    confirme["accept_published"] = json!(true);
+    assert_eq!(statut_periode(&banc, &p1, confirme).await["status"], "open");
+    let trace: Value = sqlx::query_scalar(
+        "SELECT after_data FROM audit_events
+         WHERE tenant_id = $1 AND action = 'period.status_changed'
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(banc.tenant)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("audit");
+    assert_eq!(
+        (&trace["reason"], &trace["published_report_cards"]),
+        (&json!("Note de français oubliée"), &json!(2))
+    );
 }
 
 /// Évaluation du cours de mathématiques de la classe A, dans la 1re période.
@@ -1542,8 +1825,12 @@ async fn la_mise_en_service_suit_les_donnees_reelles() {
             "subjects",
             "classes",
             "grading",
+            "staff",
+            "students",
             "fees",
-            "users"
+            "timetable",
+            "users",
+            "first_period"
         ]
     );
     for etape in neuve["steps"].as_array().expect("étapes") {
@@ -1595,6 +1882,39 @@ async fn la_mise_en_service_suit_les_donnees_reelles() {
     assert_eq!(etape(&etat, "identity")["done"], true);
     assert_eq!(etape(&etat, "year")["done"], true);
     assert_eq!(etat["year"]["name"], "2026-2027");
+
+    // Des périodes existent : la première n'est pas ouverte pour autant.
+    let premiere = etape(&etat, "first_period");
+    assert_eq!(
+        (&premiere["done"], &premiere["detail"]),
+        (
+            &json!(false),
+            &json!("« 1re période » attend d'être ouverte à la saisie des notes.")
+        )
+    );
+    rendre_prete(&banc, id(&annee)).await;
+    let p1 = id(periode(&annee, "1re période")).to_string();
+    statut_periode(&banc, &p1, json!({ "status": "open" })).await;
+    let etat = ok(&banc, "GET", chemin, None).await;
+    let premiere = etape(&etat, "first_period");
+    assert_eq!(
+        (&premiere["done"], &premiere["count"], &premiere["detail"]),
+        (&json!(true), &json!(1), &Value::Null)
+    );
+    // Un élève sans parent ne suffit pas à l'étape, et elle le dit.
+    let eleves = etape(&etat, "students");
+    assert_eq!(
+        (&eleves["done"], &eleves["count"], &eleves["detail"]),
+        (
+            &json!(false),
+            &json!(1),
+            &json!("Un élève n'a pas encore de parent enregistré.")
+        )
+    );
+    // Close, une période a été ouverte : l'étape reste faite.
+    statut_periode(&banc, &p1, json!({ "status": "closed" })).await;
+    let etat = ok(&banc, "GET", chemin, None).await;
+    assert_eq!(etape(&etat, "first_period")["done"], true);
 }
 
 #[tokio::test]
@@ -1610,8 +1930,12 @@ async fn la_mise_en_service_signale_classes_sans_cours_et_grades_sans_bareme() {
         ("subjects", true, 3),
         ("classes", true, 2),
         ("grading", false, 0),
+        ("staff", true, 2),
+        ("students", true, 6),
         ("fees", false, 0),
+        ("timetable", false, 0),
         ("users", true, 5),
+        ("first_period", true, 2),
     ] {
         let etape = etape(&etat, code);
         assert_eq!(
@@ -1619,6 +1943,15 @@ async fn la_mise_en_service_signale_classes_sans_cours_et_grades_sans_bareme() {
             (&json!(fait), &json!(nombre)),
             "{etape}"
         );
+    }
+    for (code, precision) in [
+        ("staff", "3 cours n'ont pas encore d'enseignant."),
+        (
+            "students",
+            "4 élèves n'ont pas encore de parent enregistré.",
+        ),
+    ] {
+        assert_eq!(etape(&etat, code)["detail"], precision);
     }
     sqlx::query("UPDATE class_subjects SET active = false WHERE class_id = $1")
         .bind(ecole.classe_b)
@@ -1661,7 +1994,113 @@ async fn la_mise_en_service_signale_classes_sans_cours_et_grades_sans_bareme() {
     .await
     .expect("frais");
     let etat = ok(&banc, "GET", chemin, None).await;
+    assert_eq!(etat["completed"], false, "aucun emploi du temps publié");
+    sqlx::query(
+        "INSERT INTO timetables (id, tenant_id, academic_year_id, class_id, revision, status,
+                                 created_by)
+         VALUES ($1, $2, $3, $4, 1, 'published', $5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(banc.tenant)
+    .bind(ecole.annee)
+    .bind(ecole.classe_a)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("emploi du temps");
+    let etat = ok(&banc, "GET", chemin, None).await;
     assert_eq!(etat["completed"], true, "{etat}");
+    assert_eq!(
+        etape(&etat, "timetable")["detail"],
+        "Une classe n'a pas encore le sien."
+    );
+}
+
+/// Une étape dont l'abonnement n'a pas le module ne se terminerait jamais : elle n'est
+/// pas demandée.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_mise_en_service_ignore_les_modules_hors_abonnement() {
+    let banc = banc().await;
+    let (offre, abonnement) = (Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO saas_plans (id, code, name, billing_interval, price_minor, currency, trial_days,
+                                 payment_terms_days, grace_days, reminder_days, created_by)
+         VALUES ($1, 'T' || upper(right(replace($1::text, '-', ''), 12)), 'Offre limitée',
+                 'yearly', 50000, 'USD', 0, 30, 15, 15, $2)",
+    )
+    .bind(offre)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("offre");
+    sqlx::query(
+        "INSERT INTO saas_subscriptions (id, tenant_id, plan_id, status, billing_interval, price_minor,
+                                         currency, payment_terms_days, grace_days, reminder_days,
+                                         start_date, anchor_date, current_period_start,
+                                         current_period_end, auto_renew, created_by)
+         VALUES ($1, $2, $3, 'active', 'yearly', 50000, 'USD', 30, 15, 15, current_date, current_date,
+                 current_date, current_date + 364, true, $4)",
+    )
+    .bind(abonnement)
+    .bind(banc.tenant)
+    .bind(offre)
+    .bind(banc.directeur.user_id)
+    .execute(&banc.admin)
+    .await
+    .expect("abonnement");
+    sqlx::query(
+        "INSERT INTO saas_subscription_modules (subscription_id, module_code) VALUES ($1, 'finance')",
+    )
+    .bind(abonnement)
+    .execute(&banc.admin)
+    .await
+    .expect("module souscrit");
+    let etat = ok(&banc, "GET", "/api/v1/school/setup", None).await;
+    let codes: Vec<&str> = etat["steps"]
+        .as_array()
+        .expect("étapes")
+        .iter()
+        .filter_map(|e| e["code"].as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "identity",
+            "year",
+            "periods",
+            "structure",
+            "subjects",
+            "classes",
+            "staff",
+            "students",
+            "fees",
+            "users"
+        ]
+    );
+
+    // Sans les notes, un barème ne manque pas pour ouvrir une période.
+    let annee = annee_modele(&banc).await;
+    ok(
+        &banc,
+        "POST",
+        &format!("{ANNEES}/{}/activate", id(&annee)),
+        None,
+    )
+    .await;
+    let reponse = refus(
+        &banc,
+        "POST",
+        &format!("{PERIODES}/{}/status", id(periode(&annee, "1re période"))),
+        Some(json!({ "status": "open" })),
+        (409, "PERIOD_NOT_READY"),
+    )
+    .await;
+    let manques = reponse["data"]["missing"].as_array().expect("manques");
+    assert_eq!(
+        manques.iter().map(|m| &m["code"]).collect::<Vec<_>>(),
+        ["classes", "students"]
+    );
 }
 
 // --- Droits et isolation -----------------------------------------------------
@@ -1882,6 +2321,6 @@ async fn un_autre_etablissement_ne_voit_ni_ne_touche_rien() {
     assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         details(&reponse),
-        ["parent_period_id : Ce semestre n'existe pas."]
+        ["parent_period_id : Cette partie de l'année n'existe pas."]
     );
 }

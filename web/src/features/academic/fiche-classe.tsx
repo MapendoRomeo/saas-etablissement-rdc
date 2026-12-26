@@ -40,6 +40,7 @@ import {
   type Liste,
 } from "@/features/academic/types";
 import { useRelecture } from "@/features/academic/version-perimee";
+import { DocumentsLies } from "@/features/documents/documents-lies";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { formatDate } from "@/lib/format";
 import { pageExiste } from "@/lib/navigation/plan";
@@ -240,7 +241,7 @@ function Fiche({ classe }: { classe: Classe }) {
           classe.section
             ? `${classe.grade.name}, ${classe.section.name}`
             : classe.grade.name,
-          classe.campus?.name,
+          classe.several_campuses ? classe.campus?.name : null,
           classe.status === "active" ? null : (
             <StatutClasse key="statut" classe={classe} />
           ),
@@ -320,6 +321,12 @@ function Fiche({ classe }: { classe: Classe }) {
         modifiable={gestion && ["planned", "active"].includes(classe.status)}
       />
       {peut("student.read") ? <ElevesClasse classe={classe} /> : null}
+      <DocumentsLies
+        type="class"
+        id={classe.id}
+        libelle={classe.display_name}
+        lectureSeule={!ouverte || archivee}
+      />
 
       <Sheet open={edition} onOpenChange={setEdition}>
         <SheetContent

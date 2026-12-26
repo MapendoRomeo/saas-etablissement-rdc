@@ -147,6 +147,89 @@ describe("années scolaires", () => {
     );
   });
 
+  it("dit ce qui manque avant d'ouvrir une période, et y mène", async () => {
+    const user = userEvent.setup();
+    const message =
+      "« 2e période » ne peut pas encore s'ouvrir. Il manque : un barème de notation pour une classe, des élèves inscrits.";
+    api(ANNEE, {
+      "POST /academics/periods/p-2/status": {
+        statut: 409,
+        corps: {
+          code: "PERIOD_NOT_READY",
+          message,
+          details: [],
+          data: {
+            missing: [
+              {
+                code: "grading",
+                label: "Un barème de notation pour une classe",
+                href: "/configuration/notation",
+              },
+              {
+                code: "students",
+                label: "Des élèves inscrits",
+                href: "/eleves/inscriptions",
+              },
+            ],
+          },
+        },
+      },
+    });
+    rendreEcran(<EcranAnnees />, { url, session: GESTION });
+    const [ouvrir] = await screen.findAllByRole("button", {
+      name: "Ouvrir « 2e période »",
+    });
+    await user.click(ouvrir!);
+    const refusee = await screen.findByRole("alert");
+    expect(refusee).toHaveTextContent(message);
+    expect(
+      within(refusee)
+        .getAllByRole("link")
+        .map((lien) => [lien.textContent, lien.getAttribute("href")]),
+    ).toEqual([
+      ["Un barème de notation pour une classe", "/configuration/notation"],
+      ["Des élèves inscrits", "/eleves/inscriptions"],
+    ]);
+  });
+
+  it("signale les jours sans période, à qui peut corriger le calendrier", async () => {
+    const troue: Annee = {
+      ...ANNEE,
+      gaps: [
+        {
+          after: "1re période",
+          before: "2e période",
+          start_date: "2026-11-23",
+          end_date: "2026-11-30",
+        },
+        {
+          after: "1er semestre",
+          before: "2e semestre",
+          start_date: "2027-02-08",
+          end_date: "2027-02-08",
+        },
+      ],
+    };
+    api(troue);
+    const { unmount } = rendreEcran(<EcranAnnees />, { url, session: GESTION });
+    const titre = "Des jours ne sont dans aucune période.";
+    const alerte = (await screen.findByText(titre)).closest("[role=status]")!;
+    expect(alerte).toHaveTextContent(
+      "Du 23 nov. 2026 au 30 nov. 2026, entre « 1re période » et « 2e période ».",
+    );
+    expect(alerte).toHaveTextContent(
+      "Le 8 févr. 2027, entre « 1er semestre » et « 2e semestre ».",
+    );
+    unmount();
+    // Un enseignant n'y peut rien : l'alerte ne lui servirait pas.
+    rendreEcran(<EcranAnnees />, {
+      url,
+      session: { permissions: ["academic.class.read"] },
+    });
+    await screen.findByRole("table", { name: "Périodes de l'année 2026-2027" });
+    expect(screen.queryByText(titre)).not.toBeInTheDocument();
+  });
+
   it("avertit des notes non publiées avant de clôturer et garde le refus affiché", async () => {
     const user = userEvent.setup();
     const appels = api(ANNEE, {
@@ -217,6 +300,62 @@ describe("années scolaires", () => {
       status: "open",
       reason: "Notes de français oubliées",
     });
+  });
+
+  it("dit combien de bulletins publiés s'appuient sur une période avant de la rouvrir", async () => {
+    const user = userEvent.setup();
+    const cloturee = {
+      ...ANNEE,
+      periods: ANNEE.periods.map((p) =>
+        p.id === "p-1" ? { ...p, status: "closed" as const } : p,
+      ),
+    };
+    const appels = api(cloturee, {
+      "POST /academics/periods/p-1/status": ({ corps }) =>
+        (corps as { accept_published?: boolean }).accept_published
+          ? { corps: ANNEE.periods[1] }
+          : refus(
+              409,
+              "REPORTCARDS_PUBLISHED",
+              "12 bulletins publiés s'appuient sur « 1re période ».",
+            ),
+    });
+    rendreEcran(<EcranAnnees />, { url, session: GESTION });
+    await ouvrirMenu(user, "Actions pour 1re période");
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Rouvrir la période" }),
+    );
+    const dialogue = await screen.findByRole("dialog");
+    await user.type(
+      within(dialogue).getByLabelText("Motif"),
+      "Notes de français oubliées",
+    );
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Rouvrir la période" }),
+    );
+    // Le motif reste, et la suite se décide en connaissance de cause.
+    expect(
+      await within(dialogue).findByText(/12 bulletins publiés s'appuient/),
+    ).toBeInTheDocument();
+    expect(within(dialogue).getByLabelText("Motif")).toHaveValue(
+      "Notes de français oubliées",
+    );
+    await user.click(
+      within(dialogue).getByRole("button", {
+        name: "Rouvrir la période quand même",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(envois(appels, "POST").map(({ corps }) => corps)).toEqual([
+      { status: "open", reason: "Notes de français oubliées" },
+      {
+        status: "open",
+        reason: "Notes de français oubliées",
+        accept_published: true,
+      },
+    ]);
   });
 
   it("active une année en préparation après confirmation", async () => {
@@ -353,6 +492,131 @@ describe("calendrier d'une année", () => {
     expect(envois(appels, "POST")[0]?.corps).toEqual(
       modele("2026-09-14", "2027-07-02"),
     );
+  });
+
+  it("se découpe en trimestres, ou comme l'école le nomme", async () => {
+    const user = userEvent.setup();
+    const trimestriel: ModeleAnnee = {
+      ...modele("2026-09-07", "2027-07-02"),
+      periods: ["1er trimestre", "2e trimestre", "3e trimestre"].map(
+        (name, rang) => ({
+          name,
+          period_type: "trimester",
+          start_date: ["2026-09-07", "2026-12-28", "2027-04-05"][rang]!,
+          end_date: ["2026-12-27", "2027-04-04", "2027-07-02"][rang]!,
+          periods: [],
+        }),
+      ),
+    };
+    const appels = simulerApi({
+      "GET /academics/years/template": ({ recherche }) => ({
+        corps:
+          recherche.get("division") === "trimester"
+            ? trimestriel
+            : modele("2026-09-07", "2027-07-02"),
+      }),
+      "POST /academics/years": { statut: 201, corps: ANNEE },
+    });
+    rendreEcran(<EcranNouvelleAnnee />, {
+      url: "/configuration/annees/nouvelle",
+      session: GESTION,
+    });
+    await screen.findByRole("group", { name: "1er semestre" });
+    await user.click(screen.getByRole("radio", { name: "Trimestres" }));
+    expect(
+      await screen.findByRole("group", { name: "3e trimestre" }),
+    ).toBeInTheDocument();
+    // Plus un mot de semestre à l'écran d'une école en trimestres.
+    expect(screen.queryByRole("group", { name: /semestre/ })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Ajouter un trimestre" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /semestre/i })).toBeNull();
+
+    await user.click(screen.getByRole("radio", { name: "Autre" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: /trimestre/ })).toBeNull(),
+    );
+    const partie = screen.getByRole("group", { name: "Partie 1" });
+    await user.type(within(partie).getByLabelText("Nom"), "Année entière");
+    await user.type(within(partie).getByLabelText("Premier jour"), "2026-09-07");
+    await user.type(within(partie).getByLabelText("Dernier jour"), "2027-07-02");
+    await user.click(screen.getByRole("button", { name: "Créer l'année" }));
+    await waitFor(() => expect(envois(appels, "POST")).toHaveLength(1));
+    expect(envois(appels, "POST")[0]?.corps).toMatchObject({
+      periods: [
+        {
+          name: "Année entière",
+          period_type: "custom",
+          start_date: "2026-09-07",
+          end_date: "2027-07-02",
+          periods: [],
+        },
+      ],
+    });
+  });
+
+  it("n'enregistre pas des semestres quand les trimestres ne se proposent pas", async () => {
+    const user = userEvent.setup();
+    const message =
+      "Cette année est trop courte pour trois trimestres de deux périodes.";
+    const appels = simulerApi({
+      "GET /academics/years/template": ({ recherche }) =>
+        recherche.get("division") === "trimester"
+          ? refus(422, "YEAR_TOO_SHORT", message)
+          : { corps: modele("2026-09-07", "2027-07-02") },
+      "POST /academics/years": { statut: 201, corps: ANNEE },
+    });
+    rendreEcran(<EcranNouvelleAnnee />, { session: GESTION });
+    await screen.findByRole("group", { name: "1er semestre" });
+    await user.click(screen.getByRole("radio", { name: "Trimestres" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Réessayer" })).toBeNull();
+    expect(screen.queryByRole("group", { name: /semestre/ })).toBeNull();
+    const partie = screen.getByRole("group", { name: "Trimestre 1" });
+    await user.type(within(partie).getByLabelText("Trimestre"), "1er trimestre");
+    await user.type(within(partie).getByLabelText("Premier jour"), "2026-09-07");
+    await user.type(within(partie).getByLabelText("Dernier jour"), "2026-12-18");
+    await user.click(screen.getByRole("button", { name: "Créer l'année" }));
+    await waitFor(() => expect(envois(appels, "POST")).toHaveLength(1));
+    const { periods } = envois(appels, "POST")[0]?.corps as ModeleAnnee;
+    expect(periods.map((p) => [p.name, p.period_type])).toEqual([
+      ["1er trimestre", "trimester"],
+    ]);
+  });
+
+  it("propose de réessayer quand le calcul des dates échoue", async () => {
+    const user = userEvent.setup();
+    let pannes = 1;
+    simulerApi({
+      "GET /academics/years/template": ({ recherche }) => {
+        if (recherche.get("division") !== "trimester") {
+          return { corps: modele("2026-09-07", "2027-07-02") };
+        }
+        if (pannes > 0) {
+          pannes -= 1;
+          return refus(500, "INTERNAL_ERROR", "Le service a rencontré un problème.");
+        }
+        const [partie] = modele("2026-09-07", "2027-07-02").periods;
+        return {
+          corps: {
+            ...modele("2026-09-07", "2027-07-02"),
+            periods: [
+              { ...partie, name: "1er trimestre", period_type: "trimester" },
+            ],
+          },
+        };
+      },
+    });
+    rendreEcran(<EcranNouvelleAnnee />, { session: GESTION });
+    await screen.findByRole("group", { name: "1er semestre" });
+    await user.click(screen.getByRole("radio", { name: "Trimestres" }));
+    await user.click(await screen.findByRole("button", { name: "Réessayer" }));
+    // La partie vide se remplit d'elle-même.
+    expect(
+      await screen.findByRole("group", { name: "1er trimestre" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Réessayer" })).toBeNull();
   });
 
   it("garde les dates retouchées à la main", async () => {

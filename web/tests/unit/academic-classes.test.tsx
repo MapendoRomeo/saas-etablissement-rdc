@@ -5,12 +5,14 @@ import { EcranClasses } from "@/features/academic/classes";
 import { FicheClasse } from "@/features/academic/fiche-classe";
 import type { Classe } from "@/features/academic/types";
 import { rendreEcran, simulerApi } from "../aide/ecran";
-import { CLASSE, MATIERES, STRUCTURE, cours } from "./academic-jeu";
+import { CLASSE, MATIERES, REGLES, STRUCTURE, cours } from "./academic-jeu";
+import { documentRecu } from "./documents-jeu";
 
 const GESTION = { permissions: ["academic.class.manage", "student.read"] };
 const BASE = {
   "GET /academics/structure": { corps: STRUCTURE },
   "GET /academics/subjects": { corps: { items: MATIERES } },
+  "GET /academics/class-settings": { corps: REGLES },
 };
 const VOISINE: Classe = {
   ...CLASSE,
@@ -63,8 +65,9 @@ describe("liste des classes", () => {
     expect(screen.queryByRole("button", { name: "Créer une classe" })).toBeNull();
   });
 
-  it("passe au tableau quand les classes sont nombreuses", async () => {
-    simulerApi({
+  it("passe au tableau quand les classes sont nombreuses, et le trie", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
       ...BASE,
       "GET /academics/classes": {
         corps: {
@@ -86,6 +89,22 @@ describe("liste des classes", () => {
     expect(within(tableau).getAllByLabelText("Capacité dépassée")).toHaveLength(
       25,
     );
+    // L'API trie ; l'ordre demandé reste dans l'adresse.
+    const eleves = within(tableau).getByRole("button", { name: "Élèves" });
+    await user.click(eleves);
+    await user.click(eleves);
+    expect(window.location.search).toBe("?sort=-student_count");
+    await waitFor(() =>
+      expect(
+        appels.mock.calls
+          .map(([appel]) => appel)
+          .filter(({ chemin }) => chemin === "/academics/classes")
+          .map(({ recherche }) => recherche.get("sort")),
+      ).toEqual([null, "student_count", "-student_count"]),
+    );
+    expect(
+      within(tableau).getByRole("columnheader", { name: "Élèves" }),
+    ).toHaveAttribute("aria-sort", "descending");
   });
 
   it("crée une classe, exige la section du grade et enchaîne les parallèles", async () => {
@@ -211,6 +230,79 @@ describe("fiche d'une classe", () => {
     "GET /academics/classes/c-1/students": { corps: ELEVES },
   };
   const url = "/scolarite/classes/c-1";
+
+  it("garde les documents de la classe, et n'en ajoute plus une fois l'année close", async () => {
+    const DOCUMENTS = {
+      corps: {
+        items: [documentRecu({ title: "Liste des fournitures" })],
+        page: 1,
+        page_size: 100,
+        total: 1,
+      },
+    };
+    const session = {
+      permissions: [
+        ...GESTION.permissions,
+        "document.read",
+        "document.upload",
+      ],
+    };
+    const appels = simulerApi({ ...reponses, "GET /documents": DOCUMENTS });
+    const { unmount } = rendreEcran(<FicheClasse id="c-1" />, { url, session });
+    const section = await screen.findByRole("region", { name: "Documents" });
+    expect(
+      await within(section).findByText("Liste des fournitures"),
+    ).toBeInTheDocument();
+    expect(
+      within(section).getByRole("button", { name: "Ajouter un document" }),
+    ).toBeInTheDocument();
+    const { recherche } = appels.mock.calls.find(
+      ([a]) => a.chemin === "/documents",
+    )![0];
+    expect([recherche.get("owner_type"), recherche.get("owner_id")]).toEqual([
+      "class",
+      "c-1",
+    ]);
+    unmount();
+
+    simulerApi({
+      ...reponses,
+      "GET /academics/classes/c-1": {
+        corps: { ...CLASSE, year: { ...CLASSE.year, status: "closed" } },
+      },
+      "GET /documents": DOCUMENTS,
+    });
+    rendreEcran(<FicheClasse id="c-1" />, { url, session });
+    expect(await screen.findByText("Liste des fournitures")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Ajouter un document" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ne nomme le campus que si l'école en a plusieurs", async () => {
+    const fiche = async (several_campuses: boolean) => {
+      simulerApi({
+        ...reponses,
+        "GET /academics/classes/c-1": {
+          corps: {
+            ...CLASSE,
+            campus: { id: "k-1", name: "Principal" },
+            several_campuses,
+          },
+        },
+      });
+      const { unmount } = rendreEcran(<FicheClasse id="c-1" />, {
+        url,
+        session: GESTION,
+      });
+      await screen.findByRole("heading", { name: "1re Électronique A" });
+      const nomme = screen.queryByText("Principal") !== null;
+      unmount();
+      return nomme;
+    };
+    expect(await fiche(false)).toBe(false);
+    expect(await fiche(true)).toBe(true);
+  });
 
   it("affiche titulaire, cours, coefficients effectifs et élèves", async () => {
     simulerApi(reponses);

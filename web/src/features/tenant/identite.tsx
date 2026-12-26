@@ -168,7 +168,7 @@ function FormulaireIdentite({
             aide="Par exemple Kinshasa-Lukunga."
             facultatif
           />
-          <ChampTexte nom="district" libelle="District" facultatif />
+          <ChampTexte nom="district" libelle="Sous-division" facultatif />
         </SectionPage>
         <SectionPage titre="Coordonnées" className="gap-4">
           <ChampTexte nom="commune" libelle="Commune" facultatif />

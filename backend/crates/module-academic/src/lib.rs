@@ -10,6 +10,7 @@ mod cours;
 mod matieres;
 mod modeles;
 mod offres;
+mod regles_classes;
 mod structure;
 
 /// Routes du module, assemblées par le binaire `api`.
@@ -34,6 +35,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/academics/sections/{id}",
             put(structure::modifier_section),
+        )
+        .route(
+            "/api/v1/academics/class-settings",
+            get(regles_classes::lire).put(regles_classes::enregistrer),
+        )
+        .route(
+            "/api/v1/academics/class-settings/preview",
+            get(regles_classes::apercu),
         )
         .route(
             "/api/v1/academics/classes",

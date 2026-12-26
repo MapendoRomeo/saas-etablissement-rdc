@@ -9,6 +9,8 @@ import {
   Trash2,
   type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
+import { Alerte } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { Statut, type StatusTone } from "@/components/patterns/status-badge";
@@ -22,9 +24,14 @@ import {
 import { versDateLocale } from "@/features/tenant/fuseau";
 import { STATUTS_PERIODE, dateCourte } from "@/features/tenant/libelles";
 import { FormulaireSaisieNotes } from "@/features/tenant/saisie-notes";
-import type { Annee, Periode, StatutPeriode } from "@/features/tenant/types";
+import type {
+  Annee,
+  ManquePeriode,
+  Periode,
+  StatutPeriode,
+} from "@/features/tenant/types";
 import { useDialogue } from "@/features/tenant/use-dialogue";
-import { useEcriture } from "@/lib/api/requetes";
+import { ErreurApi, useEcriture } from "@/lib/api/requetes";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -54,6 +61,8 @@ type Changement = {
   periode: Periode;
   status: StatutPeriode;
   reason?: string;
+  /** La direction sait que des bulletins publiés s'appuient sur la période. */
+  accept_published?: true;
   succes: string;
 };
 
@@ -66,6 +75,36 @@ type Confirmation = {
   destructive?: boolean;
   confirmer: () => void;
 };
+
+/** L'école n'a pas encore de quoi noter : chaque manque mène à l'écran qui le comble. */
+function RefusPeriode({ erreur }: { erreur: ErreurApi }) {
+  const { missing: manques } = (erreur.data ?? {}) as {
+    missing?: ManquePeriode[];
+  };
+  if (erreur.code !== "PERIOD_NOT_READY" || !manques) {
+    return (
+      <p role="alert" className="text-small text-danger">
+        {erreur.message}
+      </p>
+    );
+  }
+  return (
+    <Alerte ton="danger" titre={erreur.message}>
+      <ul className="flex flex-wrap gap-x-4 gap-y-1">
+        {manques.map(({ code, label, href }) => (
+          <li key={code}>
+            <Link
+              href={href}
+              className="font-medium text-action underline-offset-4 hover:underline"
+            >
+              {label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Alerte>
+  );
+}
 
 export function TableauPeriodes({
   annee,
@@ -80,7 +119,11 @@ export function TableauPeriodes({
   const saisie = useDialogue<Periode>();
   const changer = useEcriture<Changement, Periode>({
     chemin: ({ periode }) => `/academics/periods/${periode.id}/status`,
-    corps: ({ status, reason }) => ({ status, reason }),
+    corps: ({ status, reason, accept_published }) => ({
+      status,
+      reason,
+      accept_published,
+    }),
     invalide: LECTURES_CALENDRIER,
     succes: (_periode, { succes }) => succes,
     apresSucces: confirmation.fermer,
@@ -111,6 +154,39 @@ export function TableauPeriodes({
     if (debut) return `Dès le ${dateCourte(debut)}`;
     if (fin) return `Jusqu'au ${dateCourte(fin)}`;
     return "Tant qu'elle est ouverte";
+  }
+
+  /**
+   * Retour en arrière, avec un motif. Si des bulletins publiés s'appuient sur la
+   * période, l'API refuse d'abord en disant combien ; le même dialogue, motif gardé,
+   * propose alors de continuer en le sachant.
+   */
+  function revenir(
+    retour: Omit<DemandeMotif, "confirmer">,
+    changement: Omit<Changement, "reason" | "accept_published">,
+    prevenue = false,
+  ) {
+    demande.ouvrir({
+      ...retour,
+      action: prevenue ? `${retour.action} quand même` : retour.action,
+      confirmer: async (reason) => {
+        try {
+          await changer.mutateAsync({
+            ...changement,
+            reason,
+            ...(prevenue ? { accept_published: true } : {}),
+          });
+        } catch (erreur) {
+          if (
+            erreur instanceof ErreurApi &&
+            erreur.code === "REPORTCARDS_PUBLISHED"
+          ) {
+            revenir(retour, changement, true);
+          }
+          throw erreur;
+        }
+      },
+    });
   }
 
   function cloturer(periode: Periode) {
@@ -202,19 +278,19 @@ export function TableauPeriodes({
               libelle: "Rouvrir la période",
               icone: LockOpen,
               surChoix: () =>
-                demande.ouvrir({
-                  titre: `Rouvrir « ${periode.name} » ?`,
-                  consequence:
-                    "Les enseignants pourront de nouveau saisir des notes.",
-                  action: "Rouvrir la période",
-                  confirmer: (reason) =>
-                    changer.mutateAsync({
-                      periode,
-                      status: "open",
-                      reason,
-                      succes: `« ${periode.name} » est rouverte.`,
-                    }),
-                }),
+                revenir(
+                  {
+                    titre: `Rouvrir « ${periode.name} » ?`,
+                    consequence:
+                      "Les enseignants pourront de nouveau saisir des notes.",
+                    action: "Rouvrir la période",
+                  },
+                  {
+                    periode,
+                    status: "open",
+                    succes: `« ${periode.name} » est rouverte.`,
+                  },
+                ),
             },
           ouvrable &&
             periode.status === "closed" && {
@@ -240,19 +316,19 @@ export function TableauPeriodes({
               libelle: "Déverrouiller la période",
               icone: LockOpen,
               surChoix: () =>
-                demande.ouvrir({
-                  titre: `Déverrouiller « ${periode.name} » ?`,
-                  consequence:
-                    "Elle reste clôturée, mais ses notes publiées pourront de nouveau être corrigées.",
-                  action: "Déverrouiller la période",
-                  confirmer: (reason) =>
-                    changer.mutateAsync({
-                      periode,
-                      status: "closed",
-                      reason,
-                      succes: `« ${periode.name} » est déverrouillée.`,
-                    }),
-                }),
+                revenir(
+                  {
+                    titre: `Déverrouiller « ${periode.name} » ?`,
+                    consequence:
+                      "Elle reste clôturée, mais ses notes publiées pourront de nouveau être corrigées.",
+                    action: "Déverrouiller la période",
+                  },
+                  {
+                    periode,
+                    status: "closed",
+                    succes: `« ${periode.name} » est déverrouillée.`,
+                  },
+                ),
             },
           modifiable &&
             !figee &&
@@ -279,9 +355,7 @@ export function TableauPeriodes({
   return (
     <>
       {erreur && !confirmation.ouvert && !demande.ouvert ? (
-        <p role="alert" className="text-small text-danger">
-          {erreur.message}
-        </p>
+        <RefusPeriode erreur={erreur} />
       ) : null}
       <Tableau
         legende={`Périodes de l'année ${annee.name}`}

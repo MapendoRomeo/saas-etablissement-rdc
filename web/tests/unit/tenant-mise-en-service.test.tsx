@@ -17,6 +17,8 @@ vi.mock("@/lib/navigation/pages.gen", () => ({
     "/scolarite/classes",
     "/administration/utilisateurs",
     "/eleves",
+    "/personnel",
+    "/scolarite/emploi-du-temps",
   ],
 }));
 
@@ -113,6 +115,69 @@ describe("assistant de mise en service", () => {
     // Une étape bloquée dit ce qu'il faut finir, sans lien trompeur.
     expect(etapes[3]).toHaveTextContent("À faire après : Année scolaire.");
     expect(within(etapes[3]!).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("mène du personnel jusqu'à la première période ouverte", async () => {
+    simulerApi(
+      reponse(
+        avancement({
+          year: { id: "a-1", name: "2026-2027", status: "active" },
+          steps: [
+            etape("staff", "Personnel et enseignants", "/personnel"),
+            etape("students", "Élèves et parents", "/eleves", {
+              count: 3,
+              detail: "3 élèves n'ont pas encore de parent enregistré.",
+            }),
+            etape("timetable", "Emploi du temps", "/scolarite/emploi-du-temps"),
+            etape("first_period", "Première période ouverte", "/configuration/annees", {
+              detail: "« 1re période » attend d'être ouverte à la saisie des notes.",
+            }),
+          ],
+        }),
+      ),
+    );
+    rendreEcran(<EcranMiseEnService />, {
+      url: "/configuration",
+      session: { permissions: [...DIRECTION, "employee.read", "timetable.read"] },
+    });
+    const etapes = within(
+      await screen.findByRole("list", { name: "Étapes de la configuration" }),
+    ).getAllByRole("listitem");
+    expect(
+      etapes.map((e) => {
+        const lien = within(e).getByRole("link");
+        return [lien.textContent, lien.getAttribute("href")];
+      }),
+    ).toEqual([
+      ["Ajouter le personnel", "/personnel"],
+      // Déjà commencée : il reste à la compléter.
+      ["Compléter", "/eleves"],
+      ["Préparer l'emploi du temps", "/scolarite/emploi-du-temps"],
+      ["Ouvrir la période", "/configuration/annees"],
+    ]);
+    expect(etapes[1]).toHaveTextContent("n'ont pas encore de parent enregistré");
+    expect(etapes[3]).toHaveTextContent("« 1re période » attend d'être ouverte");
+  });
+
+  it("ne dit pas ouvertes des périodes closes depuis", async () => {
+    simulerApi(
+      reponse(
+        avancement({
+          year: { id: "a-1", name: "2026-2027", status: "active" },
+          steps: [
+            etape("first_period", "Première période ouverte", "/configuration/annees", {
+              done: true,
+              count: 2,
+            }),
+          ],
+        }),
+      ),
+    );
+    rendreEcran(<EcranMiseEnService />, {
+      url: "/configuration",
+      session: { permissions: DIRECTION },
+    });
+    expect(await screen.findByText("2 périodes commencées")).toBeInTheDocument();
   });
 
   it("ne propose pas un écran réservé à un autre rôle", async () => {

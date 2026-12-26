@@ -79,10 +79,16 @@ function Effectif({ classe }: { classe: Classe }) {
 }
 
 const COLONNES: readonly Colonne<Classe>[] = [
-  { cle: "display_name", titre: "Classe", rendu: (c) => c.display_name },
+  {
+    cle: "display_name",
+    titre: "Classe",
+    triable: true,
+    rendu: (c) => c.display_name,
+  },
   {
     cle: "homeroom_teacher",
     titre: "Titulaire",
+    triable: true,
     rendu: (c) =>
       c.homeroom_teacher ? (
         <span className="inline-flex items-center gap-2.5">
@@ -100,6 +106,7 @@ const COLONNES: readonly Colonne<Classe>[] = [
   {
     cle: "course_count",
     titre: "Cours",
+    triable: true,
     alignement: "droite",
     secondaire: true,
     mobile: "masquee",
@@ -108,6 +115,7 @@ const COLONNES: readonly Colonne<Classe>[] = [
   {
     cle: "status",
     titre: "Statut",
+    triable: true,
     secondaire: true,
     mobile: "masquee",
     rendu: (c) => <StatutClasse classe={c} />,
@@ -115,6 +123,7 @@ const COLONNES: readonly Colonne<Classe>[] = [
   {
     cle: "student_count",
     titre: "Élèves",
+    triable: true,
     alignement: "droite",
     mobile: "valeur",
     rendu: (c) => <Effectif classe={c} />,
@@ -162,7 +171,7 @@ function TuilesClasses({
 export function EcranClasses() {
   const router = useRouter();
   const { annee, lectureSeule } = useAnnee();
-  const { lire, modifier } = useFiltresUrl();
+  const { lire, modifier, sort, tri, surTri } = useFiltresUrl();
   const [creation, setCreation] = React.useState(false);
   const grade = lire("grade_id");
   const recherche = lire("q");
@@ -173,6 +182,7 @@ export function EcranClasses() {
       parametres: {
         year_id: annee?.id,
         status: archivees ? "archived" : undefined,
+        sort,
       },
       garderPrecedent: true,
     },
@@ -332,6 +342,8 @@ export function EcranClasses() {
                 <Tableau
                   legende={legende}
                   colonnes={COLONNES}
+                  tri={tri}
+                  surTri={surTri}
                   lignes={classes}
                   cle={(classe) => classe.id}
                   href={(classe) => `/scolarite/classes/${classe.id}`}

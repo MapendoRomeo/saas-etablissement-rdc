@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use socle::{ErreurApi, Operation};
@@ -53,6 +53,43 @@ pub struct Periode {
     pub unpublished_count: Option<i64>,
 }
 
+/// Jours sans période entre deux périodes qui se suivent (BR-ACD-02). Permis, car des
+/// vacances en laissent ; signalé, car une évaluation de ces jours n'irait nulle part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Trou {
+    pub after: String,
+    pub before: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+}
+
+/// Trous entre périodes de même niveau. Un samedi ou un dimanche n'en est pas un, ni
+/// la fin d'un semestre après sa dernière période : ce sont les examens.
+fn trous(periodes: &[Periode]) -> Vec<Trou> {
+    let mut ordre: Vec<&Periode> = periodes.iter().collect();
+    ordre.sort_by_key(|periode| (periode.parent_period_id, periode.start_date));
+    let mut trous: Vec<Trou> = ordre
+        .windows(2)
+        .filter(|paire| paire[0].parent_period_id == paire[1].parent_period_id)
+        .filter_map(|paire| {
+            let start_date = paire[0].end_date.succ_opt()?;
+            let end_date = paire[1].start_date.pred_opt()?;
+            let ouvre = start_date
+                .iter_days()
+                .take_while(|jour| *jour <= end_date)
+                .any(|jour| !matches!(jour.weekday(), Weekday::Sat | Weekday::Sun));
+            ouvre.then(|| Trou {
+                after: paire[0].name.clone(),
+                before: paire[1].name.clone(),
+                start_date,
+                end_date,
+            })
+        })
+        .collect();
+    trous.sort_by_key(|trou| trou.start_date);
+    trous
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Annee {
     pub id: Uuid,
@@ -64,6 +101,8 @@ pub struct Annee {
     pub version: i64,
     #[sqlx(skip)]
     pub periods: Vec<Periode>,
+    #[sqlx(skip)]
+    pub gaps: Vec<Trou>,
 }
 
 impl Annee {
@@ -134,6 +173,7 @@ pub async fn charger_annees(
     }
     for annee in &mut annees {
         annee.periods = par_annee.remove(&annee.id).unwrap_or_default();
+        annee.gaps = trous(&annee.periods);
     }
     Ok(annees)
 }
@@ -271,7 +311,7 @@ impl Preparation<'_> {
         {
             self.saisie.refuser(
                 &format!("{chemin}parent_period_id"),
-                "Une période ne change pas de semestre. Supprimez-la, puis recréez-la.",
+                "Une période ne passe pas d'une partie de l'année à l'autre. Supprimez-la, puis recréez-la.",
             );
         }
         let parent = avant
@@ -299,7 +339,7 @@ impl Preparation<'_> {
             self.saisie.refuser(
                 &format!("{chemin}period_type"),
                 if parent.is_some() {
-                    "Un semestre ne contient que des périodes."
+                    "Seules des périodes se placent à l'intérieur."
                 } else {
                     "Choisissez semestre, trimestre, période ou autre."
                 },
@@ -408,15 +448,16 @@ impl Preparation<'_> {
             }
             if let Some(id_parent) = apres.parent_period_id {
                 match finales.iter().find(|p| p.id == id_parent) {
-                    None => self
-                        .saisie
-                        .refuser(&champ("parent_period_id"), "Ce semestre n'existe pas."),
+                    None => self.saisie.refuser(
+                        &champ("parent_period_id"),
+                        "Cette partie de l'année n'existe pas.",
+                    ),
                     Some(parent)
                         if parent.parent_period_id.is_some() || parent.period_type == "term" =>
                     {
                         self.saisie.refuser(
                             &champ("parent_period_id"),
-                            "Une période ne se subdivise pas : choisissez un semestre.",
+                            "Une période ne se subdivise pas.",
                         );
                     }
                     Some(parent) => {
@@ -747,4 +788,66 @@ async fn mettre_a_jour(
         return Err(ErreurApi::version_perimee());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jour(mois: u32, jour: u32) -> NaiveDate {
+        let annee = if mois > 7 { 2026 } else { 2027 };
+        NaiveDate::from_ymd_opt(annee, mois, jour).expect("date")
+    }
+
+    fn periode(nom: &str, parent: Option<Uuid>, debut: NaiveDate, fin: NaiveDate) -> Periode {
+        Periode {
+            id: Uuid::now_v7(),
+            academic_year_id: Uuid::nil(),
+            parent_period_id: parent,
+            name: nom.to_string(),
+            sequence: 1,
+            period_type: "term".to_string(),
+            start_date: debut,
+            end_date: fin,
+            status: "planned".to_string(),
+            grading_open_at: None,
+            grading_close_at: None,
+            version: 1,
+            evaluation_count: None,
+            unpublished_count: None,
+        }
+    }
+
+    #[test]
+    fn un_trou_entre_deux_periodes_se_voit_pas_un_week_end_ni_les_examens() {
+        let t1 = periode("1er trimestre", None, jour(9, 7), jour(12, 18));
+        let t2 = periode("2e trimestre", None, jour(1, 5), jour(3, 26));
+        // Le 27 et le 28 mars 2027 sont un samedi et un dimanche.
+        let t3 = periode("3e trimestre", None, jour(3, 29), jour(7, 2));
+        // La 2e période finit avant le trimestre : la suite est aux examens.
+        let p1 = periode("1re période", Some(t1.id), jour(9, 7), jour(10, 16));
+        let p2 = periode("2e période", Some(t1.id), jour(10, 21), jour(12, 4));
+        let vus: Vec<_> = trous(&[t3, p2, t1, p1, t2])
+            .into_iter()
+            .map(|trou| (trou.after, trou.before, trou.start_date, trou.end_date))
+            .collect();
+        assert_eq!(
+            vus,
+            [
+                (
+                    "1re période".to_string(),
+                    "2e période".to_string(),
+                    jour(10, 17),
+                    jour(10, 20)
+                ),
+                (
+                    "1er trimestre".to_string(),
+                    "2e trimestre".to_string(),
+                    jour(12, 19),
+                    jour(1, 4)
+                ),
+            ]
+        );
+        assert!(trous(&[]).is_empty());
+    }
 }

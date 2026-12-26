@@ -13,6 +13,8 @@ mod cours;
 mod droits;
 #[path = "api/offres.rs"]
 mod offres;
+#[path = "api/regles_classes.rs"]
+mod regles_classes;
 #[path = "api/structure.rs"]
 mod structure;
 

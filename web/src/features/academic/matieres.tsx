@@ -23,6 +23,7 @@ import { SOUS_LE_NOM, Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { ActionsSerie } from "@/features/academic/actions-serie";
+import { AnneesCloturees } from "@/features/academic/annees-cloturees";
 import { NomMatiere } from "@/features/academic/couleurs";
 import { correspond, useFiltresUrl } from "@/features/academic/filtres-url";
 import {
@@ -101,6 +102,7 @@ function FormulaireMatiere({
         maxLength={20}
         aide="Court et unique, par exemple MATH."
       />
+      <AnneesCloturees annees={matiere?.closed_years} champs={["name", "code"]} />
       <RangeeChamps>
         <ChampTexte
           nom="default_coefficient"
@@ -145,9 +147,10 @@ function FormulaireMatiere({
 /** Matière modifiée, ou rang dans une série de créations. */
 type Edition = { matiereId?: string; serie: number };
 
-function useMatieres() {
+function useMatieres(sort?: string) {
   return useLecture<Liste<Matiere>>("/academics/subjects", {
-    parametres: { include_inactive: true },
+    parametres: { include_inactive: true, sort },
+    garderPrecedent: true,
   });
 }
 
@@ -156,13 +159,13 @@ function ListeMatieres({
 }: {
   surEdition: ((edition: Edition) => void) | null;
 }) {
-  const { lire, modifier } = useFiltresUrl();
+  const { lire, modifier, sort, tri, surTri } = useFiltresUrl();
   const recherche = lire("q");
   const chercher = React.useCallback(
     (q: string) => modifier({ q: q || null }),
     [modifier],
   );
-  const lecture = useMatieres();
+  const lecture = useMatieres(sort);
   return (
     <EtatLecture
       lecture={lecture}
@@ -218,10 +221,13 @@ function ListeMatieres({
                 className={SOUS_LE_NOM}
                 lignes={matieres}
                 cle={(matiere) => matiere.id}
+                tri={tri}
+                surTri={surTri}
                 colonnes={[
                   {
                     cle: "name",
                     titre: "Matière",
+                    triable: true,
                     rendu: (matiere) => (
                       <NomMatiere nom={matiere.name} eteinte={!matiere.active}>
                         {surEdition ? (
@@ -241,6 +247,7 @@ function ListeMatieres({
                   {
                     cle: "code",
                     titre: "Code",
+                    triable: true,
                     rendu: (matiere) => (
                       <span className="font-mono text-caption">
                         {matiere.code}
@@ -248,16 +255,18 @@ function ListeMatieres({
                     ),
                   },
                   {
-                    cle: "coefficient",
+                    cle: "default_coefficient",
                     titre: "Coefficient proposé",
+                    triable: true,
                     alignement: "droite",
                     mobile: "masquee",
                     rendu: (matiere) =>
                       formatDecimal(matiere.default_coefficient),
                   },
                   {
-                    cle: "hours",
+                    cle: "weekly_hours",
                     titre: "Heures",
+                    triable: true,
                     alignement: "droite",
                     mobile: "masquee",
                     rendu: (matiere) =>
@@ -268,6 +277,7 @@ function ListeMatieres({
                   {
                     cle: "offering_count",
                     titre: "Offres",
+                    triable: true,
                     alignement: "droite",
                     secondaire: true,
                     mobile: "masquee",

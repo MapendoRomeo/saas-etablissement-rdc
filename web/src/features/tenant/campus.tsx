@@ -70,7 +70,7 @@ export function SectionCampus() {
   return (
     <SectionPage
       titre="Campus"
-      aide="Les implantations de l'école. Une école sur un seul site peut s'en passer."
+      aide="Les sites de l'école. Sur un seul site, il n'y a rien à faire : « Principal » suffit."
       actions={vide ? null : ajouter}
     >
       <EtatLecture

@@ -14,18 +14,28 @@ use uuid::Uuid;
 
 use crate::commun::{
     Controle, CorpsFacultatif, Filtres, Identifiant, VersionLue, annee_de_lecture,
-    annee_modifiable, conflit_champ, exiger_version, facultatif, regle_champ,
+    annee_modifiable, conflit_champ, exiger_version, facultatif, regle_champ, tri,
 };
 use crate::cours::{Cible, appliquer_offre};
-use crate::modeles::nom_de_classe;
+use crate::modeles::Nommee;
+use crate::regles_classes;
 
 const LECTURE: &str = "academic.class.read";
 const ECRITURE: &str = "academic.class.manage";
+const TRIS: [&str; 5] = [
+    "display_name",
+    "homeroom_teacher",
+    "course_count",
+    "status",
+    "student_count",
+];
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Classe {
     pub id: Uuid,
     pub display_name: String,
+    /// Choisi à la main : un nouveau modèle ne l'écrase pas sans le dire.
+    custom_name: bool,
     pub academic_year_id: Uuid,
     year_name: String,
     year_status: String,
@@ -36,6 +46,8 @@ pub struct Classe {
     section_name: Option<String>,
     campus_id: Option<Uuid>,
     campus_name: Option<String>,
+    /// Sur un seul site, le nom du campus n'apprend rien à l'écran.
+    several_campuses: bool,
     parallel_code: String,
     capacity: Option<i32>,
     pub status: String,
@@ -51,6 +63,7 @@ impl Classe {
         json!({
             "id": self.id,
             "display_name": self.display_name,
+            "custom_name": self.custom_name,
             "academic_year_id": self.academic_year_id,
             "year": {
                 "id": self.academic_year_id, "name": self.year_name, "status": self.year_status,
@@ -59,6 +72,7 @@ impl Classe {
             "grade": { "id": self.grade_id, "name": self.grade_name },
             "section": reference(self.section_id, self.section_name.as_deref()),
             "campus": reference(self.campus_id, self.campus_name.as_deref()),
+            "several_campuses": self.several_campuses,
             "parallel_code": self.parallel_code,
             "capacity": self.capacity,
             "status": self.status,
@@ -105,9 +119,11 @@ struct Criteres {
 async fn charger(op: &mut Operation<'_>, criteres: &Criteres) -> Result<Vec<Classe>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     Ok(sqlx::query_as(
-        "SELECT c.id, c.display_name, c.academic_year_id, y.name AS year_name,
+        "SELECT c.id, c.display_name, c.custom_name, c.academic_year_id, y.name AS year_name,
                 y.status AS year_status, l.level_code, c.grade_id, g.name AS grade_name,
                 c.section_id, s.name AS section_name, c.campus_id, k.name AS campus_name,
+                (SELECT count(*) > 1 FROM campuses WHERE tenant_id = $1 AND active)
+                    AS several_campuses,
                 c.parallel_code, c.capacity, c.status, c.version,
                 (SELECT count(*) FROM enrollments e
                   WHERE e.tenant_id = c.tenant_id AND e.class_id = c.id
@@ -224,6 +240,21 @@ pub struct FiltresClasses {
     status: Option<String>,
     #[serde(default)]
     q: String,
+    sort: Option<String>,
+}
+
+/// L'ordre de la scolarité départage deux classes égales.
+fn trier(classes: &mut [Classe], (champ, decroissant): (&str, bool)) {
+    classes.sort_by(|a, b| {
+        let ordre = match champ {
+            "homeroom_teacher" => normaliser(&a.teacher_name).cmp(&normaliser(&b.teacher_name)),
+            "course_count" => a.course_count.cmp(&b.course_count),
+            "status" => a.status.cmp(&b.status),
+            "student_count" => a.student_count.cmp(&b.student_count),
+            _ => normaliser(&a.display_name).cmp(&normaliser(&b.display_name)),
+        };
+        if decroissant { ordre.reverse() } else { ordre }
+    });
 }
 
 /// `GET /academics/classes` : hors classes archivées, sauf `status=archived`
@@ -234,6 +265,7 @@ pub async fn lister(
     Filtres(filtres): Filtres<FiltresClasses>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, LECTURE).await?;
+    let ordre = tri(filtres.sort.as_deref(), &TRIS)?;
     let annee = annee_de_lecture(&mut op, filtres.year_id).await?;
     let criteres = Criteres {
         id: None,
@@ -244,8 +276,11 @@ pub async fn lister(
         visibles: classes_visibles(&mut op, LECTURE).await?,
     };
     let recherche = normaliser(&filtres.q);
-    let items: Vec<Value> = charger(&mut op, &criteres)
-        .await?
+    let mut classes = charger(&mut op, &criteres).await?;
+    if let Some(ordre) = ordre {
+        trier(&mut classes, ordre);
+    }
+    let items: Vec<Value> = classes
         .iter()
         .filter(|classe| normaliser(&classe.display_name).contains(&recherche))
         .map(Classe::json)
@@ -278,8 +313,7 @@ pub struct SaisieClasse {
     campus_id: Option<Uuid>,
     #[serde(default)]
     parallel_code: String,
-    /// Absent ou vide : nom usuel composé du grade, de la section et du
-    /// parallèle.
+    /// Absent ou vide : composé selon le modèle de l'école.
     #[serde(default)]
     display_name: Option<String>,
     capacity: Option<i64>,
@@ -295,15 +329,18 @@ struct Fiche {
     campus: Option<Uuid>,
     parallele: String,
     nom: String,
+    nom_choisi: bool,
     capacite: Option<i32>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
 struct GradeEtSection {
     grade_name: String,
+    grade_code: String,
     ouvert: bool,
     requires_section: bool,
     section_name: Option<String>,
+    section_code: Option<String>,
     section_active: Option<bool>,
     section_offerte: bool,
 }
@@ -335,8 +372,9 @@ async fn controler(
         controle.refuser("grade_id", "Choisissez le grade.");
     }
     let lien: Option<GradeEtSection> = sqlx::query_as(
-        "SELECT g.name AS grade_name, g.active AND cy.active AS ouvert, g.requires_section,
-                s.name AS section_name, s.active AS section_active,
+        "SELECT g.name AS grade_name, g.code AS grade_code, g.active AND cy.active AS ouvert,
+                g.requires_section, s.name AS section_name, s.code AS section_code,
+                s.active AS section_active,
                 EXISTS (SELECT 1 FROM grade_sections gs
                          WHERE gs.tenant_id = g.tenant_id AND gs.grade_id = g.id
                            AND gs.section_id = $3) AS section_offerte
@@ -356,17 +394,18 @@ async fn controler(
     if saisie.section_id.is_some() && lien.as_ref().is_some_and(|l| l.section_name.is_none()) {
         controle.refuser("section_id", "Section introuvable.");
     }
-    // Sans choix explicite, une nouvelle classe rejoint le campus principal ;
-    // une classe existante garde le sien, même fermé depuis.
+    // Une classe a toujours un campus : sans choix explicite, le sien, même fermé
+    // depuis, à défaut le principal.
     let campus: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM campuses
          WHERE tenant_id = $1
-           AND ((id = $2 AND (active OR id = $3)) OR ($2 IS NULL AND $4 AND active AND is_main))",
+           AND CASE WHEN $2::uuid IS NOT NULL THEN id = $2 AND (active OR id = $3)
+                    WHEN $3::uuid IS NOT NULL THEN id = $3
+                    ELSE active AND is_main END",
     )
     .bind(tenant_id)
     .bind(saisie.campus_id)
     .bind(actuelle.and_then(|classe| classe.campus_id))
-    .bind(actuelle.is_none())
     .fetch_optional(&mut **op)
     .await?;
     if saisie.campus_id.is_some() && campus.is_none() {
@@ -417,10 +456,35 @@ async fn controler(
             _ => {}
         }
     }
-    let nom = if nom_saisi.is_empty() {
-        nom_de_classe(&lien.grade_name, lien.section_name.as_deref(), &parallele)
+    // Un modèle changé depuis ne renomme pas une classe au détour d'une autre
+    // modification : tant que rien de ce qui compose le nom ne bouge, il reste.
+    let garde = actuelle.filter(|classe| {
+        nom_saisi == classe.display_name
+            || (nom_saisi.is_empty()
+                && !classe.custom_name
+                && inchangee
+                && classe.parallel_code == parallele)
+    });
+    let (nom, nom_choisi) = if let Some(classe) = garde {
+        (classe.display_name.clone(), classe.custom_name)
     } else {
-        nom_saisi
+        let compose = regles_classes::charger(op)
+            .await?
+            .modele()?
+            .composer(&Nommee {
+                annee: &lien.grade_name,
+                annee_code: &lien.grade_code,
+                section: lien
+                    .section_name
+                    .as_deref()
+                    .zip(lien.section_code.as_deref()),
+                parallele: &parallele,
+            });
+        if nom_saisi.is_empty() || nom_saisi == compose {
+            (compose, false)
+        } else {
+            (nom_saisi, true)
+        }
     };
     Ok(Fiche {
         grade,
@@ -428,6 +492,7 @@ async fn controler(
         campus,
         parallele,
         nom,
+        nom_choisi,
         capacite,
     })
 }
@@ -526,8 +591,8 @@ pub async fn creer(
     sqlx::query(
         "INSERT INTO classes
              (id, tenant_id, academic_year_id, grade_id, section_id, campus_id, parallel_code,
-              display_name, capacity, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+              display_name, capacity, status, custom_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(id)
     .bind(tenant_id)
@@ -539,6 +604,7 @@ pub async fn creer(
     .bind(&fiche.nom)
     .bind(fiche.capacite)
     .bind(statut)
+    .bind(fiche.nom_choisi)
     .execute(&mut *op)
     .await?;
     // Un rôle limité à un campus, un niveau ou une section ne crée de classe
@@ -641,8 +707,8 @@ pub async fn modifier(
     sqlx::query(
         "UPDATE classes
          SET grade_id = $3, section_id = $4, campus_id = $5, parallel_code = $6,
-             display_name = $7, capacity = $8, status = $9, version = version + 1,
-             updated_at = now()
+             display_name = $7, capacity = $8, status = $9, custom_name = $10,
+             version = version + 1, updated_at = now()
          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant_id)
@@ -654,6 +720,7 @@ pub async fn modifier(
     .bind(&fiche.nom)
     .bind(fiche.capacite)
     .bind(statut)
+    .bind(fiche.nom_choisi)
     .execute(&mut *op)
     .await?;
     if deplacee {

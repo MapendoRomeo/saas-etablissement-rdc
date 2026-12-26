@@ -5,6 +5,7 @@
 import { z } from "zod";
 import {
   ActionsFormulaire,
+  ChampChoix,
   ChampInterrupteur,
   ChampTexte,
   Formulaire,
@@ -12,6 +13,9 @@ import {
   texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
+import { EtatLecture } from "@/components/patterns/etat-lecture";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { AnneesCloturees } from "@/features/academic/annees-cloturees";
 import { ChampCases } from "@/features/academic/champ-cases";
 import { codeRequis, entierOptionnel } from "@/features/academic/schemas";
 import {
@@ -26,7 +30,7 @@ import {
   type Structure,
 } from "@/features/academic/types";
 import { VersionPerimee } from "@/features/academic/version-perimee";
-import { useEcriture } from "@/lib/api/requetes";
+import { useEcriture, useLecture } from "@/lib/api/requetes";
 
 const RELIRE = ["/academics"];
 const rangOptionnel = () =>
@@ -69,24 +73,47 @@ const schemaNiveaux = z.object({
   levels: z.array(z.string()).min(1, "Gardez au moins un niveau."),
 });
 
+type NiveauxEcole = { levels: string[]; version: number };
+
 /** Niveaux d'enseignement de l'établissement (`/tenant/education-levels`). */
-export function FormulaireNiveaux({
-  niveaux,
-  surFin,
-}: SurFin & { niveaux: readonly Niveau[] }) {
+export function FormulaireNiveaux({ surFin }: SurFin) {
+  const lecture = useLecture<NiveauxEcole>("/tenant/education-levels");
+  return (
+    <EtatLecture
+      lecture={lecture}
+      titreErreur="Les niveaux n'ont pas pu être chargés."
+      chargement={<SkeletonTable rows={3} columns={1} />}
+    >
+      {(niveaux) => (
+        <SaisieNiveaux
+          key={niveaux.version}
+          niveaux={niveaux}
+          surFin={surFin}
+        />
+      )}
+    </EtatLecture>
+  );
+}
+
+function SaisieNiveaux({ niveaux, surFin }: SurFin & { niveaux: NiveauxEcole }) {
   const formulaire = useFormulaire({
     schema: schemaNiveaux,
-    valeurs: { levels: niveaux.map((niveau) => niveau.code as string) },
+    valeurs: { levels: niveaux.levels },
   });
   const enregistrer = useEcriture<{ levels: string[] }>({
     methode: "PUT",
     chemin: "/tenant/education-levels",
+    corps: ({ levels }) => ({ levels, version: niveaux.version }),
     invalide: ["/academics", "/tenant"],
     succes: "Niveaux d'enseignement enregistrés.",
     apresSucces: surFin,
   });
   return (
     <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
+      <VersionPerimee
+        erreur={enregistrer.error}
+        chemin="/tenant/education-levels"
+      />
       <ChampCases
         nom="levels"
         libelle="Niveaux proposés par l'école"
@@ -142,6 +169,7 @@ export function FormulaireCycle({
     <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
       <VersionPerimee erreur={enregistrer.error} />
       <ChampsCodeNom exemple={{ code: "MOY", nom: "Degré moyen" }} />
+      <AnneesCloturees annees={cycle?.closed_years} champs={["name", "code"]} />
       {cycle ? (
         <ChampInterrupteur nom="active" libelle="Cycle actif" aide={ACTIF_AIDE} />
       ) : null}
@@ -151,6 +179,7 @@ export function FormulaireCycle({
 }
 
 const schemaGrade = z.object({
+  cycle_id: z.string(),
   name: texteRequis("Indiquez le nom du grade.", 100),
   code: codeRequis(),
   sequence: rangOptionnel(),
@@ -172,9 +201,14 @@ export function FormulaireGrade({
   sections: readonly Section[];
 }) {
   const secondaire = niveau.code === "secondaire";
+  // Un cycle désactivé ne reçoit plus de grade, mais garde ceux qu'il a.
+  const cycles = niveau.cycles.filter(
+    ({ active, id }) => active || id === cycle.id,
+  );
   const formulaire = useFormulaire({
     schema: schemaGrade,
     valeurs: {
+      cycle_id: cycle.id,
       name: grade?.name ?? "",
       code: grade?.code ?? "",
       sequence: grade ? String(grade.sequence) : "",
@@ -186,11 +220,7 @@ export function FormulaireGrade({
   const enregistrer = useEcriture<z.output<typeof schemaGrade>>({
     methode: grade ? "PUT" : "POST",
     chemin: grade ? `/academics/grades/${grade.id}` : "/academics/grades",
-    corps: (saisie) => ({
-      ...saisie,
-      cycle_id: cycle.id,
-      version: grade?.version,
-    }),
+    corps: (saisie) => ({ ...saisie, version: grade?.version }),
     invalide: RELIRE,
     succes: "Grade enregistré.",
     apresSucces: surFin,
@@ -199,6 +229,18 @@ export function FormulaireGrade({
     <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
       <VersionPerimee erreur={enregistrer.error} />
       <ChampsCodeNom exemple={{ code: "3P", nom: "3e primaire" }} />
+      {grade && cycles.length > 1 ? (
+        <ChampChoix
+          nom="cycle_id"
+          libelle="Cycle"
+          aide="Le changer déplace aussi ses classes. Vérifiez alors le rang d'affichage."
+          options={cycles.map(({ id, name }) => ({ valeur: id, libelle: name }))}
+        />
+      ) : null}
+      <AnneesCloturees
+        annees={grade?.closed_years}
+        champs={["name", "code", "cycle_id"]}
+      />
       {secondaire ? (
         <>
           <ChampInterrupteur
@@ -276,6 +318,10 @@ export function FormulaireSection({
     <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
       <VersionPerimee erreur={enregistrer.error} />
       <ChampsCodeNom exemple={{ code: "ELEC", nom: "Électronique" }} />
+      <AnneesCloturees
+        annees={section?.closed_years}
+        champs={["name", "code"]}
+      />
       <ChampCases
         nom="grade_ids"
         libelle="Grades qui proposent cette section"

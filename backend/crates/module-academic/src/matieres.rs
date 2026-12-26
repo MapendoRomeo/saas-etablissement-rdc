@@ -13,10 +13,19 @@ use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{Controle, Filtres, Identifiant, conflit_champ, exiger_version, facultatif};
+use crate::commun::{
+    Controle, Filtres, Identifiant, conflit_champ, exiger_version, facultatif, tri,
+};
 
 const LECTURE: &[&str] = &["academic.class.read", "academic.subject.manage"];
 const ECRITURE: &str = "academic.subject.manage";
+const TRIS: [&str; 5] = [
+    "name",
+    "code",
+    "default_coefficient",
+    "weekly_hours",
+    "offering_count",
+];
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 struct Matiere {
@@ -29,6 +38,8 @@ struct Matiere {
     version: i64,
     /// Offres actives des années en préparation ou en cours.
     offering_count: i64,
+    /// Années clôturées qui l'enseignaient : un nouveau nom s'y lira aussi (BR-ACD-09).
+    closed_years: Vec<String>,
 }
 
 async fn charger(
@@ -43,7 +54,13 @@ async fn charger(
                   JOIN academic_years y
                     ON y.tenant_id = o.tenant_id AND y.id = o.academic_year_id
                   WHERE o.tenant_id = s.tenant_id AND o.subject_id = s.id AND o.active
-                    AND y.status IN ('planned', 'active')) AS offering_count
+                    AND y.status IN ('planned', 'active')) AS offering_count,
+                ARRAY(SELECT y.name FROM academic_years y
+                       WHERE y.tenant_id = s.tenant_id AND y.status IN ('closed', 'archived')
+                         AND EXISTS (SELECT 1 FROM subject_offerings o
+                                      WHERE o.tenant_id = y.tenant_id
+                                        AND o.academic_year_id = y.id AND o.subject_id = s.id)
+                       ORDER BY y.start_date DESC) AS closed_years
          FROM subjects s
          WHERE s.tenant_id = $1 AND ($2::uuid IS NULL OR s.id = $2) AND ($3 OR s.active)",
     )
@@ -67,6 +84,7 @@ pub struct FiltresMatieres {
     q: String,
     #[serde(default, deserialize_with = "facultatif")]
     include_inactive: Option<bool>,
+    sort: Option<String>,
 }
 
 /// `GET /academics/subjects` : matières actives, ou toutes avec
@@ -77,12 +95,25 @@ pub async fn lister(
     Filtres(filtres): Filtres<FiltresMatieres>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_avec_une(&etat, LECTURE).await?;
+    let ordre = tri(filtres.sort.as_deref(), &TRIS)?;
     let recherche = normaliser(&filtres.q);
     let mut matieres = charger(&mut op, None, filtres.include_inactive.unwrap_or(false)).await?;
     matieres.retain(|matiere| {
         normaliser(&format!("{} {}", matiere.code, matiere.name)).contains(&recherche)
     });
     matieres.sort_by_cached_key(|matiere| normaliser(&matiere.name));
+    if let Some((champ, decroissant)) = ordre {
+        matieres.sort_by(|a, b| {
+            let ordre = match champ {
+                "code" => a.code.cmp(&b.code),
+                "default_coefficient" => a.default_coefficient.cmp(&b.default_coefficient),
+                "weekly_hours" => a.weekly_hours.cmp(&b.weekly_hours),
+                "offering_count" => a.offering_count.cmp(&b.offering_count),
+                _ => normaliser(&a.name).cmp(&normaliser(&b.name)),
+            };
+            if decroissant { ordre.reverse() } else { ordre }
+        });
+    }
     op.valider().await?;
     Ok(Json(json!({ "items": matieres })).into_response())
 }

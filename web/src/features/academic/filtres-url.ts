@@ -1,6 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
+import type { TriTableau } from "@/components/patterns/tableau";
 import { remplacerParametres } from "@/lib/navigation/url";
 
 /**
@@ -9,9 +10,23 @@ import { remplacerParametres } from "@/lib/navigation/url";
  */
 export function useFiltresUrl() {
   const recherche = useSearchParams();
+  const sort = recherche.get("sort");
+  const tri: TriTableau | null = sort
+    ? {
+        cle: sort.replace(/^-/, ""),
+        sens: sort.startsWith("-") ? "desc" : "asc",
+      }
+    : null;
   return {
     lire: (cle: string) => recherche.get(cle) ?? "",
     modifier: remplacerParametres,
+    /** Tri envoyé à l'API, et de quoi le changer depuis un en-tête de colonne. */
+    sort: sort ?? undefined,
+    tri,
+    surTri: (cle: string) =>
+      remplacerParametres({
+        sort: tri?.cle === cle && tri.sens === "asc" ? `-${cle}` : cle,
+      }),
   };
 }
 

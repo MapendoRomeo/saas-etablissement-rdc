@@ -20,6 +20,7 @@ import {
 } from "@/components/formulaire";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { ActionsSerie } from "@/features/academic/actions-serie";
+import { composerNom, type ReglesClasses } from "@/features/academic/nom-classe";
 import { entierOptionnel } from "@/features/academic/schemas";
 import {
   NOMS_NIVEAUX,
@@ -52,7 +53,8 @@ function valeursDe(classe?: Classe): ValeursClasse {
     grade_id: classe?.grade.id ?? "",
     section_id: classe?.section?.id ?? "",
     parallel_code: classe?.parallel_code ?? "",
-    display_name: classe?.display_name ?? "",
+    // Composé par le modèle, il suit la section et le parallèle : le champ reste vide.
+    display_name: classe?.custom_name ? classe.display_name : "",
     campus_id: classe?.campus?.id ?? "",
     capacity: classe?.capacity ? String(classe.capacity) : "",
     status: classe?.status ?? "active",
@@ -73,6 +75,7 @@ export function FormulaireClasse(props: FormulaireClasseProps) {
   const campus = useLecture<Liste<Campus>>(
     peut("tenant.settings.read") ? "/school/campuses" : null,
   );
+  const regles = useLecture<ReglesClasses>("/academics/class-settings");
   // Chaque création de la série repart d'un formulaire neuf, prérempli.
   const [serie, setSerie] = React.useState({
     rang: 0,
@@ -89,6 +92,7 @@ export function FormulaireClasse(props: FormulaireClasseProps) {
           key={serie.rang}
           structure={structure}
           campus={campus.data?.items ?? []}
+          regles={regles.data}
           valeurs={serie.valeurs}
           suivante={serie.rang > 0}
           surSuite={(valeurs) =>
@@ -108,6 +112,7 @@ function Champs({
   classe,
   structure,
   campus,
+  regles,
   valeurs,
   suivante,
   surFin,
@@ -116,6 +121,7 @@ function Champs({
 }: FormulaireClasseProps & {
   structure: Structure;
   campus: readonly Campus[];
+  regles: ReglesClasses | undefined;
   valeurs: ValeursClasse;
   suivante: boolean;
   surSuite: (valeurs: ValeursClasse) => void;
@@ -147,7 +153,10 @@ function Champs({
     if (suivante) setFocus("parallel_code");
   }, [suivante, setFocus]);
 
-  const gradeId = useWatch({ control: formulaire.control, name: "grade_id" });
+  const [gradeId, sectionId, parallele] = useWatch({
+    control: formulaire.control,
+    name: ["grade_id", "section_id", "parallel_code"],
+  });
   const grades = gradesDe(structure).filter(
     (grade) => grade.ouvert || grade.id === classe?.grade.id,
   );
@@ -160,11 +169,27 @@ function Champs({
   const lieux = campus.filter(
     (lieu) => lieu.active || lieu.id === classe?.campus?.id,
   );
+  const section = sections.find(({ id }) => id === sectionId) ?? null;
+  // Tant que rien de ce qui le compose ne change, un nom automatique reste le sien.
+  const nomGarde =
+    classe &&
+    !classe.custom_name &&
+    gradeId === classe.grade.id &&
+    (section?.id ?? null) === (classe.section?.id ?? null) &&
+    parallele.trim() === classe.parallel_code;
+  const nomCompose = nomGarde
+    ? classe.display_name
+    : regles && grade && parallele.trim()
+      ? composerNom(regles, {
+          annee: grade,
+          section,
+          parallele: parallele.trim(),
+        })
+      : null;
   const fige = (classe?.student_count ?? 0) > 0;
 
   async function envoyer(saisie: SaisieClasse) {
     // Une section choisie pour un autre grade ne suit pas le changement.
-    const section = sections.find((s) => s.id === saisie.section_id);
     if (grade?.requires_section && !section) {
       formulaire.setError("section_id", {
         message: `Choisissez une section : ${grade.name} l'exige.`,
@@ -232,14 +257,19 @@ function Champs({
         libelle="Nom affiché"
         maxLength={100}
         facultatif
-        aide="Vide : composé du grade, de la section et du parallèle, comme « 1re Électronique A »."
+        aide={
+          nomCompose
+            ? `Vide : « ${nomCompose} », selon le modèle de l'école.`
+            : "Vide : composé selon le modèle de l'école."
+        }
       />
-      {lieux.length > 0 ? (
+      {/* Une école sur un seul site n'a rien à choisir. */}
+      {lieux.length > 1 ? (
         <ChampChoix
           nom="campus_id"
           libelle="Campus"
-          facultatif
-          optionVide={classe ? "Aucun" : "Campus principal"}
+          facultatif={!classe?.campus}
+          optionVide={classe?.campus ? undefined : "Campus principal"}
           options={lieux.map((lieu) => ({
             valeur: lieu.id,
             libelle: lieu.name,

@@ -1,5 +1,6 @@
 /** Jeu de données des écrans de structure pédagogique (tests). */
 
+import type { ReglesClasses } from "@/features/academic/nom-classe";
 import type {
   Classe,
   Cours,
@@ -23,6 +24,7 @@ export const STRUCTURE: Structure = {
           sequence: 1,
           active: true,
           version: 1,
+          closed_years: [],
           grades: [
             {
               id: "g-3p",
@@ -35,6 +37,7 @@ export const STRUCTURE: Structure = {
               version: 1,
               section_ids: [],
               class_count: 0,
+              closed_years: [],
             },
           ],
         },
@@ -53,6 +56,7 @@ export const STRUCTURE: Structure = {
           sequence: 1,
           active: true,
           version: 1,
+          closed_years: [],
           grades: [
             {
               id: "g-1h",
@@ -65,6 +69,7 @@ export const STRUCTURE: Structure = {
               version: 3,
               section_ids: ["s-elec"],
               class_count: 2,
+              closed_years: [],
             },
           ],
         },
@@ -82,19 +87,30 @@ export const STRUCTURE: Structure = {
       version: 1,
       grade_ids: ["g-1h"],
       class_count: 2,
+      closed_years: [],
     },
   ],
+};
+
+/** Ce que rend l'API tant que l'école n'a rien réglé. */
+export const REGLES: ReglesClasses = {
+  name_parts: ["grade", "section", "parallel"],
+  name_separator: "space",
+  capacity_policy: "warn",
+  version: 0,
 };
 
 export const CLASSE: Classe = {
   id: "c-1",
   display_name: "1re Électronique A",
+  custom_name: false,
   academic_year_id: "a-2026",
   year: { id: "a-2026", name: "2026-2027", status: "active" },
   level_code: "secondaire",
   grade: { id: "g-1h", name: "1re humanités" },
   section: { id: "s-elec", name: "Électronique" },
   campus: null,
+  several_campuses: false,
   parallel_code: "A",
   capacity: 40,
   status: "active",
@@ -118,6 +134,7 @@ export const matiere = (
   active: true,
   version: 1,
   offering_count: 0,
+  closed_years: [],
   ...autres,
 });
 

@@ -71,6 +71,7 @@ function api(partiel: ReponsesApi = {}) {
     "GET /school": { corps: ECOLE },
     "GET /school/campuses": { corps: { items: [GOMBE, LIMETE] } },
     "GET /school/numbering": { corps: { items: [ELEVES] } },
+    "GET /tenant/ownership": { corps: { ownership: null } },
     ...partiel,
   });
 }
@@ -112,6 +113,31 @@ describe("établissement", () => {
       name: "Numérotations des documents",
     });
     expect(within(numeros).getByText("ELV-2026-00043")).toBeInTheDocument();
+  });
+
+  it("dit comment se fixe le taux de change, et y mène qui s'en charge", async () => {
+    api({ "GET /school/campuses": { corps: { items: [GOMBE] } } });
+    const { unmount } = rendreEcran(<EcranEtablissement />, {
+      url: "/configuration/etablissement",
+      session: {
+        permissions: [...GESTION.permissions, "exchange_rate.manage"],
+      },
+    });
+    const mode = await screen.findByText(/Saisi, puis validé par l'école/);
+    expect(
+      within(mode).getByRole("link", { name: "Voir les taux" }),
+    ).toHaveAttribute("href", "/finances/taux");
+    // Une école sur un seul site n'a rien à régler.
+    expect(
+      screen.getByText(/Sur un seul site, il n'y a rien à faire/),
+    ).toBeInTheDocument();
+    unmount();
+    rendreEcran(<EcranEtablissement />, {
+      url: "/configuration/etablissement",
+      session: GESTION,
+    });
+    await screen.findByText(/Saisi, puis validé par l'école/);
+    expect(screen.queryByRole("link", { name: "Voir les taux" })).toBeNull();
   });
 
   it("se consulte sans action pour un rôle en lecture seule", async () => {
@@ -345,5 +371,80 @@ describe("identité de l'établissement", () => {
     expect(
       screen.getByText(/des opérations financières sont déjà enregistrées/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("statut de l'école (FR-IAM-007)", () => {
+  it("se dit une fois, puis s'enregistre avec ce qu'on avait lu", async () => {
+    let actuel: string | null = null;
+    const appels = api({
+      "GET /tenant/ownership": () => ({ corps: { ownership: actuel } }),
+      "PUT /tenant/ownership": ({ corps }) => {
+        actuel = (corps as { ownership: string }).ownership;
+        return { corps: { ownership: actuel } };
+      },
+    });
+    const user = userEvent.setup({ delay: null });
+    rendreEcran(<EcranEtablissement />, { session: GESTION });
+    const groupe = await screen.findByRole("radiogroup", {
+      name: "Statut de l'école",
+    });
+    // Rien de supposé tant que l'école n'a rien dit.
+    for (const choix of within(groupe).getAllByRole("radio")) {
+      expect(choix).not.toBeChecked();
+    }
+    expect(
+      screen.queryByRole("button", { name: "Enregistrer le statut" }),
+    ).not.toBeInTheDocument();
+    await user.click(within(groupe).getByRole("radio", { name: "Publique" }));
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer le statut" }),
+    );
+    await waitFor(() =>
+      expect(envois(appels, "PUT").map(({ corps }) => corps)).toEqual([
+        { ownership: "public", previous: null },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Enregistrer le statut" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(within(groupe).getByRole("radio", { name: "Publique" })).toBeChecked();
+  });
+
+  it("montre le statut actuel quand quelqu'un l'a changé entre-temps", async () => {
+    let actuel = "private";
+    api({
+      "GET /tenant/ownership": () => ({ corps: { ownership: actuel } }),
+      "PUT /tenant/ownership": () => {
+        actuel = "subsidized";
+        return {
+          statut: 409,
+          corps: { code: "VERSION_CONFLICT", message: "Périmé.", details: [] },
+        };
+      },
+    });
+    const user = userEvent.setup({ delay: null });
+    rendreEcran(<EcranEtablissement />, { session: GESTION });
+    await user.click(await screen.findByRole("radio", { name: "Publique" }));
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer le statut" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Voir le statut actuel" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "Conventionnée" })).toBeChecked(),
+    );
+  });
+
+  it("se lit sans se changer par qui ne règle pas l'école", async () => {
+    api({ "GET /tenant/ownership": { corps: { ownership: "private" } } });
+    rendreEcran(<EcranEtablissement />, {
+      session: { permissions: ["tenant.settings.read"] },
+    });
+    expect(await screen.findByText("Privée")).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
   });
 });
