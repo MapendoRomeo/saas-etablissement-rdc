@@ -17,7 +17,7 @@ use crate::acces::{DEPOT, Droits};
 use crate::analyse::{EVENEMENT_DEMANDE, EVENEMENT_RECU};
 use crate::fichier::{TAILLE_MAX, TypeFichier, assainir_nom, extension_trompeuse};
 use crate::gestion::{
-    CATEGORIES, Capacites, SANS_STOCKAGE, charger, presenter, stockage_indisponible,
+    CATEGORIES, Capacites, SANS_STOCKAGE, charger, est_sensible, presenter, stockage_indisponible,
 };
 use crate::stockage::{Apercu, ErreurStockage, VALIDITE_DEPOT};
 
@@ -102,23 +102,30 @@ fn valider(saisie: Saisie) -> Result<Demande, ErreurApi> {
     } else if saisie.size_bytes > TAILLE_MAX {
         erreurs.push("size_bytes : le fichier dépasse 20 Mo.".to_string());
     }
-    // Santé et contrats sont toujours restreints : le client n'a pas à le
+    // Identité, santé et contrats sont toujours réservés : le client n'a pas à le
     // savoir, mais une demande contraire est refusée plutôt que corrigée.
-    let sensible = saisie.category == "medical" || saisie.owner_type == "contract";
+    let sensible = est_sensible(&saisie.owner_type, &saisie.category);
     let niveau = match (saisie.access_level.as_deref(), sensible) {
         (None | Some("restricted"), true) => "restricted",
         (Some(_), true) => {
             erreurs.push(
-                "access_level : un document médical ou un contrat est toujours restreint.".into(),
+                "access_level : une pièce d'identité, un document médical, un contrat ou une \
+                 preuve de paiement des salaires est toujours réservé."
+                    .into(),
             );
             "restricted"
         }
         (None | Some("staff"), false) => "staff",
         (Some("restricted"), false) => "restricted",
-        (Some("family"), false) if saisie.owner_type == "student" => "family",
+        (Some("family"), false) if matches!(saisie.owner_type.as_str(), "student" | "class") => {
+            "family"
+        }
         (Some("family"), false) => {
-            erreurs
-                .push("access_level : seul un document d'élève se partage avec la famille.".into());
+            erreurs.push(
+                "access_level : seul un document d'un élève ou d'une classe se partage avec les \
+                 familles."
+                    .into(),
+            );
             "staff"
         }
         (Some(_), false) => {

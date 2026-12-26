@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::Services;
 use crate::antivirus::Verdict;
+use crate::conservation::{ABANDON_SECONDES, clore_abandonne};
 use crate::fichier::{TAILLE_MAX, TypeFichier, disposition, nettoyer};
 use crate::stockage::ErreurStockage;
 
@@ -28,8 +29,6 @@ pub const EVENEMENT_DEMANDE: &str = "document.upload_requested";
 /// Publié à la finalisation : contrôle et analyse antivirus.
 pub const EVENEMENT_RECU: &str = "document.uploaded";
 
-/// Un dépôt non finalisé est oublié au bout d'une journée.
-const OUBLI_SECONDES: i32 = 24 * 3600;
 /// Attente avant de représenter un document si un service n'est pas configuré.
 const REPORT_SECONDES: i32 = 600;
 
@@ -83,6 +82,11 @@ enum Decision {
     Bloque(String),
 }
 
+/// Emplacement servi aux lecteurs ; seul le worker y écrit.
+pub(crate) fn chemin_publie(annee: i32, id: Uuid, type_fichier: TypeFichier) -> String {
+    format!("documents/{annee}/{id}.{}", type_fichier.extension())
+}
+
 fn base(erreur: sqlx::Error) -> String {
     format!("base de données : {erreur}")
 }
@@ -96,49 +100,51 @@ pub async fn traiter(
         .document()
         .ok_or_else(|| "document_id absent de l'événement".to_string())?;
     match demande.event_type {
-        EVENEMENT_DEMANDE => oublier(db, demande.tenant_id, id).await,
+        EVENEMENT_DEMANDE => oublier(db, services, demande.tenant_id, id).await,
         EVENEMENT_RECU => analyser(db, services, demande, id).await,
         autre => Err(format!("événement inconnu : {autre}")),
     }
 }
 
-async fn oublier(db: &TenantDb, tenant_id: Uuid, id: Uuid) -> Result<Issue, String> {
-    let mut tx = db
-        .begin(TenantId::from_uuid(tenant_id), None)
-        .await
-        .map_err(base)?;
-    let restantes: Option<f64> = sqlx::query_scalar(
-        "SELECT (extract(epoch FROM created_at - now()) + $3)::float8 FROM documents
-          WHERE tenant_id = $1 AND id = $2 AND status = 'pending' FOR UPDATE",
+/// Vide puis clôt un dépôt que personne n'a confirmé. Le ménage horaire
+/// ([`crate::conservation`]) rattrape ceux dont l'événement s'est perdu.
+async fn oublier(
+    db: &TenantDb,
+    services: &Services,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<Issue, String> {
+    let tenant = TenantId::from_uuid(tenant_id);
+    let mut tx = db.begin(tenant, None).await.map_err(base)?;
+    let ouvert: Option<(String, f64)> = sqlx::query_as(
+        "SELECT storage_path, (extract(epoch FROM created_at - now()) + $3)::float8
+           FROM documents WHERE tenant_id = $1 AND id = $2 AND status = 'pending'",
     )
     .bind(tenant_id)
     .bind(id)
-    .bind(OUBLI_SECONDES)
+    .bind(ABANDON_SECONDES)
     .fetch_optional(&mut *tx)
     .await
     .map_err(base)?;
-    let issue = match restantes {
-        // Finalisé ou supprimé entre-temps.
-        None => Issue::Termine,
-        Some(secondes) if secondes > 0.0 => Issue::Reporte {
-            delai_secondes: secondes.ceil().min(f64::from(OUBLI_SECONDES)) as i32,
-            motif: "dépôt en attente de finalisation".to_string(),
-        },
-        Some(_) => {
-            sqlx::query(
-                "UPDATE documents SET status = 'deleted', deleted_at = now(), updated_at = now()
-                  WHERE tenant_id = $1 AND id = $2",
-            )
-            .bind(tenant_id)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(base)?;
-            Issue::Termine
-        }
-    };
     tx.commit().await.map_err(base)?;
-    Ok(issue)
+    // Finalisé ou supprimé entre-temps.
+    let Some((chemin, restantes)) = ouvert else {
+        return Ok(Issue::Termine);
+    };
+    if restantes > 0.0 {
+        return Ok(Issue::Reporte {
+            delai_secondes: restantes.ceil().min(f64::from(ABANDON_SECONDES)) as i32,
+            motif: "dépôt en attente de finalisation".to_string(),
+        });
+    }
+    if let Some(stockage) = &services.stockage {
+        stockage
+            .vider(tenant, &chemin)
+            .await
+            .map_err(|erreur| format!("stockage : {erreur}"))?;
+    }
+    clore_abandonne(db, tenant, id).await.map_err(base)?;
+    Ok(Issue::Termine)
 }
 
 async fn analyser(
@@ -192,12 +198,7 @@ async fn analyser(
                         Decision::Bloque(format!("infected: {signature}"))
                     }
                     Verdict::Sain => {
-                        let chemin = format!(
-                            "documents/{}/{}.{}",
-                            recu.annee,
-                            recu.id,
-                            type_fichier.extension()
-                        );
+                        let chemin = chemin_publie(recu.annee, recu.id, type_fichier);
                         let taille = i64::try_from(propre.len()).unwrap_or(TAILLE_MAX);
                         let empreinte = hex::encode(Sha256::digest(&propre));
                         stockage
@@ -320,14 +321,22 @@ async fn prevenir(
     let donnees = json!({ "document_id": recu.id });
     match decision {
         Decision::Disponible { .. } => {
-            let (Some(eleve), "student", "family") = (
-                recu.owner_id,
-                recu.owner_type.as_str(),
-                recu.access_level.as_str(),
-            ) else {
+            let (Some(entite), "family") = (recu.owner_id, recu.access_level.as_str()) else {
                 return Ok(());
             };
-            let comptes = comptes_des_eleves(conn, tenant_id, &[eleve]).await?;
+            let eleves = if recu.owner_type == "class" {
+                sqlx::query_scalar(
+                    "SELECT DISTINCT student_id FROM enrollments
+                      WHERE tenant_id = $1 AND class_id = $2 AND status = 'active'",
+                )
+                .bind(tenant_id)
+                .bind(entite)
+                .fetch_all(&mut *conn)
+                .await?
+            } else {
+                vec![entite]
+            };
+            let comptes = comptes_des_eleves(conn, tenant_id, &eleves).await?;
             notifier(
                 conn,
                 tenant_id,

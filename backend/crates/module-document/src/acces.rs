@@ -3,11 +3,14 @@
 //! - **équipe** : `document.read`, la permission de lecture de l'entité liée
 //!   (`student.read`, `employee.read`…) et son périmètre de classes ;
 //! - **restreint** : en plus, la permission sensible du domaine
-//!   (`student.medical.read` pour un document médical, `salary.read` pour un
-//!   contrat, la permission d'agir sur l'entité sinon) ;
+//!   (`student.medical.read` pour un document médical, `salary.read` pour ce qui
+//!   montre un salaire : un contrat, rattaché au contrat ou à l'employé, et la
+//!   preuve du paiement de la paie ; la permission d'agir sur l'entité sinon). Une
+//!   pièce d'identité s'y tient quel que soit son niveau ;
 //! - **famille** : un parent ou un élève ne voit que les documents disponibles
-//!   de ses enfants, ou de lui-même, marqués `family`. Les pièces d'un paiement
-//!   ou d'une remise lui restent fermées, même s'il voit le paiement.
+//!   marqués `family` : ceux de ses enfants, ou de lui-même, et ceux des classes
+//!   où ils sont inscrits. Les pièces d'un paiement ou d'une remise lui restent
+//!   fermées, même s'il voit le paiement.
 //!
 //! Un document de l'établissement (`school`) vaut pour toutes les classes : un rôle
 //! limité à certaines le lit, sans en déposer ni en supprimer.
@@ -171,15 +174,26 @@ pub async fn est_lisible(op: &mut Operation<'_>, id: Uuid) -> Result<bool, Erreu
 macro_rules! permission_sensible {
     () => {
         "CASE WHEN d.category = 'medical' THEN 'student.medical.read'
+              WHEN d.category IN ('contract', 'payroll_proof') OR d.owner_type = 'contract'
+                  THEN 'salary.read'
               WHEN d.owner_type = 'school' THEN 'tenant.settings.update'
               WHEN d.owner_type = 'student' THEN 'student.update'
               WHEN d.owner_type = 'class' THEN 'academic.class.manage'
               WHEN d.owner_type = 'justification' THEN 'attendance.justify'
               WHEN d.owner_type = 'employee' THEN 'employee.update'
-              WHEN d.owner_type = 'contract' THEN 'salary.read'
               WHEN d.owner_type = 'payment' THEN 'payment.create'
               WHEN d.owner_type = 'discount' THEN 'fee.manage'
               ELSE 'expense.manage' END"
+    };
+}
+
+/// Niveau ouvert à toute l'équipe. Une pièce d'identité partagée avec la famille avant
+/// d'être réservée d'office (0070) le reste pour elle, sans s'ouvrir aux enseignants.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! ouvert_a_l_equipe {
+    () => {
+        "d.access_level <> 'restricted' AND d.category <> 'identity'"
     };
 }
 
@@ -192,7 +206,9 @@ macro_rules! accordee {
         concat!(
             "('",
             $lecture,
-            ":*' = ANY($5) AND (d.access_level <> 'restricted' OR ",
+            ":*' = ANY($5) AND (",
+            $crate::ouvert_a_l_equipe!(),
+            " OR ",
             $crate::permission_sensible!(),
             " || ':*' = ANY($5)))"
         )
@@ -205,7 +221,9 @@ macro_rules! accordee {
             $lecture,
             ":' || ",
             $classe,
-            " = ANY($5)) AND (d.access_level <> 'restricted' OR ",
+            " = ANY($5)) AND (",
+            $crate::ouvert_a_l_equipe!(),
+            " OR ",
             $crate::permission_sensible!(),
             " || ':*' = ANY($5) OR ",
             $crate::permission_sensible!(),
@@ -297,7 +315,11 @@ macro_rules! condition_acces {
             "
                ELSE false END)
           OR (d.access_level = 'family' AND d.status = 'available'
-              AND d.owner_type = 'student' AND d.owner_id = ANY($2)))"
+              AND (d.owner_type = 'student' AND d.owner_id = ANY($2)
+                   OR d.owner_type = 'class' AND EXISTS (
+                       SELECT 1 FROM enrollments e
+                        WHERE e.tenant_id = d.tenant_id AND e.class_id = d.owner_id
+                          AND e.student_id = ANY($2) AND e.status = 'active'))))"
         )
     };
 }

@@ -3,9 +3,12 @@
 
 mod acces;
 mod analyse;
+mod classes;
+mod conservation;
 mod depot;
 mod faux_services;
 mod pieces;
+mod reserves;
 
 use std::sync::Arc;
 

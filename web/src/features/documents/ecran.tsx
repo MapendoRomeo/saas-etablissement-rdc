@@ -18,7 +18,7 @@ import { FeuilleDepot } from "./depot";
 import { analyseEnCours } from "./documents-lies";
 import {
   LIBELLES_ENTITES,
-  LIBELLES_NIVEAUX,
+  libelleAcces,
   pageEntite,
   type DocumentRecu,
   type ReglagesDocuments,
@@ -133,16 +133,19 @@ export function EcranDocuments() {
           {
             cle: "title",
             titre: "Document",
+            triable: true,
             rendu: (courant) => <TitreDocument document={courant} />,
           },
           {
             cle: "category",
             titre: "Catégorie",
+            triable: true,
             rendu: (courant) => courant.category_label,
           },
           {
             cle: "owner",
             titre: "Rattaché à",
+            triable: true,
             rendu: ({ owner }) => <Rattachement owner={owner} />,
           },
           ...(equipe
@@ -152,14 +155,14 @@ export function EcranDocuments() {
                   titre: "Accès",
                   secondaire: true,
                   mobile: "masquee" as const,
-                  rendu: (courant: DocumentRecu) =>
-                    LIBELLES_NIVEAUX[courant.access_level],
+                  rendu: libelleAcces,
                 },
               ]
             : []),
           {
             cle: "size_bytes",
             titre: "Taille",
+            triable: true,
             alignement: "droite",
             secondaire: true,
             mobile: "masquee",
@@ -168,6 +171,7 @@ export function EcranDocuments() {
           {
             cle: "created_at",
             titre: "Ajouté le",
+            triable: true,
             rendu: (courant) => formatDate(courant.created_at),
           },
           {

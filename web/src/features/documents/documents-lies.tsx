@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { FileText, Plus } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
@@ -40,6 +41,35 @@ export function useDocumentsLies(
   const attendu = analyseEnCours(lecture.data?.items ?? []);
   if (attendu !== enCours) setEnCours(attendu);
   return { lisible, lecture };
+}
+
+/** Une fiche s'arrête à cent documents : elle le dit, et mène à la liste entière. */
+function Suite({
+  page: { items, total },
+  type,
+  libelle,
+}: {
+  page: PageApi<DocumentRecu>;
+  type: TypeEntite;
+  libelle?: string;
+}) {
+  if (total <= items.length) return null;
+  const recherche = new URLSearchParams({ owner_type: type });
+  // La liste cherche une personne par son nom, pas une classe ni un contrat.
+  if (libelle && (type === "student" || type === "employee")) {
+    recherche.set("q", libelle);
+  }
+  return (
+    <p className="text-small text-texte-2">
+      Les {items.length} plus récents sur {total} sont affichés.{" "}
+      <Link
+        href={`/documents?${recherche}`}
+        className="font-medium text-action hover:underline"
+      >
+        Voir tous les documents
+      </Link>
+    </p>
+  );
 }
 
 /**
@@ -89,23 +119,33 @@ export function DocumentsLies({
           <EmptyState icon={FileText} title="Aucun document pour l'instant." />
         }
       >
-        {({ items }) => (
-          <ListeGroupee titre={titre} titreMasque>
-            {items.map((courant) => (
-              <LigneListe
-                key={courant.id}
-                icone={FileText}
-                titre={<TitreDocument document={courant} />}
-                detail={[
-                  courant.category_label,
-                  formatTaille(courant.size_bytes),
-                  formatDate(courant.created_at),
-                ].join(" · ")}
-                valeur={<StatutDocument document={courant} />}
-                actions={<ActionsDocument document={courant} />}
-              />
-            ))}
-          </ListeGroupee>
+        {(page) => (
+          <>
+            <ListeGroupee titre={titre} titreMasque>
+              {page.items.map((courant) => (
+                <LigneListe
+                  key={courant.id}
+                  icone={FileText}
+                  titre={<TitreDocument document={courant} />}
+                  detail={[
+                    courant.category_label,
+                    formatTaille(courant.size_bytes),
+                    formatDate(courant.created_at),
+                    courant.access_level === "family"
+                      ? type === "class"
+                        ? "Partagé avec les familles"
+                        : "Partagé avec la famille"
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  valeur={<StatutDocument document={courant} />}
+                  actions={<ActionsDocument document={courant} />}
+                />
+              ))}
+            </ListeGroupee>
+            <Suite page={page} type={type} libelle={libelle} />
+          </>
         )}
       </EtatLecture>
       <FeuilleDepot

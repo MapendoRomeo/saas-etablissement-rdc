@@ -207,6 +207,8 @@ async fn un_depot_jamais_finalise_est_oublie_apres_un_jour() {
     let (_, corps) = atelier
         .demander(&banc.directeur, saisie("school", None, "regulation"))
         .await;
+    let url = corps["upload"]["url"].as_str().expect("URL");
+    assert_eq!(atelier.envoyer(url, PDF).await, 200);
     let id = identifiant(&corps["document"]);
     let payload = json!({ "document_id": id });
     let demande = Demande {
@@ -237,6 +239,12 @@ async fn un_depot_jamais_finalise_est_oublie_apres_un_jour() {
         atelier.lire(&banc.directeur, id).await.0,
         StatusCode::NOT_FOUND
     );
+    // Son fichier, jamais analysé, ne reste pas dans le stockage.
+    let [cle] = &atelier.s3.cles()[..] else {
+        panic!("un seul objet attendu");
+    };
+    assert!(cle.ends_with(&format!("/depot/{id}")), "{cle}");
+    assert!(atelier.s3.objet(cle).expect("objet").contenu.is_empty());
     // Un document finalisé n'est pas concerné.
     let recu = atelier
         .deposer(&banc.directeur, saisie("school", None, "regulation"), PDF)

@@ -204,6 +204,10 @@ async fn les_saisies_invalides_sont_refusees_avec_leur_champ() {
             json!({ "category": "medical", "access_level": "family" }),
             "access_level",
         ),
+        (
+            json!({ "category": "identity", "access_level": "staff" }),
+            "access_level",
+        ),
         (json!({ "title": "x".repeat(161) }), "title"),
     ] {
         let (statut, corps) = atelier
@@ -217,7 +221,7 @@ async fn les_saisies_invalides_sont_refusees_avec_leur_champ() {
         .demander(
             &banc.directeur,
             avec(
-                saisie("class", Some(ecole.classe_a), "regulation"),
+                saisie("school", None, "regulation"),
                 json!({ "access_level": "family" }),
             ),
         )

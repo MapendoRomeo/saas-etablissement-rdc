@@ -16,6 +16,7 @@ use socle::AppState;
 pub mod acces;
 pub mod analyse;
 pub mod antivirus;
+pub mod conservation;
 pub mod fichier;
 pub mod gestion;
 pub mod stockage;

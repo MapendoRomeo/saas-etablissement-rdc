@@ -30,6 +30,8 @@ export type DocumentRecu = {
   mime_type: string;
   size_bytes: number;
   access_level: NiveauAcces;
+  /** Identité, santé ou contrat : signalé partout, réservé dès le dépôt. */
+  sensitive: boolean;
   status: "pending" | "uploaded" | "available" | "quarantined";
   scan: { state: EtatAnalyse; message: string };
   owner: {
@@ -51,8 +53,16 @@ export type DocumentRecu = {
 export type ReglagesDocuments = {
   max_size_bytes: number;
   mime_types: { code: string; label: string }[];
-  /** `owner_types` vide : la catégorie vaut pour toutes les entités. */
-  categories: { code: string; label: string; owner_types: TypeEntite[] }[];
+  /**
+   * `owner_types` vide : la catégorie vaut pour toutes les entités. Une catégorie
+   * réservée n'y figure que si la personne peut la lire.
+   */
+  categories: {
+    code: string;
+    label: string;
+    owner_types: TypeEntite[];
+    sensitive: boolean;
+  }[];
   storage_available: boolean;
   scanner_available: boolean;
 };
@@ -125,8 +135,18 @@ export function pageEntite({
   }
 }
 
-export const LIBELLES_NIVEAUX: Record<NiveauAcces, string> = {
+const LIBELLES_NIVEAUX: Record<NiveauAcces, string> = {
   staff: "Équipe",
   family: "Équipe et famille",
-  restricted: "Restreint",
+  // « Réservé » s'écrit déjà à côté du titre, avec son cadenas.
+  restricted: "Personnes habilitées",
 };
+
+/** Qui lit un document ; une pièce sensible ne s'ouvre jamais à toute l'équipe. */
+export const libelleAcces = ({
+  access_level: niveau,
+  sensitive,
+}: Pick<DocumentRecu, "access_level" | "sensitive">): string =>
+  sensitive && niveau === "family"
+    ? "Personnes habilitées et famille"
+    : LIBELLES_NIVEAUX[niveau];

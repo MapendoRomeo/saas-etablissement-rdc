@@ -1,6 +1,6 @@
 //! Consultation, téléchargement, suppression et relance d'analyse.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -51,6 +51,13 @@ pub const CATEGORIES: &[Categorie] = &[
         &["expense", "payment", "discount"],
     ),
     categorie("discount_proof", "Justificatif de remise", &["discount"]),
+    // Un bordereau de virement nomme chacun et son salaire : sans cette catégorie, il
+    // se rangeait dans « Autre document », ouvert à toute l'équipe.
+    categorie(
+        "payroll_proof",
+        "Preuve de paiement des salaires",
+        &["school"],
+    ),
     categorie(
         "regulation",
         "Règlement ou circulaire",
@@ -70,6 +77,22 @@ const fn categorie(
         libelle,
         entites,
     }
+}
+
+/// Identité, santé, contrat et salaires (FR-DOC-004) : toujours réservés, et
+/// signalés partout où ils apparaissent.
+pub fn est_sensible(owner_type: &str, categorie: &str) -> bool {
+    matches!(
+        categorie,
+        "identity" | "medical" | "contract" | "payroll_proof"
+    ) || owner_type == "contract"
+}
+
+/// Codes dans l'ordre où leurs libellés se lisent, pour trier une liste.
+fn categories_par_libelle() -> Vec<&'static str> {
+    let mut categories: Vec<&Categorie> = CATEGORIES.iter().collect();
+    categories.sort_by_key(|c| normaliser(c.libelle));
+    categories.iter().map(|c| c.code).collect()
 }
 
 fn libelle_categorie(code: &str) -> &str {
@@ -108,6 +131,7 @@ macro_rules! selection {
         "SELECT d.id, d.owner_type, d.owner_id, d.category, d.title, d.original_filename,
                 d.mime_type, d.size_bytes, d.storage_path, d.access_level, d.status,
                 d.scan_result, d.scan_error, d.scanned_at, d.uploaded_by, d.created_at,
+                d.search_text,
                 CASE d.owner_type
                     WHEN 'class' THEN (SELECT c.display_name FROM classes c
                          WHERE c.tenant_id = d.tenant_id AND c.id = d.owner_id)
@@ -241,6 +265,7 @@ pub async fn presenter(
                 "mime_type": document.mime_type,
                 "size_bytes": document.size_bytes,
                 "access_level": document.access_level,
+                "sensitive": est_sensible(&document.owner_type, &document.category),
                 "status": document.status,
                 "scan": { "state": etat, "message": message },
                 "owner": {
@@ -298,6 +323,7 @@ pub struct Filtres {
     status: Option<String>,
     #[serde(default)]
     q: String,
+    sort: Option<String>,
 }
 
 /// Un motif `LIKE` par mot : l'ordre des mots saisis n'importe pas.
@@ -317,14 +343,20 @@ pub async fn lister(
     Query(filtres): Query<Filtres>,
     Query(pagination): Query<Pagination>,
 ) -> Resultat {
-    // Les dépôts non finalisés ne concernent que leur auteur.
+    // Les dépôts non finalisés ne concernent que leur auteur. Pour sa famille, les
+    // documents d'un élève sont aussi ceux que l'école partage avec sa classe.
     macro_rules! filtre {
         () => {
             concat!(
                 " WHERE d.tenant_id = $1 AND d.status <> 'deleted'
                    AND (d.status <> 'pending' OR d.uploaded_by = $6)
-                   AND ($7::text IS NULL OR d.owner_type = $7)
-                   AND ($8::uuid IS NULL OR d.owner_id = $8)
+                   AND (($7::text IS NULL OR d.owner_type = $7)
+                            AND ($8::uuid IS NULL OR d.owner_id = $8)
+                        OR ($7 = 'student' AND $8 = ANY($2)
+                            AND d.owner_type = 'class' AND d.access_level = 'family'
+                            AND EXISTS (SELECT 1 FROM enrollments e
+                                 WHERE e.tenant_id = d.tenant_id AND e.student_id = $8
+                                   AND e.class_id = d.owner_id AND e.status = 'active')))
                    AND ($9::text IS NULL OR d.category = $9)
                    AND ($10::text IS NULL OR d.status = $10)
                    AND concat_ws(' ', d.search_text, p.search_name) LIKE ALL ($11)
@@ -355,10 +387,24 @@ pub async fn lister(
     .bind(&motifs)
     .fetch_one(&mut *op)
     .await?;
+    // Sans tri demandé : du plus récent au plus ancien. Un titre se range sans
+    // tenir compte des accents, une catégorie selon son libellé.
     let documents: Vec<Document> = sqlx::query_as(concat!(
+        "SELECT * FROM (",
         selection!(),
         filtre!(),
-        " ORDER BY d.created_at DESC, d.id DESC LIMIT $12 OFFSET $13"
+        ") t ORDER BY
+             CASE $12 WHEN 'title' THEN t.search_text
+                      WHEN 'owner' THEN lower(t.owner_label) END ASC NULLS LAST,
+             CASE $12 WHEN '-title' THEN t.search_text
+                      WHEN '-owner' THEN lower(t.owner_label) END DESC NULLS LAST,
+             CASE $12 WHEN 'category' THEN array_position($13::text[], t.category)
+                      WHEN 'size_bytes' THEN t.size_bytes END ASC NULLS LAST,
+             CASE $12 WHEN '-category' THEN array_position($13::text[], t.category)
+                      WHEN '-size_bytes' THEN t.size_bytes END DESC NULLS LAST,
+             CASE $12 WHEN 'created_at' THEN t.created_at END ASC,
+             t.created_at DESC, t.id DESC
+         LIMIT $14 OFFSET $15"
     ))
     .bind(acteur.tenant_id())
     .bind(&droits.eleves)
@@ -371,6 +417,8 @@ pub async fn lister(
     .bind(&filtres.category)
     .bind(&filtres.status)
     .bind(&motifs)
+    .bind(filtres.sort.unwrap_or_default())
+    .bind(categories_par_libelle())
     .bind(pagination.limite())
     .bind(pagination.decalage())
     .fetch_all(&mut *op)
@@ -398,22 +446,65 @@ pub async fn lire(
     Ok(Json(vue).into_response())
 }
 
-/// Règles de dépôt et services en place, pour les formulaires des clients.
+/// Règles de dépôt et services en place, pour les formulaires des clients. Une
+/// catégorie réservée n'est proposée qu'à qui pourrait relire son dépôt.
 pub async fn reglages(
     acteur: Acteur,
     State(etat): State<AppState>,
     Extension(services): Extension<Services>,
 ) -> Resultat {
-    let op = acteur.ouvrir(&etat, LECTURE).await?;
+    let mut op = acteur.ouvrir(&etat, LECTURE).await?;
+    let droits = Droits::charger(&mut op, LECTURE).await?;
+    let (codes, entites): (Vec<&str>, Vec<&str>) = CATEGORIES
+        .iter()
+        .flat_map(|c| c.entites.iter().map(move |entite| (c.code, *entite)))
+        .filter(|(code, entite)| est_sensible(entite, code))
+        .unzip();
+    let ouvertes: HashSet<(String, String)> = sqlx::query_as(concat!(
+        "SELECT d.category, d.owner_type
+           FROM unnest($1::text[], $2::text[]) AS d(category, owner_type)
+          WHERE ",
+        crate::permission_sensible!(),
+        " = ANY($3)"
+    ))
+    .bind(codes)
+    .bind(entites)
+    .bind(&droits.permissions)
+    .fetch_all(&mut *op)
+    .await?
+    .into_iter()
+    .collect();
     op.valider().await?;
+    let categories: Vec<Value> = CATEGORIES
+        .iter()
+        .filter_map(|c| {
+            let entites: Vec<&str> = c
+                .entites
+                .iter()
+                .copied()
+                .filter(|entite| {
+                    !est_sensible(entite, c.code)
+                        || ouvertes.contains(&(c.code.to_string(), entite.to_string()))
+                })
+                .collect();
+            // Une liste vide veut dire « toutes les entités » : une catégorie
+            // fermée à la personne s'omet.
+            (c.entites.is_empty() || !entites.is_empty()).then(|| {
+                json!({
+                    "code": c.code,
+                    "label": c.libelle,
+                    "owner_types": entites,
+                    "sensitive": est_sensible("", c.code),
+                })
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "max_size_bytes": TAILLE_MAX,
         "mime_types": TypeFichier::TOUS.iter()
             .map(|t| json!({ "code": t.mime(), "label": t.libelle() }))
             .collect::<Vec<_>>(),
-        "categories": CATEGORIES.iter()
-            .map(|c| json!({ "code": c.code, "label": c.libelle, "owner_types": c.entites }))
-            .collect::<Vec<_>>(),
+        "categories": categories,
         "storage_available": services.stockage.is_some(),
         "scanner_available": services.analyseur.is_some(),
     }))
@@ -469,6 +560,7 @@ pub async fn telecharger(
         Some(&json!({
             "category": document.category,
             "access_level": document.access_level,
+            "sensitive": est_sensible(&document.owner_type, &document.category),
             "owner_type": document.owner_type,
             "owner_id": document.owner_id,
         })),
@@ -484,8 +576,8 @@ pub async fn telecharger(
     .into_response())
 }
 
-/// Suppression logique : le contenu suit la politique de conservation du
-/// stockage, l'audit subsiste (FR-DOC-006).
+/// Suppression logique (FR-DOC-006) : le fichier est effacé du stockage après le
+/// délai de [`crate::conservation`] ; la fiche et l'audit subsistent.
 pub async fn supprimer(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -510,6 +602,14 @@ pub async fn supprimer(
                          WHERE tenant_id = $1 AND document_id = $2)
              OR EXISTS (SELECT 1 FROM payslip_payments
                          WHERE tenant_id = $1 AND document_id = $2)
+             OR EXISTS (SELECT 1 FROM contract_salary_components
+                         WHERE tenant_id = $1 AND document_id = $2)
+             OR EXISTS (SELECT 1 FROM employee_advances
+                         WHERE tenant_id = $1 AND document_id = $2)
+             OR EXISTS (SELECT 1 FROM payroll_variables
+                         WHERE tenant_id = $1 AND document_id = $2)
+             OR EXISTS (SELECT 1 FROM payroll_run_inclusions
+                         WHERE tenant_id = $1 AND document_id = $2)
              OR EXISTS (SELECT 1 FROM absence_justifications
                          WHERE tenant_id = $1 AND document_id = $2)",
     )
@@ -520,8 +620,8 @@ pub async fn supprimer(
     if reference {
         return Err(ErreurApi::conflit(
             "DOCUMENT_IN_USE",
-            "Ce document sert de pièce à un contrat, une dépense, un versement de paie, un \
-             justificatif ou à l'identité de l'école. Remplacez-le d'abord.",
+            "Ce document sert de pièce à un contrat, une dépense, un élément ou un versement de \
+             paie, un justificatif ou à l'identité de l'école. Remplacez-le d'abord.",
         ));
     }
     sqlx::query(
@@ -606,6 +706,31 @@ mod tests {
         assert_eq!(motifs("  Kabila  ÉLÈVE "), ["%kabila%", "%eleve%"]);
         assert_eq!(motifs("100%"), ["%100\\%%"]);
         assert!(motifs("  ").is_empty());
+    }
+
+    #[test]
+    fn les_categories_se_rangent_selon_leur_libelle() {
+        let ordre = categories_par_libelle();
+        assert_eq!(ordre.len(), CATEGORIES.len());
+        // « Attestation… », « Autre document », « Contrat signé », « Diplôme… ».
+        assert_eq!(ordre[..4], ["certificate", "other", "contract", "diploma"]);
+    }
+
+    #[test]
+    fn identite_sante_et_contrats_sont_sensibles_ou_qu_ils_soient_ranges() {
+        for (entite, categorie, attendu) in [
+            ("student", "identity", true),
+            ("employee", "identity", true),
+            ("justification", "medical", true),
+            ("employee", "contract", true),
+            ("contract", "other", true),
+            ("school", "payroll_proof", true),
+            ("school", "regulation", false),
+            ("student", "certificate", false),
+            ("class", "course_material", false),
+        ] {
+            assert_eq!(est_sensible(entite, categorie), attendu, "{categorie}");
+        }
     }
 
     #[test]

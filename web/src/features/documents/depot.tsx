@@ -25,6 +25,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { appelApi } from "@/lib/api/client";
 import { ErreurApi, useInvalider, useLecture } from "@/lib/api/requetes";
 import { usePermissions, useSession } from "@/lib/session";
+import { MentionReserve } from "./mention-reserve";
 import {
   LIBELLES_ENTITES,
   type DepotOuvert,
@@ -183,18 +184,37 @@ function FormulaireDepot({
       owner_type: entite?.type ?? "",
       owner_id: entite?.id ?? "",
       original_filename: null,
-      category: "",
+      // Depuis un contrat, on dépose le contrat signé.
+      category: entite?.type === "contract" ? "contract" : "",
       title: "",
       access_level: "",
     },
   });
   const [type, categorie] = formulaire.watch(["owner_type", "category"]);
+  // Changer de rattachement efface ce qui dépendait du précédent : un élève resté
+  // choisi, ou un partage avec sa famille, ferait refuser l'envoi sans dire pourquoi.
+  const { setValue } = formulaire;
+  const rattachement = React.useRef(type);
+  React.useEffect(() => {
+    if (rattachement.current === type) return;
+    rattachement.current = type;
+    setValue("owner_id", "");
+    setValue("category", "");
+    setValue("access_level", "");
+  }, [type, setValue]);
   const categories = reglages.categories.filter(
     ({ owner_types: types }) =>
       types.length === 0 || types.includes(type as TypeEntite),
   );
-  // Santé et contrats sont toujours restreints : l'API l'impose.
-  const restreint = categorie === "medical" || type === "contract";
+  // Ce qui montre un salaire se lit avec le droit de voir les salaires.
+  const salaire =
+    type === "contract" ||
+    categorie === "contract" ||
+    categorie === "payroll_proof";
+  // Identité, santé, contrats et salaires sont toujours réservés : l'API l'impose.
+  const reserve =
+    type === "contract" ||
+    categories.some(({ code, sensitive }) => code === categorie && sensitive);
 
   async function envoyer(saisie: z.output<typeof schema>) {
     const fichier = saisie.original_filename;
@@ -212,7 +232,7 @@ function FormulaireDepot({
           original_filename: fichier.name,
           mime_type: fichier.type,
           size_bytes: fichier.size,
-          access_level: restreint
+          access_level: reserve
             ? "restricted"
             : ((saisie.access_level || "staff") as NiveauAcces),
         },
@@ -301,9 +321,14 @@ function FormulaireDepot({
         maxLength={160}
         aide="Sans titre, le nom du fichier est repris."
       />
-      {restreint ? (
-        <p className="text-small text-texte-2">
-          Accès restreint : seules les personnes habilitées pourront le lire.
+      {reserve ? (
+        <p className="flex flex-wrap items-center gap-x-2 text-small text-texte-2">
+          <MentionReserve
+            document={{ access_level: "restricted", sensitive: true }}
+          />
+          {salaire
+            ? "Seules les personnes qui voient les salaires pourront le lire."
+            : "Seules les personnes habilitées pourront le lire."}
         </p>
       ) : (
         <ChampChoix
@@ -315,8 +340,15 @@ function FormulaireDepot({
             { valeur: "staff", libelle: "L'équipe" },
             ...(type === "student"
               ? [{ valeur: "family", libelle: "L'équipe et la famille" }]
-              : []),
-            { valeur: "restricted", libelle: "Accès restreint" },
+              : type === "class"
+                ? [
+                    {
+                      valeur: "family",
+                      libelle: "L'équipe et les familles de la classe",
+                    },
+                  ]
+                : []),
+            { valeur: "restricted", libelle: "Réservé" },
           ]}
         />
       )}

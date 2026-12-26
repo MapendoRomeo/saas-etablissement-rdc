@@ -422,6 +422,30 @@ async fn la_piece_d_un_versement_de_paie_ne_se_supprime_pas() {
     );
 }
 
+/// Un fichier supprimé s'efface après trente jours : la pièce d'une avance ou d'une prime
+/// ne doit pas y passer. Chaque table qui cite un document est donc gardée, celles à venir
+/// comprises.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn aucune_table_ne_cite_un_document_sans_empecher_sa_suppression() {
+    let atelier = Atelier::nouveau(None).await;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT conrelid::regclass::text FROM pg_constraint
+          WHERE contype = 'f' AND confrelid = 'documents'::regclass ORDER BY 1",
+    )
+    .fetch_all(&atelier.banc.admin)
+    .await
+    .expect("clés étrangères");
+    assert!(tables.iter().any(|table| table == "employee_advances"));
+    let garde = include_str!("../../src/gestion.rs");
+    for table in tables {
+        assert!(
+            garde.contains(&format!("SELECT 1 FROM {table}")),
+            "« {table} » cite un document : l'ajouter à la garde de `supprimer`"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn chaque_role_ne_vaut_que_pour_ses_classes() {

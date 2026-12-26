@@ -13,32 +13,10 @@ import {
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { Statut } from "@/components/patterns/status-badge";
-import { appelApi } from "@/lib/api/client";
 import { useEcriture } from "@/lib/api/requetes";
+import { MentionReserve } from "./mention-reserve";
 import type { DocumentRecu, EtatAnalyse } from "./types";
-
-/**
- * Télécharge un document par son URL signée, demandée au moment du clic : elle
- * expire en quelques minutes et n'est jamais gardée.
- */
-export async function telechargerDocument(
-  document_: DocumentRecu,
-): Promise<string | null> {
-  const reponse = await appelApi<{ url: string }>(
-    "GET",
-    `/documents/${document_.id}/download`,
-  );
-  if (!reponse.ok) return reponse.message;
-  const lien = document.createElement("a");
-  lien.href = reponse.donnees.url;
-  lien.rel = "noopener noreferrer";
-  // Le stockage impose le téléchargement et le nom du fichier.
-  lien.download = document_.original_filename;
-  document.body.append(lien);
-  lien.click();
-  lien.remove();
-  return null;
-}
+import { VisionneuseDocument, telechargerDocument } from "./visionneuse";
 
 const ETATS: Record<
   EtatAnalyse,
@@ -77,39 +55,35 @@ export function StatutDocument({
   );
 }
 
-/** Titre et nom de fichier ; un document disponible se télécharge au clic. */
+/** Titre, cadenas et nom de fichier ; un document disponible s'ouvre au clic. */
 export function TitreDocument({ document: courant }: { document: DocumentRecu }) {
-  const [enCours, setEnCours] = React.useState(false);
-  const nom = (
-    <span className="text-caption font-normal text-texte-3">
-      {courant.original_filename}
-    </span>
-  );
-  if (!courant.can_download) {
-    return (
-      <span className="flex flex-col">
-        <span className="font-medium">{courant.title}</span>
-        {nom}
-      </span>
-    );
-  }
+  const [ouvert, setOuvert] = React.useState(false);
   return (
     <span className="flex flex-col items-start">
-      <button
-        type="button"
-        disabled={enCours}
-        aria-label={`Télécharger ${courant.title}`}
-        onClick={async () => {
-          setEnCours(true);
-          const echec = await telechargerDocument(courant);
-          setEnCours(false);
-          if (echec) toast.error(echec);
-        }}
-        className="text-left font-medium text-action hover:underline disabled:text-texte-3"
-      >
-        {courant.title}
-      </button>
-      {nom}
+      <span className="flex flex-wrap items-center gap-x-2">
+        {courant.can_download ? (
+          <button
+            type="button"
+            aria-label={`Ouvrir ${courant.title}`}
+            onClick={() => setOuvert(true)}
+            className="text-left font-medium text-action hover:underline"
+          >
+            {courant.title}
+          </button>
+        ) : (
+          <span className="font-medium">{courant.title}</span>
+        )}
+        <MentionReserve document={courant} />
+      </span>
+      <span className="text-caption font-normal break-all text-texte-3">
+        {courant.original_filename}
+      </span>
+      {ouvert ? (
+        <VisionneuseDocument
+          document={courant}
+          surFermeture={() => setOuvert(false)}
+        />
+      ) : null}
     </span>
   );
 }
@@ -172,7 +146,7 @@ export function ActionsDocument({
           if (!ouvert) supprimer.reset();
         }}
         title="Supprimer ce document ?"
-        description={`« ${courant.title} » ne sera plus consultable. La suppression est inscrite au journal d'audit.`}
+        description={`« ${courant.title} » ne sera plus consultable. Son fichier s'efface ensuite du stockage, trente jours plus tard au plus tôt. La suppression est inscrite au journal d'audit.`}
         confirmLabel="Supprimer le document"
         variant="destructive"
         loading={supprimer.isPending}
