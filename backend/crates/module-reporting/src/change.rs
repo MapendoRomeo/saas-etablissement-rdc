@@ -180,8 +180,8 @@ pub fn ecarts(
     let nom = Cellule::Texte(format!("Solde en {monnaie}"));
     let mut total = ligne(nom, solde, valeur);
     // Une différence n'a ni taux moyen ni taux extrêmes qui aient un sens.
-    for taux in 2..5 {
-        total.cellules[taux] = Cellule::Vide;
+    for taux in &mut total.cellules[2..5] {
+        *taux = Cellule::Vide;
     }
     let phrase = reference.zip(valeur).map(|(reference, valeur)| {
         let ecart = valeur - solde.equivalent;
