@@ -54,10 +54,6 @@ class ProfilViewModel(
 
     fun changerEtablissement(id: String) = agir(id) { session.changerEtablissement(id) }
 
-    fun deconnecter() {
-        portee.launch { session.deconnecter() }
-    }
-
     fun effacerErreur() = _etat.update { it.copy(erreur = null) }
 
     private fun agir(cle: String, action: suspend () -> Unit) {

@@ -3,6 +3,8 @@ package rdc.saasetablissement.app.data.reseau
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.request
@@ -28,6 +30,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import rdc.saasetablissement.app.domain.modele.AdresseEnvoi
 
 /** Requête à destination de l'API ; [chemin] est relatif à la racine du serveur. */
 data class RequeteApi(
@@ -38,6 +41,8 @@ data class RequeteApi(
     val cleIdempotence: String? = null,
     /** Empreinte de la copie détenue : le serveur répond sans corps si rien n'a changé. */
     val empreinte: String? = null,
+    /** Preuve d'une identité confirmée à l'instant, exigée par les actions sensibles. */
+    val confirmation: String? = null,
 )
 
 /** [corps] est nul si la copie désignée par l'empreinte est toujours à jour (`304`). */
@@ -92,22 +97,43 @@ class ClientApi(
      * l'est elle-même, sur un poste de développement.
      */
     suspend fun fichierSigne(adresse: String): FichierRecu {
+        val reponse = auStockage(adresse) { method = HttpMethod.Get }
+        return joindre { FichierRecu(reponse.readRawBytes(), reponse.headers[HttpHeaders.ContentType]) }
+    }
+
+    /**
+     * Dépose un fichier à l'adresse signée que l'API a donnée, aux mêmes conditions que [fichierSigne].
+     * [progression] reçoit la part réellement partie, de 0 à 1.
+     */
+    suspend fun deposerSigne(envoi: AdresseEnvoi, octets: ByteArray, type: String, progression: (Float) -> Unit) {
+        auStockage(envoi.url) {
+            method = HttpMethod.Put
+            // Un réseau lent met des minutes à envoyer une photo : seul un silence arrête l'envoi.
+            timeout {
+                requestTimeoutMillis = DUREE_ENVOI_MS
+                socketTimeoutMillis = SILENCE_ENVOI_MS
+            }
+            envoi.entetes.filterKeys { !it.equals(HttpHeaders.ContentType, ignoreCase = true) }.forEach { (nom, valeur) -> header(nom, valeur) }
+            setBody(CorpsSuivi(octets, ContentType.parse(type), progression))
+        }
+    }
+
+    /** Hors de l'API, à une adresse qu'elle a signée : le jeton de session ne l'accompagne jamais. */
+    private suspend fun auStockage(adresse: String, demande: HttpRequestBuilder.() -> Unit): HttpResponse {
         if (!adresseAdmise(adresse)) throw ErreurApi.ReponseIllisible()
         return joindre {
             val reponse = try {
                 http.request(adresse) {
-                    method = HttpMethod.Get
                     header(HttpHeaders.UserAgent, agent)
+                    demande()
                 }
             } catch (erreur: URLParserException) {
                 throw ErreurApi.ReponseIllisible(erreur)
             }
-            if (!reponse.status.isSuccess()) {
-                // Le stockage répond en XML et ses codes ne disent rien des droits du compte.
-                if (reponse.status.value >= 500) throw ErreurApi.ServeurEnPanne(reponse.status.value)
-                throw ErreurApi.Refus(reponse.status.value, code = "DOCUMENT_LINK_REFUSED")
-            }
-            FichierRecu(reponse.readRawBytes(), reponse.headers[HttpHeaders.ContentType])
+            // Le stockage répond en XML et ses codes ne disent rien des droits du compte.
+            if (reponse.status.value >= 500) throw ErreurApi.ServeurEnPanne(reponse.status.value)
+            if (!reponse.status.isSuccess()) throw ErreurApi.Refus(reponse.status.value, code = "DOCUMENT_LINK_REFUSED")
+            reponse
         }
     }
 
@@ -130,6 +156,7 @@ class ClientApi(
                 jeton?.let { header(HttpHeaders.Authorization, "Bearer $it") }
                 requete.cleIdempotence?.let { header("Idempotency-Key", it) }
                 requete.empreinte?.let { header(HttpHeaders.IfNoneMatch, it) }
+                requete.confirmation?.let { header("X-Step-Up-Token", it) }
                 requete.parametres.forEach { (nom, valeur) -> valeur?.let { parameter(nom, it) } }
                 requete.corps?.let { setBody(TextContent(it, ContentType.Application.Json)) }
             }
@@ -154,6 +181,14 @@ class ClientApi(
         throw ErreurApi.Injoignable(erreur)
     } catch (erreur: UnresolvedAddressException) {
         throw ErreurApi.Injoignable(erreur)
+    }
+
+    private companion object {
+        /** Durée de vie de l'adresse signée. */
+        const val DUREE_ENVOI_MS = 15 * 60_000L
+
+        /** Le temps que les derniers octets, déjà confiés au téléphone, quittent un réseau très lent. */
+        const val SILENCE_ENVOI_MS = 120_000L
     }
 }
 

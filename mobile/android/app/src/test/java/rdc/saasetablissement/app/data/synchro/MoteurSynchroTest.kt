@@ -101,6 +101,116 @@ class MoteurSynchroTest {
     }
 
     @Test
+    fun `l'appel d'un cours part avec son creneau, une correction avec son motif`() = runTest {
+        val file = file()
+        val serveur = accepte()
+        val cours = CleAppel("c1", "2026-10-16", CleAppel.COURS, creneauId = "h2")
+        val matin = CleAppel("c1", "2026-10-16", CleAppel.DEMI_JOURNEE, "morning")
+        file.ajouter(
+            profil,
+            listOf(
+                presence("e1").copy(appel = cours, moment = "Maths, 08:20"),
+                presence("e1", StatutPresence.Absent).copy(appel = matin, moment = "Matin", versionBase = 4, motif = "Erreur de ligne"),
+            ),
+        )
+
+        moteur(file, serveur).synchroniser()
+
+        // Le même élève, le même jour : deux feuilles, donc deux saisies dans le même lot.
+        val (premiere, seconde) = serveur.requetes.single().mutations().map { it.getValue("payload").jsonObject }
+        assertEquals("course", premiere.valeur("session_type"))
+        assertEquals("h2", premiere.valeur("slot_id"))
+        assertFalse("un cours n'a pas de demi-journée", "half_day" in premiere)
+        assertFalse("un premier appel n'a pas de motif", "reason" in premiere)
+        assertEquals("half_day", seconde.valeur("session_type"))
+        assertEquals("morning", seconde.valeur("half_day"))
+        assertEquals("Erreur de ligne", seconde.valeur("reason"))
+        // Le libellé du moment sert à l'écran : le serveur n'en a que faire.
+        assertFalse("moment" in seconde)
+        assertTrue(file.lister(profil).all { it.statut == StatutSaisie.Envoyee })
+    }
+
+    @Test
+    fun `un appel de cours se valide sur la feuille de son creneau`() = runTest {
+        val file = file()
+        val cours = CleAppel("c1", "2026-10-16", CleAppel.COURS, creneauId = "h2")
+        val serveur = ServeurSimule { requete ->
+            when (requete.url.encodedPath) {
+                "/api/v1/attendance/sessions" -> json("""{"id":"f2","status":"open"}""", HttpStatusCode.Created)
+                else -> json("", HttpStatusCode.NoContent)
+            }
+        }
+        file.ajouter(profil, listOf(ContenuSaisie.ValidationAppel(cours, "1re A", "Maths, 08:20")))
+
+        assertEquals(Bilan.Termine, moteur(file, serveur).synchroniser())
+
+        assertEquals(
+            """{"class_id":"c1","date":"2026-10-16","session_type":"course","slot_id":"h2"}""",
+            serveur.requetes.first().texte,
+        )
+        assertEquals("/api/v1/attendance/sessions/f2/submit", serveur.chemins().last())
+    }
+
+    @Test
+    fun `un conflit sur le matin n'arrete pas l'appel du cours suivant`() = runTest {
+        val file = file()
+        val cours = CleAppel("c1", "2026-10-16", CleAppel.COURS, creneauId = "h2")
+        val matin = CleAppel("c1", "2026-10-16", CleAppel.DEMI_JOURNEE, "morning")
+        val serveur = ServeurSimule { requete ->
+            when (requete.url.encodedPath) {
+                "/api/v1/sync/push" -> json(
+                    reponse(requete) {
+                        val charge = it.getValue("payload").jsonObject
+                        if ("half_day" in charge && "reason" !in charge) {
+                            """"status":"conflict","server":{"status":"absent","version":2}"""
+                        } else {
+                            """"status":"applied","version":3"""
+                        }
+                    },
+                )
+                "/api/v1/attendance/sessions" -> json("""{"id":"s1","status":"submitted"}""")
+                else -> error("appel inattendu")
+            }
+        }
+        file.ajouter(
+            profil,
+            listOf(
+                presence("e1").copy(appel = matin), ContenuSaisie.ValidationAppel(matin, "1re A"),
+                presence("e1").copy(appel = cours), ContenuSaisie.ValidationAppel(cours, "1re A"),
+            ),
+        )
+        val moteur = moteur(file, serveur)
+        moteur.synchroniser()
+
+        val etats = file.lister(profil).associate { it.contenu.cible to it.statut }
+        assertEquals(StatutSaisie.Conflit, etats["${matin.cle}/e1"])
+        assertEquals(StatutSaisie.EnAttente, etats["${matin.cle}/validation"])
+        assertEquals(StatutSaisie.Envoyee, etats["${cours.cle}/e1"])
+        assertEquals(StatutSaisie.Envoyee, etats["${cours.cle}/validation"])
+
+        // Maintenir sa valeur devant celle d'un collègue s'explique.
+        file.renvoyer(profil, file.lister(profil).first { it.statut == StatutSaisie.Conflit }, "L'élève était à l'infirmerie")
+        moteur.synchroniser()
+        val renvoi = serveur.requetes.last { it.url.encodedPath.endsWith("/push") }.mutations().single()
+        assertEquals("L'élève était à l'infirmerie", renvoi.getValue("payload").jsonObject.valeur("reason"))
+        assertEquals("2", renvoi.valeur("base_version"))
+        assertTrue(file.lister(profil).all { it.statut == StatutSaisie.Envoyee })
+    }
+
+    @Test
+    fun `le commentaire d'une note part avec elle, et son retrait aussi`() = runTest {
+        val file = file()
+        val serveur = accepte()
+        file.ajouter(profil, listOf(note("e1", "12").copy(commentaire = "Bon début"), note("e2", "13")))
+
+        moteur(file, serveur).synchroniser()
+
+        val (premiere, seconde) = serveur.requetes.single().mutations().map { it.getValue("payload").jsonObject }
+        assertEquals("Bon début", premiere.valeur("comment"))
+        assertEquals("omis, le serveur garderait l'ancien", JsonNull, seconde["comment"])
+    }
+
+    @Test
     fun `une note effacee est transmise comme nulle, pas omise`() = runTest {
         val file = file()
         val serveur = accepte()

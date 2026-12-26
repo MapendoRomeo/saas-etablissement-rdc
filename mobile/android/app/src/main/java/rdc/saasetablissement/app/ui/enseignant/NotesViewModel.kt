@@ -32,7 +32,12 @@ import rdc.saasetablissement.app.domain.saisie.lireNote
 
 /** Texte tel que saisi : une note hors barème reste affichée pour être corrigée. */
 @Serializable
-data class SaisieNote(val texte: String = "", val absent: Boolean = false)
+data class SaisieNote(
+    val texte: String = "",
+    val absent: Boolean = false,
+    /** Mot de l'enseignant, que la famille lit avec la note une fois publiée. */
+    val commentaire: String? = null,
+)
 
 data class EtatNotes(
     val evaluation: Evaluation? = null,
@@ -46,7 +51,7 @@ data class EtatNotes(
     val enregistreA: Instant? = null,
 ) {
     fun saisie(ligne: LigneEvaluation): SaisieNote = brouillon[ligne.inscriptionId]
-        ?: SaisieNote(ligne.note?.let(Formats::nombre).orEmpty(), ligne.absent)
+        ?: SaisieNote(ligne.note?.let(Formats::nombre).orEmpty(), ligne.absent, ligne.commentaire?.ifBlank { null })
 
     fun erreur(ligne: LigneEvaluation): String? {
         val maximum = evaluation?.maximum ?: return null
@@ -107,12 +112,21 @@ class NotesViewModel(
     }
 
     fun saisir(inscriptionId: String, texte: String) =
-        modifier(inscriptionId, SaisieNote(texte = texte.take(LONGUEUR_NOTE)))
+        modifier(inscriptionId, affichee(inscriptionId).copy(texte = texte.take(LONGUEUR_NOTE), absent = false))
 
     fun basculerAbsent(inscriptionId: String) {
-        val ligne = etat.value.lignes.firstOrNull { it.inscriptionId == inscriptionId } ?: return
-        modifier(inscriptionId, SaisieNote(absent = !etat.value.saisie(ligne).absent))
+        val affichee = affichee(inscriptionId)
+        modifier(inscriptionId, affichee.copy(texte = "", absent = !affichee.absent))
     }
+
+    /** Un texte vide retire le commentaire. */
+    fun commenter(inscriptionId: String, commentaire: String) =
+        modifier(inscriptionId, affichee(inscriptionId).copy(commentaire = commentaire.trim().ifEmpty { null }))
+
+    /** Ce que l'écran montre pour cet élève : le brouillon, sinon ce que l'on sait de sa note. */
+    private fun affichee(inscriptionId: String): SaisieNote = brouillon.value[inscriptionId]
+        ?: etat.value.run { lignes.firstOrNull { it.inscriptionId == inscriptionId }?.let(::saisie) }
+        ?: SaisieNote()
 
     fun enregistrer() {
         val courant = etat.value
@@ -126,7 +140,8 @@ class NotesViewModel(
                 val saisie = courant.brouillon[ligne.inscriptionId] ?: return@mapNotNull null
                 val note = (lireNote(saisie.texte, maximum) as? NoteSaisie.Valide)?.valeur
                     .takeUnless { saisie.absent }
-                val inchangee = saisie.absent == ligne.absent && memeNote(note, ligne.note)
+                val inchangee = saisie.absent == ligne.absent && memeNote(note, ligne.note) &&
+                    saisie.commentaire == ligne.commentaire?.ifBlank { null }
                 if (inchangee) return@mapNotNull null
                 ContenuSaisie.Note(
                     evaluationId = evaluationId,
@@ -135,7 +150,7 @@ class NotesViewModel(
                     eleve = ligne.eleve.nom,
                     note = note,
                     absent = saisie.absent,
-                    commentaire = ligne.commentaire,
+                    commentaire = saisie.commentaire,
                     versionBase = ligne.version,
                 )
             }
@@ -161,9 +176,12 @@ class NotesViewModel(
     private fun relireBrouillon(): Map<String, SaisieNote> =
         sauvegarde.get<String>(BROUILLON)?.let { JsonApi.decodeFromString(SERIALISEUR, it) }.orEmpty()
 
-    private companion object {
-        const val BROUILLON = "brouillon"
-        const val LONGUEUR_NOTE = 7
-        val SERIALISEUR = MapSerializer(String.serializer(), SaisieNote.serializer())
+    companion object {
+        private const val BROUILLON = "brouillon"
+        private const val LONGUEUR_NOTE = 7
+
+        /** Limite du serveur. */
+        const val LONGUEUR_COMMENTAIRE = 500
+        private val SERIALISEUR = MapSerializer(String.serializer(), SaisieNote.serializer())
     }
 }

@@ -51,13 +51,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import java.time.LocalDate
 import rdc.saasetablissement.app.R
 import rdc.saasetablissement.app.domain.formats.Formats
 import rdc.saasetablissement.app.domain.modele.CleAppel
 import rdc.saasetablissement.app.domain.modele.ProfilSession
 import rdc.saasetablissement.app.domain.navigation.Espace
 import rdc.saasetablissement.app.domain.navigation.Onglet
+import rdc.saasetablissement.app.domain.navigation.consulteHoraires
 import rdc.saasetablissement.app.domain.navigation.espaceActif
 import rdc.saasetablissement.app.domain.navigation.espacesDe
 import rdc.saasetablissement.app.domain.navigation.ongletsDe
@@ -68,19 +68,28 @@ import rdc.saasetablissement.app.ui.composants.Page
 import rdc.saasetablissement.app.ui.composants.Squelette
 import rdc.saasetablissement.app.ui.composants.Ton
 import rdc.saasetablissement.app.ui.composants.ecranLarge
+import rdc.saasetablissement.app.ui.consultation.EcranAccueilConsultation
 import rdc.saasetablissement.app.ui.direction.EcranEvaluationsCours
+import rdc.saasetablissement.app.ui.direction.EcranHoraires
 import rdc.saasetablissement.app.ui.direction.EcranNotesClasse
 import rdc.saasetablissement.app.ui.direction.EcranNotesEvaluation
 import rdc.saasetablissement.app.ui.document.EcranDocument
+import rdc.saasetablissement.app.ui.documents.EcranAjoutDocument
+import rdc.saasetablissement.app.ui.documents.EcranDocumentsEcole
+import rdc.saasetablissement.app.ui.eleves.EcranEleve
 import rdc.saasetablissement.app.ui.eleves.EcranEleves
 import rdc.saasetablissement.app.ui.enseignant.EcranAppel
 import rdc.saasetablissement.app.ui.enseignant.EcranClasse
 import rdc.saasetablissement.app.ui.enseignant.EcranClasses
 import rdc.saasetablissement.app.ui.enseignant.EcranEmploiDuTempsClasse
 import rdc.saasetablissement.app.ui.enseignant.EcranEvaluations
+import rdc.saasetablissement.app.ui.enseignant.EcranHoraireEnseignant
+import rdc.saasetablissement.app.ui.enseignant.EcranHoraireSalle
 import rdc.saasetablissement.app.ui.enseignant.EcranMaJournee
+import rdc.saasetablissement.app.ui.enseignant.EcranMaSemaine
 import rdc.saasetablissement.app.ui.enseignant.EcranPresences
 import rdc.saasetablissement.app.ui.enseignant.EcranSaisieNotes
+import rdc.saasetablissement.app.ui.enseignant.FeuilleVisee
 import rdc.saasetablissement.app.ui.justificatifs.EcranJustificatifs
 import rdc.saasetablissement.app.ui.modele
 import rdc.saasetablissement.app.ui.notifications.EcranNotifications
@@ -93,11 +102,14 @@ import rdc.saasetablissement.app.ui.parent.EcranDocumentsEnfant
 import rdc.saasetablissement.app.ui.parent.EcranEmploiDuTempsEnfant
 import rdc.saasetablissement.app.ui.parent.EcranEnfant
 import rdc.saasetablissement.app.ui.parent.EcranEnfants
+import rdc.saasetablissement.app.ui.parent.EcranMesDocuments
+import rdc.saasetablissement.app.ui.parent.EcranMesNotes
 import rdc.saasetablissement.app.ui.parent.EcranNotesEnfant
 import rdc.saasetablissement.app.ui.parent.EcranPaiements
 import rdc.saasetablissement.app.ui.profil.EcranAppareils
 import rdc.saasetablissement.app.ui.profil.EcranEtablissements
 import rdc.saasetablissement.app.ui.profil.EcranLicences
+import rdc.saasetablissement.app.ui.profil.EcranMotDePasse
 import rdc.saasetablissement.app.ui.profil.EcranProfil
 import rdc.saasetablissement.app.ui.synchro.EcranSynchronisation
 import rdc.saasetablissement.app.ui.theme.Couverture
@@ -160,6 +172,8 @@ private fun CoqueEspace(
         if (onglet == courant) {
             navigateur.popBackStack(onglet.route, inclusive = false)
         } else {
+            // Il peut revenir sur une page intérieure, qui ne dirait pas de quel onglet elle vient.
+            courant = onglet
             navigateur.navigate(onglet.route) {
                 popUpTo(navigateur.graph.findStartDestination().id) { saveState = true }
                 launchSingleTop = true
@@ -167,6 +181,28 @@ private fun CoqueEspace(
             }
         }
         Unit
+    }
+
+    // La page d'un message se relit, même déjà affichée, et rien ne reste ouvert par-dessus. Un onglet remplace celui
+    // d'où l'on vient : posé dessus, il serait restauré avec lui, et l'onglet d'origine ne répondrait plus.
+    val ouvrirMessage = { route: Route ->
+        val onglet = onglets.firstOrNull { it.route == route }
+        if (onglet != null) courant = onglet
+        navigateur.navigate(route) {
+            if (onglet != null) {
+                popUpTo(navigateur.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                // L'onglet Notes, lui, revient tel qu'on l'a laissé : des notes pas encore enregistrées peuvent y attendre.
+                restoreState = route == Route.Notes
+            } else {
+                popUpTo(route) { inclusive = true }
+            }
+        }
+    }
+
+    // Une page se pose au-dessus ; un onglet, lui, ne s'ouvre jamais par-dessus celui d'où vient le lien.
+    val ouvrir = { route: Route ->
+        if (onglets.any { it.route == route }) ouvrirMessage(route) else navigateur.navigate(route) { launchSingleTop = true }
     }
 
     Couverture(cahierDe(entree?.destination, espace)) {
@@ -201,12 +237,18 @@ private fun CoqueEspace(
                 contentWindowInsets = WindowInsets(0),
                 bottomBar = {
                     Column {
+                        val bandeau = (if (large || pleinEcran) Modifier.navigationBarsPadding() else Modifier)
+                            .padding(horizontal = Espacement.s, vertical = Espacement.xs)
+                        OuvertureMessage(
+                            profil = profil,
+                            ouvrir = ouvrirMessage,
+                            modifier = bandeau,
+                        )
                         BandeauEtat(
                             connecte = connecte,
                             saisies = saisies,
                             onOuvrir = { navigateur.navigate(Route.Synchronisation) },
-                            modifier = (if (large || pleinEcran) Modifier.navigationBarsPadding() else Modifier)
-                                .padding(horizontal = Espacement.s, vertical = Espacement.xs),
+                            modifier = bandeau,
                         )
                         if (!large && !pleinEcran) {
                             NavigationBar(containerColor = couverture.fond, tonalElevation = 0.dp) {
@@ -237,6 +279,7 @@ private fun CoqueEspace(
                     espace = espace,
                     espaces = espaces,
                     modele = modele,
+                    ouvrir = ouvrir,
                     modifier = Modifier
                         .padding(marges)
                         .consumeWindowInsets(marges),
@@ -247,7 +290,7 @@ private fun CoqueEspace(
 }
 
 /** Écrans de saisie et documents : toute la place, sans barre d'onglets. */
-private val PLEIN_ECRAN = listOf(Route.Appel::class, Route.SaisieNotes::class, Route.Document::class)
+private val PLEIN_ECRAN = listOf(Route.Appel::class, Route.SaisieNotes::class, Route.Document::class, Route.AjoutDocument::class)
 
 private fun NavDestination?.estSur(route: Route): Boolean = this?.hasRoute(route::class) == true
 
@@ -315,10 +358,10 @@ private fun Destinations(
     espace: Espace,
     espaces: List<Espace>,
     modele: CoqueViewModel,
+    ouvrir: (Route) -> Unit,
     modifier: Modifier,
 ) {
     val retour: () -> Unit = { navigateur.popBackStack() }
-    val ouvrir: (Route) -> Unit = { navigateur.navigate(it) { launchSingleTop = true } }
     val montee = with(LocalDensity.current) { MONTEE.roundToPx() }
     NavHost(
         navController = navigateur,
@@ -332,18 +375,29 @@ private fun Destinations(
     ) {
         composable<Route.Accueil> {
             when (espace) {
-                Espace.Parent, Espace.Eleve -> EcranAccueilFamille(profil, ouvrir)
+                Espace.Parent -> EcranAccueilFamille(profil, ouvrir)
+                Espace.Eleve -> EcranAccueilFamille(profil, ouvrir, eleve = true)
+                Espace.Consultation -> EcranAccueilConsultation(profil, ouvrir)
                 else -> EcranMaJournee(profil, ouvrir)
             }
         }
-        composable<Route.Classes> { EcranClasses(ouvrir) }
+        composable<Route.Classes> { EcranClasses(consulteHoraires(profil, espace), ouvrir) }
+        composable<Route.MaSemaine> { EcranMaSemaine(retour) }
+        composable<Route.Horaires> { EcranHoraires(retour, ouvrir) }
+        composable<Route.HoraireEnseignant> {
+            val route = it.toRoute<Route.HoraireEnseignant>()
+            EcranHoraireEnseignant(route.id, route.nom, retour)
+        }
+        composable<Route.HoraireSalle> {
+            val route = it.toRoute<Route.HoraireSalle>()
+            EcranHoraireSalle(route.id, route.nom, retour)
+        }
         composable<Route.Classe> {
             val route = it.toRoute<Route.Classe>()
             EcranClasse(
                 route.id,
                 route.nom,
-                peutAppeler = "attendance.create" in profil.permissions && profil.souscrit("attendance"),
-                emploiDuTemps = profil.souscrit("timetable"),
+                profil,
                 // L'enseignant a son onglet Notes, où il les saisit.
                 notes = espace != Espace.Enseignant && profil.consulteNotes,
                 onRetour = retour,
@@ -363,34 +417,45 @@ private fun Destinations(
             val route = it.toRoute<Route.EmploiDuTempsClasse>()
             EcranEmploiDuTempsClasse(route.id, route.nom, retour)
         }
-        composable<Route.Presences> {
-            EcranPresences("attendance.create" in profil.permissions, profil.traiteJustificatifs, ouvrir)
-        }
+        composable<Route.Presences> { EcranPresences(profil, ouvrir) }
         composable<Route.Justificatifs> {
             val pieces = "document.read" in profil.permissions && profil.souscrit("documents")
             EcranJustificatifs(pieces, retour, ouvrir)
         }
         composable<Route.Appel> {
             val route = it.toRoute<Route.Appel>()
-            EcranAppel(
-                profil = profil,
-                cle = CleAppel(route.classeId, route.date),
+            val visee = FeuilleVisee(
+                cle = CleAppel(route.classeId, route.date, route.typeSeance, route.demiJournee, route.creneauId),
                 classe = route.classe,
+                moment = route.moment,
                 seanceId = route.seanceId,
-                date = LocalDate.parse(route.date),
-                onRetour = retour,
+                validee = route.validee,
+                saisissable = route.saisissable,
+                rappel = route.rappel,
             )
+            EcranAppel(profil, visee, retour)
         }
-        composable<Route.Notes> { EcranEvaluations(ouvrir) }
+        composable<Route.Notes> {
+            if (espace == Espace.Eleve) {
+                EcranMesNotes(profil)
+            } else {
+                EcranEvaluations(ouvrir, retour.takeUnless { espace == Espace.Enseignant })
+            }
+        }
+        composable<Route.Documents> { EcranMesDocuments(profil, ouvrir) }
         composable<Route.SaisieNotes> {
             val route = it.toRoute<Route.SaisieNotes>()
             EcranSaisieNotes(profil, route.evaluationId, route.titre, retour)
         }
-        composable<Route.Eleves> { EcranEleves() }
-        composable<Route.Enfants> { EcranEnfants(ouvrir) }
+        composable<Route.Eleves> { EcranEleves(profil.litPresences, ouvrir) }
+        composable<Route.Eleve> { EcranEleve(it.toRoute(), profil, retour, ouvrir) }
+        composable<Route.DocumentsEcole> { EcranDocumentsEcole(profil, it.toRoute(), retour, ouvrir) }
+        composable<Route.AjoutDocument> { EcranAjoutDocument(profil, it.toRoute(), retour) }
+        // Onglets de l'espace des parents ; ailleurs, une notification y mène et il faut pouvoir en revenir.
+        composable<Route.Enfants> { EcranEnfants(ouvrir, retour.takeUnless { espace == Espace.Parent }) }
         composable<Route.Enfant> {
             val route = it.toRoute<Route.Enfant>()
-            EcranEnfant(route.id, route.nom, profil.souscrit("documents"), retour, ouvrir)
+            EcranEnfant(route.id, route.nom, retour, ouvrir)
         }
         composable<Route.NotesEnfant> {
             val route = it.toRoute<Route.NotesEnfant>()
@@ -412,7 +477,7 @@ private fun Destinations(
             val route = it.toRoute<Route.DocumentsEnfant>()
             EcranDocumentsEnfant(route.id, route.nom, retour, ouvrir)
         }
-        composable<Route.Paiements> { EcranPaiements(ouvrir) }
+        composable<Route.Paiements> { EcranPaiements(ouvrir, retour.takeUnless { espace == Espace.Parent }) }
         composable<Route.Document> {
             val route = it.toRoute<Route.Document>()
             EcranDocument(TypeDocument.valueOf(route.type), route.id, route.titre, retour)
@@ -420,14 +485,7 @@ private fun Destinations(
         composable<Route.Notifications> {
             val racine = Onglet.Notifications in ongletsDe(espace, profil.permissions, profil.modules)
             EcranNotifications(
-                accessible = { route ->
-                    when (route) {
-                        Route.FichesDePaie -> profil.litSesFichesDePaie
-                        Route.Justificatifs -> profil.traiteJustificatifs
-                        // Les autres liens mènent à l'espace famille, absent des autres espaces.
-                        else -> espace == Espace.Parent
-                    }
-                },
+                accessible = { route -> peutOuvrir(route, profil) },
                 ouvrir = ouvrir,
                 onChange = modele::compterNonLues,
                 onRetour = retour.takeUnless { racine },
@@ -435,6 +493,7 @@ private fun Destinations(
         }
         composable<Route.Profil> { EcranProfil(profil, espace, espaces, false, ouvrir) }
         composable<Route.Plus> { EcranProfil(profil, espace, espaces, true, ouvrir) }
+        composable<Route.MotDePasse> { EcranMotDePasse(retour) }
         composable<Route.FichesDePaie> { EcranFichesDePaie(retour, ouvrir) }
         composable<Route.Preferences> { EcranPreferences(retour) }
         composable<Route.Synchronisation> { EcranSynchronisation(profil, retour) }

@@ -23,6 +23,14 @@ class FormatsTest {
     }
 
     @Test
+    fun `un fichier se pese comme sur le site`() {
+        assertEquals("1_Ko", Formats.taille(12).visible())
+        assertEquals("640,5_Ko", Formats.taille(655_872).visible())
+        assertEquals("1,8_Mo", Formats.taille(1_887_437).visible())
+        assertEquals("20_Mo", Formats.taille(20L * 1024 * 1024).visible())
+    }
+
+    @Test
     fun `les dates suivent le format francais`() {
         val date = LocalDate.of(2026, 10, 17)
         assertEquals("17/10/2026", Formats.dateCourte(date))

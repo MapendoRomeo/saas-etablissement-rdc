@@ -100,12 +100,15 @@ class FileSaisies(
         }
     }
 
-    /** L'utilisateur maintient sa valeur, en connaissance de celle du serveur. */
-    suspend fun renvoyer(profil: ProfilSession, saisie: Saisie) = verrou.withLock {
+    /**
+     * L'utilisateur maintient sa valeur, en connaissance de celle du serveur. [motif] accompagne
+     * une présence : remplacer celle d'un collègue est une correction, que le journal doit expliquer.
+     */
+    suspend fun renvoyer(profil: ProfilSession, saisie: Saisie, motif: String? = null) = verrou.withLock {
         withContext(io) {
-            val contenu = saisie.serveur?.version
-                ?.let { saisie.contenu.avecVersionBase(it) }
-                ?: saisie.contenu
+            val local = saisie.contenu
+            val motive = if (local is ContenuSaisie.Presence && motif != null) local.copy(motif = motif) else local
+            val contenu = saisie.serveur?.version?.let(motive::avecVersionBase) ?: motive
             val nouvelle = Saisie(nouvelId(), contenu, StatutSaisie.EnAttente, horloge.maintenant())
             dao.remplacer(listOf(saisie.id), listOf(versEntite(profil, nouvelle)))
         }

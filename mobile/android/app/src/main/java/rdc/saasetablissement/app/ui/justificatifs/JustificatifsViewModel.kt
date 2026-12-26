@@ -25,12 +25,17 @@ data class EtatJustificatifs(
     val ouvert: Justificatif? = null,
     val note: String = "",
     val noteManquante: Boolean = false,
-    /** Décision en route : vrai pour une acceptation, faux pour un refus. */
-    val envoi: Boolean? = null,
+    /** Décisions en route, par demande : vrai pour une acceptation, faux pour un refus. */
+    val envois: Map<String, Boolean> = emptyMap(),
     val erreur: MessageErreur? = null,
     /** Effet de la dernière décision, annoncé au-dessus de la liste. */
     val resultat: String? = null,
-)
+    /** Décision qui a échoué une fois sa demande quittée : la liste le dit. */
+    val echec: String? = null,
+) {
+    /** Décision en route pour la demande affichée. */
+    val envoi: Boolean? get() = ouvert?.let { envois[it.id] }
+}
 
 /** [portee] mène une décision à son terme même si l'écran se ferme. */
 class JustificatifsViewModel(
@@ -50,8 +55,9 @@ class JustificatifsViewModel(
         }
     }
 
-    fun ouvrir(justificatif: Justificatif) =
-        _etat.update { it.copy(ouvert = justificatif, note = "", noteManquante = false, erreur = null, resultat = null) }
+    fun ouvrir(justificatif: Justificatif) = _etat.update {
+        it.copy(ouvert = justificatif, note = "", noteManquante = false, erreur = null, resultat = null, echec = null)
+    }
 
     fun fermer() = _etat.update { it.copy(ouvert = null, erreur = null) }
 
@@ -65,7 +71,9 @@ class JustificatifsViewModel(
             _etat.update { it.copy(noteManquante = true) }
             return
         }
-        _etat.update { it.copy(envoi = accepte, erreur = null) }
+        _etat.update {
+            it.copy(envois = it.envois + (justificatif.id to accepte), noteManquante = false, erreur = null)
+        }
         portee.launch {
             val (resultat, erreur) = try {
                 resumeDecision(accepte, scolarite.traiterJustificatif(justificatif.id, accepte, courant.note)) to null
@@ -73,7 +81,17 @@ class JustificatifsViewModel(
                 null to erreur.enMessage()
             }
             _etat.update {
-                it.copy(envoi = null, erreur = erreur, resultat = resultat, ouvert = if (erreur == null) null else it.ouvert)
+                // Avant la réponse, la personne a pu revenir à la liste ou ouvrir une autre demande.
+                val affichee = it.ouvert?.id == justificatif.id
+                it.copy(
+                    envois = it.envois - justificatif.id,
+                    erreur = if (affichee) erreur else it.erreur,
+                    resultat = resultat,
+                    // « Non confirmée » : une réponse perdue ne dit pas si le serveur l'a enregistrée.
+                    echec = erreur?.takeUnless { affichee }
+                        ?.let { cause -> "${justificatif.eleve.nom} : décision non confirmée. ${cause.texte}" },
+                    ouvert = it.ouvert.takeUnless { affichee && erreur == null },
+                )
             }
             charger()
         }
@@ -89,7 +107,7 @@ class JustificatifsViewModel(
 internal fun resumeDecision(accepte: Boolean, effet: EffetDecision): String {
     if (!accepte) return "Justificatif refusé."
     val change = if (effet.justifiees > 0) {
-        "${Formats.compter(effet.justifiees, "absence justifiée", "absences justifiées")}."
+        "${Formats.compter(effet.justifiees, "jour d'absence justifié", "jours d'absence justifiés")}."
     } else {
         "Justificatif accepté."
     }

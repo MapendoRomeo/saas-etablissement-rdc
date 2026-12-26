@@ -69,6 +69,25 @@ private data class CorpsRafraichissement(@SerialName("refresh_token") val jeton:
 private data class CorpsCourriel(val email: String)
 
 @Serializable
+private data class CorpsConfirmation(
+    val action: String,
+    val code: String? = null,
+    @SerialName("recovery_code") val codeSecours: String? = null,
+)
+
+@Serializable
+private data class IdentiteConfirmee(@SerialName("step_up_token") val preuve: String)
+
+@Serializable
+private data class CorpsMotDePasse(
+    @SerialName("current_password") val actuel: String,
+    @SerialName("new_password") val nouveau: String,
+)
+
+@Serializable
+private data class MotDePasseChange(@SerialName("sessions_revoked") val sessionsFermees: Int = 0)
+
+@Serializable
 private data class ReponseCleMfa(
     @SerialName("manual_key") val cle: String,
     @SerialName("otpauth_uri") val uri: String,
@@ -143,6 +162,23 @@ class ApiAuth(private val client: ClientApi) {
 
     suspend fun revoquerAutresAppareils(jeton: String) {
         client.texte(RequeteApi(HttpMethod.Post, "$RACINE/sessions/revoke-others"), jeton)
+    }
+
+    /** Preuve d'identité, valable quelques minutes, contre le code affiché ou un code de secours. */
+    suspend fun confirmerIdentite(jeton: String, code: String, action: String): String {
+        val chiffres = code.filterNot(Char::isWhitespace)
+        val temporaire = chiffres.takeIf { it.length == 6 && it.all(Char::isDigit) }
+        val corps = CorpsConfirmation(action, temporaire, code.trim().takeIf { temporaire == null })
+        return poster<_, IdentiteConfirmee>("step-up", corps, jeton).preuve
+    }
+
+    /** Ferme les autres sessions du compte et rend leur nombre ; celle-ci continue. */
+    suspend fun changerMotDePasse(jeton: String, actuel: String, nouveau: String, preuve: String?): Int {
+        val requete = requete("change-password", CorpsMotDePasse(actuel, nouveau), serializer())
+        return decoder(
+            serializer<MotDePasseChange>(),
+            client.texte(requete.copy(confirmation = preuve), jeton),
+        ).sessionsFermees
     }
 
     private suspend inline fun <reified C, reified R> poster(

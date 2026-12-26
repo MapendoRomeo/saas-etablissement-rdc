@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.ZonedDateTime
 import rdc.saasetablissement.app.R
 import rdc.saasetablissement.app.domain.formats.Formats
+import rdc.saasetablissement.app.domain.modele.AlertesEnfant
 import rdc.saasetablissement.app.domain.modele.BulletinPublie
 import rdc.saasetablissement.app.domain.modele.DocumentPartage
 import rdc.saasetablissement.app.domain.modele.EmploiDuTemps
@@ -46,15 +47,14 @@ import rdc.saasetablissement.app.domain.modele.Enfant
 import rdc.saasetablissement.app.domain.modele.EtatLecture
 import rdc.saasetablissement.app.domain.modele.Facture
 import rdc.saasetablissement.app.domain.modele.FinancesEnfant
-import rdc.saasetablissement.app.domain.modele.HistoriquePresences
 import rdc.saasetablissement.app.domain.modele.NotePubliee
 import rdc.saasetablissement.app.domain.modele.NotesMatiere
 import rdc.saasetablissement.app.domain.modele.ProfilSession
 import rdc.saasetablissement.app.domain.modele.Remise
-import rdc.saasetablissement.app.domain.modele.StatutPresence
 import rdc.saasetablissement.app.domain.modele.TotalDevise
 import rdc.saasetablissement.app.ui.LocalConteneur
 import rdc.saasetablissement.app.ui.composants.Avancement
+import rdc.saasetablissement.app.ui.composants.ChoixPeriode
 import rdc.saasetablissement.app.ui.composants.EtatVide
 import rdc.saasetablissement.app.ui.composants.Explication
 import rdc.saasetablissement.app.ui.composants.Filtres
@@ -65,6 +65,7 @@ import rdc.saasetablissement.app.ui.composants.Ligne
 import rdc.saasetablissement.app.ui.composants.ListeLecture
 import rdc.saasetablissement.app.ui.composants.NoteObtenue
 import rdc.saasetablissement.app.ui.composants.Page
+import rdc.saasetablissement.app.ui.composants.Periode
 import rdc.saasetablissement.app.ui.composants.RETRAIT_PASTILLE
 import rdc.saasetablissement.app.ui.composants.Separateur
 import rdc.saasetablissement.app.ui.composants.Statut
@@ -73,6 +74,8 @@ import rdc.saasetablissement.app.ui.composants.SurAplat
 import rdc.saasetablissement.app.ui.composants.TitreSection
 import rdc.saasetablissement.app.ui.composants.Ton
 import rdc.saasetablissement.app.ui.composants.Tuile
+import rdc.saasetablissement.app.ui.composants.assiduite
+import rdc.saasetablissement.app.ui.composants.compterAbsences
 import rdc.saasetablissement.app.ui.composants.etablissementOuvert
 import rdc.saasetablissement.app.ui.composants.lecture
 import rdc.saasetablissement.app.ui.composants.partFaite
@@ -93,6 +96,25 @@ private fun enfantChoisi(enfants: List<Enfant>): Enfant? {
     val choix by LocalConteneur.current.enfantChoisi.collectAsStateWithLifecycle()
     return enfants.firstOrNull { it.eleve.id == choix } ?: enfants.firstOrNull()
 }
+
+/** Onglet Notes d'un élève : les siennes, dès que l'école les publie. */
+@Composable
+fun EcranMesNotes(profil: ProfilSession) =
+    profil.eleveId?.let { EcranNotesEnfant(it, "", null) } ?: SansDossier("Notes")
+
+/** Onglet Documents d'un élève : ce que l'école partage avec lui. */
+@Composable
+fun EcranMesDocuments(profil: ProfilSession, ouvrir: (Route) -> Unit) =
+    profil.eleveId?.let { EcranDocumentsEnfant(it, "", null, ouvrir) } ?: SansDossier("Documents")
+
+@Composable
+private fun SansDossier(titre: String) = Page(titre = titre, contexte = etablissementOuvert()) { marges ->
+    Box(Modifier.padding(marges)) { AucunEnfant(eleve = true) }
+}
+
+/** Un élève peut aussi être parent d'un autre : seul son dossier compte dans son espace. */
+private fun sonDossier(profil: ProfilSession, dossiers: List<Enfant>): Enfant? =
+    dossiers.firstOrNull { it.eleve.id == profil.eleveId }
 
 /** Menu sous le titre : changer d'enfant recharge entièrement l'écran. */
 @Composable
@@ -147,20 +169,38 @@ private fun SelecteurEnfant(enfants: List<Enfant>, choisi: Enfant) {
     }
 }
 
+/** Le serveur remplit le dossier d'un enfant même sans le module : « 0 absence » ne voudrait alors rien dire. */
 @Composable
-private fun AucunEnfant() = EtatVide(
-    "Aucun enfant rattaché",
-    texte = "L'école doit d'abord valider votre lien avec votre enfant. Contactez son secrétariat.",
-    icone = R.drawable.ic_enfants,
-)
+private fun souscrit(module: String): Boolean = LocalConteneur.current.session.profil?.souscrit(module) ?: true
 
-/** L'enfant choisi, son prochain cours, puis trois chiffres : bulletin, assiduité, reste dû. */
 @Composable
-fun EcranAccueilFamille(profil: ProfilSession, ouvrir: (Route) -> Unit) {
+private fun AucunEnfant(eleve: Boolean = false) = if (eleve) {
+    EtatVide(
+        "Dossier introuvable",
+        texte = "Votre compte n'est pas encore relié à votre dossier d'élève. Contactez le secrétariat.",
+        icone = R.drawable.ic_eleve,
+    )
+} else {
+    EtatVide(
+        "Aucun enfant rattaché",
+        texte = "L'école doit d'abord valider votre lien avec votre enfant. Contactez son secrétariat.",
+        icone = R.drawable.ic_enfants,
+    )
+}
+
+/**
+ * L'enfant choisi, son prochain cours, puis trois chiffres : bulletin, assiduité, reste dû.
+ * [eleve] : l'élève y lit son propre dossier, jamais celui d'un autre.
+ */
+@Composable
+fun EcranAccueilFamille(profil: ProfilSession, ouvrir: (Route) -> Unit, eleve: Boolean = false) {
     val enfants = lecture("enfants") { it.enfants() }
-    val choisi = enfantChoisi(enfants.etat.valeur.orEmpty())
+    val dossiers = enfants.etat.valeur.orEmpty()
+    val choisi = if (eleve) sonDossier(profil, dossiers) else enfantChoisi(dossiers)
     val emploi = choisi?.eleve?.id?.let { id -> lecture("emploi/$id") { it.emploiDuTempsEnfant(id) } }
     val maintenant = LocalConteneur.current.horloge.maintenant().atZone(Formats.FUSEAU)
+    val notes = profil.souscrit("assessment")
+    val presences = profil.souscrit("attendance")
     Page(titre = "Bonjour", precision = profil.nomAffiche, contexte = profil.etablissement.nom) { marges ->
         ListeLecture(
             etat = enfants.etat,
@@ -169,50 +209,31 @@ fun EcranAccueilFamille(profil: ProfilSession, ouvrir: (Route) -> Unit) {
                 emploi?.actualiser?.invoke()
             },
             marges = marges,
-            estVide = { it.isEmpty() },
-            vide = { AucunEnfant() },
+            estVide = { choisi == null },
+            vide = { AucunEnfant(eleve) },
         ) { liste ->
             if (choisi == null || emploi == null) return@ListeLecture
             val id = choisi.eleve.id
             val nom = choisi.eleve.nom
-            item(key = "enfant") { SelecteurEnfant(liste, choisi) }
-            item(key = "cours") {
-                TuileProchainCours(
-                    emploi.etat, maintenant,
-                    Modifier.padding(horizontal = Espace.l, vertical = Espace.xs),
-                ) { ouvrir(Route.EmploiDuTempsEnfant(id, nom)) }
+            item(key = "enfant") { SelecteurEnfant(if (eleve) listOf(choisi) else liste, choisi) }
+            if (profil.souscrit("timetable")) {
+                item(key = "cours") {
+                    TuileProchainCours(
+                        emploi.etat, maintenant,
+                        Modifier.padding(horizontal = Espace.l, vertical = Espace.xs),
+                    ) { ouvrir(Route.EmploiDuTempsEnfant(id, nom)) }
+                }
             }
-            item(key = "chiffres") {
-                DeuxTuiles(
-                    { modifier ->
-                        val bulletin = choisi.dernierBulletin
-                        Tuile(
-                            titre = "Dernier bulletin",
-                            aplat = Aplat.Lilas,
-                            valeur = bulletin?.pourcentage?.let(Formats::pourcentage),
-                            detail = when {
-                                bulletin == null -> "Aucun bulletin publié"
-                                bulletin.pourcentage == null -> resumeBulletin(bulletin)
-                                else -> resumeBulletin(bulletin.copy(pourcentage = null))
-                            },
-                            onClick = { ouvrir(Route.BulletinsEnfant(id, nom)) },
-                            modifier = modifier,
-                        )
-                    },
-                    { modifier ->
-                        val alertes = choisi.alertes
-                        Tuile(
-                            titre = "Assiduité sur 30 jours",
-                            aplat = Aplat.Menthe,
-                            valeur = Formats.compter(alertes.absences30Jours, "absence"),
-                            detail = Formats.compter(alertes.retards30Jours, "retard"),
-                            onClick = { ouvrir(Route.AbsencesEnfant(id, nom)) },
-                            modifier = modifier,
-                        )
-                    },
-                )
+            if (notes || presences) {
+                item(key = "chiffres") {
+                    val bulletin: @Composable (Modifier) -> Unit =
+                        { TuileBulletin(choisi.dernierBulletin, it) { ouvrir(Route.BulletinsEnfant(id, nom)) } }
+                    val assiduite: @Composable (Modifier) -> Unit =
+                        { TuileAssiduite(choisi.alertes, it) { ouvrir(Route.AbsencesEnfant(id, nom)) } }
+                    DeuxTuiles(listOfNotNull(bulletin.takeIf { notes }, assiduite.takeIf { presences }))
+                }
             }
-            choisi.soldes?.let { soldes ->
+            choisi.soldes?.takeIf { profil.souscrit("finance") }?.let { soldes ->
                 item(key = "finances") {
                     TuileSoldes(
                         soldes,
@@ -224,24 +245,47 @@ fun EcranAccueilFamille(profil: ProfilSession, ouvrir: (Route) -> Unit) {
     }
 }
 
-/** Deux tuiles côte à côte, de même hauteur ; l'une sous l'autre quand le texte est agrandi. */
 @Composable
-private fun DeuxTuiles(
-    premiere: @Composable (Modifier) -> Unit,
-    seconde: @Composable (Modifier) -> Unit,
-) {
+private fun TuileBulletin(bulletin: BulletinPublie?, modifier: Modifier, onClick: () -> Unit) = Tuile(
+    titre = "Dernier bulletin",
+    aplat = Aplat.Lilas,
+    valeur = bulletin?.pourcentage?.let(Formats::pourcentage),
+    detail = when {
+        bulletin == null -> "Aucun bulletin publié"
+        bulletin.pourcentage == null -> resumeBulletin(bulletin)
+        else -> resumeBulletin(bulletin.copy(pourcentage = null))
+    },
+    onClick = onClick,
+    modifier = modifier,
+)
+
+@Composable
+private fun TuileAssiduite(alertes: AlertesEnfant, modifier: Modifier, onClick: () -> Unit) = Tuile(
+    titre = "Assiduité sur 30 jours",
+    aplat = Aplat.Menthe,
+    // La part de cours passe dessous : le grand chiffre garde un seul mot.
+    valeur = alertes.run { compterAbsences(absences30Jours, cours30Jours.takeIf { it == absences30Jours } ?: 0) },
+    detail = listOfNotNull(
+        "dont ${alertes.cours30Jours} cours".takeIf { alertes.cours30Jours in 1..<alertes.absences30Jours },
+        Formats.compter(alertes.retards30Jours, "retard"),
+    ).joinToString(" · "),
+    onClick = onClick,
+    modifier = modifier,
+)
+
+/** Deux tuiles au plus, côte à côte et de même hauteur ; l'une sous l'autre quand le texte est agrandi. */
+@Composable
+private fun DeuxTuiles(tuiles: List<@Composable (Modifier) -> Unit>) {
     val cadre = Modifier
         .fillMaxWidth()
         .padding(horizontal = Espace.l, vertical = Espace.xs)
     if (LocalDensity.current.fontScale > 1.3f) {
         Column(cadre, verticalArrangement = Arrangement.spacedBy(Espace.s)) {
-            premiere(Modifier)
-            seconde(Modifier)
+            tuiles.forEach { tuile -> tuile(Modifier) }
         }
     } else {
         Row(cadre.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(Espace.s)) {
-            premiere(Modifier.weight(1f).fillMaxHeight())
-            seconde(Modifier.weight(1f).fillMaxHeight())
+            tuiles.forEach { tuile -> tuile(Modifier.weight(1f).fillMaxHeight()) }
         }
     }
 }
@@ -312,23 +356,15 @@ internal fun resumeBulletin(bulletin: BulletinPublie): String = listOfNotNull(
 
 internal fun ordinal(rang: Int): String = if (rang == 1) "1er" else "${rang}e"
 
-internal fun bilanPresences(historique: HistoriquePresences): String =
-    assiduite(historique.bilan.absents + historique.bilan.justifies, historique.bilan.retards)
-
-internal fun assiduite(absences: Int, retards: Int): String = if (absences + retards == 0) {
-    "Aucune absence ni retard"
-} else {
-    "${Formats.compter(absences, "absence")} · ${Formats.compter(retards, "retard")}"
-}
-
 /** Une grande tuile par enfant, à sa couleur : la même que ses initiales partout ailleurs. */
 @Composable
-fun EcranEnfants(ouvrir: (Route) -> Unit) {
+fun EcranEnfants(ouvrir: (Route) -> Unit, onRetour: (() -> Unit)? = null) {
     val enfants = lecture("enfants") { it.enfants() }
     Page(
         titre = "Enfants",
         precision = enfants.etat.valeur?.takeIf { it.isNotEmpty() }?.size?.toString(),
         contexte = etablissementOuvert(),
+        onRetour = onRetour,
     ) { marges ->
         ListeLecture(
             enfants.etat, enfants.actualiser, marges,
@@ -368,21 +404,15 @@ private fun classeEtAnnee(enfant: Enfant): String =
 private fun AlerteEnfant(enfant: Enfant) {
     val alertes = enfant.alertes
     when {
-        alertes.facturesEnRetard > 0 -> StatutCapsule("Facture en retard", Ton.Danger)
-        alertes.bulletinsNonLus > 0 -> StatutCapsule("Nouveau bulletin", Ton.Info)
-        alertes.absences30Jours > 0 ->
-            StatutCapsule("${Formats.compter(alertes.absences30Jours, "absence")} sur 30 jours", Ton.Alerte)
+        alertes.facturesEnRetard > 0 && souscrit("finance") -> StatutCapsule("Facture en retard", Ton.Danger)
+        alertes.bulletinsNonLus > 0 && souscrit("assessment") -> StatutCapsule("Nouveau bulletin", Ton.Info)
+        alertes.absences30Jours > 0 && souscrit("attendance") ->
+            StatutCapsule("${compterAbsences(alertes.absences30Jours, alertes.cours30Jours)} sur 30 jours", Ton.Alerte)
     }
 }
 
 @Composable
-fun EcranEnfant(
-    id: String,
-    nom: String,
-    avecDocuments: Boolean,
-    onRetour: () -> Unit,
-    ouvrir: (Route) -> Unit,
-) {
+fun EcranEnfant(id: String, nom: String, onRetour: () -> Unit, ouvrir: (Route) -> Unit) {
     val enfants = lecture("enfants") { it.enfants() }
     val enfant = enfants.etat.valeur?.firstOrNull { it.eleve.id == id }
     val affiche = enfant?.eleve?.nom ?: nom
@@ -405,39 +435,38 @@ fun EcranEnfant(
                     AlerteEnfant(enfant)
                 }
             }
-            RubriqueEnfant("Notes", R.drawable.ic_notes, Aplat.Lilas) { ouvrir(Route.NotesEnfant(id, nom)) }
-            Separateur(RETRAIT_PASTILLE)
-            RubriqueEnfant("Bulletins", R.drawable.ic_bulletin, Aplat.Lilas) { ouvrir(Route.BulletinsEnfant(id, nom)) }
-            Separateur(RETRAIT_PASTILLE)
-            RubriqueEnfant("Absences et retards", R.drawable.ic_presences, Aplat.Menthe) {
-                ouvrir(Route.AbsencesEnfant(id, nom))
-            }
-            Separateur(RETRAIT_PASTILLE)
-            RubriqueEnfant("Emploi du temps", R.drawable.ic_calendrier, Aplat.Menthe) {
-                ouvrir(Route.EmploiDuTempsEnfant(id, nom))
-            }
-            if (avecDocuments) {
-                Separateur(RETRAIT_PASTILLE)
-                RubriqueEnfant("Documents", R.drawable.ic_document, Aplat.Brume) {
-                    ouvrir(Route.DocumentsEnfant(id, nom))
-                }
+            rubriquesDe(id, nom).filter { souscrit(it.module) }.forEachIndexed { index, rubrique ->
+                if (index > 0) Separateur(RETRAIT_PASTILLE)
+                Ligne(
+                    rubrique.titre,
+                    icone = rubrique.icone,
+                    aplat = rubrique.aplat,
+                    onClick = { ouvrir(rubrique.route) },
+                    modifier = Modifier.heightIn(min = 64.dp),
+                )
             }
         }
     }
 }
 
-@Composable
-private fun RubriqueEnfant(titre: String, icone: Int, aplat: Aplat, onClick: () -> Unit) =
-    Ligne(titre, icone = icone, aplat = aplat, onClick = onClick, modifier = Modifier.heightIn(min = 64.dp))
+private class Rubrique(val titre: String, val icone: Int, val aplat: Aplat, val module: String, val route: Route)
+
+private fun rubriquesDe(id: String, nom: String) = listOf(
+    Rubrique("Notes", R.drawable.ic_notes, Aplat.Lilas, "assessment", Route.NotesEnfant(id, nom)),
+    Rubrique("Bulletins", R.drawable.ic_bulletin, Aplat.Lilas, "assessment", Route.BulletinsEnfant(id, nom)),
+    Rubrique("Absences et retards", R.drawable.ic_presences, Aplat.Menthe, "attendance", Route.AbsencesEnfant(id, nom)),
+    Rubrique("Emploi du temps", R.drawable.ic_calendrier, Aplat.Menthe, "timetable", Route.EmploiDuTempsEnfant(id, nom)),
+    Rubrique("Documents", R.drawable.ic_document, Aplat.Brume, "documents", Route.DocumentsEnfant(id, nom)),
+)
 
 /** Fichiers que l'école partage avec la famille de l'enfant, et rien d'autre : le serveur en juge. */
 @Composable
-fun EcranDocumentsEnfant(id: String, nom: String, onRetour: () -> Unit, ouvrir: (Route) -> Unit) {
+fun EcranDocumentsEnfant(id: String, nom: String, onRetour: (() -> Unit)?, ouvrir: (Route) -> Unit) {
     val documents = lecture("documents/$id") { it.documentsEnfant(id) }
     Page(titre = "Documents", contexte = nomEnfant(id, nom), onRetour = onRetour) { marges ->
         ListeLecture(
             documents.etat, documents.actualiser, marges,
-            estVide = { it.isEmpty() },
+            estVide = { it.elements.isEmpty() },
             vide = {
                 EtatVide(
                     "Aucun document partagé",
@@ -445,11 +474,20 @@ fun EcranDocumentsEnfant(id: String, nom: String, onRetour: () -> Unit, ouvrir: 
                     icone = R.drawable.ic_document,
                 )
             },
-        ) { liste ->
-            itemsIndexed(liste, key = { _, document -> document.id }) { index, document ->
+        ) { page ->
+            itemsIndexed(page.elements, key = { _, document -> document.id }) { index, document ->
                 if (index > 0) Separateur(RETRAIT_PASTILLE)
                 LigneDocument(document) {
                     ouvrir(Route.Document(TypeDocument.Partage, document.id, document.nom))
+                }
+            }
+            if (page.total > page.elements.size) {
+                item(key = "suite") {
+                    Explication(
+                        "Les ${page.elements.size} plus récents sur ${Formats.nombre(page.total.toBigDecimal())}. " +
+                            "Les autres se lisent sur le site.",
+                        Modifier.padding(Espace.l),
+                    )
                 }
             }
         }
@@ -466,7 +504,7 @@ private fun LigneDocument(document: DocumentPartage, onClick: () -> Unit) = Lign
     ).joinToString(" · "),
     icone = R.drawable.ic_document,
     aplat = Aplat.Brume,
-    fin = if (document.telechargeable) null else ({ Statut("Indisponible", Ton.Neutre) }),
+    statut = if (document.telechargeable) null else ({ Statut("Indisponible", Ton.Neutre) }),
     onClick = onClick.takeIf { document.telechargeable },
 )
 
@@ -484,7 +522,7 @@ private fun nomEnfant(id: String, nom: String): String = nom.ifBlank {
 }
 
 @Composable
-fun EcranNotesEnfant(id: String, nom: String, onRetour: () -> Unit) {
+fun EcranNotesEnfant(id: String, nom: String, onRetour: (() -> Unit)?) {
     var periode by rememberSaveable { mutableStateOf<String?>(null) }
     val notes = lecture("notes/$id/$periode") { it.notesEnfant(id, periode) }
     // Les périodes restent proposées pendant le chargement de la suivante.
@@ -555,7 +593,7 @@ private fun LigneNotePubliee(note: NotePubliee) = Ligne(
         note.categorie?.takeIf(String::isNotBlank),
         note.commentaire?.takeIf(String::isNotBlank),
     ).joinToString(" · "),
-    fin = { NoteObtenue(note.note, note.maximum, note.absent, sinon = "Non notée") },
+    statut = { NoteObtenue(note.note, note.maximum, note.absent, sinon = "Non notée") },
 )
 
 @Composable
@@ -580,7 +618,7 @@ fun EcranBulletinsEnfant(id: String, nom: String, onRetour: () -> Unit, ouvrir: 
                     titre = bulletin.periode?.takeIf(String::isNotBlank) ?: "Bulletin annuel",
                     icone = R.drawable.ic_bulletin,
                     aplat = Aplat.Lilas,
-                    fin = if (pourcentage == null) {
+                    statut = if (pourcentage == null) {
                         null
                     } else {
                         {
@@ -611,42 +649,13 @@ fun EcranBulletinsEnfant(id: String, nom: String, onRetour: () -> Unit, ouvrir: 
 
 @Composable
 fun EcranAbsencesEnfant(id: String, nom: String, onRetour: () -> Unit) {
-    val presences = lecture("presences/$id") { it.presencesEnfant(id) }
+    var periode by rememberSaveable(stateSaver = Periode.Sauvegarde) { mutableStateOf(Periode()) }
+    val presences = lecture("presences/$id/$periode") { it.presencesEnfant(id, periode.debut, periode.fin) }
     Page(titre = "Absences et retards", contexte = nomEnfant(id, nom), onRetour = onRetour) { marges ->
-        ListeLecture(presences.etat, presences.actualiser, marges) { historique ->
-            val evenements = historique.evenements
-                .filter { it.status != null && it.status != StatutPresence.Present }
-                .sortedByDescending { it.date }
-            item(key = "bilan") {
-                Explication(bilanPresences(historique), Modifier.padding(horizontal = Espace.l, vertical = Espace.s))
-            }
-            if (evenements.isEmpty()) {
-                item(key = "vide") {
-                    EtatVide(
-                        "Aucune absence enregistrée",
-                        texte = "Les absences apparaissent après validation de l'appel.",
-                        icone = R.drawable.ic_succes,
-                    )
-                }
-            }
-            itemsIndexed(evenements) { index, evenement ->
-                if (index > 0) Separateur()
-                Ligne(
-                    titre = Formats.lireDate(evenement.date)?.let(Formats::dateAvecJour) ?: evenement.date,
-                    detail = listOfNotNull(
-                        evenement.minutesRetard?.let { "$it minutes" },
-                        evenement.note?.takeIf(String::isNotBlank),
-                    ).joinToString(" · "),
-                    fin = {
-                        when (evenement.status) {
-                            StatutPresence.Absent -> Statut("Absent", Ton.Danger)
-                            StatutPresence.Retard -> Statut("Retard", Ton.Alerte)
-                            else -> Statut("Justifié", Ton.Info)
-                        }
-                    },
-                )
-            }
-        }
+        ListeLecture(
+            presences.etat, presences.actualiser, marges,
+            entete = { item(key = "periode") { ChoixPeriode(periode) { periode = it } } },
+        ) { historique -> assiduite(historique) }
     }
 }
 
@@ -656,10 +665,10 @@ fun EcranEmploiDuTempsEnfant(id: String, nom: String, onRetour: () -> Unit) =
 
 /** Lecture seule : aucun paiement ni aucune écriture financière depuis le téléphone. */
 @Composable
-fun EcranPaiements(ouvrir: (Route) -> Unit) {
+fun EcranPaiements(ouvrir: (Route) -> Unit, onRetour: (() -> Unit)? = null) {
     val enfants = lecture("enfants") { it.enfants() }
     val choisi = enfantChoisi(enfants.etat.valeur.orEmpty())
-    Page(titre = "Paiements", contexte = etablissementOuvert()) { marges ->
+    Page(titre = "Paiements", contexte = etablissementOuvert(), onRetour = onRetour) { marges ->
         if (choisi == null) {
             ListeLecture(
                 enfants.etat, enfants.actualiser, marges,
@@ -670,6 +679,7 @@ fun EcranPaiements(ouvrir: (Route) -> Unit) {
             val id = choisi.eleve.id
             val finances = lecture("finances/$id") { it.financesEnfant(id) }
             val remises = lecture("remises/$id") { it.remisesEnfant(id) }
+            val annee = LocalConteneur.current.session.profil?.annee
             val actualiser = {
                 finances.actualiser()
                 remises.actualiser()
@@ -677,7 +687,7 @@ fun EcranPaiements(ouvrir: (Route) -> Unit) {
             Column(Modifier.padding(marges)) {
                 SelecteurEnfant(enfants.etat.valeur.orEmpty(), choisi)
                 ListeLecture(finances.etat, actualiser, PaddingValues()) { contenu ->
-                    lignesFinances(contenu, remises.etat, ouvrir)
+                    lignesFinances(contenu, remises.etat, annee, ouvrir)
                 }
             }
         }
@@ -687,6 +697,7 @@ fun EcranPaiements(ouvrir: (Route) -> Unit) {
 private fun androidx.compose.foundation.lazy.LazyListScope.lignesFinances(
     finances: FinancesEnfant,
     remises: EtatLecture<List<Remise>>,
+    anneeOuverte: String?,
     ouvrir: (Route) -> Unit,
 ) {
     if (finances.totaux.isEmpty()) {
@@ -709,10 +720,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.lignesFinances(
                     ouvrir(Route.Document(TypeDocument.Facture, facture.id, facture.numero ?: "Facture"))
                 },
             )
-            EcheancierAccorde(facture)
+            Echeances(facture)
         }
     }
-    lignesRemises(remises)
+    lignesRemises(remises, anneeOuverte)
     if (finances.paiements.isNotEmpty()) {
         item(key = "titre-paiements") { TitreSection("Paiements et reçus") }
         itemsIndexed(finances.paiements, key = { _, paiement -> "paiement-${paiement.id}" }) { index, paiement ->
@@ -755,13 +766,22 @@ private fun BlocDevise(total: TotalDevise) = SurAplat(
     // Le hachuré est ce qui reste dû : les avoirs n'en font plus partie.
     val du = total.facture - total.avoirs
     if (du > 0) Avancement(partFaite(total.paye, du))
-    Text(
-        "Payé ${Formats.montant(total.paye, total.devise)} sur ${Formats.montant(total.facture, total.devise)} facturés",
-        style = MaterialTheme.typography.bodyMedium,
-    )
+    // Une famille qui a payé d'avance peut n'avoir encore aucune facture dans cette devise.
+    if (total.facture > 0) {
+        Text(
+            "Payé ${Formats.montant(total.paye, total.devise)} sur ${Formats.montant(total.facture, total.devise)} facturés",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
     if (total.avoirs > 0) {
         Text(
             "Avoirs déduits : ${Formats.montant(total.avoirs, total.devise)}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+    if (total.avance > 0) {
+        Text(
+            "Avance disponible : ${Formats.montant(total.avance, total.devise)}",
             style = MaterialTheme.typography.bodyMedium,
         )
     }

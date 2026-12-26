@@ -100,7 +100,8 @@ fun EcranNotesEvaluation(id: String, titre: String, onRetour: () -> Unit) {
             val evaluation = contenu.evaluation
             item(key = "bilan") {
                 Explication(
-                    "${evaluation.saisies} notes saisies sur ${evaluation.effectif} · ${publication(evaluation)}",
+                    "${Formats.compter(evaluation.saisies, "note saisie", "notes saisies")} sur ${evaluation.effectif}" +
+                        " · ${publication(evaluation)}",
                     Modifier.padding(horizontal = Espace.l, vertical = Espace.s),
                 )
             }
@@ -110,7 +111,7 @@ fun EcranNotesEvaluation(id: String, titre: String, onRetour: () -> Unit) {
                     titre = ligne.eleve.nom,
                     detail = ligne.commentaire,
                     debut = { Initiales(ligne.eleve.nom) },
-                    fin = { NoteObtenue(ligne.note, evaluation.maximum, ligne.absent, sinon = "Manquante") },
+                    statut = { NoteObtenue(ligne.note, evaluation.maximum, ligne.absent, sinon = "Manquante") },
                 )
             }
         }

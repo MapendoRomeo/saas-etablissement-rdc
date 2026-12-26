@@ -18,19 +18,20 @@ import rdc.saasetablissement.app.domain.formats.Formats
 import rdc.saasetablissement.app.ui.composants.Champ
 import rdc.saasetablissement.app.ui.composants.EtatVide
 import rdc.saasetablissement.app.ui.composants.Explication
-import rdc.saasetablissement.app.ui.composants.Initiales
 import rdc.saasetablissement.app.ui.composants.Ligne
 import rdc.saasetablissement.app.ui.composants.ListeLecture
 import rdc.saasetablissement.app.ui.composants.Page
+import rdc.saasetablissement.app.ui.composants.PhotoEleve
 import rdc.saasetablissement.app.ui.composants.RETRAIT_PASTILLE
 import rdc.saasetablissement.app.ui.composants.Separateur
 import rdc.saasetablissement.app.ui.composants.etablissementOuvert
 import rdc.saasetablissement.app.ui.composants.lecture
+import rdc.saasetablissement.app.ui.navigation.Route
 import rdc.saasetablissement.app.ui.theme.Espace
 
-/** Recherche d'élèves en consultation, limitée par le serveur au périmètre du compte. */
+/** Recherche d'élèves en consultation, limitée par le serveur au périmètre du compte ; [fiches] : chacun a la sienne. */
 @Composable
-fun EcranEleves() {
+fun EcranEleves(fiches: Boolean, ouvrir: (Route) -> Unit) {
     var saisie by rememberSaveable { mutableStateOf("") }
     var recherche by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(saisie) {
@@ -68,8 +69,10 @@ fun EcranEleves() {
                     if (index > 0) Separateur(RETRAIT_PASTILLE)
                     Ligne(
                         titre = eleve.nom,
-                        debut = { Initiales(eleve.nom) },
+                        debut = { PhotoEleve(eleve.id, eleve.nom, eleve.photo) },
                         detail = listOfNotNull(eleve.classe?.nom, eleve.matricule).joinToString(" · "),
+                        onClick = { ouvrir(Route.Eleve(eleve.id, eleve.nom, eleve.matricule, eleve.classe?.nom, eleve.photo)) }
+                            .takeIf { fiches },
                     )
                 }
                 if (page.total > page.elements.size) {

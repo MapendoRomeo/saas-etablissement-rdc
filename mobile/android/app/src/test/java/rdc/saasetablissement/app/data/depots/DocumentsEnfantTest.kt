@@ -47,11 +47,12 @@ class DocumentsEnfantTest {
     fun `la liste ne demande que les documents de l'enfant`() = runTest {
         val banc = banc()
         banc.session.demarrer()
-        val documents = banc.scolarite.documentsEnfant("e1").last().valeur.orEmpty()
+        val documents = banc.scolarite.documentsEnfant("e1").last().valeur?.elements.orEmpty()
 
         val requete = banc.serveur.requetes.last { it.url.encodedPath == "/api/v1/documents" }
         assertEquals("student", requete.url.parameters["owner_type"])
         assertEquals("e1", requete.url.parameters["owner_id"])
+        assertEquals("sans taille, le serveur s'arrête à vingt-cinq", "100", requete.url.parameters["page_size"])
         assertEquals(listOf("Règlement intérieur", "photo.jpg", "Document"), documents.map { it.nom })
         assertTrue(documents[0].telechargeable)
         assertFalse("sans mention du serveur, rien ne s'ouvre", documents[2].telechargeable)

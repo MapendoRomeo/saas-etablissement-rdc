@@ -19,11 +19,12 @@ object HorlogeSysteme : Horloge {
     override fun ecoule(): Long = SystemClock.elapsedRealtime()
 }
 
+/** « samsung SM-A155F » : le modèle, jamais le nom que la personne a donné à son téléphone. */
+fun modeleAppareil(): String = "${Build.MANUFACTURER} ${Build.MODEL}".filter { it.code in 32..126 }.take(100)
+
 /** Identifie l'application dans la liste des appareils connectés (US-02-06). */
-fun agentUtilisateur(): String {
-    val modele = "${Build.MANUFACTURER} ${Build.MODEL}".filter { it.code in 32..126 }
-    return "SaasEtablissement/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; $modele)"
-}
+fun agentUtilisateur(): String =
+    "SaasEtablissement/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${modeleAppareil()})"
 
 /** Présence d'un réseau, pour le bandeau hors ligne ; le serveur peut rester injoignable. */
 class EtatReseau(contexte: Context) {

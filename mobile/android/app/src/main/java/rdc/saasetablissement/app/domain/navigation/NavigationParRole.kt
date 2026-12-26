@@ -20,6 +20,7 @@ enum class Onglet(val libelle: String) {
     Eleves("Élèves"),
     Enfants("Enfants"),
     Paiements("Paiements"),
+    Documents("Documents"),
     Notifications("Notifications"),
     Profil("Profil"),
     Plus("Plus"),
@@ -40,7 +41,9 @@ fun espacesDe(profil: ProfilSession): List<Espace> = buildList {
         if (profil.tuteurId != null || "PARENT" in roles) add(Espace.Parent)
         if (profil.eleveId != null || "ELEVE" in roles) add(Espace.Eleve)
     }
-    if (isEmpty()) add(Espace.Consultation)
+    // Un comptable dont l'enfant est inscrit ici garde de quoi travailler, à côté de l'espace des familles.
+    val equipe = any { it != Espace.Parent && it != Espace.Eleve }
+    if (isEmpty() || (!equipe && profil.estDuPersonnel)) add(Espace.Consultation)
 }
 
 /**
@@ -54,15 +57,18 @@ fun ongletsDe(espace: Espace, permissions: Set<String>, modules: Set<String>? = 
             listOf(Onglet.Accueil, Onglet.Classes, Onglet.Presences, Onglet.Notes, Onglet.Plus)
         Espace.Parent ->
             listOf(Onglet.Accueil, Onglet.Enfants, Onglet.Paiements, Onglet.Notifications, Onglet.Profil)
-        Espace.Eleve -> listOf(Onglet.Accueil, Onglet.Notifications, Onglet.Profil)
+        Espace.Eleve ->
+            listOf(Onglet.Accueil, Onglet.Notes, Onglet.Documents, Onglet.Notifications, Onglet.Profil)
         Espace.Surveillant ->
             listOf(Onglet.Presences, Onglet.Classes, Onglet.Notifications, Onglet.Profil)
         Espace.Direction ->
             listOf(Onglet.Presences, Onglet.Classes, Onglet.Eleves, Onglet.Notifications, Onglet.Plus)
-        Espace.Consultation -> listOf(Onglet.Notifications, Onglet.Profil)
+        // Ces rôles travaillent sur le site : l'accueil le dit, au lieu de rester vide.
+        Espace.Consultation -> listOf(Onglet.Accueil, Onglet.Classes, Onglet.Notifications, Onglet.Profil)
     }
     return souhaites.filter { onglet ->
-        val permis = PERMISSIONS[onglet]?.let { it in permissions } ?: true
+        // Un élève lit son propre dossier : l'accès y tient à son compte, pas à une permission.
+        val permis = espace == Espace.Eleve || PERMISSIONS[onglet]?.let { it in permissions } ?: true
         val souscrit = modules == null || MODULES[onglet]?.let { it in modules } ?: true
         permis && souscrit
     }
@@ -71,6 +77,10 @@ fun ongletsDe(espace: Espace, permissions: Set<String>, modules: Set<String>? = 
 /** Un rôle propre à l'école peut traiter les justificatifs sans avoir d'onglet Présences : son profil y mène. */
 fun justificatifsDepuisLeProfil(profil: ProfilSession): Boolean = profil.traiteJustificatifs &&
     espacesDe(profil).none { Onglet.Presences in ongletsDe(it, profil.permissions, profil.modules) }
+
+/** La semaine d'un enseignant ou d'une salle sert à qui organise l'école, pas à chaque collègue. */
+fun consulteHoraires(profil: ProfilSession, espace: Espace): Boolean =
+    profil.litHoraires && (espace == Espace.Direction || espace == Espace.Surveillant)
 
 /** L'espace mémorisé reste actif tant que le compte y a droit. */
 fun espaceActif(espaces: List<Espace>, memorise: String?): Espace =
@@ -95,4 +105,5 @@ private val MODULES = mapOf(
     Onglet.Presences to "attendance",
     Onglet.Notes to "assessment",
     Onglet.Paiements to "finance",
+    Onglet.Documents to "documents",
 )

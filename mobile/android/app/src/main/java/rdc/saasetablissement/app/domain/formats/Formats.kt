@@ -2,6 +2,7 @@ package rdc.saasetablissement.app.domain.formats
 
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.text.Normalizer
 import java.time.DateTimeException
 import java.time.DayOfWeek
 import java.time.Instant
@@ -20,6 +21,8 @@ object Formats {
 
     private val FRANCAIS: Locale = Locale.FRANCE
     private const val INSECABLE = '\u00A0'
+    private const val KILO = 1024L
+    private const val MEGA = KILO * KILO
     private val DATE_COURTE = DateTimeFormatter.ofPattern("dd/MM/yyyy", FRANCAIS)
     private val DATE_LONGUE = DateTimeFormatter.ofPattern("d MMMM yyyy", FRANCAIS)
     private val HEURE = DateTimeFormatter.ofPattern("HH:mm", FRANCAIS)
@@ -96,6 +99,15 @@ object Formats {
         return texte.toBigDecimalOrNull()
     }
 
+    /** Recherche comme celle du serveur : chaque mot, dans n'importe quel ordre, sans casse ni accents. */
+    fun correspond(texte: String, recherche: String): Boolean {
+        val simple = simplifier(texte)
+        return simplifier(recherche).split(' ').all { it in simple }
+    }
+
+    private fun simplifier(texte: String): String =
+        Normalizer.normalize(texte.trim(), Normalizer.Form.NFD).replace(ACCENTS, "").lowercase(FRANCAIS)
+
     /** « NOM POST-NOM Prénom », ordre des documents scolaires congolais. */
     fun nomComplet(nom: String?, postNom: String?, prenom: String?): String = listOfNotNull(
         nom?.trim()?.uppercase(FRANCAIS),
@@ -108,6 +120,13 @@ object Formats {
     fun lireHeure(texte: String?): LocalTime? = analyser(texte) { LocalTime.parse(it) }
 
     fun lireInstant(texte: String?): Instant? = analyser(texte) { OffsetDateTime.parse(it).toInstant() }
+
+    /** « 640 Ko », « 1,8 Mo », comme sur le site. */
+    fun taille(octets: Long): String {
+        val (base, unite) = if (octets >= MEGA) MEGA to "Mo" else KILO to "Ko"
+        val valeur = BigDecimal(octets).divide(BigDecimal(base), 1, RoundingMode.HALF_UP).max(BigDecimal.ONE)
+        return "${nombre(valeur)}$INSECABLE$unite"
+    }
 
     /** « 1 élève », « 28 élèves » ; en français, zéro reste au singulier. */
     fun compter(nombre: Int, singulier: String, pluriel: String = "${singulier}s"): String =
@@ -127,5 +146,6 @@ object Formats {
     }
 
     private val DEVISES_SANS_DECIMALE = setOf("CDF")
+    private val ACCENTS = Regex("[\\u0300-\\u036f]")
     private val MOTIF_NOMBRE = Regex("""\d{1,6}(\.\d{1,4})?""")
 }

@@ -106,6 +106,11 @@ class ClientApiTest {
         assertEquals("Modification concurrente", inconnu.titre)
         assertEquals("req_1", inconnu.reference)
 
+        val module = erreurDe(ServeurSimule { refus(HttpStatusCode.Forbidden, "MODULE_NOT_SUBSCRIBED") }).enMessage()
+        assertTrue("le rôle n'est pas en cause : ${module.texte}", "abonnement" in module.texte)
+        val altere = erreurDe(ServeurSimule { refus(HttpStatusCode.Conflict, "REPORTCARD_ALTERED") }).enMessage()
+        assertEquals("Bulletin non délivré", altere.titre)
+
         val saisie = erreurDe(ServeurSimule { refus(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS") }).enMessage()
         assertNull(saisie.reference)
     }

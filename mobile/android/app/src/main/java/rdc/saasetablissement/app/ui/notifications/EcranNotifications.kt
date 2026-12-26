@@ -10,10 +10,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -27,6 +29,7 @@ import rdc.saasetablissement.app.domain.modele.NotificationRecue
 import rdc.saasetablissement.app.ui.LocalConteneur
 import rdc.saasetablissement.app.ui.composants.EtatVide
 import rdc.saasetablissement.app.ui.composants.Explication
+import rdc.saasetablissement.app.ui.composants.Filtres
 import rdc.saasetablissement.app.ui.composants.Ligne
 import rdc.saasetablissement.app.ui.composants.ListeLecture
 import rdc.saasetablissement.app.ui.composants.Page
@@ -37,12 +40,13 @@ import rdc.saasetablissement.app.ui.composants.etablissementOuvert
 import rdc.saasetablissement.app.ui.composants.lecture
 import rdc.saasetablissement.app.ui.navigation.Route
 import rdc.saasetablissement.app.ui.navigation.destinationDe
+import rdc.saasetablissement.app.ui.navigation.dossierDeSoi
 import rdc.saasetablissement.app.ui.theme.Aplat
 import rdc.saasetablissement.app.ui.theme.Espace
 
 @Composable
 fun EcranNotifications(
-    /** L'écran que désigne le lien existe pour ce compte, dans l'espace ouvert. */
+    /** L'écran que désigne le lien existe pour ce compte. */
     accessible: (Route) -> Boolean,
     ouvrir: (Route) -> Unit,
     onChange: () -> Unit,
@@ -50,9 +54,12 @@ fun EcranNotifications(
 ) {
     val conteneur = LocalConteneur.current
     val portee = rememberCoroutineScope()
-    val notifications = lecture("notifications") { it.notifications() }
+    var seulementNonLues by rememberSaveable { mutableStateOf(false) }
+    val notifications = lecture("notifications/$seulementNonLues") { it.notifications(seulementNonLues) }
     var luesIci by remember { mutableStateOf(emptySet<String>()) }
     val maintenant = conteneur.horloge.maintenant()
+    val soi = conteneur.session.profil?.let(::dossierDeSoi).orEmpty()
+    LaunchedEffect(seulementNonLues) { conteneur.notificationsChangees.collect { notifications.actualiser() } }
 
     fun marquer(ids: List<String>, appel: suspend () -> Unit) {
         portee.launch {
@@ -67,6 +74,8 @@ fun EcranNotifications(
     }
 
     val nonLues = notifications.etat.valeur?.elements.orEmpty().filter { it.lueA == null && it.id !in luesIci }
+    // Dans « Non lues », un message que l'on vient de lire quitte la liste sans attendre le serveur.
+    val visibles = if (seulementNonLues) nonLues else notifications.etat.valeur?.elements.orEmpty()
     Page(
         titre = "Notifications",
         contexte = etablissementOuvert(),
@@ -81,21 +90,32 @@ fun EcranNotifications(
     ) { marges ->
         ListeLecture(
             notifications.etat, notifications.actualiser, marges,
-            estVide = { it.elements.isEmpty() },
+            estVide = { visibles.isEmpty() },
             vide = {
                 EtatVide(
-                    "Aucune notification",
-                    texte = "Les messages de l'établissement apparaîtront ici.",
+                    if (seulementNonLues) "Tout est lu" else "Aucune notification",
+                    texte = "Les messages de l'établissement apparaîtront ici.".takeUnless { seulementNonLues },
                     icone = R.drawable.ic_notifications,
                 )
             },
+            entete = {
+                item(key = "filtre") {
+                    Filtres(
+                        choix = listOf(false to "Toutes", true to "Non lues"),
+                        choisi = seulementNonLues,
+                        onChoisir = { seulementNonLues = it },
+                    )
+                }
+                // Sous le filtre, toujours là : la proposition, qui arrive après la liste, s'insérerait sinon hors de l'écran.
+                item(key = "telephone") { PropositionTelephone() }
+            },
         ) { page ->
-            page.elements.groupBy { jourDe(it, maintenant) }.forEach { (jour, groupe) ->
+            visibles.groupBy { jourDe(it, maintenant) }.forEach { (jour, groupe) ->
                 item(key = "jour-$jour") { TitreSection(jour) }
                 itemsIndexed(groupe, key = { _, notification -> notification.id }) { index, notification ->
                     if (index > 0) Separateur(RETRAIT_PASTILLE)
                     val nonLue = nonLues.any { it.id == notification.id }
-                    val destination = destinationDe(notification)?.takeIf { accessible(it.route) }
+                    val destination = destinationDe(notification, soi)?.takeIf { accessible(it.route) }
                     val (icone, aplat) = rubriqueDe(notification.type)
                     Ligne(
                         titre = notification.titre,
@@ -130,6 +150,15 @@ fun EcranNotifications(
                             null
                         },
                         chevron = destination != null,
+                    )
+                }
+            }
+            if (page.total > page.elements.size) {
+                item(key = "suite") {
+                    Explication(
+                        "Les ${page.elements.size} plus récentes sur ${Formats.nombre(page.total.toBigDecimal())}. " +
+                            "Les autres se lisent sur le site.",
+                        Modifier.padding(Espace.l),
                     )
                 }
             }

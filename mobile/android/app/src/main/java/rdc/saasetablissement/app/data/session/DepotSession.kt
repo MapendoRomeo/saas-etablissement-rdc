@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import rdc.saasetablissement.app.data.reseau.ErreurApi
 import rdc.saasetablissement.app.data.reseau.FournisseurJeton
+import rdc.saasetablissement.app.data.reseau.sessionRefusee
 import rdc.saasetablissement.app.domain.Horloge
 import rdc.saasetablissement.app.domain.modele.AppareilConnecte
 import rdc.saasetablissement.app.domain.modele.CleMfa
@@ -59,6 +60,11 @@ class DepotSession(
 
     val profil: ProfilSession?
         get() = (_etat.value as? EtatSession.Ouverte)?.profil
+
+    /** Connexions et changements d'école depuis le démarrage : distingue deux sessions d'un même compte. */
+    @Volatile
+    var ouvertures = 0
+        private set
 
     /** Rouvre la session enregistrée, sans réseau : l'application doit démarrer hors ligne. */
     suspend fun demarrer() = withContext(io) {
@@ -112,6 +118,13 @@ class DepotSession(
     suspend fun revoquerAppareil(id: String) = avecJeton { api.revoquerAppareil(it, id) }
 
     suspend fun revoquerAutresAppareils() = avecJeton(api::revoquerAutresAppareils)
+
+    suspend fun confirmerIdentite(code: String, action: String): String =
+        avecJeton { api.confirmerIdentite(it, code, action) }
+
+    /** [preuve] : exigée d'un compte qui a un second facteur. Rend le nombre d'appareils déconnectés. */
+    suspend fun changerMotDePasse(actuel: String, nouveau: String, preuve: String? = null): Int =
+        avecJeton { api.changerMotDePasse(it, actuel, nouveau, preuve) }
 
     /**
      * Efface d'abord les données de l'appareil, puis prévient le serveur. Rend
@@ -173,7 +186,8 @@ class DepotSession(
         return try {
             appel(jeton)
         } catch (erreur: ErreurApi.Refus) {
-            if (erreur.statut != 401) throw erreur
+            // Un code refusé répond aussi 401 : le redonner compterait un second essai.
+            if (!erreur.sessionRefusee) throw erreur
             appel(renouveler(jeton))
         }
     }
@@ -231,6 +245,7 @@ class DepotSession(
                 stockage.ecrireProprietaire(proprietaire)
             }
         }
+        ouvertures++
         installer(reponse, profil)
         return profil
     }

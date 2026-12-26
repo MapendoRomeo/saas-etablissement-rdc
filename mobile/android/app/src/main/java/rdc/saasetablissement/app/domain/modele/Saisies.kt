@@ -40,6 +40,8 @@ data class CleAppel(
 
     companion object {
         const val JOURNEE = "daily"
+        const val DEMI_JOURNEE = "half_day"
+        const val COURS = "course"
     }
 }
 
@@ -66,6 +68,10 @@ sealed interface ContenuSaisie {
         val minutesRetard: Int? = null,
         val note: String? = null,
         val versionBase: Long? = null,
+        /** Moment de l'appel avec les mots de l'utilisateur ; nul pour la journée entière. */
+        val moment: String? = null,
+        /** Raison d'une correction, exigée dès que l'appel est validé (BR-ATT-04). */
+        val motif: String? = null,
     ) : ContenuSaisie {
         override val groupe: String get() = appel.cle
         override val cible: String get() = "$groupe/$inscriptionId"
@@ -94,7 +100,11 @@ sealed interface ContenuSaisie {
     /** Validation de l'appel, envoyée une fois toutes ses lignes acceptées. */
     @Serializable
     @SerialName("validation_appel")
-    data class ValidationAppel(val appel: CleAppel, val classe: String) : ContenuSaisie {
+    data class ValidationAppel(
+        val appel: CleAppel,
+        val classe: String,
+        val moment: String? = null,
+    ) : ContenuSaisie {
         override val groupe: String get() = appel.cle
         override val cible: String get() = "$groupe/validation"
     }

@@ -81,6 +81,13 @@ interface DocumentDao {
     )
     suspend fun confirmer(etablissement: String, utilisateur: String, cle: String, recuA: Long)
 
+    /** Efface les clés de [debut] compris à [fin] exclue, dans l'ordre alphabétique. */
+    @Query(
+        "DELETE FROM documents WHERE etablissement_id = :etablissement " +
+            "AND utilisateur_id = :utilisateur AND cle >= :debut AND cle < :fin",
+    )
+    suspend fun effacerEntre(etablissement: String, utilisateur: String, debut: String, fin: String)
+
     @Query("DELETE FROM documents")
     suspend fun toutEffacer()
 }

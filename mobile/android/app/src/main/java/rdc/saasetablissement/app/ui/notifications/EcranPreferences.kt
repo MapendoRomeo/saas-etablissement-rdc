@@ -32,6 +32,7 @@ import rdc.saasetablissement.app.domain.modele.CanalNotification
 import rdc.saasetablissement.app.domain.modele.EtatLecture
 import rdc.saasetablissement.app.domain.modele.PreferenceType
 import rdc.saasetablissement.app.domain.modele.PreferencesNotifications
+import rdc.saasetablissement.app.ui.LocalConteneur
 import rdc.saasetablissement.app.ui.composants.Bandeau
 import rdc.saasetablissement.app.ui.composants.Explication
 import rdc.saasetablissement.app.ui.composants.Filtres
@@ -105,6 +106,7 @@ fun EcranPreferences(onRetour: () -> Unit) {
     }
     var canal by rememberSaveable { mutableStateOf(CanalNotification.Application) }
     val canaux = etat.lecture.valeur?.enService.orEmpty()
+    val surCeTelephone = LocalConteneur.current.push.disponible && CanalNotification.Telephone in canaux
     Page(titre = "Ce que je reçois", onRetour = onRetour) { marges ->
         Column(Modifier.padding(marges)) {
             etat.erreur?.let {
@@ -121,12 +123,25 @@ fun EcranPreferences(onRetour: () -> Unit) {
                 etat.lecture, modele::charger, PaddingValues(),
                 horsLigne = "Vos réglages se lisent et se changent avec une connexion Internet.",
             ) { preferences ->
-                if (canaux.size == 1) {
-                    item(key = "canal") {
+                val portee = when {
+                    canaux.size == 1 -> "Pour l'instant, seule l'application vous prévient."
+                    canal == CanalNotification.Application -> "Un message coupé ici n'est plus envoyé du tout, par aucun moyen."
+                    else -> null
+                }
+                item(key = "telephone") {
+                    if (surCeTelephone) {
+                        EtatTelephone()
+                    } else {
                         Explication(
-                            "Pour l'instant, seule l'application vous prévient.",
+                            "Ce téléphone n'affiche encore rien quand l'application est fermée : ouvrez-la pour " +
+                                "lire vos messages.",
                             Modifier.padding(horizontal = Espace.l, vertical = Espace.s),
                         )
+                    }
+                }
+                if (portee != null) {
+                    item(key = "canal") {
+                        Explication(portee, Modifier.padding(horizontal = Espace.l, vertical = Espace.s))
                     }
                 }
                 preferences.categories.forEach { categorie ->
@@ -151,17 +166,18 @@ private fun LigneReglage(
     onChange: (Boolean) -> Unit,
 ) {
     if (canal.code in type.imposes) {
-        Ligne(type.libelle, detail = type.description, fin = { Statut("Toujours", Ton.Neutre) })
+        Ligne(type.libelle, detail = type.description, statut = { Statut("Toujours", Ton.Neutre) })
         return
     }
-    val actif = envoi?.takeIf { it.canal == canal }?.actif ?: type.recoit(canal)
+    val muet = type.muet(canal)
+    val actif = !muet && (envoi?.takeIf { it.canal == canal }?.actif ?: type.recoit(canal))
     Ligne(
         titre = type.libelle,
-        detail = type.description,
-        fin = { Switch(checked = actif, onCheckedChange = null, enabled = envoi == null) },
+        detail = if (muet) "Rien n'est envoyé : ce message est coupé dans l'application." else type.description,
+        fin = { Switch(checked = actif, onCheckedChange = null, enabled = envoi == null && !muet) },
         modifier = Modifier.toggleable(
             value = actif,
-            enabled = envoi == null,
+            enabled = envoi == null && !muet,
             role = Role.Switch,
             onValueChange = onChange,
         ),

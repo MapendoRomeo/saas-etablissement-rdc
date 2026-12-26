@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 import rdc.saasetablissement.app.data.local.CacheLocal
+import rdc.saasetablissement.app.data.local.CopieLocale
 import rdc.saasetablissement.app.data.reseau.ApiAuthentifiee
 import rdc.saasetablissement.app.data.reseau.ErreurApi
 import rdc.saasetablissement.app.data.reseau.RequeteApi
@@ -21,6 +22,9 @@ import rdc.saasetablissement.app.domain.modele.ProfilSession
  * Lecture « copie locale d'abord » : la dernière réponse connue s'affiche
  * aussitôt, puis celle du serveur la remplace. Un refus explicite du serveur
  * (droit retiré, élément supprimé) masque la copie ; une panne la conserve.
+ *
+ * `repli` reçoit cette dernière réponse, nulle si l'écran n'a jamais été ouvert, et rend la
+ * copie à montrer : il la complète par ce que l'appareil a préparé hors ligne.
  */
 class Lecteur(
     private val api: ApiAuthentifiee,
@@ -31,28 +35,38 @@ class Lecteur(
     inline fun <reified T> observer(
         chemin: String,
         parametres: Map<String, String?> = emptyMap(),
-    ): Flow<EtatLecture<T>> = observer(serializer<T>(), chemin, parametres)
+        noinline repli: suspend (CopieLocale<T>?) -> CopieLocale<T>? = { it },
+    ): Flow<EtatLecture<T>> = observer(serializer<T>(), chemin, parametres, repli)
 
     fun <T> observer(
         serialiseur: KSerializer<T>,
         chemin: String,
         parametres: Map<String, String?>,
+        repli: suspend (CopieLocale<T>?) -> CopieLocale<T>? = { it },
     ): Flow<EtatLecture<T>> = flow {
         val session = profil() ?: return@flow
         val cle = cleDe(chemin, parametres)
-        val copie = cache.lire(session, cle, serialiseur)
+        val recue = cache.lire(session, cle, serialiseur)
+        val copie = repli(recue)
         emit(EtatLecture(copie?.valeur, copie?.recuA, enCours = true))
         val etat = try {
+            // L'empreinte désigne la dernière réponse du serveur, pas ce que l'appareil a préparé.
             val reponse = api.reponse(
-                RequeteApi(HttpMethod.Get, chemin, parametres, empreinte = copie?.empreinte),
+                RequeteApi(HttpMethod.Get, chemin, parametres, empreinte = recue?.empreinte),
             )
             // La session a pu se fermer pendant l'appel : ne rien réécrire après la purge.
             if (!session.memeContexte(profil())) return@flow
             val texte = reponse.corps
             if (texte == null) {
-                EtatLecture(copie?.valeur, cache.confirmer(session, cle))
+                EtatLecture(recue?.valeur, cache.confirmer(session, cle))
             } else {
                 EtatLecture(decoder(serialiseur, texte), cache.ecrire(session, cle, texte, reponse.empreinte))
+            }.also {
+                // Une déconnexion survenue pendant l'écriture a déjà tout effacé : rien ne revient après elle.
+                if (!session.memeContexte(profil())) {
+                    cache.effacer(session, cle)
+                    return@flow
+                }
             }
         } catch (erreur: ErreurApi) {
             if (erreur is ErreurApi.Refus && !erreur.estTemporaire) {
@@ -91,13 +105,13 @@ class Lecteur(
     suspend inline fun <reified T> copie(
         chemin: String,
         parametres: Map<String, String?> = emptyMap(),
-    ): T? = copie(serializer<T>(), chemin, parametres)
+    ): CopieLocale<T>? = copie(serializer<T>(), chemin, parametres)
 
     suspend fun <T> copie(
         serialiseur: KSerializer<T>,
         chemin: String,
         parametres: Map<String, String?>,
-    ): T? = profil()?.let { cache.lire(it, cleDe(chemin, parametres), serialiseur)?.valeur }
+    ): CopieLocale<T>? = profil()?.let { cache.lire(it, cleDe(chemin, parametres), serialiseur) }
 
     private fun cleDe(chemin: String, parametres: Map<String, String?>): String = parametres
         .filterValues { it != null }

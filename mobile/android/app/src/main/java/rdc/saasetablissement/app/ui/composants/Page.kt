@@ -223,6 +223,8 @@ fun <T : Any> ListeLecture(
     vide: @Composable () -> Unit = {},
     /** Pour un écran sans copie locale : pourquoi il demande une connexion. */
     horsLigne: String? = null,
+    /** Lignes montrées dans tous les cas : un choix de dates doit rester possible après un échec. */
+    entete: LazyListScope.() -> Unit = {},
     contenu: LazyListScope.(T) -> Unit,
 ) {
     PullToRefreshBox(
@@ -234,6 +236,7 @@ fun <T : Any> ListeLecture(
     ) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Espace.xxl)) {
             val valeur = etat.valeur
+            entete()
             when {
                 valeur != null -> {
                     if (etat.copieAncienne) item(key = "copie") { MentionCopie(etat.recuA) }

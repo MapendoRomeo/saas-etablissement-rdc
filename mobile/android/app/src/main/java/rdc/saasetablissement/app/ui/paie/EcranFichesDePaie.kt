@@ -28,7 +28,7 @@ fun EcranFichesDePaie(onRetour: () -> Unit, ouvrir: (Route) -> Unit) {
             vide = {
                 EtatVide(
                     "Aucune fiche de paie",
-                    texte = "Une fiche apparaît ici dès que l'école a versé votre salaire.",
+                    texte = "Une fiche apparaît ici quand l'école verse la paie du mois.",
                     icone = R.drawable.ic_paiements,
                 )
             },

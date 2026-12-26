@@ -109,6 +109,10 @@ private val MESSAGES: Map<String, Pair<String, String>> = mapOf(
         ("Double authentification indisponible" to "Le service de vérification est indisponible. Contactez votre établissement."),
     "STEP_UP_FAILED" to ("Confirmation refusée" to "Votre identité n'a pas pu être confirmée."),
     "STEP_UP_REQUIRED" to ("Confirmation requise" to "Cette action nécessite une confirmation de votre identité."),
+    "CURRENT_PASSWORD_INVALID" to
+        ("Mot de passe refusé" to "Ce n'est pas votre mot de passe actuel."),
+    "PASSWORD_UNCHANGED" to
+        ("Mot de passe refusé" to "Choisissez un mot de passe différent de l'actuel."),
     "PASSWORD_POLICY_VIOLATION" to ("Mot de passe refusé" to "Le mot de passe ne respecte pas les règles de sécurité."),
     "PASSWORD_RESET_TOKEN_INVALID" to
         ("Lien invalide" to "Ce lien de réinitialisation est invalide ou a déjà été utilisé."),
@@ -144,9 +148,15 @@ private val MESSAGES: Map<String, Pair<String, String>> = mapOf(
     "UNKNOWN_MUTATION" to
         ("Saisie non reconnue" to "Le serveur ne reconnaît pas cette saisie. Mettez l'application à jour."),
     "JUSTIFICATION_ALREADY_REVIEWED" to
-        ("Déjà traité" to "Une autre personne a déjà décidé de ce justificatif."),
+        ("Déjà traité" to "Une décision est déjà enregistrée pour ce justificatif."),
     "NOTIFICATION_MANDATORY" to
         ("Réglage imposé" to "Cette information est obligatoire : elle ne se désactive pas."),
+    "NOTIFICATION_OTHER_SCHOOL" to
+        ("Autre établissement" to "Ce message vient d'un autre de vos établissements. Ouvrez-le pour le lire."),
+    "MODULE_NOT_SUBSCRIBED" to
+        ("Rubrique fermée" to "L'abonnement de l'école ne comprend pas cette rubrique. Contactez la direction."),
+    "REPORTCARD_ALTERED" to
+        ("Bulletin non délivré" to "Ce bulletin ne correspond plus à l'original. Prévenez l'administration de l'école."),
     "PAYSLIP_INTEGRITY" to
         ("Fiche non délivrée" to "Cette fiche ne correspond plus à l'original. Prévenez l'administration de l'école."),
     "DOWNLOAD_LINK_EXPIRED" to
@@ -162,6 +172,17 @@ private val MESSAGES: Map<String, Pair<String, String>> = mapOf(
         ("Contrôle indisponible" to "Ce document n'a pas encore pu être analysé. Réessayez plus tard."),
     "DOCUMENT_QUARANTINED" to
         ("Document bloqué" to "L'analyse de ce document l'a jugé dangereux. Signalez-le à l'école."),
+    // Document déposé depuis le téléphone.
+    "UPLOAD_MISSING" to
+        ("Envoi incomplet" to "Le fichier n'est pas arrivé en entier. Reprenez l'envoi."),
+    "FILE_SIZE_MISMATCH" to
+        ("Fichier refusé" to "Le fichier est arrivé incomplet. Choisissez-le de nouveau, puis renvoyez-le."),
+    "FILE_TYPE_MISMATCH" to
+        ("Fichier refusé" to "Le contenu de ce fichier n'est ni un PDF, ni une image. Choisissez-en un autre."),
+    "TOO_MANY_UPLOADS" to
+        ("Trop d'envois" to "Trop d'envois sont en cours sur votre compte. Réessayez dans quelques minutes."),
+    "DOCUMENT_SCAN_NOT_FAILED" to
+        ("Analyse déjà relancée" to "L'analyse de ce document est déjà en cours."),
     "NOT_FOUND" to ("Introuvable" to "Cet élément n'existe pas ou n'est plus accessible."),
     "VERSION_CONFLICT" to
         ("Modification concurrente" to "Cet élément a été modifié entre-temps. Actualisez avant de réessayer."),

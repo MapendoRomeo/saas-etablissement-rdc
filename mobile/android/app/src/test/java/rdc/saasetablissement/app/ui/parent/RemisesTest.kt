@@ -6,12 +6,14 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.serializer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import rdc.saasetablissement.app.data.reseau.decoder
 import rdc.saasetablissement.app.domain.modele.Echeance
 import rdc.saasetablissement.app.domain.modele.FinancesEnfant
+import rdc.saasetablissement.app.domain.modele.MontantDeduit
 import rdc.saasetablissement.app.outils.BancScolaire
 import rdc.saasetablissement.app.outils.json
 import rdc.saasetablissement.app.outils.refus
@@ -33,10 +35,26 @@ class RemisesTest {
         assertEquals(listOf("25\u00A0% sur Minerval", "50,00\u00A0USD sur tous les frais"), remises.map(::titreRemise))
         assertEquals(
             "Accordée le 25 décembre 2026 · 2026-2027\nMotif de la demande : Deuxième enfant inscrit\n" +
-                "Réponse de l'école : Valable toute l'année.",
+                "Réponse de l'école : Valable toute l'année.\nDéjà déduit de vos factures : 50,00\u00A0USD",
             detailRemise(remises[0]),
         )
-        assertEquals("Refusée le 1er décembre 2026 · 2026-2027\nMotif de la demande : Demande tardive", detailRemise(remises[1]))
+        assertEquals(
+            "Refusée le 1er décembre 2026 · 2026-2027\nMotif de la demande : Demande tardive\n" +
+                "Pour en parler, adressez-vous à l'école.",
+            detailRemise(remises[1]),
+        )
+    }
+
+    @Test
+    fun `une remise pas encore deduite l'annonce, seulement pour l'annee en cours`() = runTest(repartiteur) {
+        val banc = BancScolaire(repartiteur) { json(REMISES) }
+        banc.session.demarrer()
+        val accordee = banc.scolarite.remisesEnfant("e1").last().valeur.orEmpty().first().copy(deduit = emptyList())
+        assertTrue(detailRemise(accordee, "2026-2027").endsWith("Elle sera déduite de la prochaine facture."))
+        assertFalse(detailRemise(accordee, "2027-2028").contains("prochaine facture"))
+        // Deux devises ne s'additionnent jamais.
+        val deuxDevises = accordee.copy(deduit = listOf(MontantDeduit(5_000, "USD"), MontantDeduit(125_000, "CDF")))
+        assertTrue(detailRemise(deuxDevises).endsWith("Déjà déduit de vos factures : 50,00\u00A0USD et 125\u00A0000\u00A0CDF"))
     }
 
     @Test
@@ -68,6 +86,9 @@ class RemisesTest {
         assertEquals("Avant le 15/01/2027, déjà payée en partie", etatEcheance(echeance.copy(couvert = 1_000)))
         assertEquals("En retard depuis le 15/01/2027", etatEcheance(echeance.copy(enRetard = true)))
         assertEquals("Payée", etatEcheance(echeance.copy(couvert = 6_668)))
+        // Un avoir couvre les échéances des frais sans que personne n'ait payé.
+        assertEquals("Soldée", etatEcheance(echeance.copy(couvert = 6_668), parAvoir = true))
+        assertEquals("Avant le 15/01/2027, déjà soldée en partie", etatEcheance(echeance.copy(couvert = 1_000), parAvoir = true))
     }
 
     private companion object {

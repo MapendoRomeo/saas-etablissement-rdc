@@ -33,6 +33,9 @@ data class RefEleve(
 @Serializable
 data class RefNommee(val id: String, @SerialName("name") val nom: String)
 
+@Serializable
+data class RefPersonne(val id: String, @SerialName("display_name") val nom: String)
+
 // --- Identité et droits (`GET /me`) ---
 
 @Serializable
@@ -41,6 +44,7 @@ data class Moi(
     @SerialName("is_owner") val proprietaire: Boolean = false,
     val roles: List<MonRole> = emptyList(),
     val permissions: List<String> = emptyList(),
+    @SerialName("limited_permissions") val droitsLimites: List<String> = emptyList(),
     val modules: List<String>? = null,
     @SerialName("person") val personne: MaPersonne? = null,
     @SerialName("profiles") val profils: MesProfils = MesProfils(),
@@ -90,7 +94,13 @@ data class FicheListeEleve(
     val matricule: String? = null,
     @SerialName("class") val classe: RefClasse? = null,
     val status: String? = null,
+    /** Change avec la photo ; nulle sans photo. */
+    @SerialName("photo_version") val photo: String? = null,
 )
+
+/** `GET /students/photos` : un élève qui a une photo ; les autres n'y figurent pas. */
+@Serializable
+data class VersionPhoto(@SerialName("student_id") val eleveId: String, @SerialName("photo_version") val version: String)
 
 // --- Emploi du temps ---
 
@@ -103,6 +113,8 @@ data class EmploiDuTemps(
 @Serializable
 data class CoursPlanifie(
     val id: String,
+    /** Case de l'horaire : elle désigne l'appel de ce cours. */
+    @SerialName("slot_id") val creneauId: String? = null,
     /** 1 = lundi … 7 = dimanche. */
     @SerialName("day_of_week") val jour: Int,
     @SerialName("start_time") val debut: String,
@@ -112,6 +124,13 @@ data class CoursPlanifie(
     @Serializable(SerialiseurLibelle::class)
     @SerialName("teacher") val enseignant: String? = null,
     @SerialName("room") val salle: RefNommee? = null,
+)
+
+/** Enseignants et salles dont le compte peut lire la semaine (`GET /timetable/overview`). */
+@Serializable
+data class HorairesConsultables(
+    @SerialName("teachers") val enseignants: List<RefPersonne> = emptyList(),
+    @SerialName("rooms") val salles: List<RefNommee> = emptyList(),
 )
 
 // --- Présences ---
@@ -136,16 +155,60 @@ data class ClasseDuJour(
     @SerialName("student_count") val effectif: Int = 0,
     /** Le serveur écarte les jours futurs et les classes hors du périmètre de saisie. */
     @SerialName("can_record") val saisissable: Boolean = true,
+    /** Appel de la journée entière. */
     @SerialName("session") val seance: ResumeSeance? = null,
+    /** Tous les appels du jour, demi-journées et cours compris. */
+    @SerialName("sessions") val seances: List<ResumeSeance> = emptyList(),
 )
 
 @Serializable
 data class ResumeSeance(
     val id: String,
     val status: String,
+    @SerialName("session_type") val typeSeance: String = CleAppel.JOURNEE,
+    @SerialName("half_day") val demiJournee: String? = null,
+    @SerialName("slot_id") val creneauId: String? = null,
     @SerialName("present") val presents: Int = 0,
     @SerialName("absent") val absents: Int = 0,
     @SerialName("late") val retards: Int = 0,
+) {
+    /** Validé, puis peut-être verrouillé : toute modification est alors une correction. */
+    val validee: Boolean get() = status != "open"
+}
+
+/** Cours d'un jour et état de leur appel (`GET /attendance/lessons`), dans l'ordre des heures. */
+@Serializable
+data class JourneeCours(
+    val date: String,
+    @SerialName("items") val cours: List<CoursDuJour> = emptyList(),
+    /** Classes sans emploi du temps publié ce jour-là : leurs cours ne peuvent pas figurer ici. */
+    @SerialName("classes_without_timetable") val sansEmploi: List<RefClasse> = emptyList(),
+)
+
+@Serializable
+data class CoursDuJour(
+    @SerialName("class") val classe: RefClasse,
+    @SerialName("slot") val creneau: Creneau,
+    /** Nulle si le cours a changé de place depuis son appel, comme l'enseignant et la salle. */
+    @SerialName("subject") val matiere: RefNommee? = null,
+    @Serializable(SerialiseurLibelle::class)
+    @SerialName("teacher") val enseignant: String? = null,
+    @SerialName("room") val salle: RefNommee? = null,
+    @SerialName("mine") val mien: Boolean = false,
+    @SerialName("student_count") val effectif: Int? = null,
+    @SerialName("can_record") val saisissable: Boolean = true,
+    @SerialName("session") val seance: ResumeSeance? = null,
+) {
+    /** Feuille du cours : si l'horaire a été décalé, elle garde sa première case. */
+    val creneauDeFeuille: String get() = seance?.creneauId ?: creneau.id
+}
+
+@Serializable
+data class Creneau(
+    val id: String,
+    @SerialName("start_time") val debut: String,
+    @SerialName("end_time") val fin: String,
+    @SerialName("label") val libelle: String? = null,
 )
 
 @Serializable
@@ -154,9 +217,12 @@ data class FeuillePresence(
     @SerialName("class") val classe: RefClasse,
     val date: String,
     val status: String = "open",
+    /** Droit d'y écrire, calculé par le serveur ; nul dans une copie préparée hors ligne. */
+    @SerialName("editable") val modifiable: Boolean? = null,
     @SerialName("records") val lignes: List<LignePresence> = emptyList(),
 ) {
     val verrouillee: Boolean get() = status == "locked"
+    val validee: Boolean get() = status != "open"
 }
 
 @Serializable
@@ -171,6 +237,8 @@ data class LignePresence(
 
 @Serializable
 data class HistoriquePresences(
+    @SerialName("from") val debut: String? = null,
+    @SerialName("to") val fin: String? = null,
     @SerialName("summary") val bilan: BilanPresences = BilanPresences(),
     @SerialName("records") val evenements: List<EvenementPresence> = emptyList(),
 )
@@ -181,12 +249,23 @@ data class BilanPresences(
     @SerialName("absent") val absents: Int = 0,
     @SerialName("justified") val justifies: Int = 0,
     @SerialName("late") val retards: Int = 0,
+    /** Part de ces absences relevée cours par cours : un cours manqué n'est pas une journée. */
+    @SerialName("absent_lessons") val absentsDeCours: Int = 0,
+    @SerialName("justified_lessons") val justifiesDeCours: Int = 0,
+    /** Part des appels où l'élève était là ; nulle tant qu'aucun appel n'est fait. */
+    @SerialName("rate") val taux: BigDecimal? = null,
 )
 
 @Serializable
 data class EvenementPresence(
     val date: String,
     @SerialName("session_type") val typeSeance: String? = null,
+    @SerialName("half_day") val demiJournee: String? = null,
+    @SerialName("slot_label") val creneau: String? = null,
+    @SerialName("start_time") val heure: String? = null,
+    @SerialName("subject_name") val matiere: String? = null,
+    /** Faux si l'appel de la journée compte déjà à la place de ce cours. */
+    @SerialName("counted") val compte: Boolean = true,
     val status: StatutPresence? = null,
     @SerialName("minutes_late") val minutesRetard: Int? = null,
     val note: String? = null,
@@ -208,7 +287,7 @@ data class Justificatif(
     @Serializable(SerialiseurLibelle::class)
     @SerialName("submitted_by") val auteur: String? = null,
     @SerialName("created_at") val creeA: String? = null,
-    /** Absences déjà relevées à ces dates, qu'une acceptation justifierait. */
+    /** Jours d'absence déjà relevés à ces dates, qu'une acceptation justifierait. */
     @SerialName("unjustified_count") val absencesARegler: Int = 0,
 )
 
@@ -218,7 +297,7 @@ data class DecisionJustificatif(
     val note: String? = null,
 )
 
-/** Ce que la décision a changé ; une feuille verrouillée garde son absence. */
+/** Jours d'absence que la décision a justifiés ; une feuille verrouillée garde la sienne. */
 @Serializable
 data class EffetDecision(
     @SerialName("justified_records") val justifiees: Int = 0,
@@ -260,9 +339,11 @@ data class Evaluation(
 ) {
     val publiee: Boolean get() = status == "published"
 
-    /** Il reste des notes à saisir et la période les accepte encore. */
-    val aCompleter: Boolean
-        get() = !publiee && saisies < effectif && periode.status !in setOf("closed", "locked")
+    /** La période accepte encore des notes, et les familles ne les ont pas lues. */
+    val ouverte: Boolean get() = !publiee && periode.status !in setOf("closed", "locked")
+
+    /** Il reste des notes à saisir. */
+    val aCompleter: Boolean get() = ouverte && saisies < effectif
 }
 
 @Serializable
@@ -345,4 +426,7 @@ data class PreferenceType(
         CanalNotification.Courriel -> courriel
         CanalNotification.Telephone -> telephone
     }
+
+    /** L'e-mail et le téléphone relaient la boîte de l'application : ce qu'elle ne reçoit pas ne part pas. */
+    fun muet(canal: CanalNotification): Boolean = canal != CanalNotification.Application && !application
 }

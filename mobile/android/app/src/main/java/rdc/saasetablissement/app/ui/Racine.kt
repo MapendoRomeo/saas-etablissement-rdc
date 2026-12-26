@@ -59,7 +59,7 @@ fun Racine() {
                             onDeverrouille = conteneur.verrou::deverrouiller,
                             onDeconnecter = {
                                 conteneur.verrou.deverrouiller()
-                                conteneur.portee.launch { conteneur.session.deconnecter() }
+                                conteneur.deconnecter()
                             },
                         )
                     } else {

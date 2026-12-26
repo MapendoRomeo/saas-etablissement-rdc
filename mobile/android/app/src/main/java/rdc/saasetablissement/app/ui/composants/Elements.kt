@@ -104,7 +104,8 @@ val RETRAIT_PASTILLE = 68.dp
 /**
  * Ligne de liste : titre, détail, valeur ou statut à droite, chevron si elle ouvre un écran.
  * En tête, une icône, posée sur la couleur de sa rubrique si [aplat] est donné, ou [debut].
- * [valeur], un montant, se lit à droite ; sous le texte quand celui-ci est agrandi, qu'elle écraserait.
+ * [valeur], un montant, et [statut], un état ou une note, se lisent à droite ; sous le texte quand
+ * celui-ci est agrandi, qu'ils écraseraient. [fin], une commande, reste à droite.
  */
 @Composable
 fun Ligne(
@@ -115,6 +116,7 @@ fun Ligne(
     aplat: Aplat? = null,
     debut: (@Composable () -> Unit)? = null,
     valeur: String? = null,
+    statut: (@Composable () -> Unit)? = null,
     fin: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     chevron: Boolean = onClick != null,
@@ -122,7 +124,7 @@ fun Ligne(
     danger: Boolean = false,
     tonDetail: Ton = Ton.Neutre,
 ) {
-    val grandTexte = LocalDensity.current.fontScale > 1.3f
+    val grandTexte = LocalDensity.current.fontScale >= 1.3f
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -153,9 +155,15 @@ fun Ligne(
             if (!detail.isNullOrBlank()) {
                 Text(detail, style = MaterialTheme.typography.bodyMedium, color = tonDetail.couleur)
             }
-            if (valeur != null && grandTexte) Valeur(valeur)
+            if (grandTexte) {
+                valeur?.let { Valeur(it) }
+                statut?.invoke()
+            }
         }
-        if (valeur != null && !grandTexte) Valeur(valeur)
+        if (!grandTexte) {
+            valeur?.let { Valeur(it) }
+            statut?.invoke()
+        }
         if (fin != null) fin()
         if (chevron) {
             Icon(

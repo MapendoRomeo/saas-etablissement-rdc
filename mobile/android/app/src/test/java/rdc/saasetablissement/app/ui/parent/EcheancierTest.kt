@@ -40,7 +40,7 @@ class EcheancierTest {
         regle.setContent {
             SaasEtablissementTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
-                    EcheancierAccorde(facture)
+                    Echeances(facture)
                 }
             }
         }

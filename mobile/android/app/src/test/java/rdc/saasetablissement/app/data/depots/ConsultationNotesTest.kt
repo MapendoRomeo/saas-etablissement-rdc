@@ -2,6 +2,7 @@ package rdc.saasetablissement.app.data.depots
 
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import java.io.IOException
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -42,6 +43,47 @@ class ConsultationNotesTest {
 
         banc.scolarite.feuilleNotes(evaluations.single().id).last()
         assertTrue("la consultation n'écrit rien", banc.serveur.requetes.none { it.method == HttpMethod.Put })
+    }
+
+    @Test
+    fun `au-dela de cent evaluations, toutes les pages sont lues`() = runTest(repartiteur) {
+        var coupure = false
+        val banc = BancScolaire(repartiteur) { requete ->
+            if (coupure) throw IOException("coupure")
+            val page = requete.url.parameters["page"]?.toInt() ?: 1
+            // Une évaluation créée entre deux pages décale la suite : « ev100 » revient en tête de la deuxième.
+            val numeros = when (page) {
+                1 -> 1..100
+                2 -> 100..199
+                else -> 200..230
+            }
+            val lignes = numeros.joinToString(",") { EVALUATION.replace("\"ev1\"", "\"ev$it\"") }
+            json("""{"items":[$lignes],"page":$page,"page_size":100,"total":231}""")
+        }
+        banc.session.demarrer()
+
+        val lues = banc.scolarite.evaluations().last()
+        assertEquals((1..230).map { "ev$it" }, lues.valeur?.map { it.id })
+        assertEquals(listOf(null, "2", "3"), banc.serveur.requetes.filter { "evaluations" in it.url.encodedPath }.map { it.url.parameters["page"] })
+
+        // Sans réseau, les pages gardées suffisent, et la copie porte sa date.
+        coupure = true
+        val gardees = banc.scolarite.evaluations().last()
+        assertEquals(230, gardees.valeur?.size)
+        assertTrue(gardees.copieAncienne)
+    }
+
+    @Test
+    fun `une page qui manque se dit comme une panne`() = runTest(repartiteur) {
+        val banc = BancScolaire(repartiteur) { requete ->
+            if (requete.url.parameters["page"] == "2") throw IOException("coupure")
+            val lignes = (1..100).joinToString(",") { EVALUATION.replace("\"ev1\"", "\"ev$it\"") }
+            json("""{"items":[$lignes],"page":1,"page_size":100,"total":140}""")
+        }
+        banc.session.demarrer()
+        val etat = banc.scolarite.evaluationsDuCours("cs1").last()
+        assertEquals(100, etat.valeur?.size)
+        assertTrue("l'écran doit prévenir", etat.erreur is ErreurApi.Injoignable)
     }
 
     @Test

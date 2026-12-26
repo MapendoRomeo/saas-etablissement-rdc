@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
@@ -74,6 +75,7 @@ import rdc.saasetablissement.app.ui.composants.Filtres
 import rdc.saasetablissement.app.ui.composants.ListeLecture
 import rdc.saasetablissement.app.ui.composants.MentionCopie
 import rdc.saasetablissement.app.ui.composants.Page
+import rdc.saasetablissement.app.ui.composants.PageTexte
 import rdc.saasetablissement.app.ui.composants.Pastille
 import rdc.saasetablissement.app.ui.composants.RETRAIT_PASTILLE
 import rdc.saasetablissement.app.ui.composants.Separateur
@@ -93,11 +95,11 @@ import rdc.saasetablissement.app.ui.theme.chiffresAlignes
 
 /** Évaluations accessibles à l'enseignant, groupées par état et filtrables par période. */
 @Composable
-fun EcranEvaluations(ouvrir: (Route) -> Unit) {
+fun EcranEvaluations(ouvrir: (Route) -> Unit, onRetour: (() -> Unit)? = null) {
     val evaluations = lecture("evaluations") { it.evaluations() }
     var periode by rememberSaveable { mutableStateOf<String?>(null) }
     val periodes = evaluations.etat.valeur.orEmpty().map { it.periode }.distinctBy { it.id }
-    Page(titre = "Notes", contexte = etablissementOuvert()) { marges ->
+    Page(titre = "Notes", contexte = etablissementOuvert(), onRetour = onRetour) { marges ->
         Column(Modifier.padding(marges)) {
             if (periodes.size > 1) {
                 Filtres(
@@ -213,6 +215,21 @@ fun EcranSaisieNotes(profil: ProfilSession, evaluationId: String, titre: String,
             annuler = "Continuer la saisie",
         )
     }
+    // Gardée ici : revenir du commentaire rend la liste où on l'avait laissée.
+    val liste = rememberLazyListState()
+    var aCommenter by rememberSaveable { mutableStateOf<String?>(null) }
+    etat.lignes.firstOrNull { it.inscriptionId == aCommenter }?.let { ligne ->
+        PageCommentaire(
+            eleve = ligne.eleve.nom,
+            actuel = etat.saisie(ligne).commentaire.orEmpty(),
+            onValider = {
+                modele.commenter(ligne.inscriptionId, it)
+                aCommenter = null
+            },
+            onRetour = { aCommenter = null },
+        )
+        return
+    }
     val evaluation = etat.evaluation
     Page(
         titre = titre,
@@ -226,7 +243,7 @@ fun EcranSaisieNotes(profil: ProfilSession, evaluationId: String, titre: String,
             null
         },
     ) { marges ->
-        GrilleNotes(etat, marges, modele::actualiser, modele::saisir, modele::basculerAbsent)
+        GrilleNotes(etat, liste, marges, modele::actualiser, modele::saisir, modele::basculerAbsent) { aCommenter = it }
     }
 }
 
@@ -257,12 +274,13 @@ private fun BarreNotes(etat: EtatNotes, onEnregistrer: () -> Unit) {
 @Composable
 private fun GrilleNotes(
     etat: EtatNotes,
+    liste: LazyListState,
     marges: androidx.compose.foundation.layout.PaddingValues,
     onActualiser: () -> Unit,
     onSaisir: (String, String) -> Unit,
     onAbsent: (String) -> Unit,
+    onCommenter: (String) -> Unit,
 ) {
-    val liste = rememberLazyListState()
     val portee = rememberCoroutineScope()
     val clavier = LocalFocusManager.current
     val focus = remember(etat.lignes.size) { List(etat.lignes.size) { FocusRequester() } }
@@ -305,6 +323,7 @@ private fun GrilleNotes(
                         dernier = index == etat.lignes.lastIndex,
                         onSaisir = { onSaisir(ligne.inscriptionId, it) },
                         onAbsent = { onAbsent(ligne.inscriptionId) },
+                        onCommenter = { onCommenter(ligne.inscriptionId) },
                         onSuivant = { suivant(index) },
                     )
                 }
@@ -350,6 +369,7 @@ private fun LigneNoteEleve(
     dernier: Boolean,
     onSaisir: (String) -> Unit,
     onAbsent: () -> Unit,
+    onCommenter: () -> Unit,
     onSuivant: () -> Unit,
 ) = Column(
     Modifier
@@ -361,7 +381,20 @@ private fun LigneNoteEleve(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Espace.s),
     ) {
-        Column(Modifier.weight(1f)) {
+        // Un commentaire accompagne une note ou une absence : rien à commenter avant elle.
+        val commentable = actif && (saisie.absent || saisie.texte.isNotBlank() || saisie.commentaire != null)
+        val commenter = if (saisie.commentaire == null) "Ajouter un commentaire" else "Modifier le commentaire"
+        Column(
+            Modifier
+                .weight(1f)
+                .then(
+                    if (commentable) {
+                        Modifier.clickable(onClickLabel = commenter, role = Role.Button, onClick = onCommenter)
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             Text("$numero. ${ligne.eleve.nom}", style = MaterialTheme.typography.bodyLarge)
             val saisieLocale = ligne.saisie
             when {
@@ -371,6 +404,14 @@ private fun LigneNoteEleve(
                     "Manquante",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Theme.palette.texte3,
+                )
+            }
+            when {
+                saisie.commentaire != null -> Explication(saisie.commentaire)
+                commentable -> Text(
+                    "Commenter",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -389,6 +430,22 @@ private fun LigneNoteEleve(
     if (erreur != null) {
         Text(erreur, style = MaterialTheme.typography.bodyMedium, color = Theme.palette.danger)
     }
+}
+
+@Composable
+private fun PageCommentaire(eleve: String, actuel: String, onValider: (String) -> Unit, onRetour: () -> Unit) = PageTexte(
+    titre = "Commentaire",
+    contexte = eleve,
+    explication = "L'élève et sa famille le lisent avec la note, une fois celle-ci publiée.",
+    libelle = "Commentaire",
+    action = { if (it.isBlank() && actuel.isNotEmpty()) "Retirer le commentaire" else "Garder ce commentaire" },
+    onValider = onValider,
+    onRetour = onRetour,
+    depart = actuel,
+    maximum = NotesViewModel.LONGUEUR_COMMENTAIRE,
+) {
+    // La barre du haut abrège un nom long : il se lit ici en entier.
+    Text(eleve, style = MaterialTheme.typography.titleMedium)
 }
 
 @Composable

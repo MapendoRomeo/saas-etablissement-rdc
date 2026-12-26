@@ -72,13 +72,15 @@ internal fun ContenuSaisie.charge(): JsonObject = when (this) {
         put("status", JsonApi.encodeToJsonElement(StatutPresence.serializer(), statut))
         minutesRetard?.let { put("minutes_late", it) }
         note?.let { put("note", it) }
+        motif?.let { put("reason", it) }
     }
     is ContenuSaisie.Note -> buildJsonObject {
         put("evaluation_id", evaluationId)
         put("enrollment_id", inscriptionId)
         put("score", note?.toPlainString())
         put("is_absent", absent)
-        commentaire?.let { put("comment", it) }
+        // Nul efface le commentaire ; omis, le serveur garderait l'ancien.
+        put("comment", commentaire)
     }
     is ContenuSaisie.ValidationAppel -> corpsOuverture(appel)
 }

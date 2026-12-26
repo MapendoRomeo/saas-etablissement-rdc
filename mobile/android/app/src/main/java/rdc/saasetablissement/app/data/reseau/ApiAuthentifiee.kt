@@ -3,6 +3,7 @@ package rdc.saasetablissement.app.data.reseau
 import io.ktor.http.HttpMethod
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
+import rdc.saasetablissement.app.domain.modele.AdresseEnvoi
 
 /** Source du jeton d'accès ; implémentée par le dépôt de session. */
 interface FournisseurJeton {
@@ -29,6 +30,9 @@ class ApiAuthentifiee(
 
     /** Sans session : l'adresse signée se suffit à elle-même. */
     suspend fun fichierSigne(adresse: String): FichierRecu = client.fichierSigne(adresse)
+
+    suspend fun deposerSigne(envoi: AdresseEnvoi, octets: ByteArray, type: String, progression: (Float) -> Unit) =
+        client.deposerSigne(envoi, octets, type, progression)
 
     /** Même chose à un lien signé par notre API, relatif à sa racine. */
     suspend fun octetsSignes(chemin: String): ByteArray = client.octets(RequeteApi(HttpMethod.Get, chemin))

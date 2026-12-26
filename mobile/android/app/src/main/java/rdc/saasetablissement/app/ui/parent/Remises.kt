@@ -1,9 +1,7 @@
 package rdc.saasetablissement.app.ui.parent
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
@@ -11,7 +9,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -26,13 +23,11 @@ import rdc.saasetablissement.app.ui.composants.Ligne
 import rdc.saasetablissement.app.ui.composants.Separateur
 import rdc.saasetablissement.app.ui.composants.TitreSection
 import rdc.saasetablissement.app.ui.composants.Ton
-import rdc.saasetablissement.app.ui.composants.Valeur
-import rdc.saasetablissement.app.ui.composants.couleur
 import rdc.saasetablissement.app.ui.theme.Espace
 import rdc.saasetablissement.app.ui.theme.Theme
 
 /** Ce que l'école a décidé sur les frais de l'enfant (US-13-06), absent s'il n'y a rien à lire. */
-internal fun LazyListScope.lignesRemises(remises: EtatLecture<List<Remise>>) {
+internal fun LazyListScope.lignesRemises(remises: EtatLecture<List<Remise>>, anneeOuverte: String?) {
     // Un parent qui travaille à l'école reçoit aussi les demandes en attente : elles n'ont rien à faire ici.
     val liste = remises.valeur.orEmpty().filter { it.status != "pending" }
     // Une panne se dit : la section absente laisserait croire qu'aucune remise n'existe.
@@ -49,7 +44,7 @@ internal fun LazyListScope.lignesRemises(remises: EtatLecture<List<Remise>>) {
     }
     itemsIndexed(liste, key = { _, remise -> "remise-${remise.id}" }) { index, remise ->
         if (index > 0) Separateur()
-        Ligne(titre = titreRemise(remise), detail = detailRemise(remise))
+        Ligne(titre = titreRemise(remise), detail = detailRemise(remise, anneeOuverte))
     }
 }
 
@@ -63,15 +58,26 @@ internal fun titreRemise(remise: Remise): String {
     return "$valeur sur ${remise.frais?.nom ?: "tous les frais"}"
 }
 
-/** La décision et sa date, puis les raisons : celle de la demande et le mot de l'école. */
-internal fun detailRemise(remise: Remise): String {
+/** La décision et sa date, les raisons de la demande et de l'école, puis ce qu'elle a déjà changé. */
+internal fun detailRemise(remise: Remise, anneeOuverte: String? = null): String {
     val decision = if (remise.accordee) "Accordée" else "Refusée"
     val date = Formats.lireInstant(remise.decideeA)?.let { " le ${Formats.dateLongue(Formats.aujourdhui(it))}" }
     return listOfNotNull(
         listOfNotNull(decision + date.orEmpty(), remise.annee?.nom).joinToString(" · "),
         remise.motif.takeIf(String::isNotBlank)?.let { "Motif de la demande : $it" },
         remise.reponse?.takeIf(String::isNotBlank)?.let { "Réponse de l'école : $it" },
+        effetRemise(remise, anneeOuverte),
     ).joinToString("\n")
+}
+
+/** Ce que les factures ont déjà eu en moins : une somme par devise, jamais additionnées. */
+private fun effetRemise(remise: Remise, anneeOuverte: String?): String? = when {
+    !remise.accordee -> "Pour en parler, adressez-vous à l'école."
+    remise.deduit.isNotEmpty() -> "Déjà déduit de vos factures : " +
+        remise.deduit.joinToString(" et ") { Formats.montant(it.montant, it.devise) }
+    // Une remise ne vaut que pour son année : plus rien à en attendre ensuite.
+    remise.annee != null && remise.annee.nom == anneeOuverte -> "Elle sera déduite de la prochaine facture."
+    else -> null
 }
 
 internal fun detailEcheancier(echeancier: Echeancier): String = listOfNotNull(
@@ -79,54 +85,53 @@ internal fun detailEcheancier(echeancier: Echeancier): String = listOfNotNull(
     echeancier.motif?.takeIf(String::isNotBlank)?.let { "Motif : $it" },
 ).joinToString("\n")
 
-/** Dates de paiement accordées à la famille, sous la facture qu'elles concernent tant qu'elle reste à régler. */
+/**
+ * Dates de paiement sous la facture qu'elles concernent, tant qu'elle reste à régler : celles
+ * accordées à la famille, sinon celles des frais dès qu'il y en a plusieurs. Une seule date est
+ * déjà écrite sur la facture.
+ */
 @Composable
-internal fun EcheancierAccorde(facture: Facture) {
-    val echeancier = facture.echeancier ?: return
+internal fun Echeances(facture: Facture) {
+    val echeancier = facture.echeancier
     if (facture.status == "void" || facture.solde <= 0) return
+    if (echeancier == null && facture.echeances.size < 2) return
     Column(
         Modifier
             .fillMaxWidth()
             .padding(start = Espace.l, end = Espace.l, bottom = Espace.m)
             .background(Theme.palette.structure, MaterialTheme.shapes.medium)
-            .padding(horizontal = Espace.l, vertical = Espace.m),
-        verticalArrangement = Arrangement.spacedBy(Espace.m),
+            .padding(vertical = Espace.m),
     ) {
-        Column {
-            Text(
-                "Échéancier accordé",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.semantics { heading() },
-            )
-            Explication(detailEcheancier(echeancier))
-        }
-        facture.echeances.forEach { LigneEcheance(it, facture.devise) }
-    }
-}
-
-@Composable
-private fun LigneEcheance(echeance: Echeance, devise: String) = Row(
-    Modifier
-        .fillMaxWidth()
-        .semantics(mergeDescendants = true) {},
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(Espace.m),
-) {
-    Column(Modifier.weight(1f)) {
-        Text(echeance.libelle, style = MaterialTheme.typography.bodyLarge)
         Text(
-            etatEcheance(echeance),
-            style = MaterialTheme.typography.bodyMedium,
-            color = (if (echeance.enRetard) Ton.Danger else Ton.Neutre).couleur,
+            if (echeancier == null) "Échéances" else "Échéancier accordé",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier
+                .padding(horizontal = Espace.l)
+                .semantics { heading() },
         )
+        echeancier?.let { Explication(detailEcheancier(it), Modifier.padding(horizontal = Espace.l)) }
+        facture.echeances.forEach { echeance ->
+            Ligne(
+                titre = echeance.libelle,
+                detail = etatEcheance(echeance, parAvoir = echeancier == null && facture.avoir > 0),
+                tonDetail = if (echeance.enRetard) Ton.Danger else Ton.Neutre,
+                valeur = Formats.montant(echeance.reste.takeIf { it > 0 } ?: echeance.montant, facture.devise),
+            )
+        }
     }
-    Valeur(Formats.montant(echeance.reste.takeIf { it > 0 } ?: echeance.montant, devise))
 }
 
-/** Un avoir baisse les échéances accordées au lieu de les couvrir : couverte veut donc dire payée. */
-internal fun etatEcheance(echeance: Echeance): String {
-    if (echeance.reste == 0L) return "Payée"
+/**
+ * Un avoir baisse les échéances accordées au lieu de les couvrir : couverte y veut dire payée.
+ * Il couvre au contraire celles des frais : [parAvoir], rien ne prouve qu'un paiement l'ait fait.
+ */
+internal fun etatEcheance(echeance: Echeance, parAvoir: Boolean = false): String {
+    if (echeance.reste == 0L) return if (parAvoir) "Soldée" else "Payée"
     val date = Formats.lireDate(echeance.date)?.let(Formats::dateCourte) ?: return "À payer"
     val terme = if (echeance.enRetard) "En retard depuis le $date" else "Avant le $date"
-    return if (echeance.couvert > 0) "$terme, déjà payée en partie" else terme
+    return when {
+        echeance.couvert == 0L -> terme
+        parAvoir -> "$terme, déjà soldée en partie"
+        else -> "$terme, déjà payée en partie"
+    }
 }

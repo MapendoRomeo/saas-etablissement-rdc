@@ -100,6 +100,18 @@ class LecteurTest {
     }
 
     @Test
+    fun `une deconnexion pendant l'ecriture d'une copie ne la laisse pas revenir`() = runTest(repartiteur) {
+        val banc = BancScolaire(repartiteur) { json(classes) }
+        banc.session.demarrer()
+        banc.documents.pendantEcriture = {
+            banc.session.deconnecter()
+            banc.documents.toutEffacer()
+        }
+        banc.scolarite.classes().toList()
+        assertTrue(banc.documents.lignes.value.isEmpty())
+    }
+
+    @Test
     fun `une copie a jour n'est pas retelechargee`() = runTest(repartiteur) {
         val banc = BancScolaire(repartiteur) { requete ->
             if (requete.headers["If-None-Match"] == "\"v1\"") {
@@ -129,9 +141,13 @@ class LecteurTest {
     }
 
     @Test
-    fun `la preparation telecharge la journee, les listes et les evaluations ouvertes`() = runTest(repartiteur) {
+    fun `sans tirage possible, la preparation lit la journee, les listes et les evaluations ouvertes`() = runTest(repartiteur) {
         val banc = BancScolaire(repartiteur) { requete ->
             when (requete.url.encodedPath.removePrefix("/api/v1")) {
+                // Un serveur plus ancien n'a pas cette route : l'essentiel du jour se lit alors écran par écran.
+                "/sync/pull" -> refus(HttpStatusCode.NotFound, "NOT_FOUND")
+                "/academics/classes" -> json(classes)
+                "/attendance/lessons" -> json("""{"date":"2026-10-16","items":[]}""")
                 "/timetable/me" -> json("""{"entries":[]}""")
                 "/attendance/today" -> json(
                     """{"date":"2026-10-16","classes":[{"class":{"id":"c1","display_name":"1re A"},"student_count":2,
@@ -146,9 +162,18 @@ class LecteurTest {
         }
         banc.session.demarrer()
 
-        banc.scolarite.preparerHorsLigne(LocalDate.of(2026, 10, 16))
+        assertTrue(banc.scolarite.preparerHorsLigne(LocalDate.of(2026, 10, 16)))
 
-        assertEquals(6, banc.documents.lignes.value.size)
+        val gardees = banc.documents.lignes.value.map { it.cle.removePrefix("/api/v1") }.sorted()
+        assertEquals(
+            listOf(
+                "/academics/classes", "/academics/classes/c1/students", "/assessment/evaluations/e1/marks",
+                "/assessment/evaluations?page_size=100", "/attendance/lessons?date=2026-10-16",
+                "/attendance/lessons?date=2026-10-17", "/attendance/sessions/s1", "/attendance/today?date=2026-10-16",
+                "/timetable/me",
+            ),
+            gardees,
+        )
     }
 
     private fun evaluation(id: String, statut: String) =

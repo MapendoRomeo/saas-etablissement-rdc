@@ -90,7 +90,7 @@ class JustificatifsTest {
         assertEquals("""{"status":"accepted"}""", decision.texte)
         val etat = modele.etat.value
         assertNull(etat.ouvert)
-        assertEquals("2\u00A0absences justifiées. 1\u00A0feuille verrouillée n'a pas changé.", etat.resultat)
+        assertEquals("2\u00A0jours d'absence justifiés. 1\u00A0feuille verrouillée n'a pas changé.", etat.resultat)
         assertEquals(0, etat.liste.valeur?.total)
     }
 
@@ -114,6 +114,24 @@ class JustificatifsTest {
         advanceUntilIdle()
         assertEquals("""{"status":"rejected","note":"Certificat illisible"}""", banc.decisions().single().texte)
         assertEquals("Justificatif refusé.", modele.etat.value.resultat)
+    }
+
+    @Test
+    fun `accepter apres un refus sans raison ne reclame plus de commentaire`() = runTest(repartiteur) {
+        val banc = BancScolaire(repartiteur) { requete ->
+            if (requete.method == HttpMethod.Post) throw IOException("coupure") else json(LISTE)
+        }
+        banc.session.demarrer()
+        val modele = ouvrir(banc)
+        modele.ouvrir(modele.etat.value.liste.valeur!!.elements.single())
+        modele.decider(accepte = false)
+        assertTrue(modele.etat.value.noteManquante)
+
+        modele.decider(accepte = true)
+        advanceUntilIdle()
+
+        assertEquals("Connexion impossible", modele.etat.value.erreur?.titre)
+        assertFalse("la raison d'un refus reste demandée", modele.etat.value.noteManquante)
     }
 
     @Test
@@ -195,13 +213,16 @@ class JustificatifsTest {
             assertEquals("la demande en cours de lecture se ferme", "j2", etat.ouvert?.id)
             assertEquals("Certificat illisible", etat.note)
             assertNull("l'échec d'une autre demande s'affiche ici", etat.erreur)
+            // La liste, elle, dira ce qu'est devenue la première.
+            if (acceptee) assertEquals("Justificatif accepté.", etat.resultat)
+            else assertTrue(etat.echec, etat.echec.orEmpty().startsWith("ILUNGA MUTOMBO Marie : décision non confirmée."))
         }
     }
 
     @Test
     fun `l'effet d'une decision se dit simplement`() {
         assertEquals("Justificatif accepté.", resumeDecision(true, EffetDecision()))
-        assertEquals("1\u00A0absence justifiée.", resumeDecision(true, EffetDecision(justifiees = 1)))
+        assertEquals("1\u00A0jour d'absence justifié.", resumeDecision(true, EffetDecision(justifiees = 1)))
         assertEquals(
             "Justificatif accepté. 3\u00A0feuilles verrouillées n'ont pas changé.",
             resumeDecision(true, EffetDecision(verrouillees = 3)),

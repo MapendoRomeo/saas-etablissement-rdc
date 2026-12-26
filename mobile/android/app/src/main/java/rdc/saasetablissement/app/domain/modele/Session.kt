@@ -21,6 +21,8 @@ data class ProfilSession(
     val roles: List<String> = emptyList(),
     val nomsRoles: List<String> = emptyList(),
     val permissions: Set<String> = emptySet(),
+    /** Droits que le compte n'a que sur certaines classes, pas sur toute l'école. */
+    val droitsLimites: Set<String> = emptySet(),
     /** Modules souscrits par l'école ; nul dans un profil gardé par une version antérieure. */
     val modules: Set<String>? = null,
     val proprietaire: Boolean = false,
@@ -45,6 +47,55 @@ data class ProfilSession(
 
     val consulteNotes: Boolean
         get() = "exam.read" in permissions && "grade.read" in permissions && souscrit("assessment")
+
+    val faitAppel: Boolean get() = "attendance.create" in permissions && souscrit("attendance")
+
+    val litPresences: Boolean get() = "attendance.read" in permissions && souscrit("attendance")
+
+    val litHoraires: Boolean get() = "timetable.read" in permissions && souscrit("timetable")
+
+    /** Un rôle de l'équipe : un parent et un élève ont aussi `document.read`, pour ce que l'école partage avec eux. */
+    val estDuPersonnel: Boolean get() = proprietaire || roles.any { it != "PARENT" && it != "ELEVE" }
+
+    val litDocuments: Boolean get() = estDuPersonnel && "document.read" in permissions && souscrit("documents")
+
+    /** [entite] nulle : au moins quelque part. */
+    fun depose(entite: EntiteDocument? = null): Boolean = litDocuments && "document.upload" in permissions &&
+        if (entite == null) entitesDeDepot.isNotEmpty() else entite in entitesDeDepot
+
+    /**
+     * Ce à quoi ce compte peut rattacher un document. L'annuaire du personnel n'ouvre pas ses dossiers : il faut aussi
+     * lire les contrats. Un rôle limité à des classes ne dépose ni pour toute l'école, ni au dossier d'un collègue.
+     */
+    val entitesDeDepot: List<EntiteDocument>
+        get() {
+            val limite = "document.upload" in droitsLimites
+            return listOfNotNull(
+                EntiteDocument.Eleve.takeIf { "student.read" in permissions },
+                EntiteDocument.Classe.takeIf { "academic.class.read" in permissions },
+                EntiteDocument.Employe.takeIf { !limite && "employee.read" in permissions && "contract.read" in permissions },
+                EntiteDocument.Etablissement.takeUnless { limite },
+            )
+        }
+
+    /** Qui pourra lire un document de cette entité, au choix de qui le dépose. */
+    fun accesPossibles(entite: EntiteDocument): List<AccesDocument> = listOfNotNull(
+        AccesDocument.Equipe,
+        AccesDocument.Famille.takeIf { entite == EntiteDocument.Eleve || entite == EntiteDocument.Classe },
+        // Le serveur refuse un document que son auteur ne pourrait pas relire.
+        AccesDocument.Reserve.takeIf {
+            when (entite) {
+                EntiteDocument.Eleve -> "student.update"
+                EntiteDocument.Classe -> "academic.class.manage"
+                EntiteDocument.Employe -> "employee.update"
+                else -> "tenant.settings.update"
+            } in permissions
+        },
+    )
+
+    /** Appels et notes se saisissent sans réseau : l'appareil s'y prépare. */
+    val saisitHorsLigne: Boolean
+        get() = faitAppel || ("grade.create" in permissions && souscrit("assessment"))
 
     fun memeContexte(autre: ProfilSession?): Boolean =
         autre != null && utilisateurId == autre.utilisateurId && etablissement.id == autre.etablissement.id

@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +52,7 @@ import rdc.saasetablissement.app.ui.composants.Explication
 import rdc.saasetablissement.app.ui.composants.Groupe
 import rdc.saasetablissement.app.ui.composants.Initiales
 import rdc.saasetablissement.app.ui.composants.Ligne
+import rdc.saasetablissement.app.ui.composants.LigneChoix
 import rdc.saasetablissement.app.ui.composants.ListeLecture
 import rdc.saasetablissement.app.ui.composants.Page
 import rdc.saasetablissement.app.ui.composants.Separateur
@@ -87,7 +86,6 @@ fun EcranProfil(
     ouvrir: (Route) -> Unit,
 ) {
     val conteneur = LocalConteneur.current
-    val modele = modeleProfil()
     val enJeu = saisiesEnJeu(profil)
     var deconnexion by remember { mutableStateOf(false) }
     if (deconnexion) {
@@ -100,7 +98,7 @@ fun EcranProfil(
                 "Les données de l'établissement seront effacées de ce téléphone."
             },
             action = if (enJeu > 0) "Effacer et se déconnecter" else "Se déconnecter",
-            onConfirmer = modele::deconnecter,
+            onConfirmer = conteneur::deconnecter,
             onAnnuler = { deconnexion = false },
         )
     }
@@ -120,7 +118,7 @@ fun EcranProfil(
                     titre = profil.etablissement.nom,
                     detail = profil.annee?.let { "Année scolaire $it" },
                     icone = R.drawable.ic_etablissement,
-                    fin = if (profil.peutChangerEtablissement) ({ TexteAction("Changer") }) else null,
+                    statut = if (profil.peutChangerEtablissement) ({ TexteAction("Changer") }) else null,
                     onClick = if (profil.peutChangerEtablissement) ({ ouvrir(Route.Etablissements) }) else null,
                 )
             }
@@ -136,14 +134,24 @@ fun EcranProfil(
             }
 
             val justificatifs = justificatifsDepuisLeProfil(profil)
-            if (saisit || justificatifs || profil.litSesFichesDePaie) {
+            // Qui est aussi parent lit les documents de son enfant dans l'espace des familles, et rien d'autre.
+            val documents = profil.litDocuments && espace != EspaceNavigation.Parent && espace != EspaceNavigation.Eleve
+            if (saisit || justificatifs || documents || profil.litSesFichesDePaie) {
                 TitreSection("Activité")
                 Groupe {
+                    if (documents) {
+                        Ligne(
+                            "Documents de l'école",
+                            icone = R.drawable.ic_document,
+                            onClick = { ouvrir(Route.DocumentsEcole()) },
+                        )
+                    }
                     if (saisit) {
+                        if (documents) Separateur()
                         Ligne(
                             "Synchronisation",
                             icone = R.drawable.ic_synchro,
-                            fin = if (enJeu > 0) {
+                            statut = if (enJeu > 0) {
                                 { Statut("$enJeu à envoyer", Ton.Info, icone = R.drawable.ic_nuage_attente) }
                             } else {
                                 { Statut("À jour", Ton.Neutre) }
@@ -152,7 +160,7 @@ fun EcranProfil(
                         )
                     }
                     if (justificatifs) {
-                        if (saisit) Separateur()
+                        if (saisit || documents) Separateur()
                         Ligne(
                             "Justificatifs d'absence",
                             icone = R.drawable.ic_presences,
@@ -160,7 +168,7 @@ fun EcranProfil(
                         )
                     }
                     if (profil.litSesFichesDePaie) {
-                        if (saisit || justificatifs) Separateur()
+                        if (saisit || justificatifs || documents) Separateur()
                         Ligne(
                             "Mes fiches de paie",
                             icone = R.drawable.ic_paiements,
@@ -190,6 +198,8 @@ fun EcranProfil(
             TitreSection("Sécurité")
             Groupe {
                 LigneVerrou()
+                Ligne("Changer mon mot de passe", icone = R.drawable.ic_cle, onClick = { ouvrir(Route.MotDePasse) })
+                Separateur()
                 Ligne("Appareils connectés", icone = R.drawable.ic_appareil, onClick = { ouvrir(Route.Appareils) })
             }
 
@@ -233,13 +243,6 @@ private fun Identite(profil: ProfilSession) = Row(
 @Composable
 private fun TexteAction(texte: String) =
     Text(texte, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-
-@Composable
-private fun LigneChoix(libelle: String, choisi: Boolean, onChoisir: () -> Unit) = Ligne(
-    titre = libelle,
-    fin = { RadioButton(selected = choisi, onClick = null) },
-    modifier = Modifier.selectable(selected = choisi, role = Role.RadioButton, onClick = onChoisir),
-)
 
 /** Le verrou s'active et se retire après confirmation de l'identité. */
 @Composable
@@ -320,7 +323,7 @@ fun EcranAppareils(onRetour: () -> Unit) {
                             appareil.adresseIp,
                         ).joinToString(" · "),
                         icone = R.drawable.ic_appareil,
-                        fin = {
+                        statut = {
                             when {
                                 appareil.actuel -> Statut("Cet appareil", Ton.Neutre)
                                 etat.enCours == appareil.id -> Statut("En cours…", Ton.Neutre)
@@ -343,23 +346,41 @@ fun EcranAppareils(onRetour: () -> Unit) {
     }
 }
 
+/** Ce que perd ce téléphone en ouvrant un autre établissement ; [raison] dit pourquoi on le propose. */
+@Composable
+fun ConfirmationEtablissement(
+    profil: ProfilSession,
+    etablissement: Etablissement,
+    onConfirmer: () -> Unit,
+    onAnnuler: () -> Unit,
+    raison: String? = null,
+) {
+    val enJeu = saisiesEnJeu(profil)
+    val effet = if (enJeu > 0) {
+        "${Formats.compter(enJeu, "saisie")} de ${profil.etablissement.nom} n'ont pas été envoyées " +
+            "et seront effacées. Synchronisez d'abord pour les garder."
+    } else {
+        "Les données de ${profil.etablissement.nom} seront effacées de ce téléphone puis rechargées à votre retour."
+    }
+    Confirmation(
+        titre = "Ouvrir ${etablissement.nom} ?",
+        texte = listOfNotNull(raison, effet).joinToString(" "),
+        action = if (enJeu > 0) "Effacer et ouvrir" else "Ouvrir l'établissement",
+        destructif = enJeu > 0,
+        onConfirmer = onConfirmer,
+        onAnnuler = onAnnuler,
+    )
+}
+
 @Composable
 fun EcranEtablissements(profil: ProfilSession, onRetour: () -> Unit) {
     val modele = modeleProfil()
     val etat by modele.etat.collectAsStateWithLifecycle()
-    val enJeu = saisiesEnJeu(profil)
     var cible by remember { mutableStateOf<Etablissement?>(null) }
     cible?.let { etablissement ->
-        Confirmation(
-            titre = "Ouvrir ${etablissement.nom} ?",
-            texte = if (enJeu > 0) {
-                "${Formats.compter(enJeu, "saisie")} de ${profil.etablissement.nom} n'ont pas été envoyées " +
-                    "et seront effacées. Synchronisez d'abord pour les garder."
-            } else {
-                "Les données de ${profil.etablissement.nom} seront effacées de ce téléphone puis rechargées à votre retour."
-            },
-            action = if (enJeu > 0) "Effacer et ouvrir" else "Ouvrir l'établissement",
-            destructif = enJeu > 0,
+        ConfirmationEtablissement(
+            profil = profil,
+            etablissement = etablissement,
             onConfirmer = {
                 modele.changerEtablissement(etablissement.id)
                 cible = null
@@ -382,7 +403,7 @@ fun EcranEtablissements(profil: ProfilSession, onRetour: () -> Unit) {
                     Ligne(
                         titre = choix.nom,
                         icone = R.drawable.ic_etablissement,
-                        fin = when {
+                        statut = when {
                             actuel -> ({ Statut("Ouvert", Ton.Neutre) })
                             etat.enCours == choix.id -> ({ Statut("Ouverture…", Ton.Neutre) })
                             else -> null
@@ -407,8 +428,9 @@ fun EcranLicences(onRetour: () -> Unit) {
         LazyColumn(Modifier.padding(marges)) {
             item {
                 Explication(
-                    "Kotlin, kotlinx, Ktor, OkHttp et les bibliothèques AndroidX sont distribués sous licence " +
-                        "Apache 2.0. Les icônes proviennent de Lucide.",
+                    "Kotlin, kotlinx, Ktor, OkHttp, Firebase et les bibliothèques AndroidX sont distribués sous " +
+                        "licence Apache 2.0. Les services Google Play suivent la licence du SDK Android. Les " +
+                        "icônes proviennent de Lucide.",
                     Modifier.padding(Espace.l),
                 )
             }

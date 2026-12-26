@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Photographier un papier, dans l'application : demandé au moment du geste, jamais au lancement. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- La permission le rendrait sinon obligatoire : la boutique cacherait l'application aux appareils sans objectif. -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
     <!-- Application d'authentification (TOTP) et visionneuse PDF, interrogées avant ouverture. -->
     <queries>
@@ -29,6 +35,16 @@
         android:theme="@style/Theme.SaasEtablissement"
         android:usesCleartextTraffic="false"
         tools:targetApi="36">
+        <!-- Aucun jeton n'est créé avant une session ouverte et l'accord de l'utilisateur. -->
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <!-- Les services Google afficheraient sinon un message à la place de l'application, sans
+             savoir si une session est ouverte ni masquer le titre à l'écran verrouillé. -->
+        <meta-data
+            android:name="firebase_messaging_notification_delegation_enabled"
+            android:value="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -38,6 +54,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".data.appareil.ReceptionPush"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- L'application initialise elle-même Firebase, si ses réglages sont fournis. -->
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="${applicationId}.firebaseinitprovider"
+            tools:node="remove" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

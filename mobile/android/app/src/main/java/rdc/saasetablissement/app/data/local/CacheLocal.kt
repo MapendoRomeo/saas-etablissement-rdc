@@ -9,7 +9,7 @@ import rdc.saasetablissement.app.data.session.Chiffreur
 import rdc.saasetablissement.app.domain.Horloge
 import rdc.saasetablissement.app.domain.modele.ProfilSession
 
-class CopieLocale<T>(val valeur: T, val recuA: Instant, val empreinte: String?)
+class CopieLocale<T>(val valeur: T, val recuA: Instant, val empreinte: String? = null)
 
 /** Copies chiffrées des réponses de l'API, étiquetées par établissement et utilisateur. */
 class CacheLocal(
@@ -19,28 +19,35 @@ class CacheLocal(
 ) {
     /** Une copie illisible (ancienne version, clé perdue) est ignorée, pas signalée. */
     suspend fun <T> lire(profil: ProfilSession, cle: String, serialiseur: KSerializer<T>): CopieLocale<T>? {
-        val document = dao.lire(profil.etablissement.id, profil.utilisateurId, cle) ?: return null
+        val copie = lireOctets(profil, cle) ?: return null
         return try {
-            CopieLocale(
-                valeur = decoder(serialiseur, String(chiffreur.dechiffrer(document.contenu))),
-                recuA = Instant.ofEpochMilli(document.recuA),
-                empreinte = document.empreinte,
-            )
-        } catch (_: GeneralSecurityException) {
-            null
+            CopieLocale(decoder(serialiseur, String(copie.valeur)), copie.recuA, copie.empreinte)
         } catch (_: ErreurApi.ReponseIllisible) {
             null
         }
     }
 
-    suspend fun ecrire(profil: ProfilSession, cle: String, texte: String, empreinte: String?): Instant {
+    /** Une image se garde telle quelle, sans passer par du texte. */
+    suspend fun lireOctets(profil: ProfilSession, cle: String): CopieLocale<ByteArray>? {
+        val document = dao.lire(profil.etablissement.id, profil.utilisateurId, cle) ?: return null
+        return try {
+            CopieLocale(chiffreur.dechiffrer(document.contenu), Instant.ofEpochMilli(document.recuA), document.empreinte)
+        } catch (_: GeneralSecurityException) {
+            null
+        }
+    }
+
+    suspend fun ecrire(profil: ProfilSession, cle: String, texte: String, empreinte: String?): Instant =
+        ecrireOctets(profil, cle, texte.toByteArray(), empreinte)
+
+    suspend fun ecrireOctets(profil: ProfilSession, cle: String, octets: ByteArray, empreinte: String?): Instant {
         val recuA = horloge.maintenant()
         dao.ecrire(
             DocumentEntite(
                 etablissementId = profil.etablissement.id,
                 utilisateurId = profil.utilisateurId,
                 cle = cle,
-                contenu = chiffreur.chiffrer(texte.toByteArray()),
+                contenu = chiffreur.chiffrer(octets),
                 recuA = recuA.toEpochMilli(),
                 empreinte = empreinte,
             ),
@@ -54,4 +61,10 @@ class CacheLocal(
         dao.confirmer(profil.etablissement.id, profil.utilisateurId, cle, recuA.toEpochMilli())
         return recuA
     }
+
+    /** De [debut] compris à [fin] exclue ; à défaut de fin, toutes les clés qui commencent par [debut]. */
+    suspend fun effacer(profil: ProfilSession, debut: String, fin: String = debut + '\uFFFF') =
+        dao.effacerEntre(profil.etablissement.id, profil.utilisateurId, debut, fin)
+
+    suspend fun toutEffacer() = dao.toutEffacer()
 }

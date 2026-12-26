@@ -110,6 +110,21 @@ class PreferencesTest {
     }
 
     @Test
+    fun `un message coupe dans l'application ne part par aucun autre canal`() = runTest(repartiteur) {
+        val banc = BancScolaire(repartiteur) { requete -> json(vue(appAbsence = requete.method != HttpMethod.Put)) }
+        banc.session.demarrer()
+        val modele = ouvrir(banc)
+        assertFalse(modele.type(ABSENCE).muet(CanalNotification.Courriel))
+
+        modele.regler(ABSENCE, CanalNotification.Application, false)
+        advanceUntilIdle()
+
+        assertTrue(modele.type(ABSENCE).muet(CanalNotification.Courriel))
+        assertTrue(modele.type(ABSENCE).muet(CanalNotification.Telephone))
+        assertFalse("l'application se rallume", modele.type(ABSENCE).muet(CanalNotification.Application))
+    }
+
+    @Test
     fun `une reponse en retard ne defait pas un autre reglage`() = runTest(repartiteur) {
         val premiere = CompletableDeferred<Unit>()
         val banc = BancScolaire(repartiteur) { requete ->
@@ -139,11 +154,11 @@ class PreferencesTest {
         const val ABSENCE = "attendance.absence"
         const val BULLETIN = "reportcard.published"
 
-        fun vue(courrielAbsence: Boolean = true, courrielBulletin: Boolean = true) = """{"items":[
+        fun vue(courrielAbsence: Boolean = true, courrielBulletin: Boolean = true, appAbsence: Boolean = true) = """{"items":[
             {"notification_type":"account.security","label":"Sécurité du compte","description":"Connexion inhabituelle.",
              "category":"account","mandatory":true,"locked_channels":["in_app","email"],"in_app":true,"email":true,"push":true},
             {"notification_type":"$ABSENCE","label":"Absence d'un élève","description":"Une absence est enregistrée à l'appel.",
-             "category":"attendance","mandatory":false,"locked_channels":[],"in_app":true,"email":$courrielAbsence,"push":true},
+             "category":"attendance","mandatory":false,"locked_channels":[],"in_app":$appAbsence,"email":$courrielAbsence,"push":true},
             {"notification_type":"$BULLETIN","label":"Bulletin publié","description":"Un bulletin est disponible.",
              "category":"grades","mandatory":false,"locked_channels":[],"in_app":true,"email":$courrielBulletin,"push":true}],
             "categories":[{"code":"account","label":"Compte et sécurité"},{"code":"attendance","label":"Présences"},

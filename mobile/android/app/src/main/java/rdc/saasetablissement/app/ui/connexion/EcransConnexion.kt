@@ -1,8 +1,12 @@
 package rdc.saasetablissement.app.ui.connexion
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,11 +44,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -54,10 +62,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.IOException
+import kotlin.math.floor
 import rdc.saasetablissement.app.R
+import rdc.saasetablissement.app.domain.CodeQr
 import rdc.saasetablissement.app.domain.formats.Formats
 import rdc.saasetablissement.app.domain.modele.EtatSession
 import rdc.saasetablissement.app.domain.modele.Etablissement
+import rdc.saasetablissement.app.ui.LocalConteneur
 import rdc.saasetablissement.app.ui.composants.Bandeau
 import rdc.saasetablissement.app.ui.composants.BoutonPrincipal
 import rdc.saasetablissement.app.ui.composants.Champ
@@ -83,6 +95,7 @@ fun ParcoursConnexion(modele: ConnexionViewModel, session: EtatSession.Fermee) {
         EtapeConnexion.Identifiants -> EcranIdentifiants(
             etat = etat,
             session = session,
+            messageEnAttente = LocalConteneur.current.messageTouche.collectAsStateWithLifecycle().value != null,
             courriel = courriel,
             onCourriel = { courriel = it },
             onConnecter = { modele.connecter(courriel, it) },
@@ -154,7 +167,8 @@ private fun ColonneConnexion(
             color = Theme.couverture.encre,
             modifier = Modifier.weight(1f),
         )
-        Cahiers(Modifier.size(width = 88.dp, height = 64.dp))
+        // Décor : en grand texte, sa place revient au nom, qui se couperait sinon au milieu d'un mot.
+        if (LocalDensity.current.fontScale < 1.3f) Cahiers(Modifier.size(width = 88.dp, height = 64.dp))
     }
     Box(
         Modifier
@@ -220,6 +234,7 @@ private fun Cahiers(modifier: Modifier = Modifier) {
 private fun EcranIdentifiants(
     etat: EtatConnexion,
     session: EtatSession.Fermee,
+    messageEnAttente: Boolean,
     courriel: String,
     onCourriel: (String) -> Unit,
     onConnecter: (String) -> Unit,
@@ -234,6 +249,10 @@ private fun EcranIdentifiants(
     ColonneConnexion(titre = "Se connecter", erreur = etat.erreur?.texte) {
         if (session.interrompue && etat.erreur == null) {
             Bandeau("Votre session n'est plus valide. Connectez-vous à nouveau.", Ton.Alerte)
+            Spacer(Modifier.height(Espace.l))
+        }
+        if (messageEnAttente && etat.erreur == null) {
+            Bandeau("Votre message s'ouvrira après la connexion.", Ton.Info, icone = R.drawable.ic_notifications)
             Spacer(Modifier.height(Espace.l))
         }
         session.saisies?.let {
@@ -316,7 +335,7 @@ private fun EcranSecondFacteur(
 }
 
 @Composable
-private fun EcranActivationMfa(
+internal fun EcranActivationMfa(
     etat: EtatConnexion,
     etape: EtapeConnexion.ActivationMfa,
     onRecharger: () -> Unit,
@@ -352,6 +371,7 @@ private fun EcranActivationMfa(
                         "puis saisissez-y la clé ci-dessous.",
                 )
             }
+            AutreTelephone(cle.uri)
             Spacer(Modifier.height(Espace.l))
             Text("Clé à saisir manuellement", style = MaterialTheme.typography.labelLarge)
             SelectionContainer {
@@ -384,8 +404,48 @@ private fun EcranActivationMfa(
     }
 }
 
+/** Code à scanner, pour qui a son application d'authentification sur un autre téléphone. */
 @Composable
-private fun EcranCodesSecours(etat: EtatConnexion, codes: List<String>, onContinuer: () -> Unit) =
+private fun AutreTelephone(uri: String) {
+    val code = remember(uri) { CodeQr.de(uri) } ?: return
+    var affiche by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { affiche = !affiche }) {
+        Text(if (affiche) "Masquer le code QR" else "Utiliser un autre téléphone")
+    }
+    if (!affiche) return
+    Explication("Scannez ce code avec l'application d'authentification de l'autre téléphone.")
+    Canvas(
+        Modifier
+            .padding(vertical = Espace.s)
+            .size(232.dp)
+            .background(Color.White)
+            .semantics { contentDescription = "Code QR d'activation" },
+    ) {
+        // Quatre modules blancs autour, et des modules en pixels entiers : sans quoi un lecteur hésite.
+        val module = floor(size.minDimension / (code.taille + 8))
+        val marge = (size.minDimension - module * code.taille) / 2
+        for (y in 0 until code.taille) {
+            for (x in 0 until code.taille) {
+                if (code.noir(x, y)) drawRect(Color.Black, Offset(marge + x * module, marge + y * module), Size(module, module))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EcranCodesSecours(etat: EtatConnexion, codes: List<String>, onContinuer: () -> Unit) {
+    val contexte = LocalContext.current
+    var suite by remember { mutableStateOf<Pair<String, Ton>?>(null) }
+    // La personne choisit où ranger ce fichier : l'application n'en garde aucune copie.
+    val enregistrer = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { adresse ->
+        if (adresse != null) {
+            suite = if (ecrire(contexte, adresse, texteCodesSecours(codes))) {
+                "Vos codes sont enregistrés dans le fichier choisi." to Ton.Succes
+            } else {
+                "Le fichier n'a pas pu être écrit. Notez vos codes, ou partagez-les." to Ton.Danger
+            }
+        }
+    }
     ColonneConnexion(
         titre = "Vos codes de secours",
         explication = "Notez-les maintenant et gardez-les en lieu sûr : ils ne seront plus affichés. " +
@@ -399,7 +459,28 @@ private fun EcranCodesSecours(etat: EtatConnexion, codes: List<String>, onContin
                 }
             }
         }
-        Spacer(Modifier.height(Espace.xl))
+        Spacer(Modifier.height(Espace.l))
+        suite?.let { (texte, ton) -> Bandeau(texte, ton) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Espace.s)) {
+            TextButton(
+                onClick = {
+                    try {
+                        enregistrer.launch("codes-de-secours.txt")
+                    } catch (_: ActivityNotFoundException) {
+                        suite = "Ce téléphone ne permet pas de choisir un fichier. Partagez vos codes, ou notez-les." to Ton.Alerte
+                    }
+                },
+            ) { Text("Enregistrer dans un fichier") }
+            TextButton(
+                onClick = {
+                    val envoi = Intent(Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, texteCodesSecours(codes))
+                    contexte.startActivity(Intent.createChooser(envoi, null))
+                },
+            ) { Text("Partager") }
+        }
+        Spacer(Modifier.height(Espace.l))
         BoutonPrincipal(
             texte = "J'ai noté mes codes",
             onClick = onContinuer,
@@ -407,6 +488,18 @@ private fun EcranCodesSecours(etat: EtatConnexion, codes: List<String>, onContin
             texteEnCours = "Ouverture…",
         )
     }
+}
+
+internal fun texteCodesSecours(codes: List<String>): String =
+    "Codes de secours SaaS Établissement. Chacun ne sert qu'une fois.\n\n" + codes.joinToString("\n")
+
+private fun ecrire(contexte: Context, adresse: Uri, texte: String): Boolean = try {
+    contexte.contentResolver.openOutputStream(adresse)?.use { it.write(texte.toByteArray()) } != null
+} catch (_: IOException) {
+    false
+} catch (_: SecurityException) {
+    false
+}
 
 @Composable
 private fun EcranChoixEtablissement(
@@ -480,5 +573,5 @@ private fun EcranMotDePasseOublie(
 @Preview(showBackground = true, widthDp = 360, heightDp = 720)
 @Composable
 private fun ApercuIdentifiants() = SaasEtablissementTheme(sombre = false) {
-    EcranIdentifiants(EtatConnexion(), EtatSession.Fermee(), "", {}, {}, {})
+    EcranIdentifiants(EtatConnexion(), EtatSession.Fermee(), false, "", {}, {}, {})
 }

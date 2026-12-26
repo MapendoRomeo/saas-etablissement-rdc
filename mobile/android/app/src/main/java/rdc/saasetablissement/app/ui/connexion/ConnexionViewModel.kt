@@ -77,10 +77,12 @@ class ConnexionViewModel(private val session: DepotSession) : ViewModel() {
 
     fun chargerCleMfa() {
         val etape = _etat.value.etape as? EtapeConnexion.ActivationMfa ?: return
-        executer {
-            val cle = session.preparerMfa(etape.ticket)
-            _etat.update { it.copy(etape = etape.copy(cle = cle)) }
-        }
+        executer { obtenirCle(etape) }
+    }
+
+    private suspend fun obtenirCle(etape: EtapeConnexion.ActivationMfa) {
+        val cle = session.preparerMfa(etape.ticket)
+        _etat.update { it.copy(etape = etape.copy(cle = cle)) }
     }
 
     fun confirmerMfa(code: String) {
@@ -119,7 +121,7 @@ class ConnexionViewModel(private val session: DepotSession) : ViewModel() {
 
     fun recommencer() = _etat.update { EtatConnexion() }
 
-    private fun avancer(suite: SuiteConnexion) {
+    private suspend fun avancer(suite: SuiteConnexion) {
         val etape = when (suite) {
             is SuiteConnexion.SecondFacteur -> EtapeConnexion.SecondFacteur(suite.ticket)
             is SuiteConnexion.ActivationMfa -> EtapeConnexion.ActivationMfa(suite.ticket)
@@ -128,11 +130,8 @@ class ConnexionViewModel(private val session: DepotSession) : ViewModel() {
             is SuiteConnexion.Terminee -> EtapeConnexion.Identifiants
         }
         _etat.update { it.copy(etape = etape) }
-        if (etape is EtapeConnexion.ActivationMfa) chargerCleApres()
-    }
-
-    private fun chargerCleApres() {
-        viewModelScope.launch { chargerCleMfa() }
+        // Dans la même action : une seconde, demandée ici, serait refusée tant que celle-ci n'est pas finie.
+        if (etape is EtapeConnexion.ActivationMfa) obtenirCle(etape)
     }
 
     private fun executer(action: suspend () -> Unit) {

@@ -30,6 +30,19 @@ val urlApiRelease = reglage("saas.api.url.release", "SAAS_API_URL_RELEASE")
 
 val fichierCleSignature = reglage("saas.signature.fichier", "SAAS_SIGNATURE_FICHIER")
 
+// Identifiants publics du projet Firebase. Tous vides : l'application est construite sans
+// notifications sur l'écran du téléphone, et le dit.
+val firebase = mapOf(
+    "FIREBASE_PROJET" to reglage("saas.firebase.projet", "SAAS_FIREBASE_PROJET"),
+    "FIREBASE_APPLICATION" to reglage("saas.firebase.application", "SAAS_FIREBASE_APPLICATION"),
+    "FIREBASE_CLE_API" to reglage("saas.firebase.cleApi", "SAAS_FIREBASE_CLE_API"),
+    "FIREBASE_EXPEDITEUR" to reglage("saas.firebase.expediteur", "SAAS_FIREBASE_EXPEDITEUR"),
+)
+val firebaseManquants = firebase.filterValues { it == null }.keys
+if (firebaseManquants.isNotEmpty() && firebaseManquants.size < firebase.size) {
+    throw GradleException("Réglages Firebase incomplets : il manque ${firebaseManquants.joinToString { "SAAS_$it" }}.")
+}
+
 android {
     namespace = "rdc.saasetablissement.app"
     compileSdk = 37
@@ -42,6 +55,7 @@ android {
         targetSdk = 37
         versionCode = 2
         versionName = "0.2.0"
+        firebase.forEach { (nom, valeur) -> buildConfigField("String", nom, "\"${valeur.orEmpty()}\"") }
     }
 
     androidResources {
@@ -130,6 +144,7 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.biometric)
+    implementation(libs.firebase.messaging)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.ktor.client.core)

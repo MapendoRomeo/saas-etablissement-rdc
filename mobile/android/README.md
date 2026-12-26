@@ -52,6 +52,7 @@ variable d'environnement ou `local.properties`. Aucun n'est commité.
 | `saas.signature.alias` | `SAAS_SIGNATURE_ALIAS` | Alias de la clé |
 | `saas.signature.motDePasse` | `SAAS_SIGNATURE_MOT_DE_PASSE` | Mot de passe du magasin |
 | `saas.signature.motDePasseCle` | `SAAS_SIGNATURE_MOT_DE_PASSE_CLE` | Mot de passe de la clé |
+| `saas.firebase.*` | `SAAS_FIREBASE_*` | Projet Firebase, facultatif : [notifications](#notifications-sur-lécran-du-téléphone) |
 
 Sans réglage de signature, `assembleRelease` produit un APK **non signé**, non
 installable. La clé de production se crée une seule fois (`keytool -genkeypair`),
@@ -70,7 +71,8 @@ app/src/main/java/rdc/saasetablissement/app/
 │   ├── reseau/         client HTTP, erreurs typées, messages français par code stable
 │   ├── session/        connexion, rotation des jetons, Keystore
 │   ├── local/          base Room, copies chiffrées
-│   ├── synchro/        file de saisies, moteur d'envoi, WorkManager
+│   ├── synchro/        file de saisies, moteur d'envoi, copie préparée hors ligne, WorkManager
+│   ├── appareil/       ce qui dépend du téléphone : réseau, notifications, fichier à déposer
 │   └── depots/         lectures des modules métier
 ├── domain/             modèles, formats, navigation par rôle, fusion des saisies
 └── ui/                 écrans Compose, thème, composants
@@ -97,8 +99,14 @@ app/src/main/java/rdc/saasetablissement/app/
   minutes (`POST /downloads`), que le serveur revérifie et trace à l'usage. Le jeton de session
   n'y est pas joint, et une adresse étrangère à l'API n'est jamais suivie. Face à un serveur
   plus ancien, sans cette route, l'application garde le téléchargement direct.
-- Les fiches de paie, les motifs d'absence et les réglages de notification se lisent en ligne
-  seulement : rien n'en est écrit sur l'appareil (`Lecteur.enLigne`).
+- Les fiches de paie, les justificatifs, l'assiduité d'un élève lue par le personnel et les réglages
+  de notification se lisent en ligne seulement : rien n'en est écrit dans la base locale
+  (`Lecteur.enLigne`). Un PDF ouvert n'a qu'une copie de travail, supprimée avec son écran.
+  « Imprimer » la confie au service d'impression du téléphone ; sans ce service, le bouton n'existe pas.
+- Les documents du personnel aussi, liste comprise : un titre dit déjà la santé ou la situation d'un élève.
+  La photo d'un papier ne vit qu'en mémoire ([Documents de l'école](#documents-de-lécole)).
+- La photo d'un élève, facultative, se garde chiffrée avec les autres lectures et part avec elles : déconnexion, changement
+  d'école, accès retiré, ou photo que l'école a retirée.
 - Un document partagé par l'école se lit à une adresse signée de courte durée, sans que le
   jeton de session y soit envoyé, et en `https` seulement (sauf si l'API est elle-même en
   clair, en développement). Sa copie est supprimée à la fermeture de l'écran, et au
@@ -111,12 +119,38 @@ app/src/main/java/rdc/saasetablissement/app/
 | Sans réseau | Comportement |
 |---|---|
 | Consultation | Dernière réponse connue de chaque écran, avec sa date |
-| Appel et notes | Enregistrés sur le téléphone, envoyés au retour du réseau |
+| Appel (journée, demi-journée, cours) et notes | Enregistrés sur le téléphone, envoyés au retour du réseau |
+| Un jour jamais ouvert | Les classes, leurs élèves et ses propres cours sont là : l'appel se fait |
 | Finances | Lecture seule, même en ligne : aucune écriture n'existe dans l'application |
-| Fiches de paie, justificatifs, réglages de notification | En ligne seulement ; l'écran le dit |
+| Documents de l'école | En ligne seulement, lecture et ajout ; un envoi coupé se reprend d'un geste |
+| Photos des élèves | Celles déjà vues ; les autres gardent leurs initiales |
+| Fiches de paie, justificatifs, assiduité d'un élève (personnel), réglages de notification | En ligne seulement ; l'écran le dit |
 
-À l'ouverture, l'application télécharge la journée de l'enseignant, les listes de
-ses classes et ses trente dernières évaluations encore ouvertes.
+À l'ouverture, puis au plus toutes les demi-heures, l'application de qui fait l'appel ou saisit des
+notes prépare la suite (`DepotScolarite.preparerHorsLigne`) :
+
+- la journée, son emploi du temps et les cours du lendemain, par les lectures ordinaires ;
+- ce qui a changé dans ses classes, par `GET /sync/pull` (`CopieHorsLigne`) : classes, élèves,
+  évaluations, appels des trente derniers jours, notes. Le curseur est gardé avec la copie, par
+  école et par compte. Un enseignant tire tout ; un surveillant et la direction s'arrêtent aux
+  listes, car les pointages d'une école entière pèseraient trop.
+
+L'écran montre la plus récente des deux : la dernière réponse reçue ou la copie préparée, avec sa
+date. Si le serveur retire un accès (`revoked`), tout ce qui avait été consulté est effacé, puis la
+journée se relit. Face à un serveur sans cette route, l'application lit les listes et les trente
+dernières évaluations ouvertes, une à une.
+
+Hors ligne, un enseignant ne fait que l'appel de ses propres cours : le serveur refuserait celui d'un
+collègue au retour du réseau. Ce droit (`can_record`) suit la feuille jusqu'à son écran, car la copie du
+téléphone ne le connaît pas. Deux appels d'un même élève le même jour sont deux saisies : la clé porte
+la classe, la date, le type, la demi-journée et le créneau.
+
+« Présences » relit la date à chaque retour au premier plan. Un jour choisi, un matin ou un après-midi ne
+valent que le jour même : l'application laissée ouverte la veille s'ouvre sur aujourd'hui.
+
+Corriger un appel déjà validé, ou maintenir sa valeur devant celle d'un collègue, demande un motif,
+envoyé dans `reason` (BR-ATT-04). Un appel validé ne se rouvre jamais : une copie plus ancienne de sa
+feuille ne dispense pas du motif.
 
 Chaque saisie porte un identifiant unique, conservé jusqu'à la réponse du serveur :
 un renvoi ne crée jamais de doublon. Les envois passent par `POST /sync/push`, par
@@ -131,38 +165,103 @@ pourquoi, et les conflits avec les deux valeurs ; rien n'est tranché sans l'uti
 |---|---|
 | Enseignant | Accueil · Classes · Présences · Notes · Plus |
 | Parent | Accueil · Enfants · Paiements · Notifications · Profil |
-| Élève | Accueil · Notifications · Profil |
+| Élève | Accueil · Notes · Documents · Notifications · Profil |
 | Surveillance | Présences · Classes · Notifications · Profil |
 | Direction | Présences · Classes · Élèves · Notifications · Plus |
-| Autre rôle | Notifications · Profil |
+| Autre rôle | Accueil (son travail se fait sur le site) · Classes, s'il les lit · Notifications · Profil |
 
-Hors des onglets : « Plus » ou « Profil » mène à ses fiches de paie (tout membre du personnel)
-et au choix des notifications ; « Présences » aux justificatifs à traiter
-(`attendance.justify`) ; une classe à ses notes, en lecture, pour la direction.
+Hors des onglets : « Plus » ou « Profil » mène à ses fiches de paie (tout membre du personnel),
+au choix des notifications et au changement de mot de passe ; « Présences » aux justificatifs à
+traiter (`attendance.justify`) ; une classe à ses notes, en lecture, pour la direction ; « Classes » à
+la semaine d'un enseignant ou d'une salle, pour la direction et la surveillance ; un élève à sa classe
+et à son assiduité ; l'accueil de l'enseignant à toute sa semaine.
 
-Un onglet sans permission disparaît. Un compte qui cumule des rôles choisit son
+Les documents de l'école s'ouvrent depuis « Plus » ou « Profil », depuis l'accueil d'un comptable ou d'un bibliothécaire, et
+depuis la fiche d'un élève (« Documents », « Ajouter un document »). Il faut un rôle de l'équipe et `document.read` ; ajouter
+demande `document.upload`. Un parent ou un élève n'y a que ce que l'école partage avec lui, dans son propre espace.
+
+Un onglet sans permission disparaît, comme les rubriques d'un module que l'école n'a pas
+souscrit. Un compte qui cumule des rôles choisit son
 espace dans « Plus » ou « Profil ». À partir de 600 dp, un rail remplace la barre.
 
-## Notifications push : ce qui manque
+## Documents de l'école
 
-Les notifications se lisent dans l'application. **Aucun push n'est livré ni simulé.**
-Pour l'activer :
+`ui/documents/` : la liste (UX-DOC-01) et l'ajout (UX-DOC-02), au-dessus de `DepotDocuments`.
 
-1. créer un projet Firebase, y déclarer `rdc.saasetablissement.app` et fournir
-   `google-services.json` hors du dépôt ;
-2. ajouter `firebase-messaging` et le plugin `com.google.gms.google-services` ;
-3. ouvrir dans l'API l'enregistrement et le retrait d'un jeton d'appareil ;
-4. écrire une implémentation de `ServicePush` et la brancher dans `Conteneur` ;
-5. enregistrer le jeton à la connexion, le retirer à la déconnexion, et ouvrir les
-   notifications reçues par `destinationDe`, déjà utilisée par le centre de notifications.
+- **Liste** : recherche, filtre par type et par rattachement, toutes les pages ; pour chacun, de qui il est, sa date, son
+  état, et pourquoi il ne s'ouvre pas. Un cadenas « Réservé » marque l'identité, la santé, les contrats, les salaires, et
+  ce que son auteur a réservé. Une analyse en cours se relit seule jusqu'à son résultat. L'ouverture passe par la
+  visionneuse des documents partagés.
+- **Appareil photo** : ouvert dans l'application (`AppareilPhoto`, Camera2, sans bibliothèque), et non dans celle du
+  fabricant : la photo n'entre ni dans la galerie ni dans un fichier, et un petit téléphone n'arrête pas l'application
+  pour faire place à une autre. L'accord se demande au moment du geste ; refusé, il reste l'image et le PDF.
+- **Fichier** (`FichierADeposer`) : un PDF tel quel, ou une image redessinée en JPEG, droite, 2 400 points de côté au plus.
+  Redessinée, elle ne peut porter ni le lieu, ni l'appareil de la prise de vue. La taille admise est celle que donne
+  `GET /documents/settings`.
+- **Envoi** (`EnvoiDocument`) : l'API réserve une place, le fichier part à une adresse signée sans le jeton de session,
+  puis l'API vérifie ce qui est arrivé. Coupé, il reprend sur la même place : si le fichier était arrivé, il ne repart
+  pas ; si l'adresse a expiré, l'ancienne place est retirée d'abord. Quitter prévient, puis retire la place. Le réseau
+  perdu arrête l'envoi aussitôt, au lieu d'attendre le silence du serveur. Android peut arrêter une application en
+  arrière-plan : l'écran reste allumé pendant l'envoi, et le demande.
+- **Avancement** (`data/reseau/EnvoiSuivi.kt`) : le fichier se lit à mesure que la connexion le prend. `onUpload` de Ktor ne
+  convient pas : il met d'abord un mégaoctet de côté, et la barre serait pleine avant que rien ne soit parti.
+
+## Notifications sur l'écran du téléphone
+
+Firebase Cloud Messaging remet un message application fermée. **Le projet Firebase n'existe pas encore** :
+tout le chemin est écrit et testé sur la JVM, mais rien n'a été reçu sur un appareil. Sans réglages, Firebase
+n'est pas initialisé, aucune autorisation n'est demandée pour ces messages, et « Ce que je reçois » dit que le
+téléphone n'affiche rien application fermée. L'écran de synchronisation garde sa propre alerte, qui ne dépend
+pas de Firebase : une saisie refusée pendant que l'application est fermée.
+
+### Mettre en service
+
+1. Créer le projet et y déclarer `rdc.saasetablissement.app`
+   ([runbook](../../docs/runbooks/notifications-push.md) § 2) ; aussi `rdc.saasetablissement.app.debug`
+   pour essayer la variante de développement.
+2. Construire l'application avec ses quatre identifiants, publics. Il n'y a ni greffon ni
+   `google-services.json` dans le dépôt : la console donne ce fichier, on y lit les valeurs.
+
+| Propriété | Variable | Dans `google-services.json` |
+|---|---|---|
+| `saas.firebase.projet` | `SAAS_FIREBASE_PROJET` | `project_info.project_id` |
+| `saas.firebase.expediteur` | `SAAS_FIREBASE_EXPEDITEUR` | `project_info.project_number` |
+| `saas.firebase.application` | `SAAS_FIREBASE_APPLICATION` | `client_info.mobilesdk_app_id` |
+| `saas.firebase.cleApi` | `SAAS_FIREBASE_CLE_API` | `api_key.current_key` |
+
+Un groupe incomplet arrête la construction et nomme ce qui manque.
+
+### Comment cela marche
+
+- **Autorisation** : demandée une fois, depuis la liste des notifications ou « Ce que je reçois », après
+  une phrase qui dit à quoi elle sert, et seulement si l'école sait écrire à un téléphone Android. L'écran de
+  synchronisation, qui en a besoin pour son alerte, partage cette unique question. Refusée, l'application reste
+  entière ; les réglages du téléphone permettent de changer d'avis.
+- **Jeton** : créé après cet accord et une session ouverte, jamais avant. `InscriptionTelephone` l'envoie à
+  chaque connexion, changement d'école ou renouvellement, et le détruit à la déconnexion. Il n'est ni
+  journalisé, ni écrit par l'application.
+- **Affichage** : `ReceptionPush` retire à la bibliothèque l'affichage automatique, et `MessagesTelephone`
+  montre le titre figé du serveur, sur le canal de sa catégorie. L'écran verrouillé n'en montre qu'une version
+  sans détail. Sans session ouverte, rien ne s'affiche ; se déconnecter retire les messages présents,
+  changer d'école les garde.
+- **Toucher** : le message n'apporte qu'un identifiant. `OuvertureMessage` le relit avec la session, relit les
+  droits, puis ouvre la page par `destinationDe`. Session fermée : la page s'ouvre après la connexion. Autre
+  école : l'application la nomme et propose de l'ouvrir. Droit perdu : elle le dit. Des notes en cours de
+  saisie se retrouvent telles quelles dans leur onglet.
+- **Téléphone sans services Google** : il ne peut pas être inscrit, et « Ce que je reçois » le dit.
 
 ## Limites connues
 
-- `GET /sync/pull` n'est pas utilisé : la préparation hors ligne passe par les
-  lectures ordinaires, plus gourmandes en requêtes.
-- L'appel porte sur la journée (`session_type = daily`) ; les appels par demi-journée
-  ou par cours se font sur le web.
+- L'emploi du temps n'est pas dans `GET /sync/pull` : au-delà du lendemain, « Cours » se déduit de
+  l'emploi du temps gardé, donc seulement pour l'enseignant. L'appel de la journée et de la demi-journée
+  reste possible à tous.
+- Appels antérieurs à trente jours, et détail d'un appel jamais ouvert par un surveillant : en ligne.
+- Le second facteur s'active à la connexion quand l'école l'impose ; de soi-même, sur le site.
+- Les reçus d'encaissement du comptable se lisent sur le site.
 - Les évaluations se créent sur le web ; le mobile en saisit les notes.
 - Un parent ne dépose pas de justificatif : l'API le réserve à qui les traite (`attendance.justify`).
+- Si Android arrête l'application avant l'envoi, le type, l'élève et le nom choisis reviennent, pas la photo : elle n'est
+  écrite nulle part. Le serveur oublie seul une place jamais remplie, après un jour.
+- Un document se supprime sur le site ; la photo d'un élève s'y ajoute et s'y retire.
 - Hors MVP mobile : encaissement, tableau de bord de direction.
 - Aucun test instrumenté : les écrans sont vérifiés sur la JVM.

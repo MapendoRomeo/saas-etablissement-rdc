@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import rdc.saasetablissement.app.R
 import rdc.saasetablissement.app.data.reseau.ErreurApi
 import rdc.saasetablissement.app.data.reseau.enMessage
+import rdc.saasetablissement.app.domain.modele.CleAppel
 import rdc.saasetablissement.app.domain.modele.ContenuSaisie
 import rdc.saasetablissement.app.domain.modele.Saisie
 import rdc.saasetablissement.app.domain.modele.StatutSaisie
@@ -63,6 +64,18 @@ fun SuiviSaisie(saisie: Saisie) = when (saisie.statut) {
 /** Raison d'un refus, à partir du code stable renvoyé pour cette saisie. */
 fun motifRefus(saisie: Saisie): String {
     val code = saisie.erreur ?: return "raison inconnue."
+    val presence = saisie.contenu as? ContenuSaisie.Presence
+    if (presence != null && code == "FORBIDDEN" && presence.appel.typeSeance != CleAppel.COURS) {
+        return "cet appel revient à une autre personne ce jour-là, ou votre rôle ne le permet plus."
+    }
+    if (presence?.appel?.typeSeance == CleAppel.COURS) {
+        when (code) {
+            "FORBIDDEN" -> return "ce cours ne vous est pas affecté : vous pouvez lire son appel, pas le faire."
+            // Le créneau a pu quitter l'horaire de l'école depuis la saisie.
+            "NOT_FOUND", "VALIDATION_ERROR" ->
+                return "ce cours n'est plus à cette heure dans l'emploi du temps, ou l'élève n'est plus dans la classe."
+        }
+    }
     return MOTIFS[code] ?: ErreurApi.Refus(statut = 422, code = code).enMessage().texte
         .replaceFirstChar(Char::lowercase)
 }

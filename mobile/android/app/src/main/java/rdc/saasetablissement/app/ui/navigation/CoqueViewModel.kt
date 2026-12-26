@@ -18,8 +18,6 @@ import rdc.saasetablissement.app.domain.formats.Formats
 import rdc.saasetablissement.app.domain.modele.ProfilSession
 import rdc.saasetablissement.app.domain.modele.Saisie
 import rdc.saasetablissement.app.domain.modele.StatutSaisie
-import rdc.saasetablissement.app.domain.navigation.Espace
-import rdc.saasetablissement.app.domain.navigation.espacesDe
 
 data class ResumeSaisies(val aEnvoyer: Int = 0, val aTraiter: Int = 0) {
     companion object {
@@ -50,12 +48,14 @@ class CoqueViewModel(
     val erreurDroits: StateFlow<MessageErreur?> = _erreurDroits.asStateFlow()
 
     private var preparation = 0L
+    private var prepare = false
 
     init {
         // Au retour du réseau, les saisies partent sans intervention.
         viewModelScope.launch {
             conteneur.reseau.connecte.collectLatest { connecte -> if (connecte) reprendre() }
         }
+        viewModelScope.launch { conteneur.notificationsChangees.collect { compterNonLues() } }
     }
 
     /** À chaque retour au premier plan : droits, compteur, envoi, puis préparation hors ligne. */
@@ -82,9 +82,14 @@ class CoqueViewModel(
         val actuel = conteneur.session.profil ?: return
         val maintenant = conteneur.horloge.ecoule()
         val recente = preparation > 0 && maintenant - preparation < INTERVALLE_PREPARATION_MS
-        if (Espace.Enseignant in espacesDe(actuel) && !recente) {
-            preparation = maintenant
-            conteneur.scolarite.preparerHorsLigne(Formats.aujourdhui(conteneur.horloge.maintenant()))
+        if (!actuel.saisitHorsLigne || recente || prepare) return
+        prepare = true
+        try {
+            // Un essai sans réponse ne compte pas : le prochain retour du réseau recommence.
+            val faite = conteneur.scolarite.preparerHorsLigne(Formats.aujourdhui(conteneur.horloge.maintenant()))
+            if (faite) preparation = maintenant
+        } finally {
+            prepare = false
         }
     }
 

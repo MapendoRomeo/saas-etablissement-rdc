@@ -24,6 +24,8 @@ data class Enfant(
 @Serializable
 data class AlertesEnfant(
     @SerialName("absences_30d") val absences30Jours: Int = 0,
+    /** Part de ces absences relevée cours par cours. */
+    @SerialName("absent_lessons_30d") val cours30Jours: Int = 0,
     @SerialName("late_30d") val retards30Jours: Int = 0,
     @SerialName("unread_report_cards") val bulletinsNonLus: Int = 0,
     @SerialName("overdue_invoices") val facturesEnRetard: Int = 0,
@@ -87,6 +89,8 @@ data class TotalDevise(
     @SerialName("paid_minor") val paye: Long = 0,
     @SerialName("balance_minor") val solde: Long = 0,
     @SerialName("overdue_minor") val enRetard: Long = 0,
+    /** Versé d'avance, encore à utiliser : sans rapport avec les avoirs. */
+    @SerialName("credit_minor") val avance: Long = 0,
 )
 
 @Serializable
@@ -147,9 +151,17 @@ data class Remise(
     @SerialName("decided_at") val decideeA: String? = null,
     /** Mot de l'école, écrit pour la famille. */
     @SerialName("decision_note") val reponse: String? = null,
+    /** Ce que les factures de l'enfant ont déjà eu en moins grâce à elle. */
+    @SerialName("applied") val deduit: List<MontantDeduit> = emptyList(),
 ) {
     val accordee: Boolean get() = status == "approved"
 }
+
+@Serializable
+data class MontantDeduit(
+    @SerialName("amount_minor") val montant: Long,
+    @SerialName("currency") val devise: String,
+)
 
 @Serializable
 data class PaiementRecu(

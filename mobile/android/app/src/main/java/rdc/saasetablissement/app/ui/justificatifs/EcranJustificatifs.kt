@@ -32,6 +32,7 @@ import rdc.saasetablissement.app.ui.composants.Explication
 import rdc.saasetablissement.app.ui.composants.Initiales
 import rdc.saasetablissement.app.ui.composants.Ligne
 import rdc.saasetablissement.app.ui.composants.ListeLecture
+import rdc.saasetablissement.app.ui.composants.MessageFormulaire
 import rdc.saasetablissement.app.ui.composants.Page
 import rdc.saasetablissement.app.ui.composants.RETRAIT_PASTILLE
 import rdc.saasetablissement.app.ui.composants.Separateur
@@ -77,6 +78,9 @@ private fun ListeJustificatifs(etat: EtatJustificatifs, modele: JustificatifsVie
     Column(Modifier.padding(marges)) {
         etat.resultat?.let {
             Bandeau(it, Ton.Succes, Modifier.padding(horizontal = Espace.l, vertical = Espace.xs))
+        }
+        etat.echec?.let {
+            Bandeau(it, Ton.Danger, Modifier.padding(horizontal = Espace.l, vertical = Espace.xs))
         }
         ListeLecture(
             etat.liste, modele::charger, PaddingValues(),
@@ -124,7 +128,8 @@ private fun Decision(
         .verticalScroll(rememberScrollState())
         .padding(bottom = Espace.xl),
 ) {
-    etat.erreur?.let { Bandeau(it.texte, Ton.Danger, Modifier.padding(horizontal = Espace.l, vertical = Espace.xs)) }
+    // Écrit en entier : la barre du haut l'abrège, et deux frères ne diffèrent que par la fin.
+    Definition("Élève", justificatif.eleve.nom)
     Definition("Classe", justificatif.classe.nom)
     Definition("Absence", plage(justificatif))
     Definition("Motif", justificatif.motif)
@@ -153,6 +158,7 @@ private fun Decision(
             actif = etat.envoi == null,
             lignes = 2,
         )
+        etat.erreur?.let { MessageFormulaire(it.texte) }
         BoutonPrincipal(
             "Accepter le justificatif",
             { modele.decider(accepte = true) },
@@ -184,5 +190,5 @@ internal fun plage(justificatif: Justificatif): String {
 
 private fun effetAttendu(justificatif: Justificatif): String = when (val nombre = justificatif.absencesARegler) {
     0 -> "Aucune absence n'est encore relevée à ces dates. Celles que l'appel relèvera seront justifiées."
-    else -> "${Formats.compter(nombre, "absence sera justifiée", "absences seront justifiées")}."
+    else -> "${Formats.compter(nombre, "jour d'absence sera justifié", "jours d'absence seront justifiés")}."
 }

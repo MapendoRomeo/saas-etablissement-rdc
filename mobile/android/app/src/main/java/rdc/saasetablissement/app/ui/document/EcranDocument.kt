@@ -273,6 +273,17 @@ fun EcranDocument(type: TypeDocument, id: String, titre: String, onRetour: () ->
         onRetour = onRetour,
         actions = {
             val pret = etat as? EtatDocument.Pret
+            val pdf = pret?.contenu as? ContenuDocument.Pdf
+            val imprimante = remember(contexte) { imprimante(contexte) }
+            if (pdf != null && imprimante != null) {
+                IconButton(
+                    onClick = {
+                        imprimante.print(titre, ImpressionPdf(pdf.pages.fichier, pdf.pages.nombre), null)
+                    },
+                ) {
+                    Icon(painterResource(R.drawable.ic_imprimer), contentDescription = "Imprimer")
+                }
+            }
             if (pret != null) {
                 IconButton(onClick = { sansApplication = !partager(contexte, pret.fichier) }) {
                     Icon(painterResource(R.drawable.ic_partager), contentDescription = "Partager ou enregistrer")
