@@ -30,6 +30,7 @@ import {
   FormulaireDuplication,
   FormulaireJournee,
 } from "./horaires-formulaires";
+import { RegleHeures } from "./regle-heures";
 import type { Creneau, ListeCreneaux, Niveau } from "./types";
 
 const COMMUN = "commun";
@@ -278,20 +279,21 @@ function Semaine({ liste, gerable }: { liste: ListeCreneaux; gerable: boolean })
 export function Horaires() {
   const { peut } = usePermissions();
   const lecture = useLecture<ListeCreneaux>("/timetable/slots");
+  const gerable = peut("academic.timetable_slot.manage");
   return (
-    <SectionPage titre="Heures de cours">
-      <EtatLecture
-        lecture={lecture}
-        titreErreur="Les horaires n'ont pas pu être chargés."
-        chargement={<SkeletonTable rows={6} label="Chargement des horaires…" />}
-      >
-        {(liste) => (
-          <Semaine
-            liste={liste}
-            gerable={peut("academic.timetable_slot.manage")}
-          />
-        )}
-      </EtatLecture>
-    </SectionPage>
+    <>
+      <SectionPage titre="Heures de cours">
+        <EtatLecture
+          lecture={lecture}
+          titreErreur="Les horaires n'ont pas pu être chargés."
+          chargement={
+            <SkeletonTable rows={6} label="Chargement des horaires…" />
+          }
+        >
+          {(liste) => <Semaine liste={liste} gerable={gerable} />}
+        </EtatLecture>
+      </SectionPage>
+      <RegleHeures gerable={gerable} />
+    </>
   );
 }

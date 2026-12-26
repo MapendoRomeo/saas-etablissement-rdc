@@ -23,17 +23,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { lienFeuille } from "@/features/attendance/appels-du-jour";
 import {
   ETATS_FEUILLE,
   STATUTS,
   decrireStatut,
+  nommerAbsences,
   nommerSeance,
   plage,
   pluriel,
   resumer,
   taux,
 } from "@/features/attendance/libelles";
+import { lienFeuille } from "@/features/attendance/liens";
 import { useParametresUrl } from "@/features/attendance/parametres-url";
 import type {
   AssiduiteClasse,
@@ -102,6 +103,13 @@ function ChampsPeriode() {
   );
 }
 
+const titre = (texte: string) => texte.charAt(0).toUpperCase() + texte.slice(1);
+
+const queDesCours = (bilan: Bilan) => {
+  const cours = bilan.absent_lessons + bilan.justified_lessons;
+  return cours > 0 && cours === bilan.absent + bilan.justified;
+};
+
 function ChiffresAssiduite({ bilan }: { bilan: Bilan }) {
   const base = `sur ${pluriel(bilan.total, "statut validé", "statuts validés")}`;
   return (
@@ -109,11 +117,19 @@ function ChiffresAssiduite({ bilan }: { bilan: Bilan }) {
       <ChiffresCles
         chiffres={[
           { libelle: "Taux d'assiduité", valeur: taux(bilan.rate), contexte: base },
-          { libelle: "Absences", valeur: bilan.absent, contexte: "non justifiées" },
           {
-            libelle: "Absences justifiées",
+            libelle: titre(
+              nommerAbsences(bilan.absent, bilan.absent_lessons, "non justifié"),
+            ),
+            valeur: bilan.absent,
+            contexte: "sans justificatif accepté",
+          },
+          {
+            libelle: titre(
+              nommerAbsences(bilan.justified, bilan.justified_lessons, "justifié"),
+            ),
             valeur: bilan.justified,
-            contexte: "avec un justificatif accepté ou notées à l'appel",
+            contexte: "par un justificatif accepté ou dès l'appel",
           },
           { libelle: "Retards", valeur: bilan.late, contexte: "comptés présents" },
         ]}
@@ -216,7 +232,7 @@ function Classe({ classe }: { classe: RefClasse }) {
                 lignes={donnees.items}
                 cle={(ligne) => ligne.enrollment_id}
                 href={(ligne) => lienEleve(ligne.student.id)}
-                colonnes={COLONNES_ELEVES}
+                colonnes={colonnesEleves(queDesCours(donnees.summary))}
               />
             ) : (
               <EmptyState title="Aucun élève sur cette période." />
@@ -249,7 +265,10 @@ function Classe({ classe }: { classe: RefClasse }) {
   );
 }
 
-const COLONNES_ELEVES: Colonne<AssiduiteClasse["items"][number]>[] = [
+const colonnesEleves = (
+  /** Ce que comptent les absences de la classe. */
+  parCours: boolean,
+): Colonne<AssiduiteClasse["items"][number]>[] => [
   {
     cle: "eleve",
     titre: "Élève",
@@ -269,14 +288,14 @@ const COLONNES_ELEVES: Colonne<AssiduiteClasse["items"][number]>[] = [
   },
   {
     cle: "absent",
-    titre: "Absences",
+    titre: parCours ? "Cours manqués" : "Absences",
     alignement: "droite",
     mobile: "precision",
     rendu: (l) => l.summary.absent,
   },
   {
     cle: "justified",
-    titre: "Justifiées",
+    titre: parCours ? "Justifiés" : "Justifiées",
     alignement: "droite",
     mobile: "precision",
     rendu: (l) => l.summary.justified,
@@ -408,6 +427,12 @@ function Historique({ donnees }: { donnees: HistoriqueEleve }) {
           />
           <ChampsPeriode />
         </div>
+        {records.some(({ counted }) => !counted) ? (
+          <p className="max-w-texte text-small text-texte-2">
+            Une journée ne se compte qu&apos;une fois. Quand l&apos;appel de la
+            journée a été fait, les cours du même jour restent ici, hors total.
+          </p>
+        ) : null}
         {periodeInvalide ? null : records.length > 0 ? (
           <Tableau
             legende={`Appels validés de ${student.display_name}`}
@@ -432,7 +457,18 @@ function Historique({ donnees }: { donnees: HistoriqueEleve }) {
 
 const COLONNES_APPELS: Colonne<HistoriqueEleve["records"][number]>[] = [
   { cle: "date", titre: "Date", rendu: (a) => formatDate(a.date) },
-  { cle: "seance", titre: "Moment", rendu: nommerSeance },
+  {
+    cle: "seance",
+    titre: "Moment",
+    rendu: (a) => (
+      <>
+        {nommerSeance(a)}
+        {a.counted ? null : (
+          <span className="text-texte-2"> · hors total</span>
+        )}
+      </>
+    ),
+  },
   {
     cle: "classe",
     titre: "Classe",

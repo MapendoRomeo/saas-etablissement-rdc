@@ -382,3 +382,102 @@ async fn un_autre_etablissement_ne_voit_et_ne_modifie_rien() {
         (StatusCode::CONFLICT, &json!("NO_ACTIVE_YEAR"))
     );
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_remplacant_apparait_a_ses_dates_sans_changer_la_grille() {
+    let essai = Essai::nouveau().await;
+    let ecole = &essai.ecole;
+    let creneaux = essai.horaire().await;
+    let maths = ecole.cours_a[0];
+    // Les mathématiques lundi et mardi ; Joël remplace Grâce le prochain lundi seulement.
+    for creneau in [creneaux[0], creneaux[3]] {
+        essai.pose(ecole.classe_a, creneau, maths, None).await;
+    }
+    essai.publier(ecole.classe_a).await;
+    let (joel, joel_id) = essai.banc.enseignant("Mwamba", "Joël", "ENS-C").await;
+    let aujourd_hui = essai.banc.jour(0).await;
+    let lundi = (7 - i64::from(chrono::Datelike::weekday(&aujourd_hui).num_days_from_monday())) % 7;
+    essai
+        .banc
+        .remplacer(
+            (ecole.classe_a, Some(maths)),
+            ecole.enseignant_id,
+            joel_id,
+            (lundi, lundi),
+        )
+        .await;
+
+    let noms = |vue: &Value| -> Vec<(i64, String)> {
+        vue["entries"]
+            .as_array()
+            .expect("cours")
+            .iter()
+            .map(|cours| {
+                (
+                    cours["day_of_week"].as_i64().unwrap_or_default(),
+                    cours["teacher"]["display_name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect()
+    };
+    let classe = essai
+        .reussir("GET", &format!("/classes/{}", ecole.classe_a), None)
+        .await;
+    assert_eq!(
+        noms(&classe),
+        [
+            (1, "Mwamba Joël (remplacement)".to_string()),
+            (2, "Kalala Grâce".to_string())
+        ]
+    );
+    let du_lundi = &classe["entries"][0]["replaces"];
+    assert_eq!(du_lundi["display_name"], "Kalala Grâce");
+    assert_eq!(
+        du_lundi["until"],
+        json!(essai.banc.jour(lundi).await),
+        "{du_lundi}"
+    );
+    assert_eq!(classe["entries"][1]["replaces"], Value::Null);
+
+    // Chacun voit sa semaine : le lundi chez Joël, le mardi chez Grâce.
+    let (_, sienne) = essai.appel("GET", "/me", &joel, None).await;
+    assert_eq!(
+        noms(&sienne),
+        [(1, "Mwamba Joël (remplacement)".to_string())]
+    );
+    assert_eq!(sienne["planned_hours"], "1");
+    let (_, sienne) = essai.appel("GET", "/me", &ecole.enseignant, None).await;
+    assert_eq!(noms(&sienne), [(2, "Kalala Grâce".to_string())]);
+    assert_eq!(nombre(&sienne["replaced_entries"]), 1);
+    assert_eq!(sienne["replaced_entries"][0]["day_of_week"], 1);
+
+    // Sans cours à lui, Joël figure parmi les enseignants dont la direction ouvre la semaine.
+    let ensemble = essai.reussir("GET", "/overview", None).await;
+    let enseignants: Vec<&Value> = ensemble["teachers"]
+        .as_array()
+        .expect("enseignants")
+        .iter()
+        .map(|enseignant| &enseignant["display_name"])
+        .collect();
+    assert!(
+        enseignants.contains(&&json!("Mwamba Joël")),
+        "{enseignants:?}"
+    );
+
+    // La grille enregistrée n'a pas bougé : le brouillon suivant repart de Grâce.
+    let brouillon = essai
+        .pose(ecole.classe_a, creneaux[1], ecole.cours_a[2], None)
+        .await;
+    let de_maths: Vec<&Value> = brouillon["entries"]
+        .as_array()
+        .expect("cours")
+        .iter()
+        .filter(|cours| cours["class_subject_id"] == json!(maths))
+        .map(|cours| &cours["teacher"]["display_name"])
+        .collect();
+    assert_eq!(de_maths, ["Kalala Grâce", "Kalala Grâce"], "{brouillon}");
+}

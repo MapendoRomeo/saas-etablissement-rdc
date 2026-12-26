@@ -40,6 +40,10 @@ pub struct Saisie {
     period_id: Option<Uuid>,
     /// Version du brouillon affiché, pour refuser une grille périmée.
     version: Option<i64>,
+    /// La personne a lu quels autres brouillons prennent déjà cet enseignant ou
+    /// cette salle, et garde sa place.
+    #[serde(default)]
+    confirm_conflicts: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,11 +53,29 @@ pub struct FiltreVersion {
     pub period_id: Option<Uuid>,
 }
 
-pub fn refus_conflit(conflits: &[&Conflit]) -> ErreurApi {
+/// Refus qui nomme chaque conflit : le cours, la classe et l'heure en cause.
+pub fn refus_conflit(code: &'static str, conflits: &[&Conflit]) -> ErreurApi {
     let messages: Vec<String> = conflits.iter().map(|c| c.message()).collect();
-    ErreurApi::conflit("TIMETABLE_CONFLICT", messages.join(" ")).avec_donnees(json!({
-        "conflicts": conflits.iter().map(|c| c.json()).collect::<Vec<_>>(),
-    }))
+    let (resume, details) = match &messages[..] {
+        [seul] => (seul.clone(), Vec::new()),
+        _ => (
+            format!("{} conflits sont à régler.", messages.len()),
+            messages,
+        ),
+    };
+    ErreurApi::conflit(code, resume)
+        .avec_details(details)
+        .avec_donnees(json!({
+            "conflicts": conflits.iter().map(|c| c.json()).collect::<Vec<_>>(),
+        }))
+}
+
+/// Garde au journal les conflits que la personne a confirmés.
+pub fn noter_confirmes<'a>(trace: &mut Value, conflits: impl IntoIterator<Item = &'a Conflit>) {
+    let messages: Vec<String> = conflits.into_iter().map(Conflit::message).collect();
+    if !messages.is_empty() {
+        trace["confirmed_conflicts"] = json!(messages);
+    }
 }
 
 /// Nom de la période dans le journal ; `null` pour toute l'année.
@@ -284,12 +306,17 @@ pub async fn planifier(
     // la création du brouillon.
     let apres = cours_de_la_version(&mut op, tenant_id, brouillon.id).await?;
     let conflits = conflits::du_brouillon(&mut op, tenant_id, &apres).await?;
-    let bloquants: Vec<&Conflit> = conflits
+    let (bloquants, a_confirmer): (Vec<&Conflit>, Vec<&Conflit>) = conflits
         .iter()
-        .filter(|c| c.bloquant() && poses.iter().any(|pose| c.concerne(pose.id)))
-        .collect();
+        .filter(|c| poses.iter().any(|pose| c.concerne(pose.id)))
+        .partition(|c| c.bloquant());
     if !bloquants.is_empty() {
-        return Err(refus_conflit(&bloquants));
+        return Err(refus_conflit("TIMETABLE_CONFLICT", &bloquants));
+    }
+    // À la rentrée, toutes les grilles sont des brouillons : la place prise dans
+    // une autre se dit avant d'enregistrer, pas le jour de la publication.
+    if !a_confirmer.is_empty() && !saisie.confirm_conflicts {
+        return Err(refus_conflit("DRAFT_CONFLICT", &a_confirmer));
     }
 
     let decrire = |cours: &[Cours], ids: &[Uuid]| -> Value {
@@ -302,12 +329,14 @@ pub async fn planifier(
         })
     };
     let posees: Vec<Uuid> = poses.iter().map(|pose| pose.id).collect();
+    let mut ecrit = decrire(&apres, &posees);
+    noter_confirmes(&mut ecrit, a_confirmer);
     op.auditer(
         "timetable.entry_saved",
         "timetable_entry",
         Some(posees[0]),
         Some(&decrire(&avant, &liberes)),
-        Some(&decrire(&apres, &posees)),
+        Some(&ecrit),
     )
     .await?;
     let vue = vue_classe(&mut op, &classe, periode.as_ref(), Some(&brouillon), true).await?;

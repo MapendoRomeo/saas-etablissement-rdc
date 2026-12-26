@@ -3,10 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use axum::http::StatusCode;
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use socle::{ErreurApi, Operation};
+use socle::perimetre::{charger_au, cours_remplaces};
+use socle::{ErreurApi, Operation, Perimetre};
 use uuid::Uuid;
 
 pub const NOTE_MAX: usize = 500;
@@ -116,6 +118,8 @@ pub struct Feuille {
     pub half_day: Option<String>,
     pub time_slot_id: Option<Uuid>,
     pub slot_label: Option<String>,
+    pub start_time: Option<NaiveTime>,
+    pub end_time: Option<NaiveTime>,
     pub class_subject_id: Option<Uuid>,
     pub subject_name: Option<String>,
     pub status: String,
@@ -130,9 +134,9 @@ macro_rules! sql_feuille {
     ($suite:literal) => {
         concat!(
             "SELECT f.id, f.class_id, c.display_name AS class_name, f.session_date, f.session_type,
-                    f.half_day, f.time_slot_id, t.label AS slot_label, f.class_subject_id,
-                    m.name AS subject_name, f.status, f.taken_by, f.taken_at, f.submitted_at,
-                    f.locked_at, f.version
+                    f.half_day, f.time_slot_id, t.label AS slot_label, t.start_time, t.end_time,
+                    f.class_subject_id, m.name AS subject_name, f.status, f.taken_by, f.taken_at,
+                    f.submitted_at, f.locked_at, f.version
              FROM attendance_sessions f
              JOIN classes c ON c.tenant_id = f.tenant_id AND c.id = f.class_id
              LEFT JOIN time_slots t ON t.tenant_id = f.tenant_id AND t.id = f.time_slot_id
@@ -217,12 +221,134 @@ async fn chercher_feuille(
     .await?)
 }
 
-fn feuille_introuvable() -> ErreurApi {
+pub fn feuille_introuvable() -> ErreurApi {
     ErreurApi::introuvable("Cette feuille d'appel est introuvable.")
 }
 
 pub fn classe_introuvable() -> ErreurApi {
     ErreurApi::introuvable("Cette classe est introuvable.")
+}
+
+/// Qui fait l'appel (FR-TCH-008, BR-TCH-03, FR-ATT-006). Celui d'un cours revient à
+/// l'enseignant affecté à ce cours, au titulaire de la classe et aux rôles qui la
+/// couvrent en entier ; un enseignant d'une autre matière le lit sans y toucher.
+/// `cours` est vide quand l'emploi du temps n'en prévoyait aucun à cette heure.
+fn fait_l_appel(perimetre: &Perimetre, classe: Uuid, seance: &str, cours: Option<Uuid>) -> bool {
+    if seance != TypeSeance::Course.code() {
+        return perimetre.couvre_classe(classe);
+    }
+    perimetre.complet
+        || perimetre.classes.contains(&classe)
+        || cours.is_some_and(|cours| perimetre.couvre_cours(cours))
+}
+
+/// Droit d'écrire l'appel d'un jour avec une permission : celui d'aujourd'hui et, pour
+/// un autre jour, celui de ce jour-là (BR-TCH-04). Un remplaçant ne fait l'appel que de
+/// ses dates ; la personne remplacée laisse celles où un autre tenait sa classe.
+pub struct DroitDAppel {
+    actuel: Perimetre,
+    ce_jour: Option<Perimetre>,
+    /// Ses cours que quelqu'un d'autre assure en ce moment, pour le dire au refus.
+    remplaces: Vec<Uuid>,
+}
+
+impl DroitDAppel {
+    pub async fn charger(
+        op: &mut Operation<'_>,
+        permission: &str,
+        date: NaiveDate,
+    ) -> Result<Self, ErreurApi> {
+        let actuel = op.perimetre(permission).await?;
+        let (tenant, compte) = (op.acteur.tenant_id(), op.acteur.user_id());
+        let ce_jour = if actuel.complet || date == aujourd_hui(op).await? {
+            None
+        } else {
+            Some(charger_au(op, tenant, compte, permission, Some(date)).await?)
+        };
+        let remplaces = if actuel.complet {
+            Vec::new()
+        } else {
+            cours_remplaces(op, tenant, compte).await?
+        };
+        Ok(Self {
+            actuel,
+            ce_jour,
+            remplaces,
+        })
+    }
+
+    /// La classe est `introuvable` pour qui ne la voit pas ; qui en lit les appels sans
+    /// les faire, comme un enseignant pendant qu'on le remplace, l'apprend clairement.
+    pub async fn exiger_classe(
+        &self,
+        op: &mut Operation<'_>,
+        classe: Uuid,
+        introuvable: fn() -> ErreurApi,
+    ) -> Result<(), ErreurApi> {
+        if self.actuel.couvre_classe(classe) {
+            return Ok(());
+        }
+        let lisible = op.perimetre("attendance.read").await?;
+        Err(if lisible.couvre_classe(classe) {
+            appel_d_un_autre()
+        } else {
+            introuvable()
+        })
+    }
+
+    pub fn permet(&self, classe: Uuid, seance: &str, cours: Option<Uuid>) -> bool {
+        self.exiger(classe, seance, cours).is_ok()
+    }
+
+    pub fn exiger(&self, classe: Uuid, seance: &str, cours: Option<Uuid>) -> Result<(), ErreurApi> {
+        if !fait_l_appel(&self.actuel, classe, seance, cours) {
+            let remplace = cours.is_some_and(|cours| self.remplaces.contains(&cours));
+            return Err(if remplace {
+                cours_remplace()
+            } else {
+                cours_non_affecte()
+            });
+        }
+        match &self.ce_jour {
+            Some(ce_jour) if !fait_l_appel(ce_jour, classe, seance, cours) => {
+                Err(appel_d_un_autre())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Date du jour dans le fuseau de l'établissement.
+pub async fn aujourd_hui(op: &mut Operation<'_>) -> Result<NaiveDate, ErreurApi> {
+    Ok(
+        sqlx::query_scalar("SELECT (now() AT TIME ZONE timezone)::date FROM tenant_courant()")
+            .fetch_one(&mut **op)
+            .await?,
+    )
+}
+
+fn appel_d_un_autre() -> ErreurApi {
+    ErreurApi::nouvelle(
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
+        "Cet appel revient à une autre personne ce jour-là : vous pouvez le lire, pas le faire.",
+    )
+}
+
+fn cours_remplace() -> ErreurApi {
+    ErreurApi::nouvelle(
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
+        "Quelqu'un vous remplace en ce moment : vous pouvez lire cet appel, pas le faire.",
+    )
+}
+
+fn cours_non_affecte() -> ErreurApi {
+    ErreurApi::nouvelle(
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
+        "Ce cours ne vous est pas affecté : vous pouvez lire son appel, pas le faire.",
+    )
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -320,12 +446,16 @@ impl Cadre {
 }
 
 /// Retrouve la feuille ou la crée ; `true` si elle vient d'être créée. Deux
-/// créations simultanées aboutissent à la même feuille.
+/// créations simultanées aboutissent à la même feuille. `droit` est celui
+/// d'`attendance.create` ce jour-là : la feuille d'un collègue ne s'ouvre pas.
 pub async fn trouver_ou_creer(
     op: &mut Operation<'_>,
     cle: &CleSeance,
+    droit: &DroitDAppel,
 ) -> Result<(Feuille, bool), ErreurApi> {
+    let seance = cle.session_type.code();
     if let Some(feuille) = chercher_feuille(op, cle).await? {
+        droit.exiger(cle.class_id, seance, feuille.class_subject_id)?;
         return Ok((feuille, false));
     }
     let cadre = Cadre::charger(op, cle.class_id, cle.date).await?;
@@ -334,6 +464,10 @@ pub async fn trouver_ou_creer(
         Some(creneau) => cours_du_creneau(op, cle, creneau).await?,
         None => None,
     };
+    droit.exiger(cle.class_id, seance, cours)?;
+    if let Some(feuille) = feuille_avant_decalage(op, cle, cours).await? {
+        return Ok((feuille, false));
+    }
     let (tenant, auteur) = (op.acteur.tenant_id(), op.acteur.user_id());
     let creee: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO attendance_sessions
@@ -375,6 +509,30 @@ pub async fn trouver_ou_creer(
     Ok((feuille, creee.is_some()))
 }
 
+/// Feuille du même cours, ouverte avant que l'école ne décale ses heures : un
+/// téléphone resté hors ligne n'en ouvre pas une seconde, qui compterait double.
+async fn feuille_avant_decalage(
+    op: &mut Operation<'_>,
+    cle: &CleSeance,
+    cours: Option<Uuid>,
+) -> Result<Option<Feuille>, ErreurApi> {
+    let tenant = op.acteur.tenant_id();
+    Ok(sqlx::query_as(sql_feuille!(
+        "JOIN time_slots n ON n.tenant_id = f.tenant_id AND n.id = $5
+              AND n.start_time < t.end_time AND t.start_time < n.end_time
+         WHERE f.tenant_id = $1 AND f.class_id = $2 AND f.session_date = $3
+           AND f.class_subject_id = $4
+         ORDER BY f.taken_at LIMIT 1 FOR UPDATE OF f"
+    ))
+    .bind(tenant)
+    .bind(cle.class_id)
+    .bind(cle.date)
+    .bind(cours)
+    .bind(cle.slot_id)
+    .fetch_optional(&mut **op)
+    .await?)
+}
+
 /// Cours planifié sur le créneau dans l'emploi du temps publié, s'il existe.
 async fn cours_du_creneau(
     op: &mut Operation<'_>,
@@ -382,23 +540,28 @@ async fn cours_du_creneau(
     creneau: Uuid,
 ) -> Result<Option<Uuid>, ErreurApi> {
     let tenant = op.acteur.tenant_id();
-    let jour_conforme: Option<bool> = sqlx::query_scalar(
-        "SELECT day_of_week = extract(isodow FROM $3::date) FROM time_slots
-         WHERE tenant_id = $1 AND id = $2 AND active",
+    let creneau_vu: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT active, day_of_week = extract(isodow FROM $3::date) FROM time_slots
+         WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant)
     .bind(creneau)
     .bind(cle.date)
     .fetch_optional(&mut **op)
     .await?;
-    match jour_conforme {
+    match creneau_vu {
         None => return Err(ErreurApi::introuvable("Ce créneau est introuvable.")),
-        Some(false) => {
+        Some((false, _)) => {
+            return Err(ErreurApi::introuvable(
+                "L'horaire de l'école a changé : relisez les cours du jour.",
+            ));
+        }
+        Some((true, false)) => {
             return Err(ErreurApi::validation(vec![
                 "slot_id : ce créneau n'a pas lieu ce jour-là.".to_string(),
             ]));
         }
-        Some(true) => {}
+        Some((true, true)) => {}
     }
     Ok(sqlx::query_scalar(
         "SELECT x.class_subject_id
@@ -455,6 +618,11 @@ pub async fn auteurs(
         .into_iter()
         .map(|(id, label)| (id, json!({ "user_id": id, "label": label })))
         .collect())
+}
+
+/// « 07:30 ».
+pub fn heure(heure: NaiveTime) -> String {
+    heure.format("%H:%M").to_string()
 }
 
 const MOIS: [&str; 12] = [

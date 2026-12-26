@@ -24,7 +24,6 @@ import {
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { Initiales } from "@/components/patterns/initiales";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
@@ -40,10 +39,11 @@ import {
   STATUTS,
   decrireStatut,
   jourLong,
-  nommerSeance,
   pluriel,
   resumer,
+  situerSeance,
 } from "@/features/attendance/libelles";
+import { lienJournee } from "@/features/attendance/liens";
 import { RegistreClasse } from "@/features/attendance/registre";
 import type {
   Conflit,
@@ -51,6 +51,7 @@ import type {
   LigneFeuille,
   StatutPresence,
 } from "@/features/attendance/types";
+import { PhotoEleve, usePhotosDeClasse } from "@/features/eleves/photo-eleve";
 import { ErreurApi, useEcriture, useInvalider, useLecture } from "@/lib/api/requetes";
 import { formatDateHeure, formatTime } from "@/lib/format";
 
@@ -136,12 +137,16 @@ function Contenu({ feuille }: { feuille: Feuille }) {
   >(null);
   const refConflits = React.useRef<HTMLDivElement>(null);
   const invalider = useInvalider();
+  const photos = usePhotosDeClasse(feuille.class.id);
 
   const enregistrer = useEcriture<Envoi, Feuille>({
     methode: "PUT",
     chemin: `${chemin}/records`,
     invalide: ["/attendance"],
   });
+  const trancher = useEcriture<
+    Partial<LigneEnvoyee> & { decision: "server" | "client" }
+  >({ chemin: `${chemin}/conflicts` });
   const valider = useEcriture<void, Feuille>({
     chemin: `${chemin}/submit`,
     invalide: ["/attendance"],
@@ -261,6 +266,30 @@ function Contenu({ feuille }: { feuille: Feuille }) {
     }
   }
 
+  /**
+   * Le choix entre les deux saisies s'écrit au journal, quel qu'il soit. Sans cette
+   * trace (réseau coupé), le conflit reste à régler.
+   */
+  async function regler(id: string, decision: "server" | "client") {
+    const trouvee = lignes.find(({ ligne }) => ligne.enrollment_id === id);
+    const mienne = saisies[id];
+    if (trouvee && mienne) {
+      const envoi: Partial<LigneEnvoyee> = enEnvoi(trouvee.ligne, mienne);
+      delete envoi.version;
+      try {
+        await trancher.mutateAsync({ ...envoi, decision });
+      } catch {
+        return; // L'échec s'affiche dans la page.
+      }
+    }
+    if (decision === "server") {
+      setSaisies((avant) =>
+        Object.fromEntries(Object.entries(avant).filter(([cle]) => cle !== id)),
+      );
+    }
+    setConflits((avant) => avant.filter((c) => c.enrollment_id !== id));
+  }
+
   async function validerAppel(completer: boolean) {
     if (!pretAEnvoyer()) return;
     try {
@@ -274,7 +303,7 @@ function Contenu({ feuille }: { feuille: Feuille }) {
   }
 
   // Un conflit a son propre panneau, où il se règle.
-  const echec = [valider.error, enregistrer.error].find(
+  const echec = [valider.error, enregistrer.error, trancher.error].find(
     (erreur) => erreur && erreur.code !== "VERSION_CONFLICT",
   );
 
@@ -282,11 +311,12 @@ function Contenu({ feuille }: { feuille: Feuille }) {
     <>
       <EntetePage
         titre={feuille.class.display_name}
+        parent={{ href: lienJournee(feuille), libelle: "Présences" }}
         contexte={[
           <span key="jour" className="first-letter:uppercase">
             {jourLong(feuille.date)}
           </span>,
-          nommerSeance(feuille),
+          ...situerSeance(feuille),
           // En saisie, le bilan est dans la barre basse.
           saisissable
             ? pluriel(feuille.records.length, "élève", "élèves")
@@ -345,17 +375,9 @@ function Contenu({ feuille }: { feuille: Feuille }) {
           conflits={conflits}
           lignes={feuille.records}
           saisies={saisies}
-          surServeur={(id) => {
-            setSaisies((avant) =>
-              Object.fromEntries(
-                Object.entries(avant).filter(([cle]) => cle !== id),
-              ),
-            );
-            setConflits((avant) => avant.filter((c) => c.enrollment_id !== id));
-          }}
-          surSaisie={(id) =>
-            setConflits((avant) => avant.filter((c) => c.enrollment_id !== id))
-          }
+          occupe={trancher.isPending}
+          surServeur={(id) => void regler(id, "server")}
+          surSaisie={(id) => void regler(id, "client")}
         />
       ) : null}
 
@@ -396,7 +418,9 @@ function Contenu({ feuille }: { feuille: Feuille }) {
             legende={`Appel de ${feuille.class.display_name}`}
             lignes={appelables.map(({ ligne, retenue }) => ({
               id: ligne.enrollment_id,
+              eleve: ligne.student.id,
               nom: ligne.student.display_name,
+              photo: photos.get(ligne.student.id),
               detail: ligne.student.matricule,
               statut: retenue?.status ?? null,
               erreur:
@@ -647,6 +671,7 @@ function Consultation({ feuille }: { feuille: Feuille }) {
 }
 
 function TableauPresences({ feuille }: { feuille: Feuille }) {
+  const photos = usePhotosDeClasse(feuille.class.id);
   return (
     <Tableau
       legende={`Présences de ${feuille.class.display_name}`}
@@ -659,7 +684,12 @@ function TableauPresences({ feuille }: { feuille: Feuille }) {
           titre: "Élève",
           rendu: (ligne) => (
             <span className="flex items-center gap-3">
-              <Initiales nom={ligne.student.display_name} taille="sm" />
+              <PhotoEleve
+                id={ligne.student.id}
+                nom={ligne.student.display_name}
+                version={photos.get(ligne.student.id)}
+                taille="sm"
+              />
               <span className="min-w-0">{ligne.student.display_name}</span>
             </span>
           ),
@@ -703,6 +733,7 @@ function PanneauConflits({
   conflits,
   lignes,
   saisies,
+  occupe,
   surServeur,
   surSaisie,
 }: {
@@ -710,6 +741,8 @@ function PanneauConflits({
   conflits: readonly Conflit[];
   lignes: readonly LigneFeuille[];
   saisies: Saisies;
+  /** Un choix s'enregistre. */
+  occupe: boolean;
   surServeur: (id: string) => void;
   surSaisie: (id: string) => void;
 }) {
@@ -747,11 +780,19 @@ function PanneauConflits({
                 {formatDateHeure(conflit.updated_at)}
               </span>
               <span className="flex flex-wrap gap-2">
-                <Button variant="secondary" onClick={() => surServeur(id)}>
+                <Button
+                  variant="secondary"
+                  disabled={occupe}
+                  onClick={() => surServeur(id)}
+                >
                   Garder « {serveur} »
                 </Button>
                 {mienne ? (
-                  <Button variant="secondary" onClick={() => surSaisie(id)}>
+                  <Button
+                    variant="secondary"
+                    disabled={occupe}
+                    onClick={() => surSaisie(id)}
+                  >
                     Garder ma saisie « {STATUTS[mienne.status].libelle} »
                   </Button>
                 ) : null}

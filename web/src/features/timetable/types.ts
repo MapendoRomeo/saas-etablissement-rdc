@@ -62,7 +62,10 @@ export type CoursPlanifie = {
   class_subject_id: string;
   subject: ReferenceNommee;
   class: Reference;
+  /** Qui donne la séance la prochaine fois : le remplaçant, à ses dates. */
   teacher: Reference;
+  /** Personne remplacée, jusqu'à cette date comprise. */
+  replaces?: (Reference & { until: string }) | null;
   room: ReferenceNommee | null;
 };
 
@@ -89,6 +92,21 @@ export type Conflit = {
 };
 
 export type Anomalie = { code: string; message: string; entry_ids: string[] };
+
+/** Ce que l'école fait d'un cours qui dépasse ses heures prévues. */
+export type ReglagesHoraires = {
+  hours_policy: "warn" | "block";
+  version: number;
+};
+
+/** Cours planifié au-delà de ses heures prévues. */
+export type Depassement = {
+  class_subject_id: string;
+  subject: ReferenceNommee;
+  planned_hours: string;
+  weekly_hours: string;
+  message: string;
+};
 
 type ResumeVersion = {
   revision: number;
@@ -147,6 +165,8 @@ export type VueRessource = VueSemaine & {
   academic_year: ReferenceNommee;
   planned_hours?: string;
   profile?: "teacher" | "student" | null;
+  /** Cours de cet enseignant qu'un remplaçant assure en ce moment. */
+  replaced_entries?: CoursPlanifie[];
   teacher?: Reference;
   room?: ReferenceNommee;
   class?: Reference;
@@ -208,6 +228,8 @@ export type Recapitulatif = {
   conflicts: Conflit[];
   issues: Anomalie[];
   courses: VolumeCours[];
+  /** Heures prévues dépassées ; `blocking` : l'école refuse alors de publier. */
+  hours: { blocking: boolean; exceeded: Depassement[] };
   changes: {
     added: CoursPlanifie[];
     removed: CoursPlanifie[];

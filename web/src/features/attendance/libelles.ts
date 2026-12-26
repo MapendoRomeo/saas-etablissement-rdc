@@ -10,6 +10,7 @@ import type { StatusTone } from "@/components/patterns/status-badge";
 import { formatDate, formatDecimal } from "@/lib/format";
 import type {
   EtatFeuille,
+  Feuille,
   Justificatif,
   ResumeFeuille,
   StatutPresence,
@@ -59,6 +60,23 @@ export function pluriel(nombre: number, singulier: string, plusieurs: string) {
   return `${nombre} ${nombre > 1 ? plusieurs : singulier}`;
 }
 
+/**
+ * L'unité d'un total d'absences. Un cours manqué n'est pas une journée : une école
+ * qui n'appelle que ses cours lit « cours manqués », et des journées mêlées de cours
+ * disent combien.
+ */
+export function nommerAbsences(
+  nombre: number,
+  cours = 0,
+  qualite: "" | "justifié" | "non justifié" | "à justifier" = "",
+): string {
+  const s = nombre > 1 ? "s" : "";
+  const dire = (nom: string, genre: string) =>
+    `${nom}${s} ${qualite}${qualite.endsWith("é") ? genre + s : ""}`.trimEnd();
+  if (cours > 0 && cours === nombre) return dire("cours manqué", "");
+  return `${dire("absence", "e")}${cours > 0 ? `, dont ${cours} cours` : ""}`;
+}
+
 /** D'un seul tenant : le nombre ne se sépare pas de son mot en fin de ligne. */
 export const dUnTenant = (texte: string): string =>
   texte.replaceAll(" ", "\u00a0");
@@ -86,10 +104,10 @@ export function resumer(
 
 type Moment = Pick<
   ResumeFeuille,
-  "session_type" | "half_day" | "slot_label" | "subject_name"
+  "session_type" | "half_day" | "slot_label" | "start_time" | "subject_name"
 >;
 
-/** « Journée », « Matin », « 1re heure, Mathématiques ». */
+/** « Journée », « Matin », « Mathématiques, 1re heure, 07:30 ». */
 export function nommerSeance(seance: Moment): string {
   switch (seance.session_type) {
     case "daily":
@@ -97,11 +115,32 @@ export function nommerSeance(seance: Moment): string {
     case "half_day":
       return seance.half_day === "morning" ? "Matin" : "Après-midi";
     default:
-      return (
-        [seance.slot_label, seance.subject_name].filter(Boolean).join(", ") ||
-        "Cours"
-      );
+      return [seance.subject_name ?? "Cours", seance.slot_label, seance.start_time]
+        .filter(Boolean)
+        .join(", ");
   }
+}
+
+/** Ce que dit l'en-tête d'une feuille : le cours, puis son heure entière. */
+export function situerSeance(feuille: Feuille): string[] {
+  if (feuille.session_type !== "course") return [nommerSeance(feuille)];
+  const { subject_name, slot_label, start_time, end_time } = feuille;
+  return [
+    subject_name ?? "Cours",
+    start_time && end_time
+      ? nommerHeure({ label: slot_label ?? "", start_time, end_time })
+      : (slot_label ?? ""),
+  ];
+}
+
+/** « 1re heure, 07:30 – 08:20 ». */
+export function nommerHeure(creneau: {
+  label: string;
+  start_time: string;
+  end_time: string;
+}): string {
+  const plage = `${creneau.start_time} – ${creneau.end_time}`;
+  return creneau.label ? `${creneau.label}, ${plage}` : plage;
 }
 
 /** « lundi 5 octobre 2026 », pour une date sans heure. */

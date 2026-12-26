@@ -1,5 +1,7 @@
 /** Formes de l'API `/attendance` (contrats-modules.md § 4.6). */
 
+import type { PageApi } from "@/lib/api/requetes";
+
 export type StatutPresence = "present" | "absent" | "absent_justified" | "late";
 export type EtatFeuille = "open" | "submitted" | "locked";
 
@@ -10,7 +12,9 @@ export type Auteur = { user_id: string; label: string };
 type Seance = {
   session_type: "daily" | "half_day" | "course";
   half_day: "morning" | "afternoon" | null;
+  /** Heure et matière d'un appel de cours ; nulles sinon. */
   slot_label: string | null;
+  start_time: string | null;
   subject_name: string | null;
 };
 
@@ -35,6 +39,30 @@ export type ClasseDuJour = {
 
 export type Journee = { date: string; today: string; classes: ClasseDuJour[] };
 
+export type CoursDuJour = {
+  class: RefClasse;
+  slot: { id: string; label: string; start_time: string; end_time: string };
+  /** Nuls pour une feuille dont le cours a changé de place depuis. */
+  subject: { id: string; name: string } | null;
+  teacher: { id: string; display_name: string } | null;
+  /** Personne remplacée ce jour-là. */
+  replaces?: { id: string; display_name: string } | null;
+  room: { id: string; name: string } | null;
+  /** Le compte connecté enseigne ce cours, ou en remplace l'enseignant ce jour-là. */
+  mine: boolean;
+  student_count: number;
+  /** Faux pour le cours d'un collègue, sauf titulaire de la classe ou surveillance. */
+  can_record: boolean;
+  session: ResumeFeuille | null;
+};
+
+export type JourneeDeCours = {
+  date: string;
+  today: string;
+  items: CoursDuJour[];
+  classes_without_timetable: RefClasse[];
+};
+
 export type FeuillePassee = ResumeFeuille & {
   class: RefClasse;
   date: string;
@@ -54,6 +82,7 @@ export type LigneFeuille = {
 };
 
 export type Feuille = Seance & {
+  end_time: string | null;
   id: string;
   class: RefClasse;
   date: string;
@@ -87,6 +116,9 @@ export type Bilan = {
   total: number;
   /** Pourcentage « 92.50 » ; nul sans appel validé. */
   rate: string | null;
+  /** Part de `absent` et de `justified` relevée cours par cours. */
+  absent_lessons: number;
+  justified_lessons: number;
 };
 
 export type HistoriqueEleve = {
@@ -101,6 +133,8 @@ export type HistoriqueEleve = {
     status: StatutPresence;
     minutes_late: number | null;
     note: string | null;
+    /** Faux si un appel plus large du même jour compte à sa place. */
+    counted: boolean;
   })[];
 };
 
@@ -121,12 +155,19 @@ export type Justificatif = {
   start_date: string;
   end_date: string;
   reason: string;
+  document_id: string | null;
+  document_name: string | null;
   status: "pending" | "accepted" | "rejected";
   submitted_by: Auteur | null;
   created_at: string;
   reviewed_by: Auteur | null;
   reviewed_at: string | null;
   review_note: string | null;
-  /** Absences que l'acceptation justifierait. */
+  /** Jours d'absence que l'acceptation justifierait. */
   unjustified_count: number;
+};
+
+export type PageJustificatifs = PageApi<Justificatif> & {
+  /** Une pièce peut être jointe : stockage configuré, module souscrit. */
+  documents_available: boolean;
 };

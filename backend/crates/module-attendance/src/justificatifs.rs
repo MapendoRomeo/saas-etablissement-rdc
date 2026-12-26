@@ -2,11 +2,14 @@
 //! santé ou à la famille : il n'est lu que par les comptes qui justifient les
 //! absences et par la famille de l'élève.
 
-use axum::Json;
+use std::collections::BTreeSet;
+
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use axum::{Extension, Json};
 use chrono::{DateTime, NaiveDate, Utc};
+use module_document::Services;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::notifier::{Notification, comptes_habilites};
@@ -14,6 +17,7 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat,
 use uuid::Uuid;
 
 use crate::absences::annoncer_decision;
+use crate::pieces;
 use crate::regles::auteurs;
 
 #[derive(sqlx::FromRow)]
@@ -29,12 +33,15 @@ struct Justificatif {
     end_date: NaiveDate,
     reason: String,
     document_id: Option<Uuid>,
+    document_name: Option<String>,
     status: String,
     submitted_by: Uuid,
     created_at: DateTime<Utc>,
     reviewed_by: Option<Uuid>,
     reviewed_at: Option<DateTime<Utc>>,
     review_note: Option<String>,
+    /// Jours d'absence, comme le justificatif : une journée et ses six cours n'en
+    /// font qu'un.
     unjustified_count: i64,
     total: i64,
 }
@@ -46,9 +53,10 @@ macro_rules! sql_justificatifs {
                     concat_ws(' ', p.last_name, nullif(p.middle_name, ''), p.first_name)
                         AS display_name,
                     c.id AS class_id, c.display_name AS class_name, j.start_date, j.end_date,
-                    j.reason, j.document_id, j.status, j.submitted_by, j.created_at,
+                    j.reason, piece.id AS document_id, piece.original_filename AS document_name,
+                    j.status, j.submitted_by, j.created_at,
                     j.reviewed_by, j.reviewed_at, j.review_note,
-                    (SELECT count(*) FROM attendance_records r
+                    (SELECT count(DISTINCT f.session_date) FROM attendance_records r
                       JOIN attendance_sessions f ON f.tenant_id = r.tenant_id AND f.id = r.session_id
                       WHERE r.tenant_id = j.tenant_id AND r.enrollment_id = j.enrollment_id
                         AND r.status = 'absent' AND f.status <> 'locked'
@@ -59,7 +67,14 @@ macro_rules! sql_justificatifs {
              JOIN enrollments e ON e.tenant_id = j.tenant_id AND e.id = j.enrollment_id
              JOIN students s ON s.tenant_id = e.tenant_id AND s.id = e.student_id
              JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
-             JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id ",
+             JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
+             LEFT JOIN LATERAL (
+                 SELECT d.id, d.original_filename FROM documents d
+                 WHERE d.tenant_id = j.tenant_id
+                   AND (d.id = j.document_id
+                        OR d.owner_type = 'justification' AND d.owner_id = j.id)
+                   AND d.status NOT IN ('pending', 'deleted', 'quarantined')
+                 ORDER BY d.created_at DESC, d.id LIMIT 1) piece ON true ",
             $suite
         )
     };
@@ -106,6 +121,7 @@ async fn en_json(
                 "end_date": ligne.end_date,
                 "reason": ligne.reason,
                 "document_id": ligne.document_id,
+                "document_name": ligne.document_name,
                 "status": ligne.status,
                 "submitted_by": auteur(ligne, Some(ligne.submitted_by)),
                 "created_at": ligne.created_at,
@@ -116,6 +132,52 @@ async fn en_json(
             })
         })
         .collect())
+}
+
+/// Élèves que l'acteur suit par sa famille, quel que soit son rôle dans l'école. Le
+/// périmètre d'un surveillant, qui lit toutes les classes, ne dit pas quel élève
+/// est son enfant : le lien vérifié, si.
+pub struct Famille {
+    pub enfants: Vec<Uuid>,
+    /// Sa propre fiche, s'il est élève.
+    soi: Vec<Uuid>,
+}
+
+impl Famille {
+    pub async fn charger(op: &mut Operation<'_>) -> Result<Self, ErreurApi> {
+        let (tenant, moi) = (op.acteur.tenant_id(), op.acteur.user_id());
+        let eleves: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT s.id, true
+             FROM persons p
+             JOIN guardians g ON g.tenant_id = p.tenant_id AND g.person_id = p.id
+                  AND g.status = 'active'
+             JOIN guardian_students gs ON gs.tenant_id = g.tenant_id AND gs.guardian_id = g.id
+                  AND gs.status = 'active' AND gs.verified_at IS NOT NULL
+             JOIN students s ON s.tenant_id = gs.tenant_id AND s.id = gs.student_id
+                  AND s.status <> 'archived'
+             WHERE p.tenant_id = $1 AND p.user_id = $2
+             UNION ALL
+             SELECT s.id, false
+             FROM persons p
+             JOIN students s ON s.tenant_id = p.tenant_id AND s.person_id = p.id
+                  AND s.status <> 'archived'
+             WHERE p.tenant_id = $1 AND p.user_id = $2",
+        )
+        .bind(tenant)
+        .bind(moi)
+        .fetch_all(&mut **op)
+        .await?;
+        let (enfants, soi): (Vec<_>, Vec<_>) = eleves.into_iter().partition(|(_, enfant)| *enfant);
+        let ids = |eleves: Vec<(Uuid, bool)>| eleves.into_iter().map(|(id, _)| id).collect();
+        Ok(Self {
+            enfants: ids(enfants),
+            soi: ids(soi),
+        })
+    }
+
+    fn tous(&self) -> Vec<Uuid> {
+        [self.enfants.as_slice(), &self.soi].concat()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +191,7 @@ pub struct Filtre {
 pub async fn lister(
     acteur: Acteur,
     State(etat): State<AppState>,
+    Extension(services): Extension<Services>,
     Query(filtre): Query<Filtre>,
     Query(pagination): Query<Pagination>,
 ) -> Resultat {
@@ -137,7 +200,7 @@ pub async fn lister(
         .ouvrir_avec_une(&etat, &["attendance.justify", "attendance.read"])
         .await?;
     let traitement = op.perimetre("attendance.justify").await?;
-    let famille = op.perimetre("attendance.read").await?.eleves;
+    let famille = Famille::charger(&mut op).await?.tous();
     let lignes: Vec<Justificatif> = sqlx::query_as(sql_justificatifs!(
         "WHERE j.tenant_id = $1
            AND ($2 OR e.class_id = ANY($3) OR e.student_id = ANY($4))
@@ -163,8 +226,11 @@ pub async fn lister(
         traitement.couvre_classe(ligne.class_id)
     })
     .await?;
+    let pieces_admises = pieces::admises(&mut op, &services).await?;
     op.valider().await?;
-    Ok(Json(page(items, total, &pagination)).into_response())
+    let mut corps = page(items, total, &pagination);
+    corps["documents_available"] = json!(pieces_admises);
+    Ok(Json(corps).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,9 +244,40 @@ pub struct Depot {
     pub document_id: Option<Uuid>,
 }
 
+/// Demandes d'une même famille : au-delà, elle attend une réponse ou appelle.
+const EN_ATTENTE_PAR_ELEVE: i64 = 5;
+const DEPOTS_PAR_JOUR: i64 = 10;
+
+/// Une famille ne noie pas l'école sous les demandes. À appeler une fois
+/// l'inscription réservée, pour que deux envois simultanés se comptent.
+async fn limiter_la_famille(op: &mut Operation<'_>, inscription: Uuid) -> Result<(), ErreurApi> {
+    let (tenant, auteur) = (op.acteur.tenant_id(), op.acteur.user_id());
+    let (en_attente, du_jour): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE enrollment_id = $2 AND status = 'pending'),
+                count(*) FILTER (WHERE submitted_by = $3
+                                   AND created_at > now() - interval '1 day')
+         FROM absence_justifications
+         WHERE tenant_id = $1 AND (enrollment_id = $2 OR submitted_by = $3)",
+    )
+    .bind(tenant)
+    .bind(inscription)
+    .bind(auteur)
+    .fetch_one(&mut **op)
+    .await?;
+    if en_attente >= EN_ATTENTE_PAR_ELEVE || du_jour >= DEPOTS_PAR_JOUR {
+        return Err(ErreurApi::nouvelle(
+            StatusCode::TOO_MANY_REQUESTS,
+            "TOO_MANY_JUSTIFICATIONS",
+            "Plusieurs justificatifs attendent déjà une réponse. Contactez l'école si c'est urgent.",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct Inscription {
     id: Uuid,
+    student_id: Uuid,
     class_id: Uuid,
     start_date: NaiveDate,
     end_date: NaiveDate,
@@ -188,20 +285,29 @@ struct Inscription {
 }
 
 /// `POST /attendance/justifications` : enregistre une demande, sans effet sur
-/// les présences tant qu'elle n'est pas acceptée.
+/// les présences tant qu'elle n'est pas acceptée. L'école enregistre le mot
+/// qu'on lui remet ; un parent dépose le sien, pour la même décision. L'élève n'en
+/// dépose pas pour lui-même, sauf s'il est son propre tuteur.
 pub async fn deposer(
     acteur: Acteur,
     State(etat): State<AppState>,
     Corps(depot): Corps<Depot>,
 ) -> Resultat {
     let (tenant, auteur) = (acteur.tenant_id(), acteur.user_id());
-    let mut op = acteur.ouvrir(&etat, "attendance.justify").await?;
-    let perimetre = op.perimetre("attendance.justify").await?;
+    let mut op = acteur
+        .ouvrir_avec_une(&etat, &["attendance.justify", "attendance.read"])
+        .await?;
+    let traitement = op.perimetre("attendance.justify").await?;
+    let famille = Famille::charger(&mut op).await?;
+    if traitement.est_vide() && famille.tous().is_empty() {
+        return Err(ErreurApi::interdit());
+    }
     let inscription: Option<Inscription> = sqlx::query_as(
-        "SELECT e.id, e.class_id, y.start_date, y.end_date, y.status AS year_status
+        "SELECT e.id, e.student_id, e.class_id, y.start_date, y.end_date,
+                y.status AS year_status
          FROM enrollments e
          JOIN academic_years y ON y.tenant_id = e.tenant_id AND y.id = e.academic_year_id
-         WHERE e.tenant_id = $1 AND e.status <> 'draft'
+         WHERE e.tenant_id = $1 AND e.status NOT IN ('draft', 'archived')
            AND (e.id = $2 OR ($2 IS NULL AND e.student_id = $3 AND y.status = 'active'))
          ORDER BY (e.status = 'active') DESC, e.enrollment_date DESC
          LIMIT 1",
@@ -212,10 +318,21 @@ pub async fn deposer(
     .fetch_optional(&mut *op)
     .await?;
     let inscription = inscription
-        .filter(|inscription| perimetre.couvre_classe(inscription.class_id))
+        .filter(|inscription| {
+            traitement.couvre_classe(inscription.class_id)
+                || famille.tous().contains(&inscription.student_id)
+        })
         .ok_or_else(|| {
             ErreurApi::introuvable("Cet élève n'a pas d'inscription dans l'année en cours.")
         })?;
+    let de_la_famille = !traitement.couvre_classe(inscription.class_id);
+    if de_la_famille && !famille.enfants.contains(&inscription.student_id) {
+        return Err(ErreurApi::nouvelle(
+            StatusCode::FORBIDDEN,
+            "GUARDIAN_REQUIRED",
+            "Un parent ou un tuteur dépose le justificatif. Demandez-lui, ou remettez-le à l'école.",
+        ));
+    }
 
     let motif = depot.reason.trim();
     let mut erreurs = Vec::new();
@@ -248,6 +365,9 @@ pub async fn deposer(
         .bind(inscription.id)
         .execute(&mut *op)
         .await?;
+    if de_la_famille {
+        limiter_la_famille(&mut op, inscription.id).await?;
+    }
     let double: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM absence_justifications
                          WHERE tenant_id = $1 AND enrollment_id = $2 AND status <> 'rejected'
@@ -306,18 +426,22 @@ pub async fn deposer(
         &Notification {
             type_code: "attendance.justification_submitted",
             titre: "Justificatif à traiter",
-            corps: "Un justificatif d'absence attend une décision.",
+            corps: if de_la_famille {
+                "Une famille a déposé un justificatif d'absence. Il attend une décision."
+            } else {
+                "Un justificatif d'absence attend une décision."
+            },
             lien: Some("/scolarite/presences?onglet=justificatifs&status=pending"),
             donnees: json!({ "justification_id": id }),
         },
     )
     .await?;
-    let corps = relire(&mut op, id).await?;
+    let corps = relire(&mut op, id, !de_la_famille).await?;
     op.valider().await?;
     Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
 
-async fn relire(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
+pub async fn relire(op: &mut Operation<'_>, id: Uuid, equipe: bool) -> Result<Value, ErreurApi> {
     let tenant = op.acteur.tenant_id();
     let ligne: Justificatif =
         sqlx::query_as(sql_justificatifs!("WHERE j.tenant_id = $1 AND j.id = $2"))
@@ -325,7 +449,7 @@ async fn relire(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
             .bind(id)
             .fetch_one(&mut **op)
             .await?;
-    Ok(en_json(op, &[ligne], |_| true).await?.remove(0))
+    Ok(en_json(op, &[ligne], |_| equipe).await?.remove(0))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -471,9 +595,10 @@ pub async fn traiter(
     .await?;
     let accepte = traitement.status == Decision::Accepted;
     annoncer_decision(&mut op, inscription, (debut, fin), accepte).await?;
-    let mut corps = relire(&mut op, id).await?;
+    let mut corps = relire(&mut op, id, true).await?;
     op.valider().await?;
-    corps["justified_records"] = json!(justifiees.len());
+    let jours: BTreeSet<NaiveDate> = justifiees.iter().map(|(_, jour)| *jour).collect();
+    corps["justified_records"] = json!(jours.len());
     corps["locked_records"] = json!(verrouillees);
     Ok(Json(corps).into_response())
 }

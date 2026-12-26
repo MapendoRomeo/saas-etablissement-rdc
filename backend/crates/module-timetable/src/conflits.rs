@@ -202,11 +202,26 @@ pub struct Conflit {
 }
 
 impl Conflit {
-    /// Un cours seulement prévu dans le brouillon d'une autre classe est
-    /// signalé sans bloquer : ce brouillon peut encore changer.
+    /// Un cours seulement prévu dans le brouillon d'une autre classe se confirme :
+    /// ce brouillon peut encore changer. La première classe publiée garde la
+    /// place, et l'autre ne se publie plus.
     pub fn bloquant(&self) -> bool {
         self.autre.timetable_status == "published"
             || self.autre.timetable_id == self.cours.timetable_id
+    }
+
+    /// Les deux cours sont en vigueur : les familles et les enseignants les suivent.
+    pub fn entre_publies(&self) -> bool {
+        self.cours.timetable_status == "published" && self.autre.timetable_status == "published"
+    }
+
+    /// Le même conflit, vu de l'autre cours : le message nomme toujours `autre`.
+    fn retourne(self) -> Self {
+        Self {
+            ressource: self.ressource,
+            cours: self.autre,
+            autre: self.cours,
+        }
     }
 
     pub fn concerne(&self, cours: Uuid) -> bool {
@@ -388,11 +403,7 @@ pub async fn du_brouillon(
             if c.cours.class_id == classe {
                 c
             } else {
-                Conflit {
-                    ressource: c.ressource,
-                    cours: c.autre,
-                    autre: c.cours,
-                }
+                c.retourne()
             }
         })
         .collect();
@@ -410,24 +421,33 @@ pub async fn du_brouillon(
     Ok(conflits)
 }
 
-/// Conflits entre versions publiées qui impliquent un créneau, après
-/// modification de ses horaires.
+/// Conflits qui impliquent un créneau après modification de ses horaires, entre
+/// emplois du temps publiés ou en préparation. Un brouillon qui reprend le conflit
+/// de sa version publiée ne le redit pas.
 pub async fn du_creneau(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     creneau: Uuid,
 ) -> Result<Vec<Conflit>, sqlx::Error> {
     let liste = sqlx::query_as(requete_seances!(
-        "t.status = 'published'
+        "t.status IN ('published', 'draft')
          AND s.day_of_week = (SELECT day_of_week FROM time_slots
                                WHERE tenant_id = $1 AND id = $2)
          AND (t.class_id IN (SELECT t2.class_id FROM timetable_entries e2
                              JOIN timetables t2
                                ON t2.tenant_id = e2.tenant_id AND t2.id = e2.timetable_id
                             WHERE e2.tenant_id = $1 AND e2.time_slot_id = $2
-                              AND t2.status = 'published')
-              OR e.teacher_id IN (SELECT teacher_id FROM timetable_entries
-                                   WHERE tenant_id = $1 AND time_slot_id = $2)
+                              AND t2.status IN ('published', 'draft'))
+              OR CASE WHEN t.status = 'draft' THEN coalesce(a.teacher_id, e.teacher_id)
+                      ELSE e.teacher_id END IN (
+                  SELECT coalesce(a3.teacher_id, e3.teacher_id)
+                  FROM timetable_entries e3
+                  JOIN timetables t3
+                    ON t3.tenant_id = e3.tenant_id AND t3.id = e3.timetable_id
+                  LEFT JOIN teaching_assignments a3
+                    ON a3.tenant_id = e3.tenant_id AND a3.status = 'active'
+                   AND a3.class_subject_id = e3.class_subject_id AND t3.status = 'draft'
+                  WHERE e3.tenant_id = $1 AND e3.time_slot_id = $2)
               OR e.room_id IN (SELECT room_id FROM timetable_entries
                                 WHERE tenant_id = $1 AND time_slot_id = $2))"
     ))
@@ -439,10 +459,27 @@ pub async fn du_creneau(
     let annees: BTreeSet<Uuid> = liste.iter().map(|c| c.academic_year_id).collect();
     let annees: Vec<Uuid> = annees.into_iter().collect();
     let calendrier = Calendrier::charger(conn, tenant_id, &annees).await?;
-    Ok(analyser(&liste, &calendrier)
+    let mut conflits: Vec<Conflit> = analyser(&liste, &calendrier)
         .into_iter()
         .filter(|c| c.cours.slot_id == creneau || c.autre.slot_id == creneau)
-        .collect())
+        // La personne sait quel créneau elle déplace : lui nommer l'autre cours.
+        .map(|c| {
+            if c.cours.slot_id == creneau {
+                c
+            } else {
+                c.retourne()
+            }
+        })
+        .collect();
+    let paire = |c: &Conflit| {
+        let place = |cours: &Cours| (cours.class_id, cours.slot_id, cours.period_id);
+        let (cours, autre) = (place(&c.cours), place(&c.autre));
+        (c.ressource, cours.min(autre), cours.max(autre))
+    };
+    conflits.sort_by_key(|c| (!c.entre_publies(), c.autre.start_time));
+    let mut vues = HashSet::new();
+    conflits.retain(|c| vues.insert(paire(c)));
+    Ok(conflits)
 }
 
 #[cfg(test)]
@@ -489,6 +526,7 @@ mod tests {
             day_of_week: 1,
             start_time: debut,
             end_time: fin,
+            remplacement: None,
         }
     }
 

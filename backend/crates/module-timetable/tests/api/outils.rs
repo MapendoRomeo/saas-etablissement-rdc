@@ -216,7 +216,8 @@ impl Essai {
         .await
     }
 
-    /// Place un cours qui doit être accepté ; renvoie le brouillon.
+    /// Place un cours qui doit être accepté, même si un autre brouillon prend
+    /// déjà l'enseignant ou la salle ; renvoie le brouillon.
     pub async fn pose(
         &self,
         classe: Uuid,
@@ -224,9 +225,15 @@ impl Essai {
         cours: Uuid,
         salle: Option<Uuid>,
     ) -> Value {
-        let (statut, vue) = self.placer(classe, creneau, cours, salle).await;
-        assert_eq!(statut, StatusCode::OK, "{vue}");
-        vue
+        self.reussir(
+            "PUT",
+            &format!("/classes/{classe}/entries"),
+            Some(json!({
+                "slot_id": creneau, "class_subject_id": cours, "room_id": salle,
+                "confirm_conflicts": true,
+            })),
+        )
+        .await
     }
 
     pub async fn publier(&self, classe: Uuid) -> Value {

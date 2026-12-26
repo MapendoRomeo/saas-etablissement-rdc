@@ -11,6 +11,8 @@ mod cadre;
 mod consultation;
 #[path = "api/elaboration.rs"]
 mod elaboration;
+#[path = "api/heures.rs"]
+mod heures;
 #[path = "api/mesure.rs"]
 mod mesure;
 #[path = "api/periodes.rs"]

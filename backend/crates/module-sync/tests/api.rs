@@ -573,6 +573,73 @@ async fn les_droits_sont_relus_a_chaque_envoi() {
     assert_eq!(statut, StatusCode::UNAUTHORIZED);
 }
 
+/// FR-TCH-008 : hors ligne non plus, on ne fait pas l'appel du cours d'un collègue.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_appel_du_cours_d_un_collegue_est_refuse_sans_rien_ecrire() {
+    let (banc, ecole) = banc().await;
+    let creneau = Uuid::now_v7();
+    sqlx::query(
+        "WITH heure AS (
+             INSERT INTO time_slots (id, tenant_id, day_of_week, start_time, end_time, label)
+             VALUES ($1, $2, 1, '07:30', '08:20', '1re heure') RETURNING id
+         ), emploi AS (
+             INSERT INTO timetables (id, tenant_id, academic_year_id, class_id, status, created_by)
+             VALUES (gen_random_uuid(), $2, $3, $4, 'published', $5) RETURNING id
+         )
+         INSERT INTO timetable_entries
+             (id, tenant_id, timetable_id, class_subject_id, teacher_id, time_slot_id)
+         SELECT gen_random_uuid(), $2, emploi.id, $6, $7, heure.id FROM emploi, heure",
+    )
+    .bind(creneau)
+    .bind(banc.tenant)
+    .bind(ecole.annee)
+    .bind(ecole.classe_a)
+    .bind(banc.directeur.user_id)
+    .bind(ecole.cours_a[2])
+    .bind(ecole.enseignant_b_id)
+    .execute(&banc.admin)
+    .await
+    .expect("cours d'informatique");
+    let eleve = &ecole.eleves_a[0];
+    let saisie = || {
+        let mut saisie = presence(ecole.classe_a, eleve, "absent", None);
+        saisie["payload"]["session_type"] = json!("course");
+        saisie["payload"]["slot_id"] = json!(creneau);
+        saisie
+    };
+    let feuilles = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM attendance_sessions WHERE tenant_id = $1")
+            .bind(banc.tenant)
+            .fetch_one(&banc.admin)
+            .await
+            .expect("feuilles")
+    };
+
+    let resultat = envoyer(&banc, &ecole.enseignant, &[saisie()]).await;
+    assert_eq!(issue(&resultat[0]), ("rejected", None, Some("FORBIDDEN")));
+    assert_eq!(
+        resultat[0]["message"],
+        "Ce cours ne vous est pas affecté : vous pouvez lire son appel, pas le faire."
+    );
+    assert_eq!(feuilles().await, 0, "pas même une feuille vide");
+
+    // Son enseignant et la surveillance se retrouvent sur la même feuille.
+    let surveillant = banc.compte("SURVEILLANT").await;
+    for (compte, statut) in [
+        (&ecole.enseignant_b, "applied"),
+        (&surveillant, "duplicate"),
+    ] {
+        let resultat = envoyer(&banc, compte, &[saisie()]).await;
+        assert_eq!(issue(&resultat[0]), (statut, Some(1), None));
+    }
+    assert_eq!(feuilles().await, 1);
+    // Une fois la feuille ouverte, le refus reste le même.
+    let resultat = envoyer(&banc, &ecole.enseignant, &[saisie()]).await;
+    assert_eq!(issue(&resultat[0]), ("rejected", None, Some("FORBIDDEN")));
+    assert_eq!(en_base(&banc, eleve).await, [("absent".to_string(), 1)]);
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn les_notes_et_les_presences_partagent_le_meme_lot() {

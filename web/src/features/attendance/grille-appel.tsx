@@ -11,8 +11,8 @@ import {
   ChoixSegmente,
   type SegmentChoix,
 } from "@/components/patterns/choix-segmente";
-import { Initiales } from "@/components/patterns/initiales";
 import type { StatutPresence } from "@/features/attendance/types";
+import { PhotoEleve } from "@/features/eleves/photo-eleve";
 
 const SEGMENTS: readonly SegmentChoix[] = [
   { valeur: "present", libelle: "Présent", court: "P", ton: "success" },
@@ -29,7 +29,10 @@ const TOUCHES: Readonly<Record<string, StatutPresence>> = {
 
 export type LigneAppel = {
   id: string;
+  eleve: string;
   nom: string;
+  /** Version de sa photo ; sans elle, ses initiales. */
+  photo?: string;
   detail: string;
   /** `null` tant que rien n'est choisi : jamais « présent » par défaut. */
   statut: StatutPresence | null;
@@ -92,7 +95,7 @@ export function GrilleAppel({
             key={ligne.id}
             className="flex min-h-16 flex-wrap items-center gap-x-3 gap-y-2 border-b border-separateur py-2.5 last:border-b-0"
           >
-            <Initiales nom={ligne.nom} />
+            <PhotoEleve id={ligne.eleve} nom={ligne.nom} version={ligne.photo} />
             {/* 96 px : nom et réponses tiennent côte à côte dès 360 px. */}
             <div className="flex min-w-0 flex-1 basis-24 flex-col">
               <span className="text-small font-semibold break-words text-texte-1 md:text-body">

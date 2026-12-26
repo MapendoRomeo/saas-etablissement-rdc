@@ -2,7 +2,7 @@
 //!
 //! - `salles`, `creneaux`, `journees` : le cadre de la semaine (US-09-01) ;
 //! - `brouillon` : planification d'une classe (US-09-02) ;
-//! - `conflits`, `publication` : contrôle et publication (US-09-03) ;
+//! - `conflits`, `reglages`, `publication` : contrôle et publication (US-09-03) ;
 //! - `lecture` : vues par classe, enseignant et salle (FR-TTB-007).
 
 use axum::Router;
@@ -16,6 +16,7 @@ mod creneaux;
 mod journees;
 mod lecture;
 mod publication;
+mod reglages;
 mod salles;
 
 /// Routes du module, assemblées par le binaire `api`.
@@ -39,6 +40,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/timetable/slots/{id}",
             put(creneaux::modifier).delete(creneaux::supprimer),
+        )
+        .route(
+            "/api/v1/timetable/settings",
+            get(reglages::lire).put(reglages::enregistrer),
         )
         .route("/api/v1/timetable/overview", get(lecture::vue_d_ensemble))
         .route("/api/v1/timetable/me", get(lecture::moi))

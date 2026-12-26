@@ -20,6 +20,7 @@ const resume = (partiel: Partial<ResumeFeuille> = {}): ResumeFeuille => ({
   session_type: "daily",
   half_day: null,
   slot_label: null,
+  start_time: null,
   subject_name: null,
   present: 26,
   absent: 2,
@@ -116,9 +117,8 @@ describe("appels du jour", () => {
         corps: { ...JOURNEE, date: recherche.get("date") ?? JOURNEE.date },
       }),
     });
-    expect(
-      await screen.findByRole("button", { name: "Jour suivant" }),
-    ).toBeDisabled();
+    await screen.findByText(/lundi 5 octobre 2026/);
+    expect(screen.getByRole("button", { name: "Jour suivant" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Jour précédent" }));
     await waitFor(() => expect(window.location.search).toBe("?date=2026-10-04"));
     expect(envois("GET").at(-1)!.recherche.get("date")).toBe("2026-10-04");
@@ -182,7 +182,15 @@ describe("appels du jour", () => {
   });
 });
 
-const bilan = { present: 7, absent: 1, justified: 1, late: 1, total: 10 };
+const bilan = {
+  present: 7,
+  absent: 1,
+  justified: 1,
+  late: 1,
+  total: 10,
+  absent_lessons: 0,
+  justified_lessons: 0,
+};
 
 describe("assiduité", () => {
   it("donne le taux de chaque élève et mène à son détail", async () => {
@@ -250,11 +258,27 @@ describe("assiduité", () => {
               session_type: "half_day",
               half_day: "morning",
               slot_label: null,
+              start_time: null,
               subject_name: null,
               class: { id: "c-1", display_name: "1re Électronique A" },
               status: "late",
               minutes_late: 12,
               note: "Pluie",
+              counted: true,
+            },
+            {
+              session_id: "f-2",
+              date: "2026-10-05",
+              session_type: "course",
+              half_day: null,
+              slot_label: "2e heure",
+              start_time: "08:20",
+              subject_name: "Mathématiques",
+              class: { id: "c-1", display_name: "1re Électronique A" },
+              status: "absent",
+              minutes_late: null,
+              note: null,
+              counted: false,
             },
           ],
         },
@@ -269,6 +293,12 @@ describe("assiduité", () => {
     const tableau = screen.getByRole("table");
     expect(within(tableau).getByText("Retard de 12 min")).toBeVisible();
     expect(within(tableau).getByText("Matin")).toBeVisible();
+    // Un cours du même jour se lit avec son heure, sans s'ajouter au total.
+    const [, , ligneDuCours] = within(tableau).getAllByRole("row");
+    expect(ligneDuCours).toHaveTextContent(
+      "Mathématiques, 2e heure, 08:20 · hors total",
+    );
+    expect(screen.getByText(/Une journée ne se compte qu'une fois/)).toBeVisible();
     await user.click(screen.getByRole("combobox", { name: "Statut" }));
     await user.click(await screen.findByRole("option", { name: "Absent" }));
     await waitFor(() =>
@@ -312,6 +342,8 @@ const JUSTIFICATIF: Justificatif = {
   start_date: "2026-10-05",
   end_date: "2026-10-06",
   reason: "Certificat remis par la famille",
+  document_id: null,
+  document_name: null,
   status: "pending",
   submitted_by: { user_id: "u-1", label: "Jean Mukendi" },
   created_at: "2026-10-07T08:00:00Z",
@@ -346,7 +378,7 @@ describe("justificatifs", () => {
     });
     await user.click(traiter!);
     const panneau = await screen.findByRole("dialog", { name: "Kabila Aline" });
-    expect(panneau).toHaveTextContent("2 absences seront justifiées");
+    expect(panneau).toHaveTextContent("2 jours d'absence seront justifiés");
     await user.click(within(panneau).getByRole("button", { name: "Refuser" }));
     expect(
       within(panneau).getByText("Indiquez pourquoi le justificatif est refusé."),

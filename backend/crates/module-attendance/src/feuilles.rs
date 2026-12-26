@@ -1,13 +1,11 @@
-//! Feuilles d'appel : journée, ouverture, consultation, validation et
-//! verrouillage (US-10-01, US-10-02).
-
-use std::collections::BTreeMap;
+//! Feuilles d'appel : ouverture, consultation, validation et verrouillage
+//! (US-10-01, US-10-02).
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
@@ -15,28 +13,27 @@ use uuid::Uuid;
 
 use crate::absences::{appliquer_justificatifs, prevenir_parents};
 use crate::regles::{
-    Cadre, CleSeance, Feuille, auteurs, classe_introuvable, feuille, feuille_reservee,
-    sql_effectif, trouver_ou_creer,
+    Cadre, CleSeance, DroitDAppel, Feuille, auteurs, classe_introuvable, feuille,
+    feuille_introuvable, feuille_reservee, heure, sql_effectif, trouver_ou_creer,
 };
 
-#[derive(Debug, Deserialize)]
-pub struct FiltreJournee {
-    pub date: Option<NaiveDate>,
-}
-
 #[derive(sqlx::FromRow)]
-struct ResumeFeuille {
+pub struct ResumeFeuille {
     id: Uuid,
-    class_id: Uuid,
+    pub class_id: Uuid,
     class_name: String,
     session_date: NaiveDate,
-    session_type: String,
+    pub session_type: String,
     half_day: Option<String>,
-    time_slot_id: Option<Uuid>,
-    slot_label: Option<String>,
-    subject_name: Option<String>,
+    pub time_slot_id: Option<Uuid>,
+    pub slot_label: Option<String>,
+    pub start_time: Option<NaiveTime>,
+    pub end_time: Option<NaiveTime>,
+    pub class_subject_id: Option<Uuid>,
+    pub subject_id: Option<Uuid>,
+    pub subject_name: Option<String>,
     status: String,
-    taken_by: Uuid,
+    pub taken_by: Uuid,
     submitted_at: Option<DateTime<Utc>>,
     present: i64,
     absent: i64,
@@ -47,7 +44,7 @@ struct ResumeFeuille {
 impl ResumeFeuille {
     /// `absent` compte toutes les absences ; `justified` en donne la part
     /// justifiée. Ainsi présents + absents + retards = élèves appelés.
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({
             "id": self.id,
             "status": self.status,
@@ -55,6 +52,8 @@ impl ResumeFeuille {
             "half_day": self.half_day,
             "slot_id": self.time_slot_id,
             "slot_label": self.slot_label,
+            "start_time": self.start_time.map(heure),
+            "end_time": self.end_time.map(heure),
             "subject_name": self.subject_name,
             "present": self.present,
             "absent": self.absent,
@@ -69,7 +68,8 @@ macro_rules! sql_resumes {
     ($suite:literal) => {
         concat!(
             "SELECT f.id, f.class_id, c.display_name AS class_name, f.session_date, f.session_type,
-                    f.half_day, f.time_slot_id, t.label AS slot_label, m.name AS subject_name,
+                    f.half_day, f.time_slot_id, t.label AS slot_label, t.start_time, t.end_time,
+                    f.class_subject_id, m.id AS subject_id, m.name AS subject_name,
                     f.status, f.taken_by, f.submitted_at,
                     n.present, n.absent, n.justified, n.late
              FROM attendance_sessions f
@@ -91,86 +91,7 @@ macro_rules! sql_resumes {
         )
     };
 }
-
-/// `GET /attendance/today` : classes à appeler et état de leur appel.
-pub async fn journee(
-    acteur: Acteur,
-    State(etat): State<AppState>,
-    Query(filtre): Query<FiltreJournee>,
-) -> Resultat {
-    let tenant = acteur.tenant_id();
-    let mut op = acteur.ouvrir(&etat, "attendance.read").await?;
-    let lecture = op.perimetre("attendance.read").await?;
-    let saisie = op.perimetre("attendance.create").await?;
-    let aujourd_hui: NaiveDate =
-        sqlx::query_scalar("SELECT (now() AT TIME ZONE timezone)::date FROM tenant_courant()")
-            .fetch_one(&mut *op)
-            .await?;
-    let date = filtre.date.unwrap_or(aujourd_hui);
-    let annee: Uuid = sqlx::query_scalar(
-        "SELECT id FROM academic_years WHERE tenant_id = $1 AND status = 'active'",
-    )
-    .bind(tenant)
-    .fetch_optional(&mut *op)
-    .await?
-    .ok_or_else(|| ErreurApi::conflit("NO_ACTIVE_YEAR", "Aucune année scolaire n'est active."))?;
-    let classes: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, display_name FROM classes
-         WHERE tenant_id = $1 AND academic_year_id = $2 AND status <> 'archived'
-           AND ($3 OR id = ANY($4))
-         ORDER BY display_name",
-    )
-    .bind(tenant)
-    .bind(annee)
-    .bind(lecture.complet)
-    .bind(lecture.classes_visibles())
-    .fetch_all(&mut *op)
-    .await?;
-    let identifiants: Vec<Uuid> = classes.iter().map(|(id, _)| *id).collect();
-    let effectifs: BTreeMap<Uuid, i64> = sqlx::query_as::<_, (Uuid, i64)>(concat!(
-        "WITH ",
-        sql_effectif!(),
-        " SELECT class_id, count(*) FROM effectif GROUP BY class_id"
-    ))
-    .bind(tenant)
-    .bind(date)
-    .bind(&identifiants)
-    .fetch_all(&mut *op)
-    .await?
-    .into_iter()
-    .collect();
-    let resumes: Vec<ResumeFeuille> = sqlx::query_as(sql_resumes!(
-        "WHERE f.tenant_id = $1 AND f.session_date = $2 AND f.class_id = ANY($3)
-         ORDER BY f.session_type, t.start_time, f.half_day DESC"
-    ))
-    .bind(tenant)
-    .bind(date)
-    .bind(&identifiants)
-    .fetch_all(&mut *op)
-    .await?;
-    op.valider().await?;
-
-    let classes: Vec<Value> = classes
-        .iter()
-        .map(|(id, nom)| {
-            let feuilles: Vec<&ResumeFeuille> = resumes
-                .iter()
-                .filter(|resume| resume.class_id == *id)
-                .collect();
-            let quotidienne = feuilles
-                .iter()
-                .find(|resume| resume.session_type == "daily");
-            json!({
-                "class": { "id": id, "display_name": nom },
-                "student_count": effectifs.get(id).copied().unwrap_or(0),
-                "can_record": date <= aujourd_hui && saisie.couvre_classe(*id),
-                "session": quotidienne.map(|resume| resume.json()),
-                "sessions": feuilles.iter().map(|resume| resume.json()).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "date": date, "today": aujourd_hui, "classes": classes })).into_response())
-}
+pub(crate) use sql_resumes;
 
 #[derive(Debug, Deserialize)]
 pub struct FiltreFeuilles {
@@ -259,15 +180,12 @@ pub async fn ouvrir(
     Corps(cle): Corps<CleSeance>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "attendance.create").await?;
-    if !op
-        .perimetre("attendance.create")
-        .await?
-        .couvre_classe(cle.class_id)
-    {
-        return Err(classe_introuvable());
-    }
+    let droit = DroitDAppel::charger(&mut op, "attendance.create", cle.date).await?;
+    droit
+        .exiger_classe(&mut op, cle.class_id, classe_introuvable)
+        .await?;
     cle.verifier()?;
-    let (feuille, creee) = trouver_ou_creer(&mut op, &cle).await?;
+    let (feuille, creee) = trouver_ou_creer(&mut op, &cle, &droit).await?;
     let corps = feuille_json(&mut op, &feuille).await?;
     op.valider().await?;
     let statut = if creee {
@@ -282,7 +200,13 @@ pub async fn ouvrir(
 pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<Uuid>) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "attendance.read").await?;
     let feuille = feuille(&mut op, id).await?;
-    exiger_classe(&mut op, "attendance.read", &feuille).await?;
+    if !op
+        .perimetre("attendance.read")
+        .await?
+        .couvre_classe(feuille.class_id)
+    {
+        return Err(feuille_introuvable());
+    }
     let corps = feuille_json(&mut op, &feuille).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
@@ -298,7 +222,7 @@ pub async fn valider(
     let tenant = acteur.tenant_id();
     let mut op = acteur.ouvrir(&etat, "attendance.create").await?;
     let feuille = feuille_reservee(&mut op, id).await?;
-    exiger_classe(&mut op, "attendance.create", &feuille).await?;
+    exiger_saisie(&mut op, "attendance.create", &feuille).await?;
     if feuille.status == "open" {
         let cadre = Cadre::charger(&mut op, feuille.class_id, feuille.session_date).await?;
         cadre
@@ -358,7 +282,7 @@ pub async fn verrouiller(
     let (tenant, auteur) = (acteur.tenant_id(), acteur.user_id());
     let mut op = acteur.ouvrir(&etat, "attendance.update").await?;
     let feuille = feuille_reservee(&mut op, id).await?;
-    exiger_classe(&mut op, "attendance.update", &feuille).await?;
+    exiger_saisie(&mut op, "attendance.update", &feuille).await?;
     match feuille.status.as_str() {
         "locked" => {}
         "open" => {
@@ -403,23 +327,35 @@ pub async fn repondre(mut op: Operation<'_>, id: Uuid) -> Resultat {
     Ok(Json(corps).into_response())
 }
 
-/// `404` si la classe de la feuille est hors du périmètre de `permission`.
-pub async fn exiger_classe(
+/// Écrire sur la feuille avec `permission` : `404` si sa classe est hors du
+/// périmètre, `403` si elle est à un collègue.
+pub async fn exiger_saisie(
     op: &mut Operation<'_>,
     permission: &str,
     feuille: &Feuille,
 ) -> Result<(), ErreurApi> {
-    if op
-        .perimetre(permission)
-        .await?
-        .couvre_classe(feuille.class_id)
-    {
-        Ok(())
-    } else {
-        Err(ErreurApi::introuvable(
-            "Cette feuille d'appel est introuvable.",
-        ))
-    }
+    let droit = DroitDAppel::charger(op, permission, feuille.session_date).await?;
+    droit
+        .exiger_classe(op, feuille.class_id, feuille_introuvable)
+        .await?;
+    droit.exiger(
+        feuille.class_id,
+        &feuille.session_type,
+        feuille.class_subject_id,
+    )
+}
+
+async fn ecrit(
+    op: &mut Operation<'_>,
+    permission: &str,
+    feuille: &Feuille,
+) -> Result<bool, ErreurApi> {
+    let droit = DroitDAppel::charger(op, permission, feuille.session_date).await?;
+    Ok(droit.permet(
+        feuille.class_id,
+        &feuille.session_type,
+        feuille.class_subject_id,
+    ))
 }
 
 async fn exiger_appel_complet(op: &mut Operation<'_>, feuille: &Feuille) -> Result<(), ErreurApi> {
@@ -529,20 +465,14 @@ pub async fn feuille_json(op: &mut Operation<'_>, feuille: &Feuille) -> Result<V
         "attendance.update"
     };
     let modifiable = feuille.status != "locked"
-        && op
-            .perimetre(permission)
-            .await?
-            .couvre_classe(feuille.class_id)
+        && ecrit(op, permission, feuille).await?
         && Cadre::charger(op, feuille.class_id, feuille.session_date)
             .await?
             .verifier_ecriture(op, feuille.session_date)
             .await
             .is_ok();
-    let verrouillable = feuille.status == "submitted"
-        && op
-            .perimetre("attendance.update")
-            .await?
-            .couvre_classe(feuille.class_id);
+    let verrouillable =
+        feuille.status == "submitted" && ecrit(op, "attendance.update", feuille).await?;
     let nombre = |statuts: &[&str]| {
         lignes
             .iter()
@@ -562,6 +492,8 @@ pub async fn feuille_json(op: &mut Operation<'_>, feuille: &Feuille) -> Result<V
         "half_day": feuille.half_day,
         "slot_id": feuille.time_slot_id,
         "slot_label": feuille.slot_label,
+        "start_time": feuille.start_time.map(heure),
+        "end_time": feuille.end_time.map(heure),
         "class_subject_id": feuille.class_subject_id,
         "subject_name": feuille.subject_name,
         "status": feuille.status,

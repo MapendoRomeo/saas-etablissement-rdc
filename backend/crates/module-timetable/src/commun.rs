@@ -418,6 +418,15 @@ pub struct Cours {
     pub day_of_week: i16,
     pub start_time: NaiveTime,
     pub end_time: NaiveTime,
+    /// L'enseignant affiché en remplace un autre à la prochaine séance.
+    pub remplacement: Option<Remplacement>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Remplacement {
+    pub replaced_id: Uuid,
+    pub replaced_name: String,
+    pub until: NaiveDate,
 }
 
 impl Cours {
@@ -440,6 +449,11 @@ impl Cours {
     }
 
     pub fn json(&self) -> Value {
+        // La mention est dans le nom : les téléphones déjà installés l'affichent aussi.
+        let enseignant = match self.remplacement {
+            Some(_) => format!("{} (remplacement)", self.enseignant()),
+            None => self.enseignant(),
+        };
         json!({
             "id": self.id,
             "slot_id": self.slot_id,
@@ -450,7 +464,10 @@ impl Cours {
             "class_subject_id": self.class_subject_id,
             "subject": { "id": self.subject_id, "name": self.subject_name },
             "class": reference(self.class_id, &self.class_name),
-            "teacher": reference(self.teacher_id, &self.enseignant()),
+            "teacher": reference(self.teacher_id, &enseignant),
+            "replaces": self.remplacement.as_ref().map(|r| json!({
+                "id": r.replaced_id, "display_name": r.replaced_name, "until": r.until,
+            })),
             "room": self.room_id.map(|id| json!({ "id": id, "name": self.room_name })),
         })
     }
@@ -610,9 +627,81 @@ pub async fn avec_libelles(
                 day_of_week: s.day_of_week,
                 start_time: s.start_time,
                 end_time: s.end_time,
+                remplacement: None,
             })
         })
         .collect())
+}
+
+/// Remplaçant de la prochaine séance d'un cours, un jour de semaine donné.
+#[derive(sqlx::FromRow)]
+struct Remplacant {
+    day_of_week: i16,
+    class_subject_id: Uuid,
+    substitute_id: Uuid,
+    last_name: String,
+    middle_name: Option<String>,
+    first_name: String,
+    replaced_id: Uuid,
+    replaced_last_name: String,
+    replaced_middle_name: Option<String>,
+    replaced_first_name: String,
+    until: NaiveDate,
+}
+
+/// Met le remplaçant à sa place dans les emplois du temps en vigueur (FR-TTB-006). La
+/// grille elle-même ne change pas : chaque séance montre qui la donnera la prochaine
+/// fois qu'elle a lieu, aujourd'hui compris.
+pub async fn avec_remplacants(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    aujourd_hui: NaiveDate,
+    cours: &mut [Cours],
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<Uuid> = cours.iter().map(|c| c.class_subject_id).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let remplacants: Vec<Remplacant> = sqlx::query_as(
+        "SELECT extract(isodow FROM jours.jour)::smallint AS day_of_week, r.class_subject_id,
+                r.substitute_id, p.last_name, p.middle_name, p.first_name, r.replaced_id,
+                q.last_name AS replaced_last_name, q.middle_name AS replaced_middle_name,
+                q.first_name AS replaced_first_name, r.end_date AS until
+         FROM (SELECT $2::date + rang AS jour FROM generate_series(0, 6) AS s (rang)) jours
+         CROSS JOIN LATERAL remplacements_en_vigueur($1, jours.jour) r
+         JOIN teachers t ON t.tenant_id = r.tenant_id AND t.id = r.substitute_id
+         JOIN persons p ON p.tenant_id = t.tenant_id AND p.id = t.person_id
+         JOIN teachers u ON u.tenant_id = r.tenant_id AND u.id = r.replaced_id
+         JOIN persons q ON q.tenant_id = u.tenant_id AND q.id = u.person_id
+         WHERE r.class_subject_id = ANY($3)",
+    )
+    .bind(tenant_id)
+    .bind(aujourd_hui)
+    .bind(&ids)
+    .fetch_all(conn)
+    .await?;
+    let remplacants: HashMap<(i16, Uuid), Remplacant> = remplacants
+        .into_iter()
+        .map(|r| ((r.day_of_week, r.class_subject_id), r))
+        .collect();
+    for c in cours {
+        if let Some(r) = remplacants.get(&(c.day_of_week, c.class_subject_id)) {
+            c.teacher_id = r.substitute_id;
+            c.last_name.clone_from(&r.last_name);
+            c.middle_name.clone_from(&r.middle_name);
+            c.first_name.clone_from(&r.first_name);
+            c.remplacement = Some(Remplacement {
+                replaced_id: r.replaced_id,
+                replaced_name: nom_affiche(
+                    &r.replaced_last_name,
+                    r.replaced_middle_name.as_deref(),
+                    &r.replaced_first_name,
+                ),
+                until: r.until,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Cours d'une version d'emploi du temps.
@@ -715,15 +804,25 @@ impl CoursDeClasse {
         Some((self.teacher_id?, nom))
     }
 
+    fn seances<'a>(&'a self, cours: &'a [Cours]) -> impl Iterator<Item = &'a Cours> {
+        cours.iter().filter(|c| c.class_subject_id == self.id)
+    }
+
+    /// Heures de cours que lui donne cette grille.
+    pub fn heures_placees(&self, cours: &[Cours]) -> i64 {
+        self.seances(cours)
+            .map(|seance| heures_de_cours(seance.start_time, seance.end_time))
+            .sum()
+    }
+
     /// Volume planifié dans `cours`, comparé au volume prévu.
     pub fn json(&self, cours: &[Cours]) -> Value {
-        let seances = cours.iter().filter(|c| c.class_subject_id == self.id);
-        let (mut nombre, mut heures, mut minutes) = (0_i64, 0_i64, 0_i64);
-        for seance in seances {
-            nombre += 1;
-            heures += heures_de_cours(seance.start_time, seance.end_time);
-            minutes += (seance.end_time - seance.start_time).num_minutes();
-        }
+        let heures = self.heures_placees(cours);
+        let nombre = self.seances(cours).count();
+        let minutes: i64 = self
+            .seances(cours)
+            .map(|seance| (seance.end_time - seance.start_time).num_minutes())
+            .sum();
         json!({
             "class_subject_id": self.id,
             "subject": { "id": self.subject_id, "name": self.subject_name },

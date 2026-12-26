@@ -1,4 +1,5 @@
-import { CircleAlert, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { ChevronRight, CircleAlert, TriangleAlert } from "lucide-react";
 import {
   APLATS,
   aplatMatiere,
@@ -28,7 +29,14 @@ export function lignesDuCours(
     case "enseignant":
       return {
         titre: cours.class.display_name,
-        details: garder([subject.name, room?.name]),
+        details: garder([
+          subject.name,
+          room?.name,
+          // Ailleurs, le nom de l'enseignant porte déjà « (remplacement) ».
+          cours.replaces
+            ? `Remplace ${cours.replaces.display_name}`
+            : undefined,
+        ]),
       };
     case "salle":
       return {
@@ -60,12 +68,15 @@ export function BlocSeance({
   details = [],
   aplat = "brume",
   signal = null,
+  children,
 }: {
   titre: string;
   details?: readonly string[];
   /** Couleur de la matière ; neutre pour une simple heure de cours. */
   aplat?: Aplat;
   signal?: SignalCase;
+  /** Sous les détails : ce que le bloc permet de faire. */
+  children?: React.ReactNode;
 }) {
   return (
     <span
@@ -102,6 +113,7 @@ export function BlocSeance({
           {signal === "bloquant" ? "Conflit" : "Autre brouillon"}
         </span>
       ) : null}
+      {children}
     </span>
   );
 }
@@ -115,19 +127,39 @@ export function CoursAffiche({
   cours,
   angle,
   signal,
+  lienAppel,
 }: {
   cours: CoursPlanifie;
   angle: AngleVue;
   signal?: SignalCase;
+  /** Le cours a lieu aujourd'hui : tout le bloc mène à son appel. */
+  lienAppel?: string;
 }) {
   const { titre, details } = lignesDuCours(cours, angle);
-  return (
+  const bloc = (
     <BlocSeance
       titre={insecable(titre)}
       details={details.map(insecable)}
       // La matière garde sa couleur, même quand la classe est en titre.
       aplat={aplatMatiere(cours.subject.name)}
       signal={signal}
-    />
+    >
+      {lienAppel ? (
+        <span className="sans-impression mt-auto inline-flex items-center gap-0.5 pt-1 text-micro font-semibold">
+          Appel
+          <ChevronRight aria-hidden="true" className="size-3.5" />
+        </span>
+      ) : null}
+    </BlocSeance>
+  );
+  return lienAppel ? (
+    <Link
+      href={lienAppel}
+      className="block h-full rounded-md transition-[filter] duration-150 hover:brightness-95"
+    >
+      {bloc}
+    </Link>
+  ) : (
+    bloc
   );
 }

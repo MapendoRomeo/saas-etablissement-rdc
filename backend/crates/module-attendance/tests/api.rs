@@ -7,8 +7,18 @@ use serde_json::{Value, json};
 use socle::banc::{Banc, Compte, Ecole, EleveTest};
 use uuid::Uuid;
 
+#[path = "api/arbitrage.rs"]
+mod arbitrage;
 #[path = "api/avis.rs"]
 mod avis;
+#[path = "api/cours.rs"]
+mod cours;
+// Le faux stockage des tests de `module-document`, dont l'antivirus ne sert pas ici.
+#[allow(dead_code)]
+#[path = "../../module-document/tests/api/faux_services.rs"]
+mod faux_services;
+#[path = "api/justificatifs_famille.rs"]
+mod justificatifs_famille;
 
 const FEUILLES: &str = "/api/v1/attendance/sessions";
 const JUSTIFICATIFS: &str = "/api/v1/attendance/justifications";
@@ -314,12 +324,7 @@ async fn chaque_type_de_seance_a_sa_feuille() {
         json!({ "session_type": "course", "slot_id": creneau }),
     ] {
         let (statut, feuille) = banc
-            .appeler(
-                "POST",
-                FEUILLES,
-                &ecole.enseignant,
-                Some(seance(precisions)),
-            )
+            .appeler("POST", FEUILLES, &banc.directeur, Some(seance(precisions)))
             .await;
         assert_eq!(statut, StatusCode::CREATED, "{feuille}");
         identifiants.insert(feuille["id"].to_string());
@@ -1375,6 +1380,7 @@ async fn sans_permission_l_acces_est_refuse() {
     );
     for chemin in [
         "/api/v1/attendance/today".to_string(),
+        "/api/v1/attendance/lessons".to_string(),
         FEUILLES.to_string(),
         JUSTIFICATIFS.to_string(),
         chemin(&feuille, ""),
@@ -1476,10 +1482,17 @@ async fn un_autre_etablissement_ne_voit_rien() {
         let (_, liste) = banc.appeler("GET", chemin, &etranger, None).await;
         assert_eq!(liste["total"], 0);
     }
-    let (_, journee) = banc
-        .appeler("GET", "/api/v1/attendance/today", &etranger, None)
-        .await;
-    assert_eq!(journee["classes"], json!([]));
+    for (chemin, liste) in [("today", "classes"), ("lessons", "items")] {
+        let (_, corps) = banc
+            .appeler(
+                "GET",
+                &format!("/api/v1/attendance/{chemin}"),
+                &etranger,
+                None,
+            )
+            .await;
+        assert_eq!(corps[liste], json!([]), "{chemin}");
+    }
 }
 
 #[tokio::test]
@@ -1596,4 +1609,44 @@ async fn un_justificatif_ne_cite_qu_une_piece_lisible_par_son_auteur() {
     );
     let (statut, corps) = deposer(piece(&banc, Some(ecole.eleves_a[0].id), "staff").await).await;
     assert_eq!(statut, StatusCode::CREATED, "{corps}");
+}
+
+/// UX-ATT-04, PRD § 9.2 : le surveillant traite les justificatifs des classes qu'on lui a
+/// confiées, et ceux-là seulement.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_surveillant_traite_les_justificatifs_de_ses_classes_seulement() {
+    let (banc, ecole) = banc().await;
+    let deposer = async |inscription: Uuid| {
+        let depot = json!({
+            "enrollment_id": inscription, "start_date": "2026-10-05",
+            "end_date": "2026-10-05", "reason": "Certificat remis",
+        });
+        let (statut, corps) = banc
+            .appeler("POST", JUSTIFICATIFS, &banc.directeur, Some(depot))
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{corps}");
+        corps
+    };
+    let sien = deposer(ecole.eleves_a[0].inscription).await;
+    let autre = deposer(ecole.eleves_b[0].inscription).await;
+    let surveillant = banc.compte_limite("SURVEILLANT", ecole.classe_a).await;
+    let (statut, liste) = banc.appeler("GET", JUSTIFICATIFS, &surveillant, None).await;
+    assert_eq!(statut, StatusCode::OK, "{liste}");
+    assert_eq!(liste["total"], 1, "{liste}");
+    assert_eq!(liste["items"][0]["id"], sien["id"]);
+    let accepter = async |justificatif: &Value| {
+        let chemin = format!(
+            "{JUSTIFICATIFS}/{}/review",
+            justificatif["id"].as_str().expect("id")
+        );
+        let corps = json!({ "status": "accepted" });
+        banc.appeler("POST", &chemin, &surveillant, Some(corps))
+            .await
+    };
+    let (statut, corps) = accepter(&autre).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
+    let (statut, corps) = accepter(&sien).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["status"], "accepted");
 }

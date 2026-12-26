@@ -17,6 +17,7 @@ import { SelecteurRecherche } from "@/components/patterns/selecteur-recherche";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
 import { useLecture } from "@/lib/api/requetes";
+import { accesAutorise } from "@/lib/navigation/plan";
 import { remplacerParametres } from "@/lib/navigation/url";
 import { useAnnee, usePermissions, useSession } from "@/lib/session";
 import { SuiviClasses } from "./suivi-classes";
@@ -25,6 +26,9 @@ import { LIEN_PAGE, VueDeClasse } from "./vue-classe";
 import { VueDeRessource } from "./vue-ressource";
 
 type Vue = "moi" | "classe" | "enseignant" | "salle";
+
+/** Sans cours choisi, l'enseignant y trouve la liste des siens (UX-ASM-04). */
+const LIEN_CARNET = "/enseignement/carnet";
 
 const LIBELLES: Record<Vue, string> = {
   moi: "Mes cours",
@@ -60,8 +64,8 @@ function allerVers(vue: Vue, id?: string) {
 
 function Contenu({ ensemble }: { ensemble: VueEnsemble }) {
   const recherche = useSearchParams();
-  const { profiles } = useSession();
-  const enseigne = profiles.teacher_id !== null;
+  const session = useSession();
+  const enseigne = session.profiles.teacher_id !== null;
   const vues: Vue[] = [
     ...(enseigne ? (["moi"] as const) : []),
     "classe",
@@ -106,6 +110,11 @@ function Contenu({ ensemble }: { ensemble: VueEnsemble }) {
           aria-label={INVITES[vue]}
           className="w-full md:w-70"
         />
+      ) : null}
+      {vue === "moi" && accesAutorise(LIEN_CARNET, session) ? (
+        <Button asChild variant="secondary">
+          <Link href={LIEN_CARNET}>Carnets de notes</Link>
+        </Button>
       ) : null}
     </div>
   );

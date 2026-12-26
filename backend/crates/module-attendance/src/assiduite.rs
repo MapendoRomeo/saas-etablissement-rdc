@@ -5,18 +5,27 @@
 //! verrouillée : une feuille encore ouverte n'entre ni dans l'historique ni
 //! dans le taux. Une absence justifiée reste une absence. Sans appel fait, le
 //! taux est nul (`null`), jamais 0 ni 100.
+//!
+//! **Une journée ne se compte qu'une fois.** Quand une classe a plusieurs sortes
+//! d'appels le même jour, la plus large fait foi : la journée, sinon les
+//! demi-journées, sinon les cours (`appels_comptes`, migration 0064). Les autres
+//! restent dans l'historique, avec `counted: false`.
+//!
+//! **L'unité est dite.** `absent_lessons` et `justified_lessons` sont la part de
+//! `absent` et de `justified` comptée en cours : égale au total dans une école qui
+//! ne fait que l'appel des cours, nulle dans une école qui appelle la journée.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, ErreurApi, Operation, Perimetre, Resultat};
 use uuid::Uuid;
 
-use crate::regles::{classe_introuvable, sql_effectif};
+use crate::regles::{TypeSeance, classe_introuvable, heure, sql_effectif};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Bilan {
@@ -24,14 +33,25 @@ struct Bilan {
     absent: i64,
     justified: i64,
     late: i64,
+    /// Part de `absent` et de `justified` relevée cours par cours : six cours
+    /// manqués le même jour ne sont pas six journées d'absence.
+    absent_lessons: i64,
+    justified_lessons: i64,
 }
 
 impl Bilan {
-    fn ajouter(&mut self, statut: &str) {
+    fn ajouter(&mut self, statut: &str, seance: &str) {
+        let cours = i64::from(seance == TypeSeance::Course.code());
         match statut {
             "present" => self.present += 1,
-            "absent" => self.absent += 1,
-            "absent_justified" => self.justified += 1,
+            "absent" => {
+                self.absent += 1;
+                self.absent_lessons += cours;
+            }
+            "absent_justified" => {
+                self.justified += 1;
+                self.justified_lessons += cours;
+            }
             "late" => self.late += 1,
             _ => {}
         }
@@ -42,6 +62,8 @@ impl Bilan {
         self.absent += autre.absent;
         self.justified += autre.justified;
         self.late += autre.late;
+        self.absent_lessons += autre.absent_lessons;
+        self.justified_lessons += autre.justified_lessons;
     }
 
     fn appels(self) -> i64 {
@@ -65,6 +87,8 @@ impl Bilan {
             "late": self.late,
             "total": self.appels(),
             "rate": self.taux(),
+            "absent_lessons": self.absent_lessons,
+            "justified_lessons": self.justified_lessons,
         })
     }
 }
@@ -111,12 +135,14 @@ struct Appel {
     session_type: String,
     half_day: Option<String>,
     slot_label: Option<String>,
+    start_time: Option<NaiveTime>,
     subject_name: Option<String>,
     class_id: Uuid,
     class_name: String,
     status: String,
     minutes_late: Option<i32>,
     note: Option<String>,
+    counted: bool,
 }
 
 /// `GET /attendance/students/{id}/history` : appels faits d'un élève.
@@ -153,8 +179,9 @@ pub async fn eleve(
     let (debut, fin) = plage.bornes(&mut op).await?;
     let appels: Vec<Appel> = sqlx::query_as(
         "SELECT f.id AS session_id, f.session_date, f.session_type, f.half_day,
-                t.label AS slot_label, m.name AS subject_name, c.id AS class_id,
-                c.display_name AS class_name, r.status, r.minutes_late, r.note
+                t.label AS slot_label, t.start_time, m.name AS subject_name, c.id AS class_id,
+                c.display_name AS class_name, r.status, r.minutes_late, r.note,
+                EXISTS (SELECT 1 FROM appels_comptes($1) k WHERE k.id = f.id) AS counted
          FROM enrollments e
          JOIN attendance_records r ON r.tenant_id = e.tenant_id AND r.enrollment_id = e.id
          JOIN attendance_sessions f ON f.tenant_id = r.tenant_id AND f.id = r.session_id
@@ -176,8 +203,8 @@ pub async fn eleve(
     .await?;
     op.valider().await?;
     let mut bilan = Bilan::default();
-    for appel in &appels {
-        bilan.ajouter(&appel.status);
+    for appel in appels.iter().filter(|appel| appel.counted) {
+        bilan.ajouter(&appel.status, &appel.session_type);
     }
     let lignes: Vec<Value> = appels
         .iter()
@@ -194,11 +221,13 @@ pub async fn eleve(
                 "session_type": appel.session_type,
                 "half_day": appel.half_day,
                 "slot_label": appel.slot_label,
+                "start_time": appel.start_time.map(heure),
                 "subject_name": appel.subject_name,
                 "class": { "id": appel.class_id, "display_name": appel.class_name },
                 "status": appel.status,
                 "minutes_late": appel.minutes_late,
                 "note": appel.note.as_ref().filter(|_| remarques),
+                "counted": appel.counted,
             })
         })
         .collect();
@@ -234,9 +263,8 @@ pub async fn classe(
         .ok_or_else(classe_introuvable)?;
     let (debut, fin) = plage.bornes(&mut op).await?;
     let appels_faits: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM attendance_sessions
-         WHERE tenant_id = $1 AND class_id = $2 AND status IN ('submitted', 'locked')
-           AND session_date BETWEEN $3 AND $4",
+        "SELECT count(*) FROM appels_comptes($1)
+         WHERE class_id = $2 AND session_date BETWEEN $3 AND $4",
     )
     .bind(tenant)
     .bind(id)
@@ -244,23 +272,25 @@ pub async fn classe(
     .bind(fin)
     .fetch_one(&mut *op)
     .await?;
-    /// Inscription, élève, matricule, nom, puis présents, absents, justifiés, retards.
-    type Compte = (Uuid, Uuid, String, String, i64, i64, i64, i64);
+    /// Inscription, élève, matricule, nom, puis présents, absents, justifiés,
+    /// retards et, parmi les absences, cours manqués et cours justifiés.
+    type Compte = (Uuid, Uuid, String, String, i64, i64, i64, i64, i64, i64);
     let eleves: Vec<Compte> = sqlx::query_as(concat!(
         "WITH ",
         sql_effectif!(),
         ", faits AS (
-             SELECT r.enrollment_id, r.status
-             FROM attendance_sessions f
+             SELECT r.enrollment_id, r.status, f.session_type = 'course' AS cours
+             FROM appels_comptes($1) f
              JOIN attendance_records r ON r.tenant_id = f.tenant_id AND r.session_id = f.id
-             WHERE f.tenant_id = $1 AND f.class_id = ANY($3)
-               AND f.status IN ('submitted', 'locked') AND f.session_date BETWEEN $4 AND $2)
+             WHERE f.class_id = ANY($3) AND f.session_date BETWEEN $4 AND $2)
          SELECT e.id, s.id, s.matricule,
                 concat_ws(' ', p.last_name, nullif(p.middle_name, ''), p.first_name),
                 count(x.status) FILTER (WHERE x.status = 'present'),
                 count(x.status) FILTER (WHERE x.status = 'absent'),
                 count(x.status) FILTER (WHERE x.status = 'absent_justified'),
-                count(x.status) FILTER (WHERE x.status = 'late')
+                count(x.status) FILTER (WHERE x.status = 'late'),
+                count(x.status) FILTER (WHERE x.status = 'absent' AND x.cours),
+                count(x.status) FILTER (WHERE x.status = 'absent_justified' AND x.cours)
          FROM enrollments e
          JOIN students s ON s.tenant_id = e.tenant_id AND s.id = e.student_id
          JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
@@ -281,12 +311,25 @@ pub async fn classe(
     let items: Vec<Value> = eleves
         .into_iter()
         .map(
-            |(inscription, eleve, matricule, nom, present, absent, justified, late)| {
+            |(
+                inscription,
+                eleve,
+                matricule,
+                nom,
+                present,
+                absent,
+                justified,
+                late,
+                absent_lessons,
+                justified_lessons,
+            )| {
                 let bilan = Bilan {
                     present,
                     absent,
                     justified,
                     late,
+                    absent_lessons,
+                    justified_lessons,
                 };
                 total.cumuler(bilan);
                 json!({
@@ -319,6 +362,7 @@ mod tests {
             absent: 1,
             justified: 1,
             late: 1,
+            ..Bilan::default()
         };
         assert_eq!(bilan.taux().as_deref(), Some("80.00"));
         let tiers = Bilan {

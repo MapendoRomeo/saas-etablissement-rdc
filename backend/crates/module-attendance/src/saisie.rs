@@ -11,7 +11,8 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::absences::prevenir_parents;
-use crate::feuilles::{exiger_classe, repondre};
+use crate::arbitrage;
+use crate::feuilles::{exiger_saisie, repondre};
 use crate::regles::{
     Cadre, Feuille, NOTE_MAX, StatutPresence, auteurs, feuille_reservee, inscriptions_attendues,
 };
@@ -230,10 +231,10 @@ pub async fn enregistrer(
     } else {
         "attendance.update"
     };
-    exiger_classe(&mut op, lecture, &feuille).await?;
+    exiger_saisie(&mut op, lecture, &feuille).await?;
     let permission = permission_d_ecriture(&feuille)?;
     op.exiger(permission)?;
-    exiger_classe(&mut op, permission, &feuille).await?;
+    exiger_saisie(&mut op, permission, &feuille).await?;
     Cadre::charger(&mut op, feuille.class_id, feuille.session_date)
         .await?
         .verifier_ecriture(&mut op, feuille.session_date)
@@ -276,20 +277,26 @@ pub async fn enregistrer(
                 .is_none_or(|existant| existant.valeur() != *valeur)
         })
         .collect();
-    let perimes: Vec<&Enregistre> = changements
+    let perimes: Vec<(&Enregistre, &Valeur)> = changements
         .iter()
-        .filter_map(|(ligne, _)| {
+        .filter_map(|(ligne, valeur)| {
             existants
                 .get(&ligne.enrollment_id)
                 .filter(|existant| ligne.version != Some(existant.version))
+                .map(|existant| (existant, valeur))
         })
         .collect();
     if !perimes.is_empty() {
-        let comptes = perimes.iter().map(|ligne| ligne.recorded_by).collect();
+        let comptes = perimes.iter().map(|(ligne, _)| ligne.recorded_by).collect();
         let auteurs = auteurs(&mut op, comptes).await?;
-        return Err(ErreurApi::version_perimee().avec_donnees(json!({
-            "conflicts": perimes.iter().map(|ligne| ligne.conflit(&auteurs)).collect::<Vec<_>>(),
-        })));
+        let conflits: Vec<Value> = perimes
+            .iter()
+            .map(|(ligne, _)| ligne.conflit(&auteurs))
+            .collect();
+        // Aucun statut n'a été écrit : seule la trace du conflit est gardée.
+        arbitrage::signaler(&mut op, &feuille, &perimes).await?;
+        op.valider().await?;
+        return Err(ErreurApi::version_perimee().avec_donnees(json!({ "conflicts": conflits })));
     }
     if !changements.is_empty() {
         let ecritures: Vec<(Uuid, Valeur)> = changements

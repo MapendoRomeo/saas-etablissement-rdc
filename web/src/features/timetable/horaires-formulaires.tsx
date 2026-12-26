@@ -32,6 +32,10 @@ import { appelApi } from "@/lib/api/client";
 import { ErreurApi, useEcriture } from "@/lib/api/requetes";
 import { ChoixJours } from "./choix-jours";
 import {
+  ConflitsAConfirmer,
+  useConflitsAConfirmer,
+} from "./conflits-a-confirmer";
+import {
   JOURS,
   composerJournee,
   formatPlage,
@@ -78,6 +82,12 @@ export function FormulaireCreneau({
       end_time: creneau?.end_time ?? "",
     },
   });
+  const conflits = useConflitsAConfirmer(
+    useWatch({
+      control: formulaire.control,
+      name: ["day_of_week", "start_time", "end_time"],
+    }).join(" "),
+  );
   const enregistrer = useEcriture<z.output<typeof schemaCreneau>, Creneau>({
     methode: creneau ? "PUT" : "POST",
     chemin: creneau ? `/timetable/slots/${creneau.id}` : "/timetable/slots",
@@ -86,6 +96,7 @@ export function FormulaireCreneau({
       day_of_week: Number(saisie.day_of_week),
       education_level_id: niveau,
       ...(creneau ? { version: creneau.version, active: true } : {}),
+      confirm_conflicts: conflits.confirme || undefined,
     }),
     invalide: LECTURES,
     succes: "Créneau enregistré.",
@@ -115,7 +126,12 @@ export function FormulaireCreneau({
   });
   return (
     <div className="flex flex-col gap-6">
-      <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
+      <Formulaire
+        formulaire={formulaire}
+        surEnvoi={(saisie) =>
+          enregistrer.mutateAsync(saisie).catch(conflits.intercepter)
+        }
+      >
         <ChampChoix
           nom="day_of_week"
           libelle="Jour"
@@ -134,8 +150,11 @@ export function FormulaireCreneau({
           <ChampTexte nom="start_time" libelle="Début" type="time" />
           <ChampTexte nom="end_time" libelle="Fin" type="time" />
         </RangeeChamps>
+        <ConflitsAConfirmer messages={conflits.messages} />
         <ActionsFormulaire
-          libelle="Enregistrer le créneau"
+          libelle={
+            conflits.confirme ? "Enregistrer quand même" : "Enregistrer le créneau"
+          }
           surAnnulation={surFin}
         />
       </Formulaire>

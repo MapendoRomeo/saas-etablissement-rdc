@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use kernel::texte::{nom_affiche, normaliser};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 
 use crate::commun::{
     Annee, Classe, Cours, CoursDeClasse, Creneau, ELABORATION, LECTURE, Periode, Version, annee,
-    aujourd_hui, avec_libelles, classe_geree, classe_lisible, classes_des_eleves,
+    aujourd_hui, avec_libelles, avec_remplacants, classe_geree, classe_lisible, classes_des_eleves,
     cours_de_la_classe, cours_de_la_version, grille, heures_de_cours, periode, periodes, reference,
     requete_seances, version, version_en_vigueur,
 };
@@ -146,6 +146,13 @@ pub async fn vue_classe(
     };
     let utilises: Vec<Uuid> = cours.iter().map(|c| c.slot_id).collect();
     let creneaux = grille(op, tenant_id, &[classe.education_level_id], &utilises).await?;
+    let mut affiches = cours.clone();
+    if let Some(en_vigueur) = version_en_vigueur(op, classe.id).await?
+        && affichee.is_some_and(|v| v.id == en_vigueur.id)
+    {
+        let jour = aujourd_hui(op).await?;
+        avec_remplacants(op, tenant_id, jour, &mut affiches).await?;
+    }
     let mut vue = json!({
         "class": classe.reference(),
         "academic_year": { "id": classe.academic_year_id, "name": classe.year_name },
@@ -157,7 +164,7 @@ pub async fn vue_classe(
         "published_at": affichee.and_then(|v| v.published_at),
         "updated_at": affichee.map(|v| v.updated_at),
         "slots": creneaux.iter().map(Creneau::json).collect::<Vec<_>>(),
-        "entries": cours.iter().map(Cours::json).collect::<Vec<_>>(),
+        "entries": affiches.iter().map(Cours::json).collect::<Vec<_>>(),
     });
     if !gestion {
         return Ok(vue);
@@ -361,16 +368,28 @@ async fn vue_semaine(
     }))
 }
 
-async fn cours_publies_de_l_enseignant(
+/// Semaine à venir d'un enseignant : les séances qu'il donnera, celles où il remplace
+/// comprises, puis les siennes qu'un autre donnera à sa place.
+struct Semaine {
+    donnees: Vec<Cours>,
+    confiees: Vec<Cours>,
+}
+
+async fn semaine_de_l_enseignant(
     op: &mut Operation<'_>,
     annee: Uuid,
     enseignant: Uuid,
-) -> Result<Vec<Cours>, ErreurApi> {
+) -> Result<Semaine, ErreurApi> {
     let jour = aujourd_hui(op).await?;
     let tenant_id = op.acteur.tenant_id();
     let seances = sqlx::query_as(requete_seances!(
         "t.id IN (SELECT timetable_id FROM emplois_en_vigueur($1, $4))
-         AND t.academic_year_id = $2 AND e.teacher_id = $3"
+         AND t.academic_year_id = $2
+         AND (e.teacher_id = $3 OR e.class_subject_id IN (
+              SELECT r.class_subject_id
+              FROM generate_series(0, 6) AS s (rang)
+              CROSS JOIN LATERAL remplacements_en_vigueur($1, $4::date + s.rang) r
+              WHERE r.substitute_id = $3))"
     ))
     .bind(tenant_id)
     .bind(annee)
@@ -378,7 +397,22 @@ async fn cours_publies_de_l_enseignant(
     .bind(jour)
     .fetch_all(&mut **op)
     .await?;
-    Ok(avec_libelles(op, tenant_id, seances).await?)
+    let mut cours = avec_libelles(op, tenant_id, seances).await?;
+    avec_remplacants(op, tenant_id, jour, &mut cours).await?;
+    let (donnees, autres): (Vec<Cours>, Vec<Cours>) =
+        cours.into_iter().partition(|c| c.teacher_id == enseignant);
+    Ok(Semaine {
+        donnees,
+        // Un cours qu'il ne remplace que certains jours reste à son enseignant les autres.
+        confiees: autres
+            .into_iter()
+            .filter(|c| {
+                c.remplacement
+                    .as_ref()
+                    .is_some_and(|r| r.replaced_id == enseignant)
+            })
+            .collect(),
+    })
 }
 
 /// Profil enseignant : identifiant, nom, compte rattaché.
@@ -414,18 +448,20 @@ pub async fn enseignant(
         .await?;
     let (nom, compte) = charger_enseignant(&mut op, id).await?;
     let annee = annee(&mut op, filtre.year_id).await?;
-    let mut cours = cours_publies_de_l_enseignant(&mut op, annee.id, id).await?;
+    let mut semaine = semaine_de_l_enseignant(&mut op, annee.id, id).await?;
     let complet = op.perimetre(LECTURE).await?.complet;
     if compte != Some(acteur.user_id()) && !complet {
         // Responsable d'une partie des classes : ses classes seulement. Un
         // enseignant ou un parent ne consulte pas l'horaire d'un collègue.
         let gere = op.perimetre(ELABORATION).await?;
-        cours.retain(|c| gere.couvre_classe(c.class_id));
-        if cours.is_empty() {
+        semaine.donnees.retain(|c| gere.couvre_classe(c.class_id));
+        semaine.confiees.retain(|c| gere.couvre_classe(c.class_id));
+        if semaine.donnees.is_empty() && semaine.confiees.is_empty() {
             return Err(ErreurApi::introuvable("Enseignant introuvable."));
         }
     }
-    let mut corps = vue_semaine(&mut op, &annee, &cours).await?;
+    let mut corps = vue_semaine(&mut op, &annee, &semaine.donnees).await?;
+    corps["replaced_entries"] = semaine.confiees.iter().map(Cours::json).collect();
     corps["teacher"] = reference(id, &nom);
     op.valider().await?;
     Ok(Json(corps).into_response())
@@ -464,7 +500,8 @@ pub async fn salle(
     .bind(jour)
     .fetch_all(&mut *op)
     .await?;
-    let cours = avec_libelles(&mut op, acteur.tenant_id(), seances).await?;
+    let mut cours = avec_libelles(&mut op, acteur.tenant_id(), seances).await?;
+    avec_remplacants(&mut op, acteur.tenant_id(), jour, &mut cours).await?;
     let mut corps = vue_semaine(&mut op, &annee, &cours).await?;
     corps["room"] = json!({ "id": id, "name": nom });
     op.valider().await?;
@@ -495,8 +532,9 @@ pub async fn moi(
     let annee = annee(&mut op, filtre.year_id).await?;
     let corps = match profil {
         Some((Some(enseignant), _)) => {
-            let cours = cours_publies_de_l_enseignant(&mut op, annee.id, enseignant).await?;
-            let mut corps = vue_semaine(&mut op, &annee, &cours).await?;
+            let semaine = semaine_de_l_enseignant(&mut op, annee.id, enseignant).await?;
+            let mut corps = vue_semaine(&mut op, &annee, &semaine.donnees).await?;
+            corps["replaced_entries"] = semaine.confiees.iter().map(Cours::json).collect();
             corps["profile"] = json!("teacher");
             corps
         }
@@ -688,7 +726,7 @@ pub async fn vue_d_ensemble(
         (
             enseignants_de_l_annee(
                 &mut op,
-                annee.id,
+                (annee.id, jour),
                 cours
                     .iter()
                     .filter(|c| en_vigueur.contains(&c.timetable_id)),
@@ -741,10 +779,11 @@ impl Suivi {
     }
 }
 
-/// `cours` : ceux des emplois du temps en vigueur.
+/// `cours` : ceux des emplois du temps en vigueur. Qui remplace cette semaine y est aussi,
+/// même sans cours à lui.
 async fn enseignants_de_l_annee(
     op: &mut Operation<'_>,
-    annee: Uuid,
+    (annee, jour): (Uuid, NaiveDate),
     cours: impl Iterator<Item = &Cours>,
     gestion: &socle::Perimetre,
     tous: bool,
@@ -763,7 +802,12 @@ async fn enseignants_de_l_annee(
                SELECT 1 FROM teaching_assignments a
                JOIN class_subjects cs ON cs.tenant_id = a.tenant_id AND cs.id = a.class_subject_id
                WHERE a.tenant_id = t.tenant_id AND a.teacher_id = t.id AND a.status = 'active'
-                 AND a.academic_year_id = $2 AND ($3 OR cs.class_id = ANY($4))))
+                 AND a.academic_year_id = $2 AND ($3 OR cs.class_id = ANY($4)))
+               OR EXISTS (
+               SELECT 1 FROM generate_series(0, 6) AS s (rang)
+               CROSS JOIN LATERAL remplacements_en_vigueur($1, $6::date + s.rang) r
+               WHERE r.substitute_id = t.id AND r.class_subject_id IS NOT NULL
+                 AND r.academic_year_id = $2 AND ($3 OR r.class_id = ANY($4))))
          ORDER BY p.search_name",
     )
     .bind(tenant_id)
@@ -771,6 +815,7 @@ async fn enseignants_de_l_annee(
     .bind(tous || gestion.complet)
     .bind(gestion.classes_visibles())
     .bind(&avec_cours)
+    .bind(jour)
     .fetch_all(&mut **op)
     .await?;
     Ok(enseignants

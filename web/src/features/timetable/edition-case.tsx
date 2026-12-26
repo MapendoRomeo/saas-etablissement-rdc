@@ -35,6 +35,10 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useEcriture, useLecture, type ErreurApi } from "@/lib/api/requetes";
 import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import {
+  ConflitsAConfirmer,
+  useConflitsAConfirmer,
+} from "./conflits-a-confirmer";
 import { formatPlage, nomJour } from "./semaine";
 import type {
   CoursPlanifie,
@@ -152,6 +156,11 @@ function FormulaireCase({
       room_id: actuel?.room?.id ?? "",
     },
   });
+  const [coursChoisi, salleChoisie] = useWatch({
+    control: formulaire.control,
+    name: ["class_subject_id", "room_id"],
+  });
+  const conflits = useConflitsAConfirmer(`${coursChoisi} ${salleChoisie}`);
   const placer = useEcriture<z.output<typeof schema>, VueClasse>({
     methode: "PUT",
     chemin: `/timetable/classes/${classe}/entries`,
@@ -160,12 +169,18 @@ function FormulaireCase({
       slot_id: creneau.id,
       period_id: periode,
       version,
+      confirm_conflicts: conflits.confirme || undefined,
     }),
     apresSucces: surEnregistrement,
   });
   const sansEnseignant = options.courses.some((c) => c.teacher === null);
   return (
-    <Formulaire formulaire={formulaire} surEnvoi={placer.mutateAsync}>
+    <Formulaire
+      formulaire={formulaire}
+      surEnvoi={(saisie) =>
+        placer.mutateAsync(saisie).catch(conflits.intercepter)
+      }
+    >
       <Champ
         nom="class_subject_id"
         libelle="Cours"
@@ -234,8 +249,15 @@ function FormulaireCase({
           Recharger la grille
         </Button>
       ) : null}
+      <ConflitsAConfirmer messages={conflits.messages} />
       <ActionsFormulaire
-        libelle={actuel ? "Enregistrer le cours" : "Placer le cours"}
+        libelle={
+          conflits.confirme
+            ? "Placer quand même"
+            : actuel
+              ? "Enregistrer le cours"
+              : "Placer le cours"
+        }
         surAnnulation={surAnnulation}
       />
     </Formulaire>
@@ -261,6 +283,7 @@ function Deplacement({
 }) {
   const id = React.useId();
   const [arrivee, setArrivee] = React.useState("");
+  const conflits = useConflitsAConfirmer(arrivee);
   const deplacer = useEcriture<string, VueClasse>({
     methode: "PUT",
     chemin: `/timetable/classes/${classe}/entries`,
@@ -271,9 +294,11 @@ function Deplacement({
       room_id: cours.room?.id ?? null,
       period_id: periode,
       version,
+      confirm_conflicts: conflits.confirme || undefined,
     }),
     apresSucces: surEnregistrement,
   });
+  const verbe = arrivee && planifies.has(arrivee) ? "Échanger" : "Déplacer";
   return (
     <section
       aria-label="Déplacer le cours"
@@ -306,16 +331,26 @@ function Deplacement({
               disabled={!arrivee}
               loading={deplacer.isPending}
               loadingText="Déplacement…"
-              onClick={() => deplacer.mutate(arrivee)}
+              onClick={() =>
+                deplacer.mutate(arrivee, {
+                  onError: (erreur) => {
+                    if (erreur.code === "DRAFT_CONFLICT") {
+                      conflits.intercepter(erreur);
+                    }
+                  },
+                })
+              }
             >
-              {arrivee && planifies.has(arrivee) ? "Échanger" : "Déplacer"}
+              {conflits.confirme ? `${verbe} quand même` : verbe}
             </Button>
           </div>
         )}
       </FormField>
-      {deplacer.error ? (
+      <ConflitsAConfirmer messages={conflits.messages} />
+      {deplacer.error && deplacer.error.code !== "DRAFT_CONFLICT" ? (
         <AlerteErreur
           titre={deplacer.error.message}
+          details={deplacer.error.details}
           requestId={deplacer.error.requestId}
         />
       ) : null}

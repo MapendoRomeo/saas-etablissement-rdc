@@ -4,19 +4,6 @@
 
 import * as React from "react";
 import { Plus } from "lucide-react";
-import { z } from "zod";
-import {
-  ActionsFormulaire,
-  ChampDate,
-  ChampRecherche,
-  ChampZoneTexte,
-  Formulaire,
-  RangeeChamps,
-  choixRequis,
-  dateRequise,
-  texteRequis,
-  useFormulaire,
-} from "@/components/formulaire";
 import { AlerteErreur } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { FormField } from "@/components/patterns/form-field";
@@ -27,12 +14,20 @@ import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { FormulaireJustificatif } from "@/features/attendance/justificatifs-depot";
+import {
+  JoindrePiece,
+  PieceRecue,
+} from "@/features/attendance/justificatifs-piece";
 import {
   ETATS_JUSTIFICATIF,
   plage,
   pluriel,
 } from "@/features/attendance/libelles";
-import type { Justificatif, RefEleve } from "@/features/attendance/types";
+import type {
+  Justificatif,
+  PageJustificatifs,
+} from "@/features/attendance/types";
 import { useEcriture } from "@/lib/api/requetes";
 import { formatDateHeure } from "@/lib/format";
 
@@ -42,6 +37,9 @@ export function Justificatifs() {
   const liste = useListe<Justificatif>("/attendance/justifications", {
     filtres: ["status"],
   });
+  const piecesAdmises =
+    (liste.lecture.data as PageJustificatifs | undefined)
+      ?.documents_available ?? false;
   const nouveau = (
     <Button onClick={() => setDepot(true)}>
       <Plus aria-hidden="true" className="size-4.5" />
@@ -134,7 +132,13 @@ export function Justificatifs() {
           titre="Enregistrer un justificatif"
           description="Il n'a d'effet sur les présences qu'une fois accepté."
         >
-          <FormulaireDepot surFin={() => setDepot(false)} />
+          <FormulaireJustificatif
+            piecesAdmises={piecesAdmises}
+            aide="Lu par la direction, les surveillants et la famille, pas par les enseignants."
+            libelle="Enregistrer le justificatif"
+            succes="Justificatif enregistré. Il reste à le traiter."
+            surFin={() => setDepot(false)}
+          />
         </SheetContent>
       </Sheet>
       <Sheet
@@ -147,70 +151,13 @@ export function Justificatifs() {
           <Decision
             key={ouvert.id}
             justificatif={ouvert}
+            piecesAdmises={piecesAdmises}
+            surPiece={setOuvert}
             surFin={() => setOuvert(null)}
           />
         ) : null}
       </Sheet>
     </>
-  );
-}
-
-const schemaDepot = z
-  .object({
-    student_id: choixRequis("Choisissez l'élève."),
-    start_date: dateRequise("Indiquez le premier jour d'absence."),
-    end_date: dateRequise("Indiquez le dernier jour d'absence."),
-    reason: texteRequis("Indiquez le motif.", 1000).refine(
-      (motif) => motif.length >= 3,
-      "Précisez le motif en quelques mots.",
-    ),
-  })
-  .refine(({ start_date, end_date }) => start_date <= end_date, {
-    path: ["end_date"],
-    message: "La fin ne peut pas précéder le début.",
-  });
-
-function FormulaireDepot({ surFin }: { surFin: () => void }) {
-  const formulaire = useFormulaire({
-    schema: schemaDepot,
-    valeurs: { student_id: "", start_date: "", end_date: "", reason: "" },
-  });
-  const deposer = useEcriture<z.output<typeof schemaDepot>, Justificatif>({
-    chemin: "/attendance/justifications",
-    invalide: ["/attendance/justifications"],
-    succes: "Justificatif enregistré. Il reste à le traiter.",
-    apresSucces: surFin,
-  });
-  return (
-    <Formulaire
-      formulaire={formulaire}
-      surEnvoi={deposer.mutateAsync}
-      correspondances={{ enrollment_id: "student_id" }}
-    >
-      <ChampRecherche<RefEleve>
-        nom="student_id"
-        libelle="Élève"
-        invite="Nom ou matricule"
-        chemin="/students"
-        cleDe={(eleve) => eleve.id}
-        libelleDe={(eleve) => eleve.display_name}
-        detailDe={(eleve) => eleve.matricule}
-      />
-      <RangeeChamps>
-        <ChampDate nom="start_date" libelle="Premier jour" />
-        <ChampDate nom="end_date" libelle="Dernier jour" />
-      </RangeeChamps>
-      <ChampZoneTexte
-        nom="reason"
-        libelle="Motif"
-        aide="Lu par la direction et la famille, pas par les autres enseignants."
-        maxLength={1000}
-      />
-      <ActionsFormulaire
-        libelle="Enregistrer le justificatif"
-        surAnnulation={surFin}
-      />
-    </Formulaire>
   );
 }
 
@@ -222,9 +169,13 @@ type Traite = Justificatif & {
 
 function Decision({
   justificatif,
+  piecesAdmises,
+  surPiece,
   surFin,
 }: {
   justificatif: Justificatif;
+  piecesAdmises: boolean;
+  surPiece: (justificatif: Justificatif) => void;
   surFin: () => void;
 }) {
   const [note, setNote] = React.useState("");
@@ -236,7 +187,7 @@ function Decision({
       if (status === "rejected") return "Justificatif refusé.";
       const effet =
         justified_records > 0
-          ? `${pluriel(justified_records, "absence justifiée", "absences justifiées")}.`
+          ? `${pluriel(justified_records, "jour d'absence justifié", "jours d'absence justifiés")}.`
           : "Justificatif accepté.";
       return locked_records > 0
         ? `${effet} ${pluriel(locked_records, "feuille verrouillée n'a", "feuilles verrouillées n'ont")} pas changé.`
@@ -297,6 +248,18 @@ function Decision({
           elements={[
             { libelle: "Motif", valeur: justificatif.reason },
             {
+              libelle: "Pièce",
+              valeur:
+                justificatif.document_id && justificatif.document_name ? (
+                  <PieceRecue
+                    id={justificatif.document_id}
+                    nom={justificatif.document_name}
+                  />
+                ) : (
+                  "Aucune"
+                ),
+            },
+            {
               libelle: "Enregistré par",
               valeur: `${justificatif.submitted_by?.label ?? "Compte supprimé"}, ${formatDateHeure(justificatif.created_at)}`,
             },
@@ -305,7 +268,7 @@ function Decision({
                   libelle: "Effet si accepté",
                   valeur:
                     justificatif.unjustified_count > 0
-                      ? `${pluriel(justificatif.unjustified_count, "absence sera justifiée", "absences seront justifiées")}`
+                      ? `${pluriel(justificatif.unjustified_count, "jour d'absence sera justifié", "jours d'absence seront justifiés")}`
                       : "Aucune absence n'est encore relevée ; celles qui le seront à ces dates seront justifiées à la validation de l'appel.",
                 }
               : {
@@ -321,6 +284,9 @@ function Decision({
               : []),
           ]}
         />
+        {piecesAdmises && !justificatif.document_id ? (
+          <JoindrePiece justificatif={justificatif} surEnvoi={surPiece} />
+        ) : null}
         {aTraiter ? (
           <FormField
             id="note-decision"

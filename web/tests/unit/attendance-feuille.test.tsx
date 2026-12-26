@@ -33,6 +33,8 @@ const feuille = (partiel: Partial<Feuille> = {}): Feuille => ({
   session_type: "daily",
   half_day: null,
   slot_label: null,
+  start_time: null,
+  end_time: null,
   subject_name: null,
   status: "open",
   version: 1,
@@ -79,6 +81,61 @@ const statut = (nom: string) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe("feuille d'appel", () => {
+  it("dit en tête le cours et son heure", async () => {
+    ouvrir({
+      [`GET ${CHEMIN}`]: {
+        corps: feuille({
+          session_type: "course",
+          slot_label: "2e heure",
+          start_time: "08:20",
+          end_time: "09:10",
+          subject_name: "Mathématiques",
+        }),
+      },
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "1re Électronique A" }),
+    ).toBeVisible();
+    expect(screen.getByText("Mathématiques")).toBeVisible();
+    expect(screen.getByText("2e heure, 08:20 – 09:10")).toBeVisible();
+  });
+
+  it("montre la photo de qui en a une, pendant l'appel comme après", async () => {
+    const session = {
+      permissions: ["attendance.read", "attendance.create", "student.read"],
+    };
+    // La feuille en lecture s'écrit deux fois : tableau et liste du téléphone.
+    const photos = () => [
+      ...new Set(
+        Array.from(document.querySelectorAll("img"), (image) =>
+          image.getAttribute("src"),
+        ),
+      ),
+    ];
+    for (const corps of [feuille(), validee({ editable: false })]) {
+      const appels = simulerApi({
+        [`GET ${CHEMIN}`]: { corps },
+        "GET /students/photos": {
+          corps: { items: [{ student_id: "e-2", photo_version: "abc" }] },
+        },
+      });
+      const { unmount } = rendreEcran(<FeuilleAppel id="f-1" />, {
+        url: "/scolarite/presences/f-1",
+        session,
+      });
+      expect(await screen.findAllByText("Ilunga Chantal")).not.toHaveLength(0);
+      // Les autres gardent leurs initiales.
+      await waitFor(() =>
+        expect(photos()).toEqual(["/api/v1/students/e-2/photo?v=abc"]),
+      );
+      const lecture = appels.mock.calls.find(
+        ([appel]) => appel.chemin === "/students/photos",
+      )![0];
+      expect(lecture.recherche.get("class_id")).toBe("c-1");
+      unmount();
+    }
+  });
+
   it("ne présume aucun statut, puis note les exceptions au clavier", async () => {
     const user = userEvent.setup();
     ouvrir({ [`GET ${CHEMIN}`]: { corps: feuille() } });
@@ -184,6 +241,7 @@ describe("feuille d'appel", () => {
     let conflit = true;
     const envois = ouvrir({
       [`GET ${CHEMIN}`]: () => ({ corps: etat }),
+      [`POST ${CHEMIN}/conflicts`]: { statut: 204 },
       [`PUT ${CHEMIN}/records`]: () => {
         if (!conflit) return { corps: etat };
         conflit = false;
@@ -230,7 +288,19 @@ describe("feuille d'appel", () => {
     await user.click(
       within(alerte).getByRole("button", { name: "Garder ma saisie « Absent »" }),
     );
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    // Le choix part au journal, avant même l'enregistrement qui l'applique.
+    await waitFor(() =>
+      expect(envois("POST").map(({ corps }) => corps)).toEqual([
+        {
+          enrollment_id: "i-2",
+          status: "absent",
+          minutes_late: null,
+          note: null,
+          decision: "client",
+        },
+      ]),
+    );
     await user.click(screen.getByRole("button", { name: "Enregistrer" }));
     await waitFor(() => expect(envois("PUT")).toHaveLength(2));
     const { records } = envois("PUT")[1]!.corps as {
@@ -246,6 +316,83 @@ describe("feuille d'appel", () => {
       ["i-1", "absent", null],
       ["i-2", "absent", 4],
     ]);
+  });
+
+  it("garde la valeur du collègue, une fois le choix au journal", async () => {
+    const user = userEvent.setup();
+    let etat = feuille();
+    let panne = true;
+    const envois = ouvrir({
+      [`GET ${CHEMIN}`]: () => ({ corps: etat }),
+      [`POST ${CHEMIN}/conflicts`]: () => {
+        if (!panne) return { statut: 204 };
+        panne = false;
+        return {
+          statut: 503,
+          corps: { code: "UNAVAILABLE", message: "Le service ne répond pas." },
+        };
+      },
+      [`PUT ${CHEMIN}/records`]: () => {
+        etat = feuille({
+          records: [
+            ligne(1, "Ilunga Chantal"),
+            ligne(2, "Kabila Aline", { status: "late", minutes_late: 5, version: 4 }),
+            ligne(3, "Mbuyi Benoît"),
+          ],
+        });
+        return {
+          statut: 409,
+          corps: {
+            code: "VERSION_CONFLICT",
+            message: "Cet élément a été modifié entre-temps.",
+            details: [],
+            data: {
+              conflicts: [
+                {
+                  enrollment_id: "i-2",
+                  status: "late",
+                  minutes_late: 5,
+                  note: null,
+                  version: 4,
+                  updated_by: { user_id: "u-3", label: "Henri Ngoy" },
+                  updated_at: "2026-10-05T07:10:00Z",
+                },
+              ],
+            },
+          },
+        };
+      },
+    });
+    await user.click(
+      within(await statut("Kabila Aline")).getByRole("radio", { name: "Absent" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Enregistrer" }));
+    const garder = await screen.findByRole("button", {
+      name: "Garder « Retard de 5 min »",
+    });
+    await user.click(garder);
+    // Le choix n'est pas au journal : rien n'est tranché, et sa saisie reste.
+    expect(await screen.findByText("Le service ne répond pas.")).toBeInTheDocument();
+    expect(garder).toBeInTheDocument();
+    expect(
+      within(await statut("Kabila Aline")).getByRole("radio", { name: "Absent" }),
+    ).toBeChecked();
+    await user.click(garder);
+    await waitFor(() => expect(garder).not.toBeInTheDocument());
+    const choix = {
+      enrollment_id: "i-2",
+      status: "absent",
+      minutes_late: null,
+      note: null,
+      decision: "server",
+    };
+    expect(envois("POST").map(({ corps }) => corps)).toEqual([choix, choix]);
+    // Sa saisie abandonnée, il n'y a plus rien à enregistrer.
+    expect(
+      within(await statut("Kabila Aline")).getByRole("radio", { name: "Retard" }),
+    ).toBeChecked();
+    expect(screen.getByRole("button", { name: "Enregistrer" })).toBeDisabled();
+    expect(envois("PUT")).toHaveLength(1);
   });
 
   it("exige un motif pour corriger un appel validé", async () => {

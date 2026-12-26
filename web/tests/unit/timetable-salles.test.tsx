@@ -38,12 +38,18 @@ const lundi: ListeCreneaux = {
   levels: niveaux,
 };
 
+/** Règle des heures prévues : l'école n'a encore rien choisi. */
+const REGLE = {
+  "GET /timetable/settings": { corps: { hours_policy: "warn", version: 0 } },
+};
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("horaires", () => {
   it("compose une journée type et l'applique aux jours choisis", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
+      ...REGLE,
       "GET /timetable/slots": { corps: vide },
       "PUT /timetable/slots/day": { corps: lundi },
       "POST /timetable/slots/duplicate": { corps: lundi },
@@ -83,6 +89,7 @@ describe("horaires", () => {
   it("demande confirmation avant de remplacer les créneaux d'un autre jour", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
+      ...REGLE,
       "GET /timetable/slots": { corps: lundi },
       "POST /timetable/slots/duplicate": ({ corps }) =>
         (corps as { replace: boolean }).replace
@@ -129,6 +136,7 @@ describe("horaires", () => {
   it("modifie un créneau depuis la grille et refuse une fin avant le début", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
+      ...REGLE,
       "GET /timetable/slots": { corps: lundi },
       "PUT /timetable/slots/1-08:00": { corps: lundi.items[0] },
     });
@@ -166,6 +174,92 @@ describe("horaires", () => {
       end_time: "08:45",
       version: 1,
     });
+  });
+
+  it("nomme les conflits d'un créneau déplacé, puis l'enregistre en le sachant", async () => {
+    const user = userEvent.setup();
+    const message =
+      "Kalala Grâce figure aussi dans le brouillon de 6e primaire A (Français), lundi de 08:30 à 09:35.";
+    const appels = simulerApi({
+      ...REGLE,
+      "GET /timetable/slots": { corps: lundi },
+      "PUT /timetable/slots/1-08:00": ({ corps }) =>
+        (corps as { confirm_conflicts?: boolean }).confirm_conflicts
+          ? { corps: lundi.items[0] }
+          : {
+              statut: 409,
+              corps: {
+                code: "DRAFT_CONFLICT",
+                message,
+                details: [],
+                request_id: "req_9",
+                data: { conflicts: [{ message }] },
+              },
+            },
+    });
+    rendreEcran(<EcranSalles />, { url: "/configuration/salles", session: GESTION });
+    await user.click(
+      within(
+        await screen.findByRole("grid", { name: "Horaire commun" }),
+      ).getByRole("button", { name: "Lundi, 08:00 – 08:50 : 1re heure" }),
+    );
+    const feuille = await screen.findByRole("dialog");
+    const debut = within(feuille).getByLabelText("Début");
+    await user.clear(debut);
+    await user.type(debut, "08:10");
+    await user.click(
+      within(feuille).getByRole("button", { name: "Enregistrer le créneau" }),
+    );
+    expect(await within(feuille).findByText(message)).toBeInTheDocument();
+    await user.click(
+      within(feuille).getByRole("button", { name: "Enregistrer quand même" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    const dernier = appels.mock.calls
+      .map(([appel]) => appel)
+      .filter((appel) => appel.methode === "PUT")
+      .at(-1);
+    expect(dernier?.corps).toMatchObject({
+      start_time: "08:10",
+      confirm_conflicts: true,
+    });
+  });
+
+  it("choisit de bloquer un emploi du temps qui dépasse les heures prévues", async () => {
+    const user = userEvent.setup();
+    let regle = { hours_policy: "warn", version: 0 };
+    const appels = simulerApi({
+      "GET /timetable/slots": { corps: lundi },
+      "GET /timetable/settings": () => ({ corps: regle }),
+      "PUT /timetable/settings": () => {
+        regle = { hours_policy: "block", version: 1 };
+        return { corps: regle };
+      },
+    });
+    rendreEcran(<EcranSalles />, { url: "/configuration/salles", session: GESTION });
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Modifier la règle des heures prévues",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog", {
+      name: "Heures prévues par cours",
+    });
+    await user.click(within(feuille).getByRole("radio", { name: "Bloquer" }));
+    await user.click(
+      within(feuille).getByRole("button", { name: "Enregistrer la règle" }),
+    );
+    expect(
+      await screen.findByText(
+        "Un emploi du temps qui dépasse les heures prévues ne peut pas être publié.",
+      ),
+    ).toBeInTheDocument();
+    const envoi = appels.mock.calls
+      .map(([appel]) => appel)
+      .find((appel) => appel.methode === "PUT");
+    expect(envoi?.corps).toEqual({ hours_policy: "block", version: 0 });
   });
 
   it("n'offre aucune écriture sans la permission", async () => {

@@ -245,19 +245,54 @@ async fn des_niveaux_aux_horaires_differents_se_genent_quand_les_heures_se_recou
     essai.pose(primaire, propres[1], cours, None).await;
 }
 
+/// À la rentrée, toutes les grilles sont des brouillons : l'enseignant ou la salle
+/// déjà pris ailleurs se disent à l'enregistrement, et se confirment.
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
-async fn deux_brouillons_se_signalent_sans_se_bloquer() {
+async fn un_enseignant_ou_une_salle_pris_dans_un_autre_brouillon_se_confirment() {
     let essai = Essai::nouveau().await;
     let ecole = &essai.ecole;
     let creneaux = essai.horaire().await;
+    let salle = essai.salle("S1").await;
     essai.affecter(ecole.cours_b[0], ecole.enseignant_id).await;
     essai
-        .pose(ecole.classe_a, creneaux[0], ecole.cours_a[0], None)
+        .pose(ecole.classe_a, creneaux[0], ecole.cours_a[0], Some(salle))
         .await;
+
+    let (statut, refus) = essai
+        .placer(ecole.classe_b, creneaux[0], ecole.cours_b[0], Some(salle))
+        .await;
+    assert_eq!(
+        (statut, &refus["code"]),
+        (StatusCode::CONFLICT, &json!("DRAFT_CONFLICT")),
+        "{refus}"
+    );
+    // Chaque conflit est nommé : qui, où, quand.
+    assert_eq!(refus["message"], "2 conflits sont à régler.");
+    assert_eq!(
+        refus["details"],
+        json!([
+            "Kalala Grâce figure aussi dans le brouillon de 1re Électronique A (Mathématiques), lundi de 08:00 à 08:50.",
+            "Salle S1 figure aussi dans le brouillon de 1re Électronique A (Mathématiques), lundi de 08:00 à 08:50.",
+        ])
+    );
+    assert_eq!(refus["data"]["conflicts"].as_array().map(Vec::len), Some(2));
+    // Rien n'est écrit sans confirmation, pas même un brouillon vide.
+    assert_eq!(essai.brouillon(ecole.classe_b).await["status"], Value::Null);
+
     let vue = essai
         .pose(ecole.classe_b, creneaux[0], ecole.cours_b[0], None)
         .await;
+    let confirmes: Value = sqlx::query_scalar(
+        "SELECT after_data->'confirmed_conflicts' FROM audit_events
+         WHERE tenant_id = $1 AND action = 'timetable.entry_saved'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(essai.banc.tenant)
+    .fetch_one(&essai.banc.admin)
+    .await
+    .expect("audit");
+    assert_eq!(confirmes.as_array().map(Vec::len), Some(1));
     let conflits = vue["conflicts"].as_array().expect("conflits");
     assert_eq!(conflits.len(), 1);
     assert_eq!(conflits[0]["blocking"], false);

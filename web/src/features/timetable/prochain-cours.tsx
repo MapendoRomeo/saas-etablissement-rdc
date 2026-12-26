@@ -5,6 +5,7 @@ import { MapPin } from "lucide-react";
 import { APLATS, aplatMatiere } from "@/components/patterns/aplats";
 import { Registre } from "@/components/patterns/avancement";
 import { Button } from "@/components/ui/button";
+import { lienAppelDuCours } from "@/features/attendance/liens";
 import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { useMaintenant } from "./maintenant";
@@ -59,6 +60,11 @@ export function ProchainCours({ cours }: { cours: readonly CoursPlanifie[] }) {
               </span>
             ) : null}
           </p>
+          {suivant.replaces ? (
+            <p className="text-small">
+              Vous remplacez {suivant.replaces.display_name}.
+            </p>
+          ) : null}
         </div>
       </div>
       <div className="flex flex-col items-start gap-4 md:items-end">
@@ -76,7 +82,7 @@ export function ProchainCours({ cours }: { cours: readonly CoursPlanifie[] }) {
         ) : null}
         {moment !== "plus-tard" && peut("attendance.create") ? (
           <Button asChild>
-            <Link href={`/scolarite/presences?class_id=${suivant.class.id}`}>
+            <Link href={lienAppelDuCours(suivant.class.id, suivant.slot_id)}>
               Faire l&apos;appel
             </Link>
           </Button>

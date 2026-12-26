@@ -274,7 +274,7 @@ describe("suivi des classes", () => {
     rendreEcran(<EcranEmploiDuTemps />, {
       url: "/scolarite/emploi-du-temps",
       session: {
-        permissions: ["timetable.read"],
+        permissions: ["timetable.read", "grade.read"],
         profiles: {
           teacher_id: "t-1",
           student_id: null,
@@ -292,6 +292,60 @@ describe("suivi des classes", () => {
     // Sur son propre agenda, la classe passe devant la matière.
     expect(within(tableau).getByText("1re Électronique A")).toBeInTheDocument();
     expect(screen.getByText("1 h par semaine")).toBeInTheDocument();
+    // Le carnet de chacun de ses cours (UX-ASM-04).
+    expect(
+      screen.getByRole("link", { name: "Carnets de notes" }),
+    ).toHaveAttribute("href", "/enseignement/carnet");
+  });
+
+  it("mène de chaque cours d'aujourd'hui à son appel", async () => {
+    // Un lundi, à 09:00 à Kinshasa : le cours de 08:00 est fini, son appel reste à portée.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-05T08:00:00Z") });
+    api({
+      "GET /timetable/overview": {
+        corps: { ...ensemble, can_manage: false, teachers: [], rooms: [] },
+      },
+      "GET /timetable/me": {
+        corps: {
+          ...vue({ entries: [cours("e-1", "l1"), cours("e-2", "l2"), cours("e-3", "m1")] }),
+          profile: "teacher",
+          planned_hours: "3",
+          academic_year: { id: "a-2026", name: "2026-2027" },
+        },
+      },
+    });
+    rendreEcran(<EcranEmploiDuTemps />, {
+      url: "/scolarite/emploi-du-temps",
+      session: {
+        permissions: ["timetable.read", "attendance.create"],
+        profiles: {
+          teacher_id: "t-1",
+          student_id: null,
+          guardian_id: null,
+          employee_id: null,
+        },
+      },
+    });
+    const tableau = await screen.findByRole("table", {
+      name: "Emploi du temps : Mes cours",
+    });
+    const vers = (creneau: string) =>
+      `/scolarite/presences?moment=cours&class_id=c-1&slot_id=${creneau}`;
+    // Mardi n'est pas venu : son cours reste un simple bloc.
+    expect(
+      within(tableau)
+        .getAllByRole("link")
+        .map((lien) => lien.getAttribute("href")),
+    ).toEqual([vers("l1"), vers("l2")]);
+    expect(screen.getByRole("link", { name: "Faire l'appel" })).toHaveAttribute(
+      "href",
+      vers("l2"),
+    );
+    // Sans droit sur les notes, pas de lien vers elles.
+    expect(
+      screen.queryByRole("link", { name: "Carnets de notes" }),
+    ).not.toBeInTheDocument();
+    vi.useRealTimers();
   });
 });
 
@@ -396,6 +450,63 @@ describe("élaboration", () => {
     ).toBeChecked();
   });
 
+  it("nomme chaque conflit avec un autre brouillon, puis place le cours en le sachant", async () => {
+    const user = userEvent.setup();
+    const messages = [
+      "Kalala Grâce figure aussi dans le brouillon de 1re Électronique B (Physique), mardi de 08:00 à 08:50.",
+      "Salle 12 figure aussi dans le brouillon de 1re Électronique B (Physique), mardi de 08:00 à 08:50.",
+    ];
+    const appels = api({
+      "PUT /timetable/classes/c-1/entries": ({ corps }) =>
+        (corps as { confirm_conflicts?: boolean }).confirm_conflicts
+          ? { corps: brouillon({ entries: [cours("e-2", "m1")] }) }
+          : {
+              statut: 409,
+              corps: {
+                code: "DRAFT_CONFLICT",
+                message: "2 conflits sont à régler.",
+                details: messages,
+                request_id: "req_8",
+                data: { conflicts: messages.map((message) => ({ message })) },
+              },
+            },
+    });
+    rendreEcran(<EcranEmploiDuTemps />, {
+      url: `${URL_CLASSE}&mode=brouillon`,
+      ...gerer,
+    });
+    await user.click(
+      within(await grille()).getByRole("button", {
+        name: "Mardi, 08:00 – 08:50 : libre",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog");
+    await user.click(
+      await within(feuille).findByRole("radio", { name: "Mathématiques" }),
+    );
+    await user.click(
+      within(feuille).getByRole("button", { name: "Placer le cours" }),
+    );
+    expect(
+      await within(feuille).findByText("2 conflits avec un autre brouillon"),
+    ).toBeInTheDocument();
+    for (const message of messages) {
+      expect(within(feuille).getByText(message)).toBeInTheDocument();
+    }
+    await user.click(
+      within(feuille).getByRole("button", { name: "Placer quand même" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    const envois = appels.mock.calls
+      .map(([appel]) => appel)
+      .filter((appel) => appel.methode === "PUT");
+    expect(envois).toHaveLength(2);
+    expect(envois[0]!.corps).not.toHaveProperty("confirm_conflicts");
+    expect(envois[1]!.corps).toMatchObject({ confirm_conflicts: true });
+  });
+
   it("retire un cours avec la touche Suppr, à la version affichée", async () => {
     const user = userEvent.setup();
     const appels = api({
@@ -485,6 +596,7 @@ describe("publication", () => {
     conflicts: [],
     issues: [],
     courses: volumes,
+    hours: { blocking: false, exceeded: [] },
     changes: {
       added: [cours("e-2", "m1", "Français")],
       removed: [],
@@ -539,6 +651,56 @@ describe("publication", () => {
     expect(
       await screen.findByRole("button", { name: "Modifier" }),
     ).toBeInTheDocument();
+  });
+
+  it("signale les heures dépassées, ou empêche de publier si l'école l'exige", async () => {
+    const user = userEvent.setup();
+    const depassement = {
+      class_subject_id: "cs-m",
+      subject: { id: "Mathématiques", name: "Mathématiques" },
+      planned_hours: "5",
+      weekly_hours: "4.0",
+      message: "5 h placées en Mathématiques, pour 4 h prévues.",
+    };
+    let bloque = false;
+    api({
+      ...avecBrouillon,
+      "GET /timetable/classes/c-1/review": () => ({
+        corps: {
+          ...recap,
+          ready: !bloque,
+          hours: { blocking: bloque, exceeded: [depassement] },
+        },
+      }),
+    });
+    rendreEcran(<EcranEmploiDuTemps />, {
+      url: `${URL_CLASSE}&mode=brouillon`,
+      ...gerer,
+    });
+    await grille();
+    const ouvrir = async () => {
+      await user.click(
+        screen.getByRole("button", { name: "Vérifier et publier" }),
+      );
+      const dialogue = await screen.findByRole("dialog");
+      expect(
+        await within(dialogue).findByText(depassement.message),
+      ).toBeInTheDocument();
+      return dialogue;
+    };
+    const publier = { name: "Publier l'emploi du temps" };
+    let dialogue = await ouvrir();
+    expect(within(dialogue).getByRole("button", publier)).toBeInTheDocument();
+    await user.click(within(dialogue).getByRole("button", { name: "Annuler" }));
+
+    bloque = true;
+    dialogue = await ouvrir();
+    await waitFor(() =>
+      expect(within(dialogue).queryByRole("button", publier)).toBeNull(),
+    );
+    expect(within(dialogue).getByRole("alert")).toHaveTextContent(
+      "à corriger avant de publier",
+    );
   });
 
   it("n'offre pas de publier tant qu'un conflit subsiste", async () => {
@@ -683,6 +845,7 @@ describe("emploi du temps d'une période", () => {
           conflicts: [],
           issues: [],
           courses: volumes,
+          hours: { blocking: false, exceeded: [] },
           changes: { added: [], removed: [], modified: [] },
           recipients: { teachers: 0, families: 0 },
         } satisfies Recapitulatif,

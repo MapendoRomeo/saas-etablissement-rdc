@@ -20,6 +20,7 @@ use crate::commun::{
 };
 use crate::conflits::{self, Conflit};
 use crate::lecture::vue_classe;
+use crate::reglages::{Depassement, Reglages, depassements};
 
 /// Défaut d'un emploi du temps qui n'est pas une double réservation.
 #[derive(Debug, Clone)]
@@ -239,6 +240,9 @@ struct Controle {
     /// encore. Elle reste publiée pour le reste de l'année.
     suivie: Option<Version>,
     changements: Changements,
+    programme: Vec<CoursDeClasse>,
+    depassements: Vec<Depassement>,
+    reglages: Reglages,
 }
 
 impl Controle {
@@ -262,7 +266,11 @@ impl Controle {
             Some(ancienne) => cours_de_la_version(op, tenant_id, ancienne.id).await?,
             None => Vec::new(),
         };
+        let programme = cours_de_la_classe(op, tenant_id, classe.id).await?;
         Ok(Self {
+            depassements: depassements(&programme, &cours),
+            reglages: Reglages::charger(op).await?,
+            programme,
             anomalies: anomalies(&cours, &creneaux, classe),
             changements: Changements::entre(&anciens, &cours),
             cours,
@@ -274,6 +282,11 @@ impl Controle {
 
     fn bloquants(&self) -> Vec<&Conflit> {
         self.conflits.iter().filter(|c| c.bloquant()).collect()
+    }
+
+    /// L'école exige que les heures prévues ne soient pas dépassées.
+    fn heures_refusees(&self) -> bool {
+        self.reglages.bloque_les_depassements() && !self.depassements.is_empty()
     }
 }
 
@@ -296,7 +309,6 @@ pub async fn verifier(
         .await?
         .ok_or_else(sans_brouillon)?;
     let controle = Controle::de(&mut op, &classe, periode.as_ref(), &brouillon).await?;
-    let programme = cours_de_la_classe(&mut op, tenant_id, id).await?;
     let prevenus = destinataires(
         &mut op,
         tenant_id,
@@ -320,12 +332,17 @@ pub async fn verifier(
         "followed": resume(controle.suivie.as_ref()),
         "ready": !controle.cours.is_empty()
             && controle.bloquants().is_empty()
-            && controle.anomalies.is_empty(),
+            && controle.anomalies.is_empty()
+            && !controle.heures_refusees(),
         "entry_count": controle.cours.len(),
         "conflicts": controle.conflits.iter().map(Conflit::json).collect::<Vec<_>>(),
         "issues": json_anomalies(&controle.anomalies),
-        "courses": programme.iter().map(|c: &CoursDeClasse| c.json(&controle.cours))
+        "courses": controle.programme.iter().map(|c| c.json(&controle.cours))
             .collect::<Vec<_>>(),
+        "hours": {
+            "blocking": controle.reglages.bloque_les_depassements(),
+            "exceeded": controle.depassements.iter().map(Depassement::json).collect::<Vec<_>>(),
+        },
         "changes": controle.changements.json(),
         "recipients": {
             "teachers": prevenus.enseignants.len(),
@@ -366,7 +383,7 @@ pub async fn publier(
     }
     let bloquants = controle.bloquants();
     if !bloquants.is_empty() {
-        return Err(refus_conflit(&bloquants));
+        return Err(refus_conflit("TIMETABLE_CONFLICT", &bloquants));
     }
     if !controle.anomalies.is_empty() {
         let messages: Vec<&str> = controle
@@ -376,6 +393,22 @@ pub async fn publier(
             .collect();
         return Err(ErreurApi::regle("TIMETABLE_INVALID", messages.join(" "))
             .avec_donnees(json!({ "issues": json_anomalies(&controle.anomalies) })));
+    }
+    if controle.heures_refusees() {
+        return Err(ErreurApi::regle(
+            "HOURS_EXCEEDED",
+            "Votre école ne publie pas un emploi du temps qui dépasse les heures prévues.",
+        )
+        .avec_details(
+            controle
+                .depassements
+                .iter()
+                .map(Depassement::message)
+                .collect(),
+        )
+        .avec_donnees(json!({
+            "exceeded": controle.depassements.iter().map(Depassement::json).collect::<Vec<_>>(),
+        })));
     }
 
     // La version publiée fige l'enseignant affecté ce jour.

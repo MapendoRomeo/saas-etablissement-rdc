@@ -12,10 +12,13 @@ use uuid::Uuid;
 
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 
+use crate::brouillon::{noter_confirmes, refus_conflit};
 use crate::commun::{
-    CADRE, Creneau, ELABORATION, LECTURE, heure, lire_heure, nom_jour, verrouiller_annee,
+    CADRE, Creneau, ELABORATION, LECTURE, heure, heures_de_cours, lire_heure, nom_jour,
+    verrouiller_annee,
 };
-use crate::conflits;
+use crate::conflits::{self, Conflit};
+use crate::reglages;
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct CreneauSuivi {
@@ -150,6 +153,9 @@ pub struct Modification {
     #[serde(default = "actif_par_defaut")]
     active: bool,
     version: i64,
+    /// La personne a lu les conflits que ce changement laisse entre brouillons.
+    #[serde(default)]
+    confirm_conflicts: bool,
 }
 
 const fn actif_par_defaut() -> bool {
@@ -445,18 +451,25 @@ pub async fn modifier(
         }
         id
     };
+    let mut confirmes = Vec::new();
     if avant.planned && deplace {
-        // Déplacer un créneau déplace les cours publiés qui l'occupent.
+        // Déplacer un créneau déplace les cours qui l'occupent : ceux des emplois
+        // du temps publiés l'empêchent, ceux des brouillons se confirment.
         let conflits = conflits::du_creneau(&mut op, acteur.tenant_id(), retenu).await?;
-        if !conflits.is_empty() {
-            return Err(ErreurApi::conflit(
-                "TIMETABLE_CONFLICT",
-                "Ce changement d'horaire créerait des conflits dans les emplois du temps publiés.",
-            )
-            .avec_donnees(json!({
-                "conflicts": conflits.iter().map(conflits::Conflit::json).collect::<Vec<_>>(),
-            })));
+        let (publies, en_preparation): (Vec<&Conflit>, Vec<&Conflit>) =
+            conflits.iter().partition(|c| c.entre_publies());
+        if !publies.is_empty() {
+            return Err(refus_conflit("TIMETABLE_CONFLICT", &publies));
         }
+        if heures_de_cours(plage.debut, plage.fin)
+            > heures_de_cours(avant.creneau.start_time, avant.creneau.end_time)
+        {
+            reglages::refuser_un_allongement(&mut op, retenu).await?;
+        }
+        if !en_preparation.is_empty() && !modification.confirm_conflicts {
+            return Err(refus_conflit("DRAFT_CONFLICT", &en_preparation));
+        }
+        confirmes = conflits;
     }
     renumeroter(
         &mut op,
@@ -466,12 +479,14 @@ pub async fn modifier(
     .await?;
     renumeroter(&mut op, niveau, jour).await?;
     let apres = charger_un(&mut op, retenu).await?.json();
+    let mut trace = apres.clone();
+    noter_confirmes(&mut trace, &confirmes);
     op.auditer(
         "time_slot.saved",
         "time_slot",
         Some(retenu),
         Some(&avant.json()),
-        Some(&apres),
+        Some(&trace),
     )
     .await?;
     op.valider().await?;

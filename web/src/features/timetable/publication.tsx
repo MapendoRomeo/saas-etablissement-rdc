@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { AlerteErreur } from "@/components/patterns/alerte";
+import { Alerte, AlerteErreur } from "@/components/patterns/alerte";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { ListeDefinitions } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
@@ -81,6 +81,22 @@ function Contenu({ recap }: { recap: Recapitulatif }) {
   return (
     <div className="flex flex-col gap-4">
       <Signalements conflits={recap.conflicts} anomalies={recap.issues} />
+      {recap.hours.exceeded.length > 0 ? (
+        <Alerte
+          ton={recap.hours.blocking ? "danger" : "attention"}
+          titre={
+            recap.hours.blocking
+              ? "Des cours dépassent leurs heures prévues : à corriger avant de publier."
+              : "Des cours dépassent leurs heures prévues."
+          }
+        >
+          <ul className="flex flex-col gap-1">
+            {recap.hours.exceeded.map((cours) => (
+              <li key={cours.class_subject_id}>{cours.message}</li>
+            ))}
+          </ul>
+        </Alerte>
+      ) : null}
       <ListeDefinitions
         elements={[
           {
@@ -200,6 +216,7 @@ export function DialoguePublication({
         {publier.error ? (
           <AlerteErreur
             titre={publier.error.message}
+            details={publier.error.details}
             requestId={publier.error.requestId}
           />
         ) : null}

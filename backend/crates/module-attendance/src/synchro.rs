@@ -10,9 +10,10 @@ use socle::{CleIdempotence, ErreurApi, Operation};
 use uuid::Uuid;
 
 use crate::absences::prevenir_parents;
+use crate::feuilles::exiger_saisie;
 use crate::regles::{
-    Cadre, CleSeance, DemiJournee, StatutPresence, TypeSeance, auteurs, classe_introuvable,
-    inscriptions_attendues, trouver_ou_creer,
+    Cadre, CleSeance, DemiJournee, DroitDAppel, StatutPresence, TypeSeance, auteurs,
+    classe_introuvable, inscriptions_attendues, trouver_ou_creer,
 };
 use crate::saisie::{
     Enregistre, Origine, Valeur, auditer_correction, ecrire, eleve_hors_classe, enregistres,
@@ -56,13 +57,10 @@ pub async fn appliquer_mutation(
         ErreurApi::validation(vec![format!("{champ} : valeur manquante ou invalide.")])
     })?;
     op.exiger("attendance.create")?;
-    if !op
-        .perimetre("attendance.create")
-        .await?
-        .couvre_classe(charge.class_id)
-    {
-        return Err(classe_introuvable());
-    }
+    let droit = DroitDAppel::charger(op, "attendance.create", charge.date).await?;
+    droit
+        .exiger_classe(op, charge.class_id, classe_introuvable)
+        .await?;
     let cle = CleIdempotence(mutation.client_mutation_id.to_string());
     let precedente = op
         .reprendre(PORTEE, &cle, &mutation.payload)
@@ -82,7 +80,7 @@ pub async fn appliquer_mutation(
         let version = precedente["version"].as_i64();
         return Ok(resultat(mutation, StatutMutation::Duplicate, version));
     }
-    let resultat = arbitrer(op, mutation, charge).await?;
+    let resultat = arbitrer(op, mutation, charge, &droit).await?;
     if matches!(
         resultat.status,
         StatutMutation::Applied | StatutMutation::Duplicate
@@ -97,6 +95,7 @@ async fn arbitrer(
     op: &mut Operation<'_>,
     mutation: &Mutation,
     charge: Charge,
+    droit: &DroitDAppel,
 ) -> Result<ResultatMutation, ErreurApi> {
     let cle = CleSeance {
         class_id: charge.class_id,
@@ -116,7 +115,7 @@ async fn arbitrer(
 
     // La feuille est réservée avant de lire la valeur du serveur : un collègue
     // qui la crée au même instant ne peut pas être écrasé sans conflit.
-    let (feuille, _) = trouver_ou_creer(op, &cle).await?;
+    let (feuille, _) = trouver_ou_creer(op, &cle, droit).await?;
     let inscription = charge.enrollment_id;
     let enregistre = enregistres(op, feuille.id, &[inscription])
         .await?
@@ -136,13 +135,7 @@ async fn arbitrer(
 
     let permission = permission_d_ecriture(&feuille)?;
     op.exiger(permission)?;
-    if !op
-        .perimetre(permission)
-        .await?
-        .couvre_classe(feuille.class_id)
-    {
-        return Err(classe_introuvable());
-    }
+    exiger_saisie(op, permission, &feuille).await?;
     Cadre::charger(op, feuille.class_id, feuille.session_date)
         .await?
         .verifier_ecriture(op, feuille.session_date)

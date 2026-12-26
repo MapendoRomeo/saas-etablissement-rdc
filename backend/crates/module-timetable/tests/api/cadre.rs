@@ -453,22 +453,94 @@ async fn un_creneau_occupe_ne_se_supprime_pas_et_ne_se_deplace_pas_sur_un_confli
         )
     };
     let chemin = format!("/slots/{}", propre["id"].as_str().expect("id"));
+    // Le message nomme le cours qui gêne, jamais celui qu'on déplace, que le créneau
+    // commence après lui ou avant.
+    for (debut, commun) in [("08:30", "08:30"), ("07:30", "08:00")] {
+        let refus = essai
+            .refuser(
+                "PUT",
+                &chemin,
+                deplacer(debut),
+                StatusCode::CONFLICT,
+                "TIMETABLE_CONFLICT",
+            )
+            .await;
+        let conflit = &refus["data"]["conflicts"][0];
+        assert_eq!(conflit["type"], "teacher");
+        assert_eq!(
+            (&conflit["start_time"], &conflit["end_time"]),
+            (&json!(commun), &json!("08:50"))
+        );
+        assert_eq!(
+            refus["message"],
+            "Kalala Grâce a déjà cours en 1re Électronique A (Mathématiques), lundi de 08:00 à 08:50."
+        );
+    }
+    essai.reussir("PUT", &chemin, deplacer("09:00")).await;
+}
+
+/// Un créneau qui en vient à gêner des brouillons le dit avant d'être enregistré,
+/// et se confirme (FR-TTB-008).
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn deplacer_un_creneau_liste_les_conflits_des_brouillons_et_se_confirme() {
+    let essai = Essai::nouveau().await;
+    let creneaux = essai.horaire().await;
+    let ecole = &essai.ecole;
+    // Deux heures de suite dans la même classe : deux cours à déplacer, pas un.
+    for creneau in &creneaux[..2] {
+        essai
+            .pose(ecole.classe_a, *creneau, ecole.cours_a[0], None)
+            .await;
+    }
+    let (primaire, cours) = essai.classe_primaire(ecole.enseignant_id).await;
+    let niveau = essai.reussir("GET", "/slots", None).await["levels"][1]["id"].clone();
+    let propre = essai
+        .reussir(
+            "POST",
+            "/slots",
+            Some(
+                json!({ "education_level_id": niveau, "day_of_week": 1, "start_time": "11:00",
+                         "end_time": "11:45", "label": "1re séance" }),
+            ),
+        )
+        .await;
+    essai.pose(primaire, uuid(&propre["id"]), cours, None).await;
+    let chemin = format!("/slots/{}", propre["id"].as_str().expect("id"));
+    let mut corps = json!({
+        "education_level_id": niveau, "day_of_week": 1, "start_time": "08:30",
+        "end_time": "09:35", "label": "1re séance", "version": 1,
+    });
     let refus = essai
         .refuser(
             "PUT",
             &chemin,
-            deplacer("08:30"),
+            Some(corps.clone()),
             StatusCode::CONFLICT,
-            "TIMETABLE_CONFLICT",
+            "DRAFT_CONFLICT",
         )
         .await;
-    let conflit = &refus["data"]["conflicts"][0];
-    assert_eq!(conflit["type"], "teacher");
     assert_eq!(
-        (&conflit["start_time"], &conflit["end_time"]),
-        (&json!("08:30"), &json!("08:50"))
+        refus["details"],
+        json!([
+            "Kalala Grâce figure aussi dans le brouillon de 1re Électronique A (Mathématiques), lundi de 08:00 à 08:50.",
+            "Kalala Grâce figure aussi dans le brouillon de 1re Électronique A (Mathématiques), lundi de 08:50 à 09:40.",
+        ])
     );
-    essai.reussir("PUT", &chemin, deplacer("09:00")).await;
+    assert_eq!(refus["data"]["conflicts"][0]["type"], "teacher");
+    corps["confirm_conflicts"] = json!(true);
+    let deplace = essai.reussir("PUT", &chemin, Some(corps)).await;
+    assert_eq!(deplace["start_time"], "08:30");
+    // Le journal garde ce que la personne a confirmé.
+    let confirmes: Value = sqlx::query_scalar(
+        "SELECT after_data->'confirmed_conflicts' FROM audit_events
+         WHERE tenant_id = $1 AND action = 'time_slot.saved' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(essai.banc.tenant)
+    .fetch_one(&essai.banc.admin)
+    .await
+    .expect("audit");
+    assert_eq!(confirmes, refus["details"]);
 }
 
 #[tokio::test]
