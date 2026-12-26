@@ -579,3 +579,42 @@ async fn un_trop_percu_deja_retenu_empeche_d_annuler_le_correctif_qui_l_a_consta
     let message = corps["message"].as_str().expect("message");
     assert!(message.contains("remboursé"), "{message}");
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_employe_est_prevenu_que_sa_fiche_est_annulee() {
+    let paie = Paie::nouvelle().await;
+    let aline = paie.banc.compte("ENSEIGNANT").await;
+    let employe = paie.employe("Kabila", "Aline", Some(aline.user_id)).await;
+    paie.contrat(employe, 40_000, "USD").await;
+    paie.salarie("Mbuyi", 60_000).await;
+    let avis = async || {
+        paie.banc
+            .notifications(&aline, "payroll.payslip_updated")
+            .await
+    };
+
+    // Approuvée, jamais versée : aucune fiche n'existe, il n'y a rien à dire.
+    let cycle = paie.cycle().await;
+    paie.calculer(cycle).await;
+    paie.approuver(cycle).await;
+    paie.annuler(cycle).await;
+    assert!(avis().await.is_empty());
+
+    let cycle = paie.cycle_verse().await;
+    let inverse = paie.demander_annulation(cycle).await;
+    assert!(avis().await.is_empty(), "une demande n'annule rien");
+    paie.approuver(inverse).await;
+    let recus = avis().await;
+    assert_eq!(recus.len(), 1, "{recus:?}");
+    let (texte, lien, _) = &recus[0];
+    assert!(texte.starts_with("Fiche de paie annulée"), "{texte}");
+    assert!(
+        !texte.contains("Primes du mois erronées"),
+        "motif : {texte}"
+    );
+    assert!(!texte.contains("400"), "montant : {texte}");
+    assert_eq!(lien.as_deref(), Some("/compte/fiches-de-paie"));
+    let (_, miennes) = paie.lire(MES_FICHES, &aline).await;
+    assert_eq!(miennes["items"][0]["payment_status"], "cancelled");
+}

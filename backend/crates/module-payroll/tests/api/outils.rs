@@ -15,6 +15,13 @@ pub const VARIABLES: &str = "/api/v1/payroll/variables";
 /// Ce que dit la banque ; l'employé ne doit jamais le lire.
 pub const MOTIF_BANCAIRE: &str = "Compte bancaire clôturé";
 
+/// Contrôle à l'œil : `PAIE_APERCU=<dossier>` y dépose le PDF.
+pub fn garder_apercu(nom: &str, pdf: &[u8]) {
+    if let Some(dossier) = std::env::var_os("PAIE_APERCU") {
+        std::fs::write(std::path::Path::new(&dossier).join(nom), pdf).expect("aperçu");
+    }
+}
+
 pub struct Paie {
     pub banc: Banc,
     /// Crée et calcule.
@@ -185,6 +192,9 @@ impl Paie {
     pub async fn rattacher(&self, contrat: Uuid, mut corps: Value) -> Value {
         if corps["effective_from"].is_null() {
             corps["effective_from"] = json!(self.debut - Months::new(6));
+        }
+        if corps["reason"].is_null() {
+            corps["reason"] = json!("Règle de l'école");
         }
         let chemin = format!("/api/v1/payroll/contracts/{contrat}/components");
         let (statut, corps) = self.poster(&chemin, &self.comptable, corps).await;

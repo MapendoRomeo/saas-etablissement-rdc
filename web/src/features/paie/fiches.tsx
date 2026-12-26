@@ -16,6 +16,8 @@ import { Alerte } from "@/components/patterns/alerte";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Tableau } from "@/components/patterns/tableau";
 import { MontantPaie, texteVersement } from "@/features/paie/affichage";
+import { PieceDuVersement } from "@/features/paie/piece";
+import { phraseRemise } from "@/features/paie/remise";
 import { DetailRubriques, TotauxPaie } from "@/features/paie/tableau-paie";
 import type { Fiche, MaFiche } from "@/features/paie/types";
 import { useLecture } from "@/lib/api/requetes";
@@ -61,6 +63,7 @@ export function EcranFiche({
           fiche.payment?.method,
           fiche.payment ? `référence ${fiche.payment.reference}` : null,
         ]}
+        actions={<PieceDuVersement id={fiche.payment?.document_id} />}
       />
       {fiche.cancelled_on ? (
         <Alerte
@@ -114,6 +117,14 @@ export function EcranFiche({
                   , au taux figé de la paie.
                 </p>
               ) : null}
+              {fiche.payment?.exchange_rate ? (
+                <p className="mt-3 border-t border-current/15 pt-3 text-small">
+                  {phraseRemise(fiche.payment, {
+                    montant: fiche.totals.net_minor,
+                    devise: fiche.currency,
+                  })}
+                </p>
+              ) : null}
             </div>
           </section>
           <SectionPage titre="Détail du calcul">
@@ -129,7 +140,7 @@ export function EcranFiche({
           nomFichier={`${fiche.number}.pdf`}
           // Au téléphone, un PDF intégré reste souvent blanc : le détail est
           // déjà écrit ci-dessus, le document se télécharge.
-          className="max-md:[&>[role=status]]:hidden max-md:[&>iframe]:hidden"
+          className="max-md:[&>[role=status]]:hidden max-md:[&>iframe]:hidden max-md:[&>p]:hidden"
         />
       </div>
     </CorpsPage>

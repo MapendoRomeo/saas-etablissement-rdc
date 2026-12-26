@@ -9,9 +9,19 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Ban, Calculator, FilePen } from "lucide-react";
+import {
+  Ban,
+  Calculator,
+  FilePen,
+  HandCoins,
+  Lock,
+  Printer,
+  UserMinus,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Alerte } from "@/components/patterns/alerte";
+import { ApercuDocument } from "@/components/patterns/apercu-document";
+import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { Initiales } from "@/components/patterns/initiales";
 import { MenuActions } from "@/components/patterns/menu-actions";
@@ -24,6 +34,7 @@ import {
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { StatusBadge } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
 import {
   AvisMontantsMasques,
   STATUTS_CYCLE,
@@ -32,26 +43,47 @@ import {
 } from "@/features/paie/affichage";
 import { SectionConstats } from "@/features/paie/constats";
 import { DialogueApprobation, FeuilleVersement } from "@/features/paie/decisions";
+import { FeuilleEcarter } from "@/features/paie/ecartes";
+import {
+  FeuilleExceptionnelle,
+  SectionExceptionnels,
+  type SaisieExceptionnelle,
+} from "@/features/paie/exceptionnels";
 import { DialogueMotif } from "@/features/cash/motif";
+import { PieceDuVersement } from "@/features/paie/piece";
 import { SectionRecuperation } from "@/features/paie/recuperation";
+import { SectionSommesRemises, phraseTauxDate } from "@/features/paie/remise";
 import { DialogueJours, RappelVariables } from "@/features/paie/reprise";
 import { ResumeCycle } from "@/features/paie/resume-cycle";
 import { LivreDePaie } from "@/features/paie/tableau-paie";
 import type { CycleDetail, EmployeRef, Exclusion } from "@/features/paie/types";
 import { SectionRestesDus } from "@/features/paie/versement-fiche";
 import { useEcriture, useLecture, type ErreurApi } from "@/lib/api/requetes";
-import { formatDate, formatDateHeure, formatDecimal } from "@/lib/format";
+import { formatDate, formatDateHeure } from "@/lib/format";
 
 const AIDE_MOTIF = "Il reste visible dans l'historique du cycle.";
 
 type Ouverture =
-  | { type: "approbation" | "versement" | "annulation" | "correction" | "jours" }
+  | {
+      type:
+        | "approbation"
+        | "versement"
+        | "annulation"
+        | "correction"
+        | "jours"
+        | "ecarter"
+        | "cloture"
+        | "impression";
+    }
   | { type: "exclusion"; employe: EmployeRef }
+  | { type: "somme"; employe: EmployeRef | null }
   | null;
 
 type SaisieCalcul = {
   version: number;
   exclusions?: { employee_id: string; reason: string }[];
+  inclusions?: SaisieExceptionnelle[];
+  withdrawn_inclusions?: string[];
   working_days?: string;
 };
 
@@ -72,7 +104,7 @@ function historique(cycle: CycleDetail) {
     },
     annule && taux && {
       libelle: "Taux figé",
-      valeur: `1 ${taux.from_currency} = ${formatDecimal(taux.rate, 4)} ${taux.to_currency}, en vigueur le ${formatDate(taux.effective_at)}`,
+      valeur: phraseTauxDate(taux),
     },
     annule && cycle.approved_by && {
       libelle: "Approuvé par",
@@ -82,9 +114,18 @@ function historique(cycle: CycleDetail) {
       libelle: "Exception motivée",
       valeur: cycle.approval_exception_reason,
     },
+    cycle.payment_exception_reason && {
+      libelle: "Versé par la personne qui l'a préparé",
+      valeur: cycle.payment_exception_reason,
+    },
     cycle.payment && {
       libelle: "Versement",
-      valeur: `${formatDate(cycle.payment.payment_date)}, ${cycle.payment.method}, référence ${cycle.payment.reference}`,
+      valeur: (
+        <span className="flex flex-col items-start gap-2">
+          {`${formatDate(cycle.payment.payment_date)}, ${cycle.payment.method}, référence ${cycle.payment.reference}`}
+          <PieceDuVersement id={cycle.payment.document_id} />
+        </span>
+      ),
     },
     cycle.cancelled_by && {
       libelle: "Annulé par",
@@ -176,7 +217,8 @@ function FicheCycle({
 
   const calculer = useEcriture<SaisieCalcul, CycleDetail>({
     chemin: `${chemin}/calculate`,
-    invalide: ["/payroll/runs"],
+    // Écarter un employé change aussi ce que ce cycle reprend du mois.
+    invalide: ["/payroll/runs", "/payroll/variables"],
     apresSucces: (resultat) =>
       toast.success(
         resultat.blocking_count > 0
@@ -212,11 +254,25 @@ function FicheCycle({
     apresSucces: (correctif) => router.push(`/personnel/paie/${correctif.id}`),
   });
 
+  const cloturer = useEcriture<void, CycleDetail>({
+    chemin: `${chemin}/close`,
+    corps: () => ({ version: cycle.version }),
+    invalide: ["/payroll/runs"],
+    succes: "Paie clôturée.",
+    apresSucces: fermer,
+  });
+
   const exclusions = cycle.exclusions.map(({ employee, reason }) => ({
     employee_id: employee.id,
     reason,
   }));
   const modifiable = actions.calculate.visible;
+  // Une somme se relit avant d'être approuvée : il faut voir les salaires.
+  const sommes = modifiable && cycle.amounts_visible;
+  const ecarter = (employe: EmployeRef) =>
+    setOuverture({ type: "exclusion", employe });
+  const retirerSomme = ({ id }: EmployeRef) =>
+    calculer.mutate({ version: cycle.version, withdrawn_inclusions: [id] });
   const recalculer = () => calculer.mutate({ version: cycle.version });
 
   const boutonCalcul = modifiable ? (
@@ -280,6 +336,29 @@ function FicheCycle({
               contour
               libelle="Autres actions sur ce cycle"
               actions={[
+                modifiable && {
+                  libelle: "Écarter des employés…",
+                  icone: UserMinus,
+                  surChoix: () => setOuverture({ type: "ecarter" }),
+                },
+                sommes && {
+                  libelle: "Verser une somme exceptionnelle…",
+                  icone: HandCoins,
+                  surChoix: () => setOuverture({ type: "somme", employe: null }),
+                },
+                // Une paie annulée garde les fiches qu'elle a émises.
+                cycle.paid_at !== null &&
+                  cycle.amounts_visible && {
+                    libelle: "Imprimer toutes les fiches",
+                    icone: Printer,
+                    surChoix: () => setOuverture({ type: "impression" }),
+                  },
+                actions.close.visible && {
+                  libelle: "Clôturer cette paie…",
+                  icone: Lock,
+                  desactivee: !actions.close.allowed,
+                  surChoix: () => setOuverture({ type: "cloture" }),
+                },
                 actions.correct.visible && {
                   libelle: "Ouvrir un cycle correctif…",
                   icone: FilePen,
@@ -397,6 +476,7 @@ function FicheCycle({
         <AvisMontantsMasques totaux={cycle.totals_visible} />
       )}
       <SectionRestesDus cycle={cycle} />
+      <SectionSommesRemises sommes={cycle.payouts} />
       <SectionRecuperation cycle={cycle} />
       {modifiable ? (
         <RappelVariables
@@ -409,17 +489,33 @@ function FicheCycle({
         <>
           <SectionConstats
             constats={cycle.findings}
-            surExclusion={
+            actions={
               modifiable
-                ? (employe) => setOuverture({ type: "exclusion", employe })
+                ? {
+                    ecarter,
+                    verserSomme: sommes
+                      ? (employe) => setOuverture({ type: "somme", employe })
+                      : undefined,
+                    retirerSomme,
+                    jours: () => setOuverture({ type: "jours" }),
+                  }
                 : undefined
             }
-            surJours={() => setOuverture({ type: "jours" })}
           />
-          {cycle.employee_count > 0 ? <LivreDePaie cycle={cycle} /> : null}
+          {cycle.employee_count > 0 ? (
+            <LivreDePaie
+              cycle={cycle}
+              surExclusion={modifiable ? ecarter : undefined}
+            />
+          ) : null}
         </>
       )}
 
+      <SectionExceptionnels
+        sommes={cycle.exceptional_payments}
+        enCours={calculer.isPending}
+        surRetrait={modifiable ? retirerSomme : undefined}
+      />
       <SectionExclusions
         exclusions={cycle.exclusions}
         enCours={calculer.isPending}
@@ -468,6 +564,57 @@ function FicheCycle({
         surEnvoi={(working_days) =>
           calculer.mutateAsync({ version: cycle.version, working_days })
         }
+      />
+      <FeuilleEcarter
+        cycle={cycle}
+        ouverte={ouverture?.type === "ecarter"}
+        surFermeture={fermer}
+        surEnvoi={(ajouts) =>
+          calculer.mutateAsync({
+            version: cycle.version,
+            exclusions: [...exclusions, ...ajouts],
+          })
+        }
+      />
+      <FeuilleExceptionnelle
+        cycle={cycle}
+        employe={ouverture?.type === "somme" ? ouverture.employe : null}
+        ouverte={ouverture?.type === "somme"}
+        surFermeture={fermer}
+        surEnvoi={(somme) =>
+          calculer.mutateAsync({ version: cycle.version, inclusions: [somme] })
+        }
+      />
+      <Sheet
+        open={ouverture?.type === "impression"}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) fermer();
+        }}
+      >
+        <SheetContent
+          titre={`Fiches de paie, ${cycle.period_label.toLowerCase()}`}
+          description="Une fiche par employé, chacune sur ses pages."
+          className="md:max-w-dialog-lg"
+        >
+          <ApercuDocument
+            chemin={`${chemin}/payslips/pdf`}
+            titre={`Toutes les fiches de paie, ${cycle.period_label.toLowerCase()}`}
+            nomFichier={`fiches-de-paie-${cycle.period_start.slice(0, 7)}.pdf`}
+          />
+        </SheetContent>
+      </Sheet>
+      <ConfirmDialog
+        open={ouverture?.type === "cloture"}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) fermer();
+        }}
+        title="Clôturer cette paie"
+        description="Plus aucun versement ni virement revenu ne pourra y être noté, et rien ne la rouvre. Une erreur se règle par un cycle correctif."
+        confirmLabel="Clôturer la paie"
+        loadingLabel="Clôture…"
+        loading={cloturer.isPending}
+        error={cloturer.error?.message}
+        onConfirm={() => cloturer.mutate()}
       />
       <DialogueApprobation
         cycle={cycle}
@@ -528,7 +675,11 @@ function FicheCycle({
             ? `Écarter ${ouverture.employe.display_name} de ce cycle`
             : ""
         }
-        description="Cet employé ne sera pas payé pour ce mois. Le cycle est recalculé aussitôt."
+        description={`${
+          cycle.corrects_run_id
+            ? "Ce correctif ne changera rien pour cet employé : ce qu'il a déjà reçu lui reste."
+            : "Cet employé ne sera pas payé pour ce mois."
+        } Le cycle est recalculé aussitôt.`}
         aide={AIDE_MOTIF}
         action="Écarter et recalculer"
         actionEnCours="Calcul en cours…"

@@ -8,7 +8,8 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { FileText, Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -21,15 +22,14 @@ import {
   texteOptionnel,
   useFormulaire,
 } from "@/components/formulaire";
-import { Alerte } from "@/components/patterns/alerte";
+import { Alerte, AlerteErreur } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
-import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { FormField } from "@/components/patterns/form-field";
 import { Initiales } from "@/components/patterns/initiales";
+import { TableauListe, useListe } from "@/components/patterns/liste";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { Statut } from "@/components/patterns/status-badge";
-import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -41,17 +41,22 @@ import {
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { texteQuantite } from "@/features/paie/affichage";
 import { moisProposes } from "@/features/paie/cycles";
-import { useVariables } from "@/features/paie/reprise";
+import {
+  ChampPiece,
+  PieceOuverte,
+  pieceOptionnelle,
+} from "@/features/paie/piece";
 import type {
   EmployePaye,
+  PageDeVariables,
   Rubrique,
   Variable,
-  VariablesDuMois,
 } from "@/features/paie/types";
 import { VersionPerimee } from "@/features/tenant/version-perimee";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
+import { useEcriture, useLecture, type ErreurApi } from "@/lib/api/requetes";
 import { aujourdhui, parseLocalizedNumber } from "@/lib/format";
 import { remplacerParametres } from "@/lib/navigation/url";
+import { usePermissions } from "@/lib/session";
 
 const quantitePositive = z
   .string()
@@ -112,6 +117,7 @@ const schemaSaisie = z
     component_id: z.string(),
     quantity: quantitePositive,
     reason: texteOptionnel(300),
+    document_id: pieceOptionnelle(),
   })
   .superRefine(({ kind, component_id }, contexte) => {
     if (kind === "quantity" && component_id === "") {
@@ -139,6 +145,7 @@ function FormulaireSaisie({
       component_id: "",
       quantity: "",
       reason: "",
+      document_id: "",
     },
   });
   const enregistrer = useEcriture<z.output<typeof schemaSaisie>, Variable>({
@@ -156,6 +163,7 @@ function FormulaireSaisie({
     apresSucces: surFermeture,
   });
   const [nature, choisie] = formulaire.watch(["kind", "component_id"]);
+  const [employe, setEmploye] = React.useState<EmployePaye | null>(null);
   const rubriques = (catalogue.data?.items ?? []).filter(
     ({ active, calculation_type }) =>
       active && calculation_type === "per_unit",
@@ -183,6 +191,7 @@ function FormulaireSaisie({
           e.contract ? e.employee_number : "sans contrat actif"
         }
         invite="Rechercher un employé"
+        surChoix={setEmploye}
       />
       {nature === "quantity" ? (
         <ChampChoix
@@ -202,6 +211,22 @@ function FormulaireSaisie({
         />
       ) : null}
       <ChampsQuantite absence={nature === "absence"} unite={unite} />
+      {/* Elle se range dans le contrat : il faut savoir lequel. */}
+      {employe?.contract ? (
+        <ChampPiece
+          key={employe.contract.id}
+          aide="Relevé d'heures ou lettre. Seules les personnes qui voient les salaires l'ouvrent."
+          rangement={{
+            type: "contract",
+            id: employe.contract.id,
+            titre: `${nature === "absence" ? "Absence non payée" : "Heures ou unités"}, ${employe.display_name}, ${mois}`,
+          }}
+          recherche={{
+            owner_type: "contract",
+            owner_id: employe.contract.id,
+          }}
+        />
+      ) : null}
       <ActionsFormulaire
         libelle={
           nature === "absence"
@@ -222,10 +247,12 @@ const schemaModification = z.object({
 function FormulaireModification({
   variable,
   relire,
+  echecRelecture,
   surFermeture,
 }: {
   variable: Variable;
   relire: () => void;
+  echecRelecture: ErreurApi | null;
   surFermeture: () => void;
 }) {
   const formulaire = useFormulaire({
@@ -249,6 +276,12 @@ function FormulaireModification({
   return (
     <Formulaire formulaire={formulaire} surEnvoi={enregistrer.mutateAsync}>
       <VersionPerimee erreur={enregistrer.error} surRechargement={relire} />
+      {enregistrer.error && echecRelecture ? (
+        <AlerteErreur
+          titre="La version actuelle n'a pas pu être chargée."
+          details={[echecRelecture.message]}
+        />
+      ) : null}
       <ChampsQuantite
         absence={variable.kind === "absence"}
         unite={variable.component?.unit_label}
@@ -264,7 +297,7 @@ function FormulaireModification({
 /** Ce que devient une saisie quand la paie du mois est déjà avancée. */
 const AVIS_CYCLE: Partial<
   Record<
-    NonNullable<VariablesDuMois["run"]>["status"],
+    NonNullable<PageDeVariables["run"]>["status"],
     { ton: "info" | "attention"; titre: string; texte: string }
   >
 > = {
@@ -286,7 +319,7 @@ const AVIS_CYCLE: Partial<
   },
 };
 
-function AvisCycle({ run }: { run: NonNullable<VariablesDuMois["run"]> }) {
+function AvisCycle({ run }: { run: NonNullable<PageDeVariables["run"]> }) {
   const avis = AVIS_CYCLE[run.status];
   if (!avis) return null;
   return (
@@ -316,150 +349,203 @@ export function OngletVariables() {
     ? proposes
     : [...proposes, moisProposes(`${mois}-01`)[1]!];
 
-  const lecture = useVariables(mois);
+  return (
+    <div className="flex flex-col gap-6">
+      <FormField id="mois-variables" label="Mois" className="w-56">
+        {(controle) => (
+          <Select
+            value={mois}
+            onValueChange={(valeur) =>
+              remplacerParametres({ mois: valeur, page: null })
+            }
+          >
+            <SelectTrigger {...controle}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {options.map(({ valeur, libelle }) => (
+                <SelectItem key={valeur} value={valeur}>
+                  {libelle}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </FormField>
+      {/* Remonté à chaque mois : rien du précédent ne reste sous le nouveau. */}
+      <LignesDuMois
+        key={mois}
+        mois={mois}
+        libelle={options.find(({ valeur }) => valeur === mois)?.libelle}
+      />
+    </div>
+  );
+}
+
+function LignesDuMois({
+  mois,
+  libelle,
+}: {
+  mois: string;
+  /** « Décembre 2026 » */
+  libelle: string | undefined;
+}) {
+  const liste = useListe<Variable>("/payroll/variables", {
+    parametres: { month: mois },
+  });
+  const { lecture } = liste;
+  const page = lecture.data as PageDeVariables | undefined;
   const [saisie, setSaisie] = React.useState(false);
+  // La ligne telle qu'on l'a ouverte : la liste se relit au retour du réseau, et
+  // ne doit alors ni fermer le panneau ni remplacer une saisie en cours.
   const [ouverte, setOuverte] = React.useState<{
-    id: string;
+    variable: Variable;
     geste: "modifier" | "retirer";
   } | null>(null);
   const fermer = () => setOuverte(null);
-  // Relue dans la liste : une version périmée se rattrape sans fermer.
-  const variable = lecture.data?.items.find(({ id }) => id === ouverte?.id);
+  const [piece, setPiece] = React.useState<string | null>(null);
+  const fermerPiece = React.useCallback(() => setPiece(null), []);
+  const { souscrit } = usePermissions();
+  const variable = ouverte?.variable;
+  // Cherchée par matricule : changée ailleurs, elle a pu passer sur une autre page.
+  const actuelles = useLecture<PageDeVariables>("/payroll/variables", {
+    actif: false,
+    parametres: {
+      month: mois,
+      q: variable?.employee.employee_number,
+      page_size: 100,
+    },
+  });
+  const relire = async () => {
+    void lecture.refetch();
+    const { data, error } = await actuelles.refetch();
+    if (error || !data) return;
+    const actuelle = data.items.find(({ id }) => id === variable?.id);
+    if (actuelle) {
+      setOuverte((o) => o && { ...o, variable: actuelle });
+    } else {
+      fermer();
+      toast.error("Cette ligne vient d'être retirée par une autre personne.");
+    }
+  };
   const retirer = useEcriture<Variable>({
     methode: "DELETE",
     chemin: ({ id, version }) => `/payroll/variables/${id}?version=${version}`,
     corps: () => undefined,
     invalide: ["/payroll"],
     succes: "Ligne retirée.",
-    apresSucces: fermer,
+    apresSucces: () => {
+      fermer();
+      // La seule ligne d'une page l'emporte avec elle.
+      if (liste.page > 1 && page?.items.length === 1) {
+        liste.modifier({ page: String(liste.page - 1) });
+      }
+    },
   });
-  const ouvrir = (id: string, geste: "modifier" | "retirer") => {
+  const ouvrir = (choisie: Variable, geste: "modifier" | "retirer") => {
     retirer.reset();
-    setOuverte({ id, geste });
+    setOuverte({ variable: choisie, geste });
   };
-  const ajouter = (variante: "primary" | "secondary") =>
-    lecture.data && lecture.data.run?.status !== "approved" ? (
-      <Button variant={variante} onClick={() => setSaisie(true)}>
+  const ajouter =
+    page && page.run?.status !== "approved" ? (
+      <Button onClick={() => setSaisie(true)}>
         <Plus aria-hidden="true" className="size-4.5" />
         Ajouter une absence ou des heures
       </Button>
     ) : null;
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <FormField id="mois-variables" label="Mois" className="w-56">
-          {(controle) => (
-            <Select
-              value={mois}
-              onValueChange={(valeur) => remplacerParametres({ mois: valeur })}
-            >
-              <SelectTrigger {...controle}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {options.map(({ valeur, libelle }) => (
-                  <SelectItem key={valeur} value={valeur}>
-                    {libelle}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </FormField>
-        {ajouter("primary")}
-      </div>
-      {lecture.data?.run ? <AvisCycle run={lecture.data.run} /> : null}
-      <EtatLecture
-        lecture={lecture}
-        titreErreur="Les absences et heures n'ont pas pu être chargées."
-        estVide={({ items }) => items.length === 0}
+    <>
+      {page?.run ? <AvisCycle run={page.run} /> : null}
+      <TableauListe
+        liste={liste}
+        legende="Absences et heures du mois"
+        entite={{ singulier: "ligne", pluriel: "lignes" }}
+        recherche="Rechercher un employé"
+        commandes={ajouter}
+        cle={(v) => v.id}
+        colonnes={[
+          {
+            cle: "employee",
+            titre: "Employé",
+            rendu: (v) => (
+              <span className="flex items-center gap-3">
+                <Initiales nom={v.employee.display_name} />
+                <span className="font-semibold">{v.employee.display_name}</span>
+              </span>
+            ),
+          },
+          { cle: "element", titre: "Élément", rendu: elementDe },
+          {
+            cle: "quantity",
+            titre: "Quantité",
+            alignement: "droite",
+            mobile: "valeur",
+            rendu: (v) => texteQuantite(v.quantity, uniteDe(v)),
+          },
+          {
+            cle: "reason",
+            titre: "Motif",
+            secondaire: true,
+            rendu: (v) => v.reason,
+          },
+          {
+            cle: "locked",
+            titre: "État",
+            rendu: (v) =>
+              v.locked ? (
+                <Statut ton="neutral" icone={Lock}>
+                  Reprise en paie
+                </Statut>
+              ) : (
+                <Statut>À reprendre</Statut>
+              ),
+          },
+        ]}
+        actions={(v) => (
+          // Reprise en paie, la ligne ne change plus ; sa pièce se lit toujours.
+          <MenuActions
+            libelle={`Actions sur ${elementDe(v)} de ${v.employee.display_name}`}
+            actions={[
+              souscrit("documents") &&
+                v.document_id !== null && {
+                  libelle: "Ouvrir la pièce",
+                  icone: FileText,
+                  surChoix: () => setPiece(v.document_id),
+                },
+              !v.locked && {
+                libelle: "Modifier…",
+                icone: Pencil,
+                surChoix: () => ouvrir(v, "modifier"),
+              },
+              !v.locked && {
+                libelle: "Retirer…",
+                icone: Trash2,
+                destructive: true,
+                surChoix: () => ouvrir(v, "retirer"),
+              },
+            ]}
+          />
+        )}
         vide={
           <EmptyState
             title="Rien n'est saisi pour ce mois."
             description="Sans absence ni heures, chacun reçoit le salaire et les rubriques de son contrat."
-            action={ajouter("secondary")}
+            action={ajouter}
           />
         }
-      >
-        {({ items }) => (
-          <Tableau
-            legende="Absences et heures du mois"
-            lignes={items}
-            cle={(v) => v.id}
-            colonnes={[
-              {
-                cle: "employee",
-                titre: "Employé",
-                rendu: (v) => (
-                  <span className="flex items-center gap-3">
-                    <Initiales nom={v.employee.display_name} />
-                    <span className="font-semibold">
-                      {v.employee.display_name}
-                    </span>
-                  </span>
-                ),
-              },
-              { cle: "element", titre: "Élément", rendu: elementDe },
-              {
-                cle: "quantity",
-                titre: "Quantité",
-                alignement: "droite",
-                mobile: "valeur",
-                rendu: (v) => texteQuantite(v.quantity, uniteDe(v)),
-              },
-              {
-                cle: "reason",
-                titre: "Motif",
-                secondaire: true,
-                rendu: (v) => v.reason,
-              },
-              {
-                cle: "locked",
-                titre: "État",
-                rendu: (v) =>
-                  v.locked ? (
-                    <Statut ton="neutral" icone={Lock}>
-                      Reprise en paie
-                    </Statut>
-                  ) : (
-                    <Statut>À reprendre</Statut>
-                  ),
-              },
-            ]}
-            actions={(v) =>
-              v.locked ? null : (
-                <MenuActions
-                  libelle={`Actions sur ${elementDe(v)} de ${v.employee.display_name}`}
-                  actions={[
-                    {
-                      libelle: "Modifier…",
-                      icone: Pencil,
-                      surChoix: () => ouvrir(v.id, "modifier"),
-                    },
-                    {
-                      libelle: "Retirer…",
-                      icone: Trash2,
-                      destructive: true,
-                      surChoix: () => ouvrir(v.id, "retirer"),
-                    },
-                  ]}
-                />
-              )
-            }
-          />
-        )}
-      </EtatLecture>
+      />
+      {piece ? <PieceOuverte id={piece} surFermeture={fermerPiece} /> : null}
       <Sheet open={saisie} onOpenChange={setSaisie}>
         <SheetContent
           titre="Ajouter une absence ou des heures"
-          description={options.find(({ valeur }) => valeur === mois)?.libelle}
+          description={libelle}
         >
           <FormulaireSaisie mois={mois} surFermeture={() => setSaisie(false)} />
         </SheetContent>
       </Sheet>
       <Sheet
-        open={ouverte?.geste === "modifier" && variable !== undefined}
+        open={ouverte?.geste === "modifier"}
         onOpenChange={(ouvert) => {
           if (!ouvert) fermer();
         }}
@@ -472,14 +558,15 @@ export function OngletVariables() {
             <FormulaireModification
               key={variable.version}
               variable={variable}
-              relire={() => void lecture.refetch()}
+              relire={() => void relire()}
+              echecRelecture={actuelles.error}
               surFermeture={fermer}
             />
           </SheetContent>
         ) : null}
       </Sheet>
       <ConfirmDialog
-        open={ouverte?.geste === "retirer" && variable !== undefined}
+        open={ouverte?.geste === "retirer"}
         onOpenChange={(ouvert) => {
           if (!ouvert) fermer();
         }}
@@ -498,11 +585,11 @@ export function OngletVariables() {
           if (!variable) return;
           retirer.mutate(variable, {
             onError: ({ code }) => {
-              if (code === "VERSION_CONFLICT") void lecture.refetch();
+              if (code === "VERSION_CONFLICT") void relire();
             },
           });
         }}
       />
-    </div>
+    </>
   );
 }

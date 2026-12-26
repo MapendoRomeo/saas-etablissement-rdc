@@ -1,5 +1,5 @@
 /**
- * Parcours d'un cycle : préparé, calculé, approuvé, versé. Le fait est plein, le
+ * Parcours d'un cycle : préparé, calculé, approuvé, versé, clôturé. Le fait est plein, le
  * reste est hachuré, et chaque étape faite dit par qui et quand. Prend la
  * couleur du texte de l'aplat qui le porte.
  */
@@ -87,6 +87,15 @@ export function jalonsDuCycle(cycle: Cycle): Jalon[] {
               ? `prévu le ${formatDate(cycle.payment_date)}`
               : "par une troisième personne",
     },
+    {
+      cle: "cloture",
+      libelle: cycle.closed_at ? "Clôturé" : "À clôturer",
+      fait: cycle.closed_at !== null,
+      auteur: cycle.closed_by?.label,
+      precision: cycle.closed_at
+        ? formatDateHeure(cycle.closed_at)
+        : "plus aucun versement ensuite",
+    },
   ];
 }
 
@@ -107,8 +116,11 @@ export function ParcoursCycle({
       <ol
         className={cn(
           "grid gap-1.5",
-          resume ? "grid-cols-4" : "gap-y-4 md:grid-cols-4",
-          !resume && jalons.length === 2 && "md:grid-cols-2",
+          resume
+            ? "grid-cols-5"
+            : jalons.length === 2
+              ? "gap-y-4 md:grid-cols-2"
+              : "gap-y-4 md:grid-cols-3 lg:grid-cols-5",
         )}
       >
         {jalons.map(({ cle, libelle, fait, auteur, precision }, rang) => {

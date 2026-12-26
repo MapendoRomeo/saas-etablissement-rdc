@@ -13,11 +13,15 @@ use kernel::texte::nom_affiche;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resultat};
+use socle::{
+    Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Pagination, PaginationLarge,
+    Resultat, contient_les_mots, mots_recherche, page,
+};
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Etablissement, Filtres, Identifiant, introuvable, regle_champ, taux_json,
+    Controle, Etablissement, Filtres, Identifiant, exiger_piece, introuvable, pieces_lisibles,
+    regle_champ, taux_json,
 };
 use crate::cycles::Cycle;
 use crate::format::libelle_mois;
@@ -41,6 +45,7 @@ struct Variable {
     unit_label: Option<String>,
     quantity: Decimal,
     reason: Option<String>,
+    document_id: Option<Uuid>,
     payroll_run_id: Option<Uuid>,
     version: i64,
 }
@@ -67,6 +72,7 @@ impl Variable {
             })),
             "quantity": taux_json(Some(self.quantity)),
             "reason": self.reason,
+            "document_id": self.document_id,
             "locked": self.payroll_run_id.is_some(),
             "version": self.version,
         })
@@ -80,6 +86,7 @@ impl Variable {
             "component_code": self.component_code,
             "quantity": taux_json(Some(self.quantity)),
             "reason": self.reason,
+            "document_id": self.document_id,
         })
     }
 
@@ -98,36 +105,55 @@ impl Variable {
     }
 }
 
-async fn charger(
-    op: &mut Operation<'_>,
-    mois: Option<NaiveDate>,
-    id: Option<Uuid>,
-) -> Result<Vec<Variable>, ErreurApi> {
-    let tenant_id = op.acteur.tenant_id();
-    Ok(sqlx::query_as(
-        "SELECT v.id, v.employee_id, e.employee_number, p.last_name, p.middle_name, p.first_name,
-                v.month, v.kind, v.component_id, s.code AS component_code,
-                s.name AS component_name, s.unit_label, v.quantity, v.reason, v.payroll_run_id,
-                v.version
-         FROM payroll_variables v
-         JOIN employees e ON e.tenant_id = v.tenant_id AND e.id = v.employee_id
-         JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
-         LEFT JOIN salary_components s ON s.tenant_id = v.tenant_id AND s.id = v.component_id
-         WHERE v.tenant_id = $1 AND ($2::date IS NULL OR v.month = $2)
-           AND ($3::uuid IS NULL OR v.id = $3)
-         ORDER BY p.search_name, e.employee_number, v.kind, s.sequence, v.created_at, v.id",
-    )
-    .bind(tenant_id)
-    .bind(mois)
-    .bind(id)
-    .fetch_all(&mut **op)
-    .await?)
+macro_rules! source {
+    () => {
+        " FROM payroll_variables v
+          JOIN employees e ON e.tenant_id = v.tenant_id AND e.id = v.employee_id
+          JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+          LEFT JOIN salary_components s ON s.tenant_id = v.tenant_id AND s.id = v.component_id "
+    };
+}
+
+macro_rules! selection {
+    ($suite:expr) => {
+        concat!(
+            "SELECT v.id, v.employee_id, e.employee_number, p.last_name, p.middle_name,
+                    p.first_name, v.month, v.kind, v.component_id, s.code AS component_code,
+                    s.name AS component_name, s.unit_label, v.quantity, v.reason, v.document_id,
+                    v.payroll_run_id, v.version",
+            source!(),
+            $suite
+        )
+    };
+}
+
+/// Lignes du mois `$2`, sans les employés que le cycle `$3` écarte.
+macro_rules! du_mois {
+    () => {
+        " WHERE v.tenant_id = $1 AND v.month = $2
+            AND NOT EXISTS (SELECT 1 FROM payroll_run_exclusions x
+                             WHERE x.tenant_id = v.tenant_id AND x.payroll_run_id = $3
+                               AND x.employee_id = v.employee_id) "
+    };
+}
+
+/// L'employé porte chaque mot de `$4`, dans son nom ou son matricule.
+macro_rules! cherchee {
+    () => {
+        contient_les_mots!(
+            "concat_ws(' ', p.last_name, p.middle_name, p.first_name, e.employee_number)",
+            "$4"
+        )
+    };
 }
 
 async fn une(op: &mut Operation<'_>, id: Uuid) -> Result<Variable, ErreurApi> {
-    charger(op, None, Some(id))
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query_as(selection!(" WHERE v.tenant_id = $1 AND v.id = $2"))
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&mut **op)
         .await?
-        .pop()
         .ok_or_else(introuvable)
 }
 
@@ -147,20 +173,64 @@ pub(crate) fn dernier_jour(debut: NaiveDate) -> NaiveDate {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Mois {
+pub struct FiltresDuMois {
     month: String,
+    /// Cherche l'employé, par son nom ou son matricule.
+    q: Option<String>,
+    /// Seulement ce que ce cycle reprend : ses employés écartés n'y sont pas.
+    run_id: Option<Uuid>,
 }
 
-/// `run` : paie du mois, pour que l'écran dise ce que devient une saisie quand
-/// ce mois est déjà approuvé ou versé.
+/// Page des lignes d'un mois. `summary` compte tout le mois, quelles que soient
+/// la page et la recherche. `run` : paie du mois, pour que l'écran dise ce que
+/// devient une saisie quand ce mois est déjà approuvé ou versé.
 pub async fn lister(
     acteur: Acteur,
     State(etat): State<AppState>,
-    Filtres(filtre): Filtres<Mois>,
+    Filtres(filtre): Filtres<FiltresDuMois>,
+    Filtres(pagination): Filtres<PaginationLarge>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "payroll.create").await?;
     let mois = premier_jour(&filtre.month)?;
-    let variables = charger(&mut op, Some(mois), None).await?;
+    let pagination = Pagination::from(pagination);
+    let mots = mots_recherche(filtre.q.as_deref());
+    let (total, absences, quantites, en_heures): (i64, i64, i64, i64) = sqlx::query_as(concat!(
+        "SELECT count(*) FILTER (WHERE ",
+        cherchee!(),
+        "), count(*) FILTER (WHERE v.kind = 'absence'),
+            count(*) FILTER (WHERE v.kind = 'quantity'),
+            count(*) FILTER (WHERE lower(s.unit_label) LIKE 'heure%')",
+        source!(),
+        du_mois!(),
+    ))
+    .bind(acteur.tenant_id())
+    .bind(mois)
+    .bind(filtre.run_id)
+    .bind(&mots)
+    .fetch_one(&mut *op)
+    .await?;
+    let mut variables: Vec<Variable> = sqlx::query_as(selection!(concat!(
+        du_mois!(),
+        " AND ",
+        cherchee!(),
+        " ORDER BY p.search_name, e.employee_number, v.kind, s.sequence, v.created_at, v.id
+          LIMIT $5 OFFSET $6"
+    )))
+    .bind(acteur.tenant_id())
+    .bind(mois)
+    .bind(filtre.run_id)
+    .bind(&mots)
+    .bind(pagination.limite())
+    .bind(pagination.decalage())
+    .fetch_all(&mut *op)
+    .await?;
+    let pieces = variables.iter().filter_map(|variable| variable.document_id);
+    let lisibles = pieces_lisibles(&mut op, pieces.collect()).await?;
+    for variable in &mut variables {
+        variable.document_id = variable
+            .document_id
+            .filter(|piece| lisibles.contains(piece));
+    }
     let cycle: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, status FROM payroll_runs
          WHERE tenant_id = $1 AND period_start = $2 AND status <> 'cancelled'
@@ -171,11 +241,16 @@ pub async fn lister(
     .fetch_optional(&mut *op)
     .await?;
     op.valider().await?;
-    Ok(Json(json!({
-        "items": variables.iter().map(Variable::json).collect::<Vec<_>>(),
-        "run": cycle.map(|(id, statut)| json!({ "id": id, "status": statut })),
-    }))
-    .into_response())
+    let items = variables.iter().map(Variable::json).collect();
+    let mut corps = page(items, total, &pagination);
+    corps["summary"] = json!({
+        "absences": absences,
+        "quantities": quantites,
+        // Parmi les quantités : une vacation ou un jour de prime n'en est pas une.
+        "hours": en_heures,
+    });
+    corps["run"] = json!(cycle.map(|(id, statut)| json!({ "id": id, "status": statut })));
+    Ok(Json(corps).into_response())
 }
 
 /// Retient les cycles du mois le temps d'une écriture : une approbation menée
@@ -200,6 +275,8 @@ pub struct Saisie {
     component_id: Option<Uuid>,
     quantity: Decimal,
     reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_id: Option<Uuid>,
 }
 
 fn controler_quantite(controle: &mut Controle, nature: &str, mois: NaiveDate, quantite: Decimal) {
@@ -262,11 +339,13 @@ pub async fn creer(
         ));
     }
     controler_contrat(&mut op, &saisie, mois).await?;
+    exiger_piece(&mut op, "document_id", saisie.document_id).await?;
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO payroll_variables
-             (id, tenant_id, employee_id, month, kind, component_id, quantity, reason, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             (id, tenant_id, employee_id, month, kind, component_id, quantity, reason, created_by,
+              document_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(acteur.tenant_id())
@@ -277,6 +356,7 @@ pub async fn creer(
     .bind(saisie.quantity)
     .bind(&motif)
     .bind(acteur.user_id())
+    .bind(saisie.document_id)
     .execute(&mut *op)
     .await
     .map_err(|err| {

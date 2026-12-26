@@ -21,6 +21,9 @@
 //!    qui reste après les retenues ; le surplus reste dû au cycle suivant.
 //! 6. **Contributions patronales** : informatives, jamais déduites du net.
 //!
+//! Une personne sans contrat ce mois-là ne reçoit rien, sauf une somme convenue et
+//! motivée ([`Exceptionnel`]) : elle part telle quelle, sans rubrique ni avance.
+//!
 //! Tout montant est un entier en unité mineure, arrondi une seule fois par
 //! rubrique, au plus proche. Un pourcentage s'applique à l'assiette arrondie
 //! qu'affiche la fiche, pour que chaque ligne se vérifie à la main.
@@ -143,9 +146,18 @@ pub struct Avance {
 /// Net avant avances déjà réglé pour la même période (cycle correctif).
 #[derive(Debug, Clone, Copy)]
 pub struct Reglement {
-    pub contrat: Uuid,
+    /// Absent : c'était un versement exceptionnel.
+    pub contrat: Option<Uuid>,
     pub devise: Devise,
     pub montant: i64,
+}
+
+/// Somme convenue avec une personne sans contrat ce mois-là (BR-PAY-02).
+#[derive(Debug, Clone)]
+pub struct Exceptionnel {
+    pub montant: i64,
+    pub devise: Devise,
+    pub motif: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,6 +169,7 @@ pub struct Employe {
     pub absences: Vec<Decimal>,
     /// Rubriques à l'unité saisies pour le mois.
     pub quantites: Vec<Rubrique>,
+    pub exceptionnel: Option<Exceptionnel>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +215,8 @@ pub struct Ligne {
 /// trop-perçu`, toujours positif ou nul.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bulletin {
-    pub contrat: Uuid,
+    /// Absent pour un versement exceptionnel.
+    pub contrat: Option<Uuid>,
     pub devise: Devise,
     pub jours_couverts: i64,
     pub jours_periode: i64,
@@ -230,6 +244,8 @@ impl Bulletin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Anomalie {
     SansContrat,
+    /// Le versement exceptionnel n'a plus lieu d'être : la personne a un contrat.
+    ExceptionnelAvecContrat,
     ContratSuspendu,
     ContratSansDateDeFin,
     ContratsChevauchants,
@@ -255,6 +271,7 @@ pub enum Anomalie {
 /// Point à vérifier, sans blocage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remarque {
+    VersementExceptionnel { motif: String },
     Prorata { jours: i64, sur: i64 },
     SalaireNul,
     AvancePlafonnee { motif: String },
@@ -312,9 +329,15 @@ pub fn calculer(
     // Le dernier contrat du mois donne la devise et l'identité de la ligne. Un
     // employé déjà payé dont le contrat a disparu garde celui du cycle d'origine.
     let (contrat, devise) = match (contrats.last(), employe.deja_regle) {
-        (Some((contrat, _, _)), _) => (contrat.id, contrat.devise),
-        (None, Some(reglement)) => (reglement.contrat, reglement.devise),
-        (None, None) => return Err(vec![Anomalie::SansContrat]),
+        (Some(_), _) if employe.exceptionnel.is_some() => {
+            return Err(vec![Anomalie::ExceptionnelAvecContrat]);
+        }
+        (Some((contrat, _, _)), _) => (Some(contrat.id), contrat.devise),
+        (None, deja_regle) => match (&employe.exceptionnel, deja_regle) {
+            (Some(somme), _) => return verser_somme(periode, somme, deja_regle),
+            (None, Some(reglement)) => (reglement.contrat, reglement.devise),
+            (None, None) => return Err(vec![Anomalie::SansContrat]),
+        },
     };
     let anomalies = verifier_contrats(&contrats, employe.deja_regle, devise, periode);
     if !anomalies.is_empty() {
@@ -412,6 +435,52 @@ pub fn calculer(
         trop_percu,
         net: solde - avances - deja_regle + trop_percu,
         lignes,
+        remarques,
+    })
+}
+
+/// La somme convenue, telle quelle : ni rubrique, ni avance retenue. Un correctif n'en
+/// verse que l'écart avec ce qui est déjà réglé.
+fn verser_somme(
+    periode: Periode,
+    somme: &Exceptionnel,
+    deja_regle: Option<Reglement>,
+) -> Result<Bulletin, Vec<Anomalie>> {
+    if deja_regle.is_some_and(|reglement| reglement.devise != somme.devise) {
+        return Err(vec![Anomalie::DevisesMultiples]);
+    }
+    let deja_regle = deja_regle.map_or(0, |reglement| reglement.montant);
+    let trop_percu = (deja_regle - somme.montant).max(0);
+    let mut remarques = vec![Remarque::VersementExceptionnel {
+        motif: somme.motif.clone(),
+    }];
+    if trop_percu > 0 {
+        remarques.push(Remarque::TropPercu);
+    }
+    Ok(Bulletin {
+        contrat: None,
+        devise: somme.devise,
+        jours_couverts: 0,
+        jours_periode: periode.jours(),
+        base: 0,
+        brut: somme.montant,
+        retenues: 0,
+        avances: 0,
+        patronal: 0,
+        deja_regle,
+        trop_percu,
+        net: somme.montant - deja_regle + trop_percu,
+        lignes: vec![Ligne {
+            nature: NatureLigne::Gain,
+            libelle: "Versement exceptionnel".into(),
+            rubrique: None,
+            avance: None,
+            taux: None,
+            assiette: None,
+            quantite: None,
+            montant: somme.montant,
+            note: Some(somme.motif.clone()),
+        }],
         remarques,
     })
 }

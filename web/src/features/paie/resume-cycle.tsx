@@ -28,7 +28,7 @@ const sansNet = ({ totals }: Pick<Cycle, "totals">) =>
 export function libelleNet(
   cycle: Pick<Cycle, "status" | "totals" | "reverses_run_id">,
 ): string {
-  const verse = cycle.status === "paid";
+  const verse = cycle.status === "paid" || cycle.status === "closed";
   if (cycle.reverses_run_id) return "Net annulé";
   // Versé en partie ou annulé : ce net n'est ni tout à verser, ni tout versé.
   if (cycle.status === "partially_paid" || cycle.status === "cancelled") {

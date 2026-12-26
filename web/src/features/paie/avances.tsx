@@ -3,7 +3,14 @@
 /** Avances sur salaire : demande, accord d'une autre personne, annulation. */
 
 import * as React from "react";
-import { Ban, CircleCheck, Clock, HandCoins, Plus } from "lucide-react";
+import {
+  Ban,
+  CircleCheck,
+  Clock,
+  FileText,
+  HandCoins,
+  Plus,
+} from "lucide-react";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -30,6 +37,11 @@ import {
   texteMontant,
 } from "@/features/paie/affichage";
 import { DialogueMotif } from "@/features/cash/motif";
+import {
+  ChampPiece,
+  PieceOuverte,
+  pieceOptionnelle,
+} from "@/features/paie/piece";
 import { FeuilleRemboursement } from "@/features/paie/recuperation";
 import type { Avance, EmployePaye, StatutAvance } from "@/features/paie/types";
 import { useEcriture } from "@/lib/api/requetes";
@@ -39,7 +51,7 @@ import {
   formatDate,
   type Currency,
 } from "@/lib/format";
-import { SiPermission } from "@/lib/session";
+import { SiPermission, usePermissions } from "@/lib/session";
 
 const schemaAvance = z.object({
   employee_id: choixRequis("Choisissez l'employé."),
@@ -47,6 +59,7 @@ const schemaAvance = z.object({
   installment: z.string(),
   request_date: dateRequise(),
   reason: texteRequis("Indiquez le motif.", 300),
+  document_id: pieceOptionnelle(),
 });
 
 function FormulaireAvance({ surFermeture }: { surFermeture: () => void }) {
@@ -60,6 +73,7 @@ function FormulaireAvance({ surFermeture }: { surFermeture: () => void }) {
       installment: "",
       request_date: aujourdhui(),
       reason: "",
+      document_id: "",
     },
   });
   const demander = useEcriture<Record<string, unknown>, Avance>({
@@ -137,6 +151,22 @@ function FormulaireAvance({ surFermeture }: { surFermeture: () => void }) {
         max={aujourdhui()}
       />
       <ChampTexte nom="reason" libelle="Motif" maxLength={300} />
+      {/* Elle se range dans le contrat : il faut savoir lequel. */}
+      {employe?.contract ? (
+        <ChampPiece
+          key={employe.contract.id}
+          aide="Demande signée ou justificatif. Seules les personnes qui voient les salaires l'ouvrent."
+          rangement={{
+            type: "contract",
+            id: employe.contract.id,
+            titre: `Avance sur salaire, ${employe.display_name}`,
+          }}
+          recherche={{
+            owner_type: "contract",
+            owner_id: employe.contract.id,
+          }}
+        />
+      ) : null}
       <ActionsFormulaire
         libelle="Enregistrer l'avance"
         surAnnulation={surFermeture}
@@ -162,6 +192,12 @@ export function OngletAvances() {
   const [aApprouver, setAApprouver] = React.useState<Avance | null>(null);
   const [aAnnuler, setAAnnuler] = React.useState<Avance | null>(null);
   const [aRembourser, setARembourser] = React.useState<Avance | null>(null);
+  const [piece, setPiece] = React.useState<string | null>(null);
+  const fermerPiece = React.useCallback(() => setPiece(null), []);
+  const { souscrit } = usePermissions();
+  // Trier par un montant masqué n'aurait aucun effet.
+  const montantsLisibles =
+    liste.lecture.data?.items.some((a) => a.amount_minor !== null) ?? false;
   const approuver = useEcriture<Avance, Avance>({
     chemin: ({ id }) => `/payroll/advances/${id}/approve`,
     corps: () => ({}),
@@ -208,6 +244,7 @@ export function OngletAvances() {
           {
             cle: "employee",
             titre: "Employé",
+            triable: true,
             rendu: (a) => (
               <span className="flex items-center gap-3">
                 <Initiales nom={a.employee.display_name} />
@@ -219,6 +256,7 @@ export function OngletAvances() {
           {
             cle: "request_date",
             titre: "Accordée le",
+            triable: true,
             secondaire: true,
             mobile: "precision",
             rendu: (a) => formatDate(a.request_date),
@@ -226,6 +264,7 @@ export function OngletAvances() {
           {
             cle: "amount",
             titre: "Montant",
+            triable: montantsLisibles,
             alignement: "droite",
             mobile: "masquee",
             rendu: (a) => (
@@ -235,6 +274,7 @@ export function OngletAvances() {
           {
             cle: "remaining",
             titre: "Reste dû",
+            triable: montantsLisibles,
             alignement: "droite",
             mobile: "valeur",
             rendu: (a) => (
@@ -251,6 +291,12 @@ export function OngletAvances() {
           <MenuActions
             libelle={`Actions sur l'avance de ${avance.employee.display_name}`}
             actions={[
+              souscrit("documents") &&
+                avance.document_id !== null && {
+                  libelle: "Ouvrir la pièce",
+                  icone: FileText,
+                  surChoix: () => setPiece(avance.document_id),
+                },
               avance.can_approve && {
                 libelle: "Approuver…",
                 icone: CircleCheck,
@@ -283,6 +329,7 @@ export function OngletAvances() {
           <FormulaireAvance surFermeture={() => setSaisie(false)} />
         </SheetContent>
       </Sheet>
+      {piece ? <PieceOuverte id={piece} surFermeture={fermerPiece} /> : null}
       <FeuilleRemboursement
         avance={aRembourser}
         surFermeture={() => setARembourser(null)}

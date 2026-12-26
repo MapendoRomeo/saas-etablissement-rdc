@@ -10,6 +10,7 @@ import {
   EyeOff,
   FileClock,
   Landmark,
+  Lock,
   Minus,
   Plus,
   TriangleAlert,
@@ -34,6 +35,7 @@ import type {
   StatutAvance,
   StatutCycle,
 } from "@/features/paie/types";
+import type { PageApi } from "@/lib/api/requetes";
 import { cn } from "@/lib/utils";
 
 type Presentation = { libelle: string; ton: StatusTone; icone: LucideIcon };
@@ -48,6 +50,7 @@ export const STATUTS_CYCLE: Record<StatutCycle, Presentation> = {
     icone: TriangleAlert,
   },
   paid: { libelle: "Versé", ton: "success", icone: CircleCheck },
+  closed: { libelle: "Clôturé", ton: "neutral", icone: Lock },
   cancelled: { libelle: "Annulé", ton: "neutral", icone: Ban },
   applied: { libelle: "Annulation approuvée", ton: "neutral", icone: Undo2 },
 };
@@ -76,10 +79,10 @@ export function texteVersement(
 export const salaires = (nombre: number) =>
   `${nombre} salaire${nombre > 1 ? "s" : ""}`;
 
-/** « Versé » est l'état attendu : il s'écrit sans couleur dans une liste. */
+/** « Versé » et « Clôturé » sont les états attendus : sans couleur dans une liste. */
 export function StatutDuCycle({ statut }: { statut: StatutCycle }) {
   const { libelle, ton, icone } = STATUTS_CYCLE[statut];
-  return statut === "paid" ? (
+  return statut === "paid" || statut === "closed" ? (
     <Statut>{libelle}</Statut>
   ) : (
     <Statut ton={ton} icone={icone}>
@@ -168,6 +171,22 @@ export function texteQuantite(quantite: string, unite: string): string {
 export function estDeduction(nature: NatureLigne): boolean {
   return (
     nature === "absence" || nature === "deduction" || nature === "advance"
+  );
+}
+
+/** Une liste sans pages s'arrête à cent employés : elle le dit, et où est la suite. */
+export function ListeCoupee({
+  page: { items, total },
+  children,
+}: {
+  page: PageApi<unknown>;
+  children: React.ReactNode;
+}) {
+  if (total <= items.length) return null;
+  return (
+    <p className="text-small text-texte-2">
+      Seuls {items.length} employés sur {total} sont affichés. {children}
+    </p>
   );
 }
 

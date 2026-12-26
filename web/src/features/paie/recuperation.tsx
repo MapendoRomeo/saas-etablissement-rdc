@@ -5,6 +5,7 @@
  * (US-14-07). */
 
 import * as React from "react";
+import Link from "next/link";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -25,7 +26,11 @@ import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
-import { MontantPaie, texteMontant } from "@/features/paie/affichage";
+import {
+  ListeCoupee,
+  MontantPaie,
+  texteMontant,
+} from "@/features/paie/affichage";
 import type { Avance, CycleDetail, Recuperation } from "@/features/paie/types";
 import { useEcriture, useLecture, type PageApi } from "@/lib/api/requetes";
 import { aujourdhui, enUniteMineure, formatDate } from "@/lib/format";
@@ -207,49 +212,59 @@ export function SectionRecuperation({ cycle }: { cycle: CycleDetail }) {
         titreErreur="Le détail des sommes n'a pas pu être chargé."
         chargement={<SkeletonTable rows={2} columns={3} />}
       >
-        {({ items }) => (
-          <ul className="flex flex-col">
-            {items.map((avance) => (
-              <li
-                key={avance.id}
-                className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-separateur py-3 text-small last:border-b-0"
+        {(page) => (
+          <>
+            <ListeCoupee page={page}>
+              <Link
+                href="/personnel/paie/rubriques?onglet=avances"
+                className="text-action underline-offset-4 hover:underline"
               >
-                <Initiales nom={avance.employee.display_name} />
-                <div className="min-w-0 flex-1 basis-60">
-                  <p className="font-semibold">
-                    {avance.employee.display_name}
-                  </p>
-                  <p className="text-texte-2">
-                    {avance.status === "repaid"
-                      ? "Entièrement récupéré"
-                      : "Retenu sur les prochaines paies"}
-                    {avance.repayments.map(
-                      ({ reference, repaid_on }) =>
-                        ` · rendu le ${formatDate(repaid_on)}, référence ${reference}`,
-                    )}
-                  </p>
-                </div>
-                <span>
-                  Reste{" "}
-                  <strong className="font-semibold">
-                    <MontantPaie
-                      valeur={avance.remaining_minor}
-                      devise={avance.currency}
-                    />
-                  </strong>
-                </span>
-                {avance.can_repay ? (
-                  <Button
-                    variant="secondary"
-                    aria-label={`Noter un remboursement de ${avance.employee.display_name}`}
-                    onClick={() => setChoisie(avance)}
-                  >
-                    Noter un remboursement
-                  </Button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+                Chercher les autres dans les avances
+              </Link>
+            </ListeCoupee>
+            <ul className="flex flex-col">
+              {page.items.map((avance) => (
+                <li
+                  key={avance.id}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-separateur py-3 text-small last:border-b-0"
+                >
+                  <Initiales nom={avance.employee.display_name} />
+                  <div className="min-w-0 flex-1 basis-60">
+                    <p className="font-semibold">
+                      {avance.employee.display_name}
+                    </p>
+                    <p className="text-texte-2">
+                      {avance.status === "repaid"
+                        ? "Entièrement récupéré"
+                        : "Retenu sur les prochaines paies"}
+                      {avance.repayments.map(
+                        ({ reference, repaid_on }) =>
+                          ` · rendu le ${formatDate(repaid_on)}, référence ${reference}`,
+                      )}
+                    </p>
+                  </div>
+                  <span>
+                    Reste{" "}
+                    <strong className="font-semibold">
+                      <MontantPaie
+                        valeur={avance.remaining_minor}
+                        devise={avance.currency}
+                      />
+                    </strong>
+                  </span>
+                  {avance.can_repay ? (
+                    <Button
+                      variant="secondary"
+                      aria-label={`Noter un remboursement de ${avance.employee.display_name}`}
+                      onClick={() => setChoisie(avance)}
+                    >
+                      Noter un remboursement
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </EtatLecture>
       <FeuilleRemboursement

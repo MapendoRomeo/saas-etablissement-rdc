@@ -3,20 +3,15 @@
 /** Approbation et versement d'un cycle (UX-HR-06, US-14-04, US-14-05). */
 
 import * as React from "react";
-import { useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   ActionsFormulaire,
-  ChampCase,
   ChampInterrupteur,
-  ChampTexte,
   ChampZoneTexte,
   Formulaire,
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
-import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { ChampRechercheListe } from "@/components/patterns/liste";
 import {
   Dialog,
   DialogContent,
@@ -28,19 +23,24 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import { texteMontant } from "@/features/paie/affichage";
 import {
+  EmployesCoches,
+  cochees,
+  correspondancesCoches,
+  exigerMotifs,
+  reglesCoches,
+} from "@/features/paie/employes-coches";
+import {
   AvecModesDePaiement,
   ChampsPaiement,
+  MOTIF_EXCEPTION,
+  motifManquant,
   reglesPaiement,
+  useRelecture,
   valeursPaiement,
   type ModePaiement,
 } from "@/features/paie/paiement";
 import type { CycleDetail, LignePaie } from "@/features/paie/types";
-import {
-  ErreurApi,
-  useEcriture,
-  useLecture,
-  type PageApi,
-} from "@/lib/api/requetes";
+import { ErreurApi, useEcriture } from "@/lib/api/requetes";
 
 /** Ce qui va être décidé : période, effectif et montant par devise. */
 function Recapitulatif({ cycle }: { cycle: CycleDetail }) {
@@ -188,7 +188,7 @@ export function DialogueApprobation({
           <DialogDescription>
             {cycle.reverses
               ? "La paie d'origine est annulée aussitôt, définitivement. Ses avances redeviennent dues, et ce qui a déjà été versé est à récupérer."
-              : "Une fois approuvé, le cycle ne se modifie plus. Une autre personne enregistrera le versement."}
+              : "Une fois approuvé, le cycle ne se modifie plus. Une autre personne que vous enregistrera le versement."}
           </DialogDescription>
         </DialogHeader>
         <FormulaireApprobation cycle={cycle} surFermeture={surFermeture} />
@@ -201,76 +201,13 @@ const schemaVersement = z
   .object({
     ...reglesPaiement,
     avec_refus: z.boolean(),
-    refus: z.record(
-      z.string(),
-      z.object({ coche: z.boolean().optional(), motif: z.string().optional() }),
-    ),
+    refus: reglesCoches,
   })
   .superRefine(({ avec_refus, refus }, contexte) => {
-    if (!avec_refus) return;
-    for (const [id, { coche, motif }] of Object.entries(refus)) {
-      if (coche && (motif ?? "").trim().length < 3) {
-        contexte.addIssue({
-          code: "custom",
-          path: ["refus", id, "motif"],
-          message: "Indiquez ce que dit la banque.",
-        });
-      }
+    if (avec_refus) {
+      exigerMotifs(contexte, "refus", refus, 3, "Indiquez ce que dit la banque.");
     }
   });
-
-/** Employés dont la banque a refusé le virement : leur salaire reste dû. */
-function VirementsRefuses({ cycle }: { cycle: CycleDetail }) {
-  const [recherche, setRecherche] = React.useState("");
-  const refus = (useWatch({ name: "refus" }) ?? {}) as Record<
-    string,
-    { coche?: boolean }
-  >;
-  const lecture = useLecture<PageApi<LignePaie>>(
-    `/payroll/runs/${cycle.id}/items`,
-    { parametres: { q: recherche, page_size: 100 }, garderPrecedent: true },
-  );
-  return (
-    <fieldset className="flex flex-col gap-3">
-      <legend className="sr-only">Virements refusés</legend>
-      {cycle.employee_count > 10 ? (
-        <ChampRechercheListe
-          valeur={recherche}
-          surChangement={setRecherche}
-          invite="Rechercher un employé"
-        />
-      ) : null}
-      <EtatLecture
-        lecture={lecture}
-        titreErreur="Les employés de ce cycle n'ont pas pu être chargés."
-      >
-        {({ items }) => (
-          <ul className="flex max-h-96 flex-col gap-3 overflow-y-auto">
-            {items
-              // Un net nul ne donne lieu à aucun virement.
-              .filter(({ net_minor }) => net_minor !== 0)
-              .map(({ id, employee }) => (
-                <li key={id} className="flex flex-col gap-2">
-                  <ChampCase
-                    nom={`refus.${id}.coche`}
-                    libelle={employee.display_name}
-                  />
-                  {refus[id]?.coche ? (
-                    <ChampTexte
-                      nom={`refus.${id}.motif`}
-                      libelle={`Motif du refus, ${employee.display_name}`}
-                      maxLength={300}
-                      className="pl-8"
-                    />
-                  ) : null}
-                </li>
-              ))}
-          </ul>
-        )}
-      </EtatLecture>
-    </fieldset>
-  );
-}
 
 function FormulaireVersement({
   cycle,
@@ -285,15 +222,19 @@ function FormulaireVersement({
     schema: schemaVersement,
     valeurs: { ...valeursPaiement(modes), avec_refus: false, refus: {} },
   });
+  const exception = cycle.actions.pay.exception === true;
+  const apercu = `/payroll/runs/${cycle.id}/payout`;
+  const relire = useRelecture(apercu);
   const verser = useEcriture<z.output<typeof schemaVersement>, CycleDetail>({
     chemin: `/payroll/runs/${cycle.id}/pay`,
     corps: ({ avec_refus, refus, ...paiement }) => ({
       ...paiement,
       version: cycle.version,
       failures: avec_refus
-        ? Object.entries(refus)
-            .filter(([, { coche }]) => coche)
-            .map(([item_id, { motif = "" }]) => ({ item_id, reason: motif }))
+        ? cochees(refus).map(({ id, motif }) => ({
+            item_id: id,
+            reason: motif,
+          }))
         : [],
     }),
     idempotente: true,
@@ -305,33 +246,58 @@ function FormulaireVersement({
     "Le versement d'une paie demande de confirmer votre identité.",
   );
   const { avec_refus: avecRefus, refus = {} } = formulaire.watch();
-  // Le serveur nomme un refus par son rang dans l'envoi, l'écran par l'employé.
-  const correspondances = Object.fromEntries(
-    Object.keys(refus)
-      .filter((id) => refus[id]?.coche)
-      .flatMap((id, rang) => [
-        [`failures.${rang}.item_id`, `refus.${id}.coche`],
-        [`failures.${rang}.reason`, `refus.${id}.motif`],
-      ]),
-  );
+  const { setValue } = formulaire;
+  // Couper l'interrupteur, c'est dire qu'aucun virement n'est refusé : rallumé, il
+  // ne doit pas renvoyer des employés cochés que la liste ne montre plus.
+  React.useEffect(() => {
+    if (!avecRefus) setValue("refus", {});
+  }, [avecRefus, setValue]);
   return (
     <>
       <Formulaire
         formulaire={formulaire}
-        correspondances={correspondances}
+        correspondances={correspondancesCoches(
+          "refus",
+          "failures",
+          "item_id",
+          refus,
+        )}
         surEnvoi={async (valeurs) => {
-          await executer(() => verser.mutateAsync(valeurs));
+          if (motifManquant(exception, valeurs)) {
+            formulaire.setError("exception_reason", {
+              message: MOTIF_EXCEPTION,
+            });
+            return;
+          }
+          await relire(executer(() => verser.mutateAsync(valeurs)));
           surFermeture();
         }}
       >
         <Recapitulatif cycle={cycle} />
-        <ChampsPaiement modes={modes} />
+        <ChampsPaiement
+          modes={modes}
+          contrats={cycle.totals.map(({ currency }) => currency)}
+          apercu={apercu}
+          titrePiece={`Preuve de paiement, ${cycle.period_label.toLowerCase()}`}
+          exception={exception}
+        />
         <ChampInterrupteur
           nom="avec_refus"
           libelle="La banque a refusé des virements"
           aide="Ces salaires restent dus ; les autres sont versés."
         />
-        {avecRefus ? <VirementsRefuses cycle={cycle} /> : null}
+        {avecRefus ? (
+          <EmployesCoches<LignePaie>
+            nom="refus"
+            legende="Virements refusés"
+            chemin={`/payroll/runs/${cycle.id}/items`}
+            nomDe={({ employee }) => employee.display_name}
+            // Un net nul ne donne lieu à aucun virement.
+            propose={({ net_minor }) => net_minor !== 0}
+            libelleMotif="Motif du refus"
+            avecRecherche={cycle.employee_count > 10}
+          />
+        ) : null}
         <p className="text-small text-texte-2">
           Un cycle ne se verse qu&apos;une fois. Les fiches de paie sont
           numérotées et les avances imputées à ce moment ; celles d&apos;un

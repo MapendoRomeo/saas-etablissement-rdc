@@ -18,8 +18,10 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Identifiant, Montants, exiger_partout, introuvable, regle_champ, taux_json,
+    Controle, Identifiant, Montants, exiger_partout, exiger_piece, introuvable, regle_champ,
+    taux_json,
 };
+use crate::contrats::controler_motif;
 
 #[derive(sqlx::FromRow)]
 struct Rubrique {
@@ -390,6 +392,8 @@ pub struct Application {
     amount_minor: Option<i64>,
     currency: Option<String>,
     reason: Option<String>,
+    /// Décision commune, citée par chaque contrat.
+    document_id: Option<Uuid>,
 }
 
 /// `POST /payroll/components/{id}/apply` : rattache la rubrique à tous les
@@ -432,12 +436,9 @@ pub async fn appliquer(
         }
         (taux, None, None)
     };
-    let motif = saisie
-        .reason
-        .as_deref()
-        .map(|motif| controle.texte("reason", motif, (0, 300), ""))
-        .filter(|motif| !motif.is_empty());
+    let motif = controler_motif(&mut controle, &rubrique.kind, saisie.reason.as_deref());
     controle.conclure()?;
+    exiger_piece(&mut op, "document_id", saisie.document_id).await?;
 
     // Contrats visés : actifs à la date ou après, dans la devise d'un montant
     // fixe, sans la même valeur déjà en vigueur ni valeur future.
@@ -489,8 +490,8 @@ pub async fn appliquer(
     sqlx::query(
         "INSERT INTO contract_salary_components
              (id, tenant_id, contract_id, component_id, percentage, amount_minor, effective_from,
-              reason, created_by)
-         SELECT gen_random_uuid(), $1, x.contrat, $2, $5, $6, x.debut, $7, $8
+              reason, created_by, document_id)
+         SELECT gen_random_uuid(), $1, x.contrat, $2, $5, $6, x.debut, $7, $8, $9
          FROM unnest($3::uuid[], $4::date[]) AS x(contrat, debut)",
     )
     .bind(tenant_id)
@@ -501,6 +502,7 @@ pub async fn appliquer(
     .bind(montant)
     .bind(&motif)
     .bind(acteur.user_id())
+    .bind(saisie.document_id)
     .execute(&mut *op)
     .await?;
     let appliques = i64::try_from(contrats.len()).unwrap_or(i64::MAX);
@@ -513,6 +515,8 @@ pub async fn appliquer(
             "code": rubrique.code,
             "effective_from": saisie.effective_from,
             "percentage": taux_json(taux),
+            "reason": motif,
+            "document_id": saisie.document_id,
             "applied_contracts": appliques,
         })),
     )

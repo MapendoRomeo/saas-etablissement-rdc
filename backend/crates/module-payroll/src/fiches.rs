@@ -5,7 +5,8 @@
 //! lisent à côté sans jamais toucher à ce qui est figé.
 //!
 //! Un employé lit ses propres fiches sans permission ; celles des autres
-//! exigent `payroll.read` et `salary.read`. Hors de ces cas : `404`.
+//! exigent `payroll.read` et `salary.read`. Hors de ces cas : `404`, sauf la liste
+//! des fiches d'un employé, qui répond `403` comme les autres listes de la paie.
 
 use std::collections::BTreeMap;
 
@@ -18,10 +19,13 @@ use edition::Image;
 use kernel::texte::nom_affiche;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
+use socle::{Acteur, AppState, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
-use crate::commun::{Auteurs, Etablissement, Identifiant, taux_json};
+use crate::commun::{
+    Auteurs, Etablissement, Filtres, Identifiant, exiger_partout, introuvable, pieces_lisibles,
+    taux_json,
+};
 use crate::cycles::{Cycle, lire_cycle};
 use crate::fiche_pdf;
 
@@ -35,8 +39,9 @@ struct LigneAFiger {
     last_name: String,
     middle_name: Option<String>,
     first_name: String,
-    contract_type: String,
-    contract_start: NaiveDate,
+    /// Absents pour un versement exceptionnel, sans contrat ce mois-là.
+    contract_type: Option<String>,
+    contract_start: Option<NaiveDate>,
     contract_end: Option<NaiveDate>,
     currency: String,
     days_covered: Option<i32>,
@@ -79,8 +84,8 @@ pub(crate) async fn emettre(
          FROM payroll_items i
          JOIN employees e ON e.tenant_id = i.tenant_id AND e.id = i.employee_id
          JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
-         JOIN contracts c ON c.tenant_id = i.tenant_id AND c.id = i.contract_id
-         JOIN contract_types y ON y.tenant_id = c.tenant_id AND y.id = c.contract_type_id
+         LEFT JOIN contracts c ON c.tenant_id = i.tenant_id AND c.id = i.contract_id
+         LEFT JOIN contract_types y ON y.tenant_id = c.tenant_id AND y.id = c.contract_type_id
          WHERE i.tenant_id = $1 AND i.payroll_run_id = $2
          ORDER BY p.search_name, e.employee_number",
     )
@@ -168,7 +173,8 @@ async fn contexte_commun(
     let auteurs = Auteurs::lire(op, [cycle.approved_by]).await?;
     let mut commun = Map::new();
     // FDP-1 figeait aussi le versement ; il se lit désormais dans son état réel.
-    commun.insert("format".into(), json!("FDP-2"));
+    // FDP-3 : `contract` est nul pour un versement exceptionnel.
+    commun.insert("format".into(), json!("FDP-3"));
     commun.insert(
         "school".into(),
         json!({
@@ -218,11 +224,11 @@ impl LigneAFiger {
         );
         fiche.insert(
             "contract".into(),
-            json!({
-                "type": self.contract_type,
+            json!(self.contract_type.as_ref().map(|libelle| json!({
+                "type": libelle,
                 "start_date": self.contract_start,
                 "end_date": self.contract_end,
-            }),
+            }))),
         );
         fiche.insert("currency".into(), json!(self.currency));
         fiche.insert("base_currency".into(), json!(cycle.base_currency));
@@ -300,7 +306,42 @@ pub(crate) struct Reglement {
     pub versee_le: Option<NaiveDate>,
     pub mode: Option<String>,
     pub reference: Option<String>,
+    piece: Option<Uuid>,
     pub annulee_le: Option<NaiveDate>,
+    /// Somme et devise remises quand ce ne sont pas celles du contrat, avec leur taux
+    /// et ce que l'arrondi au billet a ajouté.
+    pub devise_remise: Option<String>,
+    pub montant_remis: Option<i64>,
+    pub arrondi: Option<i64>,
+    pub taux: Option<Value>,
+}
+
+/// Colonnes de [`Reglement`] et leurs tables ; `$avant` : colonnes à lire en plus.
+macro_rules! sql_reglement {
+    ($avant:literal, $suite:literal) => {
+        concat!(
+            "SELECT ",
+            $avant,
+            crate::etat_de_fiche!(),
+            " AS statut, v.payment_date AS versee_le, v.payment_method_name AS mode, v.reference,
+                    v.document_id AS piece,
+                    CASE WHEN r.status = 'cancelled' THEN
+                        (r.cancelled_at AT TIME ZONE (SELECT timezone FROM tenant_courant()))::date
+                    END AS annulee_le,
+                    v.currency AS devise_remise, v.amount_minor AS montant_remis,
+                    v.rounding_minor AS arrondi, ",
+            crate::taux_applique!(),
+            " AS taux
+             FROM payslips f
+             JOIN payroll_items i ON i.tenant_id = f.tenant_id AND i.id = f.payroll_item_id
+             JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
+             LEFT JOIN payslip_payments v ON v.tenant_id = f.tenant_id AND v.payslip_id = f.id
+                  AND v.status = 'paid'
+             LEFT JOIN exchange_rates t ON t.tenant_id = v.tenant_id AND t.id = v.exchange_rate_id
+             WHERE f.tenant_id = $1 ",
+            $suite
+        )
+    };
 }
 
 impl Reglement {
@@ -308,25 +349,24 @@ impl Reglement {
     /// reste à ceux qui versent la paie.
     async fn lire(op: &mut Operation<'_>, fiche: Uuid) -> Result<Self, ErreurApi> {
         let tenant_id = op.acteur.tenant_id();
-        Ok(sqlx::query_as(concat!(
-            "SELECT ",
-            crate::etat_de_fiche!(),
-            " AS statut, v.payment_date AS versee_le, v.payment_method_name AS mode, v.reference,
-                    CASE WHEN r.status = 'cancelled' THEN
-                        (r.cancelled_at AT TIME ZONE (SELECT timezone FROM tenant_courant()))::date
-                    END AS annulee_le
-             FROM payslips f
-             JOIN payroll_items i ON i.tenant_id = f.tenant_id AND i.id = f.payroll_item_id
-             JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
-             LEFT JOIN payslip_payments v ON v.tenant_id = f.tenant_id AND v.payslip_id = f.id
-                  AND v.status = 'paid'
-             WHERE f.tenant_id = $1 AND f.id = $2"
-        ))
-        .bind(tenant_id)
-        .bind(fiche)
-        .fetch_one(&mut **op)
-        .await?)
+        Ok(sqlx::query_as(sql_reglement!("", "AND f.id = $2"))
+            .bind(tenant_id)
+            .bind(fiche)
+            .fetch_one(&mut **op)
+            .await?)
     }
+}
+
+fn verifier_empreinte(id: Uuid, instantane: &Value, attendue: &str) -> Result<(), ErreurApi> {
+    if empreinte(instantane) == attendue {
+        return Ok(());
+    }
+    tracing::error!(payslip_id = %id, "payslip_checksum_mismatch");
+    Err(ErreurApi::conflit(
+        "PAYSLIP_INTEGRITY",
+        "Cette fiche ne correspond plus à son empreinte : elle n'est pas délivrée. Prévenez \
+         l'administrateur de l'établissement.",
+    ))
 }
 
 async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
@@ -349,38 +389,37 @@ async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
     let (instantane, checksum, emise_le, personnelle) = ligne
         .filter(|(.., personnelle)| *personnelle || gestion)
         .ok_or_else(|| ErreurApi::introuvable("Fiche de paie introuvable."))?;
-    if empreinte(&instantane) != checksum {
-        tracing::error!(payslip_id = %id, "payslip_checksum_mismatch");
-        return Err(ErreurApi::conflit(
-            "PAYSLIP_INTEGRITY",
-            "Cette fiche ne correspond plus à son empreinte : elle n'est pas délivrée. Prévenez \
-             l'administrateur de l'établissement.",
-        ));
-    }
+    verifier_empreinte(id, &instantane, &checksum)?;
+    let mut reglement = Reglement::lire(op, id).await?;
+    // Ouverte par l'employé, sa fiche ne cite pas la pièce, même s'il lit les
+    // documents de l'école : elle parle du versement de tous.
+    let citee = reglement.piece.filter(|_| gestion);
+    let lisibles = pieces_lisibles(op, citee.into_iter().collect()).await?;
+    reglement.piece = citee.filter(|piece| lisibles.contains(piece));
     Ok(Fiche {
         id,
         instantane,
         empreinte: checksum,
         emise_le,
         personnelle,
-        reglement: Reglement::lire(op, id).await?,
+        reglement,
     })
 }
 
-/// Logo cité par la fiche ; `None` si elle a été émise sans.
-async fn logo(op: &mut Operation<'_>, fiche: &Fiche) -> Result<Option<Image>, ErreurApi> {
-    let cite = fiche.instantane["school"]["logo_image_id"].as_str();
-    let Some(id) = cite.and_then(|id| Uuid::parse_str(id).ok()) else {
-        return Ok(None);
-    };
+/// Logo cité par une fiche ; `None` si elle a été émise sans.
+fn logo_cite(instantane: &Value) -> Option<Uuid> {
+    instantane["school"]["logo_image_id"].as_str()?.parse().ok()
+}
+
+async fn lire_logo(op: &mut Operation<'_>, id: Uuid) -> Result<Image, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
     let contenu: Vec<u8> =
         sqlx::query_scalar("SELECT content FROM school_images WHERE tenant_id = $1 AND id = $2")
-            .bind(op.acteur.tenant_id())
+            .bind(tenant_id)
             .bind(id)
             .fetch_one(&mut **op)
             .await?;
-    let image = Image::lire(&contenu).map_err(|err| ErreurApi::interne(&err))?;
-    Ok(Some(image))
+    Image::lire(&contenu).map_err(|err| ErreurApi::interne(&err))
 }
 
 /// Chaque accès est tracé (US-14-06), sans montant.
@@ -414,6 +453,8 @@ pub async fn lire(
     auditer_acces(&mut op, &fiche, "json").await?;
     op.valider().await?;
     let mut corps = fiche.instantane;
+    let net = corps["totals"]["net_minor"].clone();
+    let devise = corps["currency"].clone();
     corps["id"] = json!(fiche.id);
     corps["checksum"] = json!(fiche.empreinte);
     corps["generated_at"] = json!(fiche.emise_le);
@@ -422,6 +463,11 @@ pub async fn lire(
     corps["payment_status"] = json!(reglement.statut);
     corps["payment"] = json!(reglement.versee_le.map(|date| json!({
         "date": date, "method": reglement.mode, "reference": reglement.reference,
+        "document_id": reglement.piece,
+        "currency": reglement.devise_remise.as_ref().map_or(devise, |devise| json!(devise)),
+        "amount_minor": reglement.montant_remis.map_or(net, |montant| json!(montant)),
+        "rounding_minor": reglement.arrondi.unwrap_or_default(),
+        "exchange_rate": reglement.taux,
     })));
     corps["cancelled_on"] = json!(reglement.annulee_le);
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(corps)).into_response())
@@ -434,7 +480,10 @@ pub async fn pdf(
 ) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let fiche = charger(&mut op, id).await?;
-    let logo = logo(&mut op, &fiche).await?;
+    let logo = match logo_cite(&fiche.instantane) {
+        Some(id) => Some(lire_logo(&mut op, id).await?),
+        None => None,
+    };
     let octets = fiche_pdf::composer(
         &fiche.instantane,
         &fiche.reglement,
@@ -461,7 +510,95 @@ pub async fn pdf(
 }
 
 #[derive(sqlx::FromRow)]
-struct MaFiche {
+struct FicheDuCycle {
+    id: Uuid,
+    number: String,
+    snapshot: Value,
+    checksum: String,
+    generated_at: DateTime<Utc>,
+    #[sqlx(flatten)]
+    reglement: Reglement,
+}
+
+/// `GET /payroll/runs/{id}/payslips/pdf` : toutes les fiches d'un cycle dans un seul
+/// fichier, à imprimer puis à remettre. Une fiche altérée arrête tout : on n'en imprime
+/// pas les autres sans le dire.
+pub async fn pdf_du_cycle(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+) -> Resultat {
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    exiger_partout(&mut op, "salary.read").await?;
+    let cycle = lire_cycle(&mut op, id).await?;
+    let fiches: Vec<FicheDuCycle> = sqlx::query_as(sql_reglement!(
+        "f.id, f.number, f.snapshot, f.checksum, f.generated_at, ",
+        "AND i.payroll_run_id = $2 ORDER BY f.number"
+    ))
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_all(&mut *op)
+    .await?;
+    let Some(premiere) = fiches.first() else {
+        return Err(ErreurApi::conflit(
+            "PAYROLL_NO_PAYSLIP",
+            "Les fiches de paie sont émises quand la paie est versée.",
+        ));
+    };
+    let mut cites: Vec<Uuid> = fiches
+        .iter()
+        .filter_map(|fiche| logo_cite(&fiche.snapshot))
+        .collect();
+    cites.sort_unstable();
+    cites.dedup();
+    let mut logos = Vec::with_capacity(cites.len());
+    for logo in cites {
+        logos.push((logo, lire_logo(&mut op, logo).await?));
+    }
+    let mut imprimees = Vec::with_capacity(fiches.len());
+    for fiche in &fiches {
+        verifier_empreinte(fiche.id, &fiche.snapshot, &fiche.checksum)?;
+        imprimees.push(fiche_pdf::Imprimee {
+            instantane: &fiche.snapshot,
+            reglement: &fiche.reglement,
+            empreinte: &fiche.checksum,
+            logo: logo_cite(&fiche.snapshot),
+        });
+    }
+    let titre = format!("Fiches de paie, {}", cycle.period_label.to_lowercase());
+    let octets = fiche_pdf::composer_tout(&titre, premiere.generated_at, &imprimees, logos)
+        .ok_or_else(|| ErreurApi::interne(&"fiches de paie illisibles"))?;
+    op.auditer(
+        "payslip.downloaded",
+        "payroll_run",
+        Some(id),
+        None,
+        Some(&json!({
+            "numbers": fiches.iter().map(|fiche| &fiche.number).collect::<Vec<_>>(),
+            "format": "pdf",
+            "own": false,
+        })),
+    )
+    .await?;
+    op.valider().await?;
+    let nom = format!("fiches-de-paie-{}.pdf", cycle.period_start.format("%Y-%m"));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{nom}\""),
+            ),
+            (header::CACHE_CONTROL, "private, no-store".to_string()),
+        ],
+        octets,
+    )
+        .into_response())
+}
+
+/// Fiche dans une liste, sans ses lignes de calcul.
+#[derive(sqlx::FromRow)]
+struct FicheListee {
     id: Uuid,
     number: String,
     period_label: String,
@@ -474,50 +611,222 @@ struct MaFiche {
     payment_date: Option<NaiveDate>,
     correction: bool,
     generated_at: DateTime<Utc>,
+    total: i64,
+}
+
+impl FicheListee {
+    fn json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "number": self.number,
+            "period_label": self.period_label,
+            "period_start": self.period_start,
+            "period_end": self.period_end,
+            "currency": self.currency,
+            "gross_minor": self.gross_minor,
+            "net_minor": self.net_minor,
+            "payment_status": self.payment_status,
+            "payment_date": self.payment_date,
+            "correction": self.correction,
+            "generated_at": self.generated_at,
+        })
+    }
+}
+
+/// Fiches émises d'une personne, de la plus récente à la plus ancienne : `$2` son
+/// compte ou `$3` sa fiche d'employé, l'autre restant vide.
+macro_rules! sql_fiches {
+    ($suite:literal) => {
+        concat!(
+            "SELECT f.id, f.number, r.period_label, r.period_start, r.period_end, i.currency,
+                    i.gross_minor, i.net_minor, v.payment_date, ",
+            crate::etat_de_fiche!(),
+            " AS payment_status, r.corrects_run_id IS NOT NULL AS correction, f.generated_at,
+                    count(*) OVER () AS total
+             FROM persons p
+             JOIN employees e ON e.tenant_id = p.tenant_id AND e.person_id = p.id
+             JOIN payroll_items i ON i.tenant_id = e.tenant_id AND i.employee_id = e.id
+             JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
+             JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
+             LEFT JOIN payslip_payments v ON v.tenant_id = f.tenant_id AND v.payslip_id = f.id
+                  AND v.status = 'paid'
+             WHERE p.tenant_id = $1 AND (p.user_id = $2 OR e.id = $3)
+             ORDER BY r.period_start DESC, f.generated_at DESC, f.id",
+            $suite
+        )
+    };
 }
 
 /// `GET /payroll/me/payslips` : les fiches de l'utilisateur connecté, sans
 /// permission particulière.
 pub async fn miennes(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = acteur.ouvrir_membre(&etat).await?;
-    let fiches: Vec<MaFiche> = sqlx::query_as(concat!(
-        "SELECT f.id, f.number, r.period_label, r.period_start, r.period_end, i.currency,
-                i.gross_minor, i.net_minor, v.payment_date, ",
-        crate::etat_de_fiche!(),
-        " AS payment_status, r.corrects_run_id IS NOT NULL AS correction, f.generated_at
-         FROM persons p
-         JOIN employees e ON e.tenant_id = p.tenant_id AND e.person_id = p.id
-         JOIN payroll_items i ON i.tenant_id = e.tenant_id AND i.employee_id = e.id
-         JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
-         JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
-         LEFT JOIN payslip_payments v ON v.tenant_id = f.tenant_id AND v.payslip_id = f.id
-              AND v.status = 'paid'
-         WHERE p.tenant_id = $1 AND p.user_id = $2
-         ORDER BY r.period_start DESC, f.generated_at DESC"
-    ))
-    .bind(acteur.tenant_id())
-    .bind(acteur.user_id())
-    .fetch_all(&mut *op)
-    .await?;
+    let fiches: Vec<FicheListee> = sqlx::query_as(sql_fiches!(""))
+        .bind(acteur.tenant_id())
+        .bind(acteur.user_id())
+        .bind(None::<Uuid>)
+        .fetch_all(&mut *op)
+        .await?;
     op.valider().await?;
-    let items: Vec<Value> = fiches
-        .iter()
-        .map(|f| {
-            json!({
-                "id": f.id,
-                "number": f.number,
-                "period_label": f.period_label,
-                "period_start": f.period_start,
-                "period_end": f.period_end,
-                "currency": f.currency,
-                "gross_minor": f.gross_minor,
-                "net_minor": f.net_minor,
-                "payment_status": f.payment_status,
-                "payment_date": f.payment_date,
-                "correction": f.correction,
-                "generated_at": f.generated_at,
-            })
-        })
-        .collect();
+    let items: Vec<Value> = fiches.iter().map(FicheListee::json).collect();
     Ok(Json(json!({ "items": items })).into_response())
+}
+
+/// `GET /payroll/employees/{id}/payslips` : les fiches déjà émises pour un employé,
+/// retrouvées depuis son dossier (FR-DOC-005) par qui voit les salaires.
+pub async fn d_un_employe(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Identifiant(id): Identifiant,
+    Filtres(pagination): Filtres<Pagination>,
+) -> Resultat {
+    let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    exiger_partout(&mut op, "salary.read").await?;
+    let connu: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM employees WHERE tenant_id = $1 AND id = $2)",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_one(&mut *op)
+    .await?;
+    if !connu {
+        return Err(introuvable());
+    }
+    let fiches: Vec<FicheListee> = sqlx::query_as(sql_fiches!(" LIMIT $4 OFFSET $5"))
+        .bind(acteur.tenant_id())
+        .bind(None::<Uuid>)
+        .bind(id)
+        .bind(pagination.limite())
+        .bind(pagination.decalage())
+        .fetch_all(&mut *op)
+        .await?;
+    let total = match fiches.first() {
+        Some(fiche) => fiche.total,
+        None => {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM payroll_items i
+                 JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
+                 WHERE i.tenant_id = $1 AND i.employee_id = $2",
+            )
+            .bind(acteur.tenant_id())
+            .bind(id)
+            .fetch_one(&mut *op)
+            .await?
+        }
+    };
+    op.valider().await?;
+    let items: Vec<Value> = fiches.iter().map(FicheListee::json).collect();
+    Ok(Json(page(items, total, &pagination)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use socle::banc::textes_du_pdf;
+
+    fn fiche_de_novembre() -> Value {
+        json!({
+            "format": "FDP-2",
+            "school": {
+                "name": "Complexe scolaire Lumière", "legal_name": null, "approval_number": null,
+                "address": "Avenue de l'École 12", "commune": "Gombe", "phone": null,
+                "email": null, "logo_image_id": null,
+            },
+            "run": {
+                "id": "019b0000-0000-7000-8000-000000000001", "period_label": "Novembre 2026",
+                "period_start": "2026-11-01", "period_end": "2026-11-30",
+                "corrects_period_label": null, "correction_reason": null,
+                "approved_by": "Jeanne Ilunga", "approved_at": "2026-11-28T09:00:00Z",
+            },
+            "exchange_rate": null,
+            "number": "FDP-2026-00007",
+            "employee": {
+                "id": "019b0000-0000-7000-8000-000000000002", "display_name": "Kabila Aline",
+                "employee_number": "E-07", "function_title": "Enseignante",
+                "hire_date": "2024-09-02",
+            },
+            "contract": {
+                "type": "Durée indéterminée", "start_date": "2024-09-02", "end_date": null,
+            },
+            "currency": "USD", "base_currency": "USD", "days_covered": 30, "days_in_period": 30,
+            "lines": [{
+                "kind": "base", "label": "Salaire de base", "percentage": null, "quantity": null,
+                "base_amount_minor": null, "amount_minor": 40_000, "note": null,
+            }],
+            "totals": {
+                "base_salary_minor": 40_000, "gross_minor": 40_000, "deductions_minor": 0,
+                "advances_minor": 0, "employer_minor": 0, "already_settled_minor": 0,
+                "overpaid_minor": 0, "net_minor": 40_000, "base_net_minor": 40_000,
+            },
+        })
+    }
+
+    fn versee() -> Reglement {
+        Reglement {
+            statut: "paid".into(),
+            versee_le: NaiveDate::from_ymd_opt(2026, 11, 30),
+            mode: Some("Virement bancaire".into()),
+            reference: Some("VIR-2026-0042".into()),
+            piece: None,
+            annulee_le: None,
+            devise_remise: None,
+            montant_remis: None,
+            arrondi: None,
+            taux: None,
+        }
+    }
+
+    /// Fiches émises avant `FDP-3`, telles que la base les garde. Les empreintes sont
+    /// calculées hors de ce code : si l'une change, des fiches déjà remises ne s'ouvrent plus.
+    #[test]
+    fn une_fiche_deja_emise_garde_son_empreinte_et_se_reimprime() {
+        let (deuxieme, reglement) = (fiche_de_novembre(), versee());
+        let mut premiere = deuxieme.clone();
+        premiere["format"] = json!("FDP-1");
+        premiere["payment"] = json!({
+            "date": "2026-11-30", "method": "Virement bancaire", "reference": "VIR-2026-0042",
+        });
+        for (fiche, attendue) in [
+            (
+                premiere,
+                "820f45dcbff80ae4dc34d16da2a53a45f481b42f06987f82d0a1df540bab20c0",
+            ),
+            (
+                deuxieme,
+                "b923cf147a49ffbfe4cd8e0d64d92544edd3e0faf50eee9597031f4f77c89f4a",
+            ),
+        ] {
+            assert!(verifier_empreinte(Uuid::nil(), &fiche, attendue).is_ok());
+            let pdf = fiche_pdf::composer(&fiche, &reglement, attendue, DateTime::UNIX_EPOCH, None)
+                .expect("fiche lisible");
+            let texte = textes_du_pdf(&pdf).join(" ").replace('\u{a0}', " ");
+            for attendu in ["FDP-2026-00007", "Durée indéterminée", "400,00 USD"] {
+                assert!(texte.contains(attendu), "« {attendu} » absent de {texte}");
+            }
+            assert!(!texte.contains("Somme remise"), "rien n'a changé de devise");
+        }
+    }
+
+    /// Le personnel d'une très grande école : un fichier que l'on ouvre et que l'on
+    /// imprime encore, chaque fiche gardant sa propre pagination.
+    #[test]
+    fn trois_cents_fiches_tiennent_dans_un_seul_fichier() {
+        let (fiche, reglement) = (fiche_de_novembre(), versee());
+        let empreinte = empreinte(&fiche);
+        let imprimees: Vec<_> = (0..300)
+            .map(|_| fiche_pdf::Imprimee {
+                instantane: &fiche,
+                reglement: &reglement,
+                empreinte: &empreinte,
+                logo: None,
+            })
+            .collect();
+        let date = DateTime::UNIX_EPOCH;
+        let pdf = fiche_pdf::composer_tout("Fiches", date, &imprimees, Vec::new()).expect("PDF");
+        assert_eq!(
+            textes_du_pdf(&pdf).join(" ").matches("Page 1/1").count(),
+            300
+        );
+        assert!(pdf.len() < 2_000_000, "{} octets", pdf.len());
+    }
 }

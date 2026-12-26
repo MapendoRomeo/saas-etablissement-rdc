@@ -18,8 +18,8 @@ use socle::{
 use uuid::Uuid;
 
 use crate::commun::{
-    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, exiger_partout, introuvable,
-    ouvrir_avec_une, regle_champ, separation,
+    Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, exiger_partout, exiger_piece,
+    introuvable, ouvrir_avec_une, pieces_lisibles, regle_champ, separation,
 };
 use crate::cycles::masquer;
 
@@ -44,6 +44,7 @@ struct Avance {
     approved_at: Option<DateTime<Utc>>,
     cancel_reason: Option<String>,
     origin_run_id: Option<Uuid>,
+    document_id: Option<Uuid>,
     /// Montant retenu par une paie approuvée ou restée due.
     reserved_minor: i64,
     /// Rendu par l'employé lui-même : `[{amount_minor, reference, repaid_on}]`
@@ -79,6 +80,7 @@ impl Avance {
             "approved_at": self.approved_at,
             "cancel_reason": self.cancel_reason,
             "origin_run_id": self.origin_run_id,
+            "document_id": self.document_id,
             "repayments": remboursements,
             "can_repay": op.peut("payroll.pay") && self.status == "approved"
                 && self.remboursable() > 0 && self.employee_user_id != Some(moi),
@@ -111,15 +113,25 @@ pub struct Recherche {
     employee_id: Option<Uuid>,
     /// Cycle qui a constaté la dette : correctif ou cycle inverse.
     origin_run_id: Option<Uuid>,
+    /// `employee`, `request_date`, `amount`, `remaining` ; `-` devant pour l'inverse.
+    sort: Option<String>,
 }
 
 async fn charger(
     op: &mut Operation<'_>,
     id: Option<Uuid>,
     filtres: &Recherche,
+    montants: Montants,
     (limite, decalage): (i64, i64),
 ) -> Result<Vec<Avance>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
+    // Un classement par montant dirait qui doit le plus à qui ne voit pas les sommes.
+    let tri = match filtres.sort.as_deref() {
+        Some(tri) if tri.ends_with("amount") || tri.ends_with("remaining") => {
+            Some(tri).filter(|_| montants.visibles)
+        }
+        tri => tri,
+    };
     let recherche = filtres
         .q
         .as_deref()
@@ -130,6 +142,7 @@ async fn charger(
                 p.last_name, p.middle_name, p.first_name, a.amount_minor, a.remaining_minor,
                 a.installment_minor, a.currency, a.request_date, a.reason, a.status,
                 a.requested_by, a.approved_by, a.approved_at, a.cancel_reason, a.origin_run_id,
+                a.document_id,
                 coalesce((SELECT sum(r.amount_minor) FROM employee_advance_reservations r
                            WHERE r.tenant_id = a.tenant_id AND r.advance_id = a.id), 0)::bigint
                     AS reserved_minor,
@@ -149,7 +162,17 @@ async fn charger(
            AND ($4::text IS NULL OR a.status = $4)
            AND ($5::uuid IS NULL OR a.employee_id = $5)
            AND ($8::uuid IS NULL OR a.origin_run_id = $8)
-         ORDER BY (a.status = 'requested') DESC, a.request_date DESC, a.id DESC
+         ORDER BY CASE WHEN $9 = 'employee' THEN p.search_name END,
+                  CASE WHEN $9 = '-employee' THEN p.search_name END DESC,
+                  CASE WHEN $9 = 'request_date' THEN a.request_date END,
+                  CASE WHEN $9 = '-request_date' THEN a.request_date END DESC,
+                  CASE WHEN $9 IN ('amount', '-amount', 'remaining', '-remaining')
+                       THEN a.currency END,
+                  CASE WHEN $9 = 'amount' THEN a.amount_minor
+                       WHEN $9 = 'remaining' THEN a.remaining_minor END,
+                  CASE WHEN $9 = '-amount' THEN a.amount_minor
+                       WHEN $9 = '-remaining' THEN a.remaining_minor END DESC,
+                  (a.status = 'requested') DESC, a.request_date DESC, a.id DESC
          LIMIT $6 OFFSET $7",
     )
     .bind(tenant_id)
@@ -165,12 +188,14 @@ async fn charger(
     .bind(limite)
     .bind(decalage)
     .bind(filtres.origin_run_id)
+    .bind(tri)
     .fetch_all(&mut **op)
     .await?)
 }
 
 async fn une(op: &mut Operation<'_>, id: Uuid) -> Result<Avance, ErreurApi> {
-    charger(op, Some(id), &Recherche::default(), (1, 0))
+    let montants = Montants::de(op).await?;
+    charger(op, Some(id), &Recherche::default(), montants, (1, 0))
         .await?
         .pop()
         .ok_or_else(introuvable)
@@ -182,9 +207,20 @@ async fn representer(op: &mut Operation<'_>, avances: &[Avance]) -> Result<Vec<V
         .flat_map(|avance| [Some(avance.requested_by), avance.approved_by]);
     let auteurs = Auteurs::lire(op, comptes).await?;
     let montants = Montants::de(op).await?;
+    let pieces = avances.iter().filter_map(|avance| avance.document_id);
+    let lisibles = pieces_lisibles(op, pieces.collect()).await?;
     Ok(avances
         .iter()
-        .map(|avance| avance.json(montants, &auteurs, op))
+        .map(|avance| {
+            let mut corps = avance.json(montants, &auteurs, op);
+            if avance
+                .document_id
+                .is_some_and(|piece| !lisibles.contains(&piece))
+            {
+                corps["document_id"] = Value::Null;
+            }
+            corps
+        })
         .collect())
 }
 
@@ -195,14 +231,18 @@ pub async fn lister(
     Filtres(filtres): Filtres<Recherche>,
 ) -> Resultat {
     let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
+    let montants = Montants::de(&mut op).await?;
     let bornes = (pagination.limite(), pagination.decalage());
-    let avances = charger(&mut op, None, &filtres, bornes).await?;
+    let avances = charger(&mut op, None, &filtres, montants, bornes).await?;
     let items = representer(&mut op, &avances).await?;
-    let visibles = Montants::de(&mut op).await?.visibles;
+    let premiere = match avances.first() {
+        None if bornes.1 > 0 => charger(&mut op, None, &filtres, montants, (1, 0)).await?,
+        _ => Vec::new(),
+    };
     op.valider().await?;
-    let total = avances.first().map_or(0, |avance| avance.total);
-    let mut corps = page(items, total, &pagination);
-    corps["amounts_visible"] = json!(visibles);
+    let total = avances.first().or(premiere.first());
+    let mut corps = page(items, total.map_or(0, |avance| avance.total), &pagination);
+    corps["amounts_visible"] = json!(montants.visibles);
     Ok(Json(corps).into_response())
 }
 
@@ -214,6 +254,7 @@ pub struct Demande {
     request_date: Option<NaiveDate>,
     installment_minor: Option<i64>,
     reason: String,
+    document_id: Option<Uuid>,
 }
 
 pub async fn demander(
@@ -278,12 +319,13 @@ pub async fn demander(
         }
         Some(Some(_)) => {}
     }
+    exiger_piece(&mut op, "document_id", saisie.document_id).await?;
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO employee_advances
              (id, tenant_id, employee_id, amount_minor, currency, remaining_minor, request_date,
-              reason, installment_minor, requested_by)
-         VALUES ($1, $2, $3, $4, $5, $4, $6, $7, $8, $9)",
+              reason, installment_minor, requested_by, document_id)
+         VALUES ($1, $2, $3, $4, $5, $4, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(tenant_id)
@@ -294,6 +336,7 @@ pub async fn demander(
     .bind(&motif)
     .bind(saisie.installment_minor)
     .bind(acteur.user_id())
+    .bind(saisie.document_id)
     .execute(&mut *op)
     .await?;
     op.auditer(
@@ -306,6 +349,7 @@ pub async fn demander(
             "currency": saisie.currency,
             "request_date": date,
             "reason": motif,
+            "document_id": saisie.document_id,
         })),
     )
     .await?;

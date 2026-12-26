@@ -1,6 +1,7 @@
 /** Absences et heures du mois : saisie, reprise par la paie, affichage. */
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { texteQuantite } from "@/features/paie/affichage";
@@ -10,9 +11,10 @@ import { EcranCycles } from "@/features/paie/cycles";
 import { lireJours, phraseReprise } from "@/features/paie/reprise";
 import { DetailRubriques, colonnesDuLivre } from "@/features/paie/tableau-paie";
 import type {
-  ActionCycle,
   CycleDetail,
+  DecompteVariables,
   LigneRubrique,
+  PageDeVariables,
   Rubrique,
   Variable,
 } from "@/features/paie/types";
@@ -22,6 +24,8 @@ import {
   type AppelRecu,
   type ReponsesApi,
 } from "../aide/ecran";
+import { documentRecu } from "./documents-jeu";
+import { OUI, cycle } from "./paie-jeu";
 
 const PREPARE = {
   permissions: [
@@ -46,6 +50,7 @@ const ABSENCE: Variable = {
   component: null,
   quantity: "1.5",
   reason: "Convocation",
+  document_id: null,
   locked: false,
   version: 3,
 };
@@ -79,68 +84,42 @@ const HEURE_SUP: Rubrique = {
   version: 1,
 };
 
-const NON: ActionCycle = { visible: false, allowed: false, reason: null };
-const OUI: ActionCycle = { visible: true, allowed: true, reason: null };
-
-function brouillon(partiel: Partial<CycleDetail> = {}): CycleDetail {
-  return {
-    id: "c-1",
-    period_label: "Décembre 2026",
-    period_start: "2026-12-01",
-    period_end: "2026-12-31",
-    payment_date: null,
-    working_days: null,
+const brouillon = (partiel: Partial<CycleDetail> = {}) =>
+  cycle({
     status: "draft",
-    base_currency: "USD",
-    exchange_rate: null,
     employee_count: 0,
-    excluded_count: 0,
     totals: [],
     total_gross_base_minor: 0,
     total_net_base_minor: 0,
-    blocking_count: 0,
-    warning_count: 0,
-    unpaid: [],
-    corrects_run_id: null,
-    reverses_run_id: null,
-    correction_reason: null,
-    cancel_reason: null,
-    approval_exception_reason: null,
-    created_by: { user_id: "u-9", label: "Grâce Kalala" },
-    approved_by: null,
-    paid_by: null,
-    cancelled_by: null,
-    created_at: "2026-12-20T08:00:00Z",
     calculated_at: null,
-    approved_at: null,
-    paid_at: null,
-    cancelled_at: null,
-    amounts_visible: true,
-    totals_visible: true,
-    version: 4,
-    findings: [],
     breakdown: [],
-    exclusions: [],
-    corrections: [],
-    payment: null,
-    reversal: null,
-    reverses: null,
-    recovery: [],
-    actions: {
-      calculate: OUI,
-      approve: NON,
-      pay: NON,
-      pay_payslip: NON,
-      fail_payslip: NON,
-      cancel: NON,
-      correct: NON,
-    },
+    actions: { ...cycle().actions, calculate: OUI },
     ...partiel,
-  };
-}
+  });
 
 const page = (items: unknown[]) => ({
   corps: { items, page: 1, page_size: 25, total: items.length },
+});
+
+/** Le mois tient en une page, sauf mention contraire. */
+const duMois = (
+  items: Variable[],
+  partiel: Partial<PageDeVariables> = {},
+): { corps: PageDeVariables } => ({
+  corps: {
+    items,
+    page: 1,
+    page_size: 25,
+    total: items.length,
+    summary: {
+      absences: items.filter(({ kind }) => kind === "absence").length,
+      quantities: items.filter(({ kind }) => kind === "quantity").length,
+      hours: items.filter(({ component }) => component?.unit_label === "heure")
+        .length,
+    },
+    run: null,
+    ...partiel,
+  },
 });
 
 const envois = (appels: ReturnType<typeof simulerApi>, methode: string) =>
@@ -150,9 +129,7 @@ const envois = (appels: ReturnType<typeof simulerApi>, methode: string) =>
 
 function ouvrirOnglet(reponses: ReponsesApi, url = "&mois=2026-12") {
   const appels = simulerApi({
-    "GET /payroll/variables": {
-      corps: { items: [ABSENCE, HEURES], run: null },
-    },
+    "GET /payroll/variables": duMois([ABSENCE, HEURES]),
     ...reponses,
   });
   rendreEcran(<EcranRubriquesAvances />, {
@@ -174,18 +151,18 @@ describe("textes", () => {
   });
 
   it("dit ce que la paie reprendra", () => {
-    const vacation = {
-      ...HEURES,
-      component: { id: "r-8", name: "Vacation", unit_label: "vacation" },
-    };
-    expect(phraseReprise([])).toBeNull();
-    expect(phraseReprise([ABSENCE])).toBe("1 absence sera reprise");
-    expect(phraseReprise([ABSENCE, ABSENCE])).toBe("2 absences seront reprises");
-    expect(phraseReprise([HEURES])).toBe("1 lot d'heures sera repris");
-    expect(
-      phraseReprise([ABSENCE, ABSENCE, ABSENCE, HEURES, HEURES]),
-    ).toBe("3 absences et 2 lots d'heures seront repris");
-    expect(phraseReprise([vacation, HEURES])).toBe(
+    const phrase = (partiel: Partial<DecompteVariables>) =>
+      phraseReprise({ absences: 0, quantities: 0, hours: 0, ...partiel });
+    expect(phrase({})).toBeNull();
+    expect(phrase({ absences: 1 })).toBe("1 absence sera reprise");
+    expect(phrase({ absences: 2 })).toBe("2 absences seront reprises");
+    expect(phrase({ quantities: 1, hours: 1 })).toBe(
+      "1 lot d'heures sera repris",
+    );
+    expect(phrase({ absences: 130, quantities: 2, hours: 2 })).toBe(
+      "130 absences et 2 lots d'heures seront repris",
+    );
+    expect(phrase({ quantities: 2, hours: 1 })).toBe(
       "2 éléments à l'unité seront repris",
     );
   });
@@ -219,7 +196,7 @@ describe("absences et heures d'un mois", () => {
     const user = userEvent.setup();
     let coupure = true;
     const appels = ouvrirOnglet({
-      "GET /payroll/variables": { corps: { items: [], run: null } },
+      "GET /payroll/variables": duMois([]),
       "GET /payroll/components": { corps: { items: [HEURE_SUP] } },
       "GET /payroll/employees": page([{ ...KABILA, contract: null }]),
       "POST /payroll/variables": () => {
@@ -230,9 +207,7 @@ describe("absences et heures d'un mois", () => {
     });
     await screen.findByText("Rien n'est saisi pour ce mois.");
     await user.click(
-      screen.getAllByRole("button", {
-        name: "Ajouter une absence ou des heures",
-      })[0]!,
+      screen.getByRole("button", { name: "Ajouter une absence ou des heures" }),
     );
     const feuille = await screen.findByRole("dialog");
     const enregistrer = within(feuille).getByRole("button", {
@@ -269,6 +244,7 @@ describe("absences et heures d'un mois", () => {
       component_id: null,
       quantity: "0.5",
       reason: null,
+      document_id: null,
       month: "2026-12",
     });
     const cle = premier!.entetes.get("Idempotency-Key");
@@ -330,9 +306,7 @@ describe("absences et heures d'un mois", () => {
     const user = userEvent.setup();
     let version = 3;
     const appels = ouvrirOnglet({
-      "GET /payroll/variables": () => ({
-        corps: { items: [{ ...ABSENCE, version }], run: null },
-      }),
+      "GET /payroll/variables": () => duMois([{ ...ABSENCE, version }]),
       "PUT /payroll/variables/v-1": ({ corps }) => {
         if ((corps as { version: number }).version === 4) {
           return { corps: { ...ABSENCE, version: 5 } };
@@ -386,6 +360,173 @@ describe("absences et heures d'un mois", () => {
     ]);
   });
 
+  it("garde la saisie en cours quand la liste se relit, puis rattrape la ligne sur sa nouvelle page", async () => {
+    const user = userEvent.setup();
+    let relecture: "coupée" | "changée" | "retirée" = "coupée";
+    let deplacee = false;
+    const appels = ouvrirOnglet({
+      "GET /payroll/variables": ({ recherche }) => {
+        // La liste, elle, montre une autre ligne à la place.
+        if (!recherche.get("q")) return duMois([deplacee ? HEURES : ABSENCE]);
+        if (relecture === "coupée") {
+          return {
+            statut: 503,
+            corps: { code: "UNAVAILABLE", message: "Service coupé.", details: [] },
+          };
+        }
+        return duMois(
+          relecture === "changée"
+            ? [HEURES, { ...ABSENCE, quantity: "3", version: 4 }]
+            : [HEURES],
+        );
+      },
+      "PUT /payroll/variables/v-1": {
+        statut: 409,
+        corps: {
+          code: "VERSION_CONFLICT",
+          message: "Cet élément a été modifié entre-temps.",
+          details: [],
+        },
+      },
+    });
+    await user.click(
+      (await screen.findAllByRole("button", {
+        name: "Actions sur Absence non payée de Kabila Aline",
+      }))[0]!,
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Modifier…" }));
+    const jours = await screen.findByLabelText("Jours non payés");
+    await user.clear(jours);
+    await user.type(jours, "2");
+
+    // Le réseau tombe puis revient : la liste se relit derrière le panneau.
+    deplacee = true;
+    act(() => onlineManager.setOnline(false));
+    act(() => onlineManager.setOnline(true));
+    await screen.findAllByText("Heures supplémentaires");
+    expect(screen.getByLabelText("Jours non payés")).toHaveValue("2");
+
+    const charger = { name: "Charger la version actuelle" };
+    await user.click(screen.getByRole("button", { name: "Enregistrer" }));
+    await user.click(await screen.findByRole("button", charger));
+    expect(
+      await screen.findByText("La version actuelle n'a pas pu être chargée."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Jours non payés")).toHaveValue("2");
+
+    relecture = "changée";
+    await user.click(screen.getByRole("button", charger));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Jours non payés")).toHaveValue("3"),
+    );
+    await user.click(screen.getByRole("button", { name: "Enregistrer" }));
+    expect(
+      envois(appels, "PUT").map(({ corps }) => (corps as Variable).version),
+    ).toEqual([3, 4]);
+
+    // Retirée par quelqu'un d'autre : il n'y a plus rien à modifier.
+    relecture = "retirée";
+    await user.click(await screen.findByRole("button", charger));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("atteint les lignes au-delà de la première page, et cherche un employé", async () => {
+    const user = userEvent.setup();
+    const lignes = Array.from({ length: 103 }, (_, rang) => ({
+      ...ABSENCE,
+      id: `v-${rang + 1}`,
+      employee: { ...KABILA, display_name: `Employé ${rang + 1}` },
+    }));
+    const appels = ouvrirOnglet({
+      "GET /payroll/variables": ({ recherche }) => {
+        const q = recherche.get("q") ?? "";
+        const trouvees = q ? lignes.slice(102) : lignes;
+        const [page, taille] = ["page", "page_size"].map((cle) =>
+          Number(recherche.get(cle)),
+        ) as [number, number];
+        return duMois(trouvees.slice((page - 1) * taille, page * taille), {
+          page,
+          page_size: taille,
+          total: trouvees.length,
+        });
+      },
+    });
+    expect(await screen.findByText("103 lignes")).toBeInTheDocument();
+    const suivant = screen.getByRole("button", { name: "Suivant" });
+    for (const page of [2, 3, 4, 5]) {
+      await user.click(suivant);
+      await screen.findByText(`Page ${page} sur 5`);
+    }
+    await waitFor(() =>
+      expect(screen.getAllByText("Employé 103").length).toBeGreaterThan(0),
+    );
+    expect(suivant).toBeDisabled();
+
+    // La recherche part sur le serveur, depuis la première page.
+    await user.type(
+      screen.getByRole("searchbox", { name: "Rechercher un employé" }),
+      "employé 103",
+    );
+    expect(await screen.findByText("1 ligne")).toBeInTheDocument();
+    const derniere = appels.mock.calls.at(-1)![0].recherche;
+    expect(derniere.get("q")).toBe("employé 103");
+    expect(derniere.get("page")).toBe("1");
+    expect(derniere.get("month")).toBe("2026-12");
+  });
+
+  it("ne laisse pas sur une page vide quand sa seule ligne est retirée", async () => {
+    const user = userEvent.setup();
+    const reste = Array.from({ length: 25 }, (_, rang) => ({
+      ...ABSENCE,
+      id: `v-${rang + 10}`,
+    }));
+    let retiree = false;
+    ouvrirOnglet(
+      {
+        "GET /payroll/variables": ({ recherche }) =>
+          recherche.get("page") === "2"
+            ? duMois(retiree ? [] : [HEURES], { page: 2, total: retiree ? 25 : 26 })
+            : duMois(reste, { total: retiree ? 25 : 26 }),
+        "DELETE /payroll/variables/v-2": () => {
+          retiree = true;
+          return { statut: 204 };
+        },
+      },
+      "&mois=2026-12&page=2",
+    );
+    await user.click(
+      (await screen.findAllByRole("button", {
+        name: "Actions sur Heures supplémentaires de Kabila Aline",
+      }))[0]!,
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Retirer…" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Retirer la ligne",
+      }),
+    );
+    expect(await screen.findByText("25 lignes")).toBeInTheDocument();
+    expect(screen.getAllByText("Absence non payée").length).toBeGreaterThan(0);
+  });
+
+  it("repart de la première page quand le mois change", async () => {
+    const user = userEvent.setup();
+    const appels = ouvrirOnglet(
+      { "GET /payroll/variables": duMois([ABSENCE], { page: 2, total: 26 }) },
+      "&mois=2026-12&page=2",
+    );
+    await screen.findByText("26 lignes");
+    await user.click(screen.getByLabelText("Mois"));
+    await user.click(await screen.findByRole("option", { name: "Novembre 2026" }));
+    await waitFor(() => {
+      const derniere = appels.mock.calls.at(-1)![0].recherche;
+      expect(derniere.get("month")).toBe("2026-11");
+      expect(derniere.get("page")).toBe("1");
+    });
+  });
+
   it("retire une ligne avec sa version, après confirmation", async () => {
     const user = userEvent.setup();
     const appels = ouvrirOnglet({
@@ -410,12 +551,9 @@ describe("absences et heures d'un mois", () => {
 
   it("fige ce qu'une paie approuvée a repris et n'y ajoute plus rien", async () => {
     ouvrirOnglet({
-      "GET /payroll/variables": {
-        corps: {
-          items: [{ ...ABSENCE, locked: true }],
-          run: { id: "c-1", status: "approved" },
-        },
-      },
+      "GET /payroll/variables": duMois([{ ...ABSENCE, locked: true }], {
+        run: { id: "c-1", status: "approved" },
+      }),
     });
     expect(
       await screen.findByText("La paie de ce mois est approuvée"),
@@ -433,11 +571,48 @@ describe("absences et heures d'un mois", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("rouvre la pièce d'une ligne que la paie a reprise, sans la laisser changer", async () => {
+    const user = userEvent.setup();
+    URL.createObjectURL = () => "blob:convocation";
+    URL.revokeObjectURL = () => undefined;
+    ouvrirOnglet({
+      "GET /payroll/variables": duMois(
+        [{ ...ABSENCE, locked: true, document_id: "d-7" }],
+        { run: { id: "c-1", status: "paid" } },
+      ),
+      "GET /documents/d-7": {
+        corps: documentRecu({ id: "d-7", title: "Convocation signée" }),
+      },
+      "GET /documents/d-7/download": {
+        corps: {
+          url: "http://stockage.test/objet",
+          original_filename: "convocation.pdf",
+          expires_in: 300,
+        },
+      },
+      "GET /objet": () => new Response("%PDF-1.7"),
+    });
+    await user.click(
+      (await screen.findAllByRole("button", { name: /^Actions sur Absence/ }))[0]!,
+    );
+    const actions = await screen.findAllByRole("menuitem");
+    expect(actions.map((action) => action.textContent)).toEqual([
+      "Ouvrir la pièce",
+    ]);
+    await user.click(actions[0]!);
+    const feuille = await screen.findByRole("dialog", {
+      name: "Convocation signée",
+    });
+    expect(
+      await within(feuille).findByTitle("Convocation signée"),
+    ).toHaveAttribute("src", "blob:convocation");
+  });
+
   it("rappelle de recalculer un cycle déjà calculé", async () => {
     ouvrirOnglet({
-      "GET /payroll/variables": {
-        corps: { items: [ABSENCE], run: { id: "c-1", status: "calculated" } },
-      },
+      "GET /payroll/variables": duMois([ABSENCE], {
+        run: { id: "c-1", status: "calculated" },
+      }),
     });
     expect(await screen.findByText(/recalculez le cycle/)).toBeInTheDocument();
     expect(
@@ -447,9 +622,9 @@ describe("absences et heures d'un mois", () => {
 
   it("prévient qu'un mois versé se règle par un correctif", async () => {
     ouvrirOnglet({
-      "GET /payroll/variables": {
-        corps: { items: [ABSENCE], run: { id: "c-1", status: "paid" } },
-      },
+      "GET /payroll/variables": duMois([ABSENCE], {
+        run: { id: "c-1", status: "paid" },
+      }),
     });
     expect(
       await screen.findByText(/sera réglé par un cycle correctif/),
@@ -479,9 +654,12 @@ describe("préparation du cycle", () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       "GET /payroll/runs": page([]),
-      "GET /payroll/variables": {
-        corps: { items: [ABSENCE, HEURES], run: null },
-      },
+      // Cent trente absences, dont une seule voyage : le décompte les dit toutes.
+      "GET /payroll/variables": duMois([ABSENCE], {
+        page_size: 1,
+        total: 131,
+        summary: { absences: 130, quantities: 1, hours: 1 },
+      }),
       "POST /payroll/runs": { statut: 201, corps: brouillon() },
     });
     rendreEcran(<EcranCycles />, {
@@ -495,7 +673,7 @@ describe("préparation du cycle", () => {
     const feuille = await screen.findByRole("dialog");
     expect(
       await within(feuille).findByText(
-        "1 absence et 1 lot d'heures seront repris.",
+        "130 absences et 1 lot d'heures seront repris.",
       ),
     ).toBeInTheDocument();
     const preparer = within(feuille).getByRole("button", {
@@ -539,7 +717,7 @@ describe("préparation du cycle", () => {
           ],
         }),
       },
-      "GET /payroll/variables": { corps: { items: [ABSENCE], run: null } },
+      "GET /payroll/variables": duMois([ABSENCE]),
       "POST /payroll/runs/c-1/calculate": { corps: brouillon() },
     });
     rendreEcran(<EcranCycle id="c-1" />, {
@@ -582,25 +760,51 @@ describe("préparation du cycle", () => {
     });
   });
 
-  it("ne compte pas les absences d'un employé écarté", async () => {
-    simulerApi({
-      "GET /payroll/runs/c-1": {
-        corps: brouillon({
-          exclusions: [
-            {
-              employee: KABILA,
-              reason: "Bénévole",
-              excluded_by: { user_id: "u-9", label: "Grâce Kalala" },
-            },
-          ],
-        }),
+  it("ne compte plus les absences d'un employé dès qu'il est écarté", async () => {
+    const user = userEvent.setup();
+    let ecarte = false;
+    const cycle = () =>
+      brouillon({
+        status: "calculated",
+        blocking_count: ecarte ? 0 : 1,
+        findings: ecarte
+          ? []
+          : [
+              {
+                code: "NO_ACTIVE_CONTRACT",
+                severity: "blocking",
+                employee: KABILA,
+                message: "Aucun contrat ce mois-là.",
+                amounts: null,
+              },
+            ],
+      });
+    const appels = simulerApi({
+      "GET /payroll/runs/c-1": () => ({ corps: cycle() }),
+      "GET /payroll/variables": () => duMois(ecarte ? [] : [ABSENCE]),
+      "POST /payroll/runs/c-1/calculate": () => {
+        ecarte = true;
+        return { corps: cycle() };
       },
-      "GET /payroll/variables": { corps: { items: [ABSENCE], run: null } },
     });
     rendreEcran(<EcranCycle id="c-1" />, {
       url: "/personnel/paie/c-1",
       session: PREPARE,
     });
+    expect(
+      await screen.findByText("1 absence sera reprise au calcul."),
+    ).toBeInTheDocument();
+    // Le serveur compte pour ce cycle : lui sait qui en est écarté.
+    const lecture = appels.mock.calls
+      .map(([appel]) => appel)
+      .find(({ chemin }) => chemin === "/payroll/variables")!;
+    expect(lecture.recherche.get("run_id")).toBe("c-1");
+    await user.click(screen.getByRole("button", { name: /^Écarter/ }));
+    const dialogue = await screen.findByRole("dialog");
+    await user.type(within(dialogue).getByLabelText("Motif"), "Bénévole");
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Écarter et recalculer" }),
+    );
     expect(
       await screen.findByText("Aucune absence ni heure n'est saisie pour ce mois."),
     ).toBeInTheDocument();

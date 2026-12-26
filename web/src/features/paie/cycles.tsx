@@ -11,6 +11,7 @@ import {
   ActionsFormulaire,
   ChampChoix,
   ChampDate,
+  ChampInterrupteur,
   ChampTexte,
   Formulaire,
   choixRequis,
@@ -34,12 +35,19 @@ import {
   StatutDuCycle,
   salaires,
 } from "@/features/paie/affichage";
+import {
+  EmployesAEcarter,
+  correspondancesEcartes,
+  exclusionsSaisies,
+  exigerMotifsEcartes,
+  reglesEcartes,
+} from "@/features/paie/ecartes";
 import { ParcoursCycle } from "@/features/paie/parcours";
 import {
   AIDE_JOURS_DE_TRAVAIL,
   lireJours,
   phraseReprise,
-  useVariables,
+  useReprise,
 } from "@/features/paie/reprise";
 import { MontantsCycle, libelleNet } from "@/features/paie/resume-cycle";
 import type {
@@ -81,11 +89,17 @@ export function bornesDuMois(mois: string): {
   };
 }
 
-const schemaCycle = z.object({
-  period_start: choixRequis("Choisissez le mois à payer."),
-  payment_date: dateOptionnelle(),
-  working_days: z.string(),
-});
+const schemaCycle = z
+  .object({
+    period_start: choixRequis("Choisissez le mois à payer."),
+    payment_date: dateOptionnelle(),
+    working_days: z.string(),
+    avec_ecartes: z.boolean(),
+    ecartes: reglesEcartes,
+  })
+  .superRefine(({ avec_ecartes, ecartes }, contexte) => {
+    if (avec_ecartes) exigerMotifsEcartes(contexte, ecartes);
+  });
 
 function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
   const router = useRouter();
@@ -96,17 +110,25 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
       period_start: mois[1]?.valeur ?? "",
       payment_date: "",
       working_days: "",
+      avec_ecartes: false,
+      ecartes: {},
     },
   });
-  const variables = useVariables(formulaire.watch("period_start") || null);
-  const reprises = variables.data?.items ?? [];
-  const absences = reprises.some(({ kind }) => kind === "absence");
+  const [periode, avecEcartes] = formulaire.watch([
+    "period_start",
+    "avec_ecartes",
+  ]);
+  const { ecartes = {} } = formulaire.watch();
+  const reprise = useReprise(periode || null).data?.summary;
+  const phrase = reprise ? phraseReprise(reprise) : null;
+  const absences = reprise !== undefined && reprise.absences > 0;
   const creer = useEcriture<z.output<typeof schemaCycle>, CycleDetail>({
     chemin: "/payroll/runs",
-    corps: ({ period_start, payment_date, working_days }) => ({
-      ...bornesDuMois(period_start),
-      payment_date,
-      working_days: absences ? lireJours(working_days) : null,
+    corps: (saisie) => ({
+      ...bornesDuMois(saisie.period_start),
+      payment_date: saisie.payment_date,
+      working_days: absences ? lireJours(saisie.working_days) : null,
+      exclusions: saisie.avec_ecartes ? exclusionsSaisies(saisie.ecartes) : [],
     }),
     invalide: ["/payroll/runs"],
     apresSucces: (cycle) => router.push(`/personnel/paie/${cycle.id}`),
@@ -124,7 +146,10 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
         }
         await creer.mutateAsync(saisie);
       }}
-      correspondances={{ period_end: "period_start" }}
+      correspondances={{
+        period_end: "period_start",
+        ...correspondancesEcartes(ecartes),
+      }}
     >
       <ChampChoix
         nom="period_start"
@@ -132,9 +157,9 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
         aide="Un cycle couvre un mois civil entier. Une arrivée ou un départ en cours de mois est calculé au jour près."
         options={mois}
       />
-      {reprises.length > 0 ? (
+      {phrase ? (
         <p role="status" className="text-small font-medium">
-          {phraseReprise(reprises)}.
+          {phrase}.
         </p>
       ) : null}
       {absences ? (
@@ -147,9 +172,18 @@ function FormulaireCycle({ surAnnulation }: { surAnnulation: () => void }) {
         />
       ) : null}
       <ChampDate nom="payment_date" libelle="Versement prévu le" facultatif />
+      <ChampInterrupteur
+        nom="avec_ecartes"
+        libelle="Ne pas payer tout le personnel"
+        aide="Sinon, toutes les personnes sous contrat ce mois-là sont payées."
+      />
+      {avecEcartes && periode ? <EmployesAEcarter mois={periode} /> : null}
       <p className="text-small text-texte-2">
         Trois personnes différentes interviennent : vous préparez ce cycle, une
-        deuxième l&apos;approuve, une troisième le verse.
+        deuxième l&apos;approuve, une troisième le verse. Si votre école
+        n&apos;a pas trois personnes habilitées, vous pourrez le verser
+        vous-même avec un motif, signalé à son propriétaire ; jamais
+        l&apos;approuver.
       </p>
       <ActionsFormulaire
         libelle="Préparer le cycle"
@@ -241,6 +275,8 @@ export function EcranCycles() {
     (c) => !c.totals_visible && c.total_net_base_minor === null,
   );
   const page = liste.lecture.data as PageDeCycles | undefined;
+  // Trier par un net masqué n'aurait aucun effet : l'API garde alors l'ordre des mois.
+  const totauxLisibles = page?.items.some((c) => c.totals_visible) ?? false;
   const dernier =
     liste.page === 1 && !liste.filtree
       ? page?.items.find(({ reverses_run_id }) => !reverses_run_id)
@@ -282,7 +318,12 @@ export function EcranCycles() {
           cle={(cycle) => cycle.id}
           href={(cycle) => `/personnel/paie/${cycle.id}`}
           colonnes={[
-            { cle: "period", titre: "Période", rendu: (c) => c.period_label },
+            {
+              cle: "period",
+              titre: "Période",
+              triable: true,
+              rendu: (c) => c.period_label,
+            },
             {
               cle: "status",
               titre: "Statut",
@@ -309,6 +350,7 @@ export function EcranCycles() {
             {
               cle: "net",
               titre: "Net à verser",
+              triable: totauxLisibles,
               alignement: "droite",
               mobile: "valeur",
               rendu: (c) =>
@@ -329,6 +371,7 @@ export function EcranCycles() {
             {
               cle: "paid_at",
               titre: "Versé le",
+              triable: true,
               secondaire: true,
               mobile: "masquee",
               rendu: (c) => (c.paid_at ? formatDate(c.paid_at) : null),

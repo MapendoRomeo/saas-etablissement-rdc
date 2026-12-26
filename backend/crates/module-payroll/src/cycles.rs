@@ -18,10 +18,13 @@ use crate::annulation;
 use crate::calcul::Periode;
 use crate::commun::{
     Auteurs, Controle, Etablissement, Filtres, Identifiant, Montants, introuvable, ouvrir_avec_une,
-    taux_json,
+    pieces_lisibles, taux_json,
 };
 use crate::format::libelle_mois;
+use crate::preparation::{Exclusion, remplacer_exclusions};
+use crate::remise;
 use crate::variables;
+use crate::versements;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Cycle {
@@ -34,6 +37,7 @@ pub(crate) struct Cycle {
     pub exchange_rate_id: Option<Uuid>,
     pub working_days: Option<Decimal>,
     /// `partially_paid` : versé, sauf des fiches restées dues (voir `unpaid`).
+    /// `closed` : versé en entier puis clôturé. En base, les deux restent `paid`.
     pub status: String,
     pub total_gross_base_minor: i64,
     pub total_net_base_minor: i64,
@@ -44,16 +48,20 @@ pub(crate) struct Cycle {
     pub correction_reason: Option<String>,
     pub cancel_reason: Option<String>,
     pub approval_exception_reason: Option<String>,
+    /// Motif de l'auteur qui a versé lui-même, faute d'une troisième personne.
+    pub payment_exception_reason: Option<String>,
     pub calculation_checksum: Option<String>,
     pub findings: Value,
     pub created_by: Uuid,
     pub approved_by: Option<Uuid>,
     pub paid_by: Option<Uuid>,
+    pub closed_by: Option<Uuid>,
     pub cancelled_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub calculated_at: Option<DateTime<Utc>>,
     pub approved_at: Option<DateTime<Utc>>,
     pub paid_at: Option<DateTime<Utc>>,
+    pub closed_at: Option<DateTime<Utc>>,
     pub cancelled_at: Option<DateTime<Utc>>,
     pub version: i64,
     from_currency: Option<String>,
@@ -98,7 +106,7 @@ impl Cycle {
 
     /// Le versement est enregistré, même si des virements ont échoué.
     pub fn verse(&self) -> bool {
-        matches!(self.status.as_str(), "paid" | "partially_paid")
+        matches!(self.status.as_str(), "paid" | "partially_paid" | "closed")
     }
 
     /// Pourquoi cette personne ne peut pas approuver ce cycle.
@@ -170,14 +178,17 @@ impl Cycle {
             "correction_reason": self.correction_reason,
             "cancel_reason": self.cancel_reason,
             "approval_exception_reason": self.approval_exception_reason,
+            "payment_exception_reason": self.payment_exception_reason,
             "created_by": auteurs.json(Some(self.created_by)),
             "approved_by": auteurs.json(self.approved_by),
             "paid_by": auteurs.json(self.paid_by),
+            "closed_by": auteurs.json(self.closed_by),
             "cancelled_by": auteurs.json(self.cancelled_by),
             "created_at": self.created_at,
             "calculated_at": self.calculated_at,
             "approved_at": self.approved_at,
             "paid_at": self.paid_at,
+            "closed_at": self.closed_at,
             "cancelled_at": self.cancelled_at,
             "amounts_visible": montants.visibles,
             "totals_visible": montants.totaux,
@@ -185,11 +196,12 @@ impl Cycle {
         })
     }
 
-    fn comptes(&self) -> [Option<Uuid>; 4] {
+    fn comptes(&self) -> [Option<Uuid>; 5] {
         [
             Some(self.created_by),
             self.approved_by,
             self.paid_by,
+            self.closed_by,
             self.cancelled_by,
         ]
     }
@@ -214,9 +226,9 @@ const SELECTION: &str = "SELECT r.id, r.period_label, r.period_start, r.period_e
         r.base_currency, r.exchange_rate_id, r.working_days, e.status, e.unpaid,
         r.total_gross_base_minor, r.total_net_base_minor, r.corrects_run_id, r.reverses_run_id,
         r.correction_reason, r.cancel_reason, r.approval_exception_reason,
-        r.calculation_checksum, r.findings, r.created_by,
-        r.approved_by, r.paid_by, r.cancelled_by, r.created_at, r.calculated_at, r.approved_at,
-        r.paid_at, r.cancelled_at, r.version,
+        r.payment_exception_reason, r.calculation_checksum, r.findings, r.created_by,
+        r.approved_by, r.paid_by, r.closed_by, r.cancelled_by, r.created_at, r.calculated_at,
+        r.approved_at, r.paid_at, r.closed_at, r.cancelled_at, r.version,
         t.from_currency, t.to_currency, t.rate, t.effective_at,
         coalesce((SELECT jsonb_agg(jsonb_build_object(
                       'currency', x.currency, 'employee_count', x.effectif,
@@ -243,20 +255,28 @@ const SELECTION: &str = "SELECT r.id, r.period_label, r.period_start, r.period_e
      SELECT coalesce(jsonb_agg(jsonb_build_object('currency', x.currency,
                          'employee_count', x.effectif, 'net_minor', x.net) ORDER BY x.currency),
                      '[]'::jsonb) AS unpaid,
-            CASE WHEN count(*) > 0 THEN 'partially_paid' ELSE r.status END AS status
+            CASE WHEN count(*) > 0 THEN 'partially_paid'
+                 WHEN r.status = 'paid' AND r.closed_at IS NOT NULL THEN 'closed'
+                 ELSE r.status END AS status
        FROM (SELECT p.currency, count(*) AS effectif, sum(p.net_minor) AS net
                FROM payslips_due p
               WHERE p.tenant_id = r.tenant_id AND p.payroll_run_id = r.id
               GROUP BY p.currency) x) e
  WHERE r.tenant_id = $1 AND ($2::uuid IS NULL OR r.id = $2)
    AND ($3::text IS NULL OR e.status = $3)
- ORDER BY r.period_start DESC, r.created_at DESC
+ ORDER BY CASE WHEN $6 = 'period' THEN r.period_start END,
+          CASE WHEN $6 = 'net' THEN r.total_net_base_minor END,
+          CASE WHEN $6 = '-net' THEN r.total_net_base_minor END DESC,
+          CASE WHEN $6 = 'paid_at' THEN r.paid_at END,
+          CASE WHEN $6 = '-paid_at' THEN r.paid_at END DESC NULLS LAST,
+          r.period_start DESC, r.created_at DESC, r.id
  LIMIT $4 OFFSET $5";
 
 async fn charger(
     op: &mut Operation<'_>,
     id: Option<Uuid>,
     statut: Option<&str>,
+    tri: Option<&str>,
     (limite, decalage): (i64, i64),
 ) -> Result<Vec<Cycle>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
@@ -266,6 +286,7 @@ async fn charger(
         .bind(statut)
         .bind(limite)
         .bind(decalage)
+        .bind(tri)
         .fetch_all(&mut **op)
         .await?)
 }
@@ -283,7 +304,7 @@ pub(crate) async fn verrouiller(op: &mut Operation<'_>, id: Uuid) -> Result<Cycl
 }
 
 pub(crate) async fn lire_cycle(op: &mut Operation<'_>, id: Uuid) -> Result<Cycle, ErreurApi> {
-    charger(op, Some(id), None, (1, 0))
+    charger(op, Some(id), None, None, (1, 0))
         .await?
         .pop()
         .ok_or_else(introuvable)
@@ -292,6 +313,8 @@ pub(crate) async fn lire_cycle(op: &mut Operation<'_>, id: Uuid) -> Result<Cycle
 #[derive(Debug, Deserialize)]
 pub struct FiltreStatut {
     status: Option<String>,
+    /// `period`, `net`, `paid_at` ; `-` devant pour l'inverse.
+    sort: Option<String>,
 }
 
 pub async fn lister(
@@ -303,8 +326,17 @@ pub async fn lister(
     let mut op = acteur.ouvrir_etablissement(&etat, "payroll.read").await?;
     let montants = Montants::de(&mut op).await?;
     let statut = filtre.status.as_deref().filter(|statut| !statut.is_empty());
+    // Un classement par net dirait quel mois a coûté le plus à qui ne voit pas les sommes.
+    let tri = filtre
+        .sort
+        .as_deref()
+        .filter(|tri| montants.totaux || !tri.ends_with("net"));
     let bornes = (pagination.limite(), pagination.decalage());
-    let cycles = charger(&mut op, None, statut, bornes).await?;
+    let cycles = charger(&mut op, None, statut, tri, bornes).await?;
+    let premier = match cycles.first() {
+        None if bornes.1 > 0 => charger(&mut op, None, statut, None, (1, 0)).await?,
+        _ => Vec::new(),
+    };
     let auteurs = Auteurs::lire(&mut op, cycles.iter().flat_map(Cycle::comptes)).await?;
     // Quelles que soient la page et les filtres : l'accueil de la paie le dit
     // tant qu'un salaire reste dû.
@@ -319,7 +351,8 @@ pub async fn lister(
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
-    let total = cycles.first().map_or(0, |cycle| cycle.total);
+    let total = cycles.first().or(premier.first());
+    let total = total.map_or(0, |cycle| cycle.total);
     let items = cycles
         .iter()
         .map(|cycle| cycle.json(montants, &auteurs))
@@ -351,7 +384,7 @@ type Correctif = (Uuid, String, String, DateTime<Utc>);
 /// Cycle qui annule celui-ci, ou que celui-ci annule.
 type Pendant = (Uuid, String, String, Option<String>, Uuid, DateTime<Utc>);
 /// Employé, matricule, nom, post-nom, prénom, motif, auteur.
-type Exclusion = (Uuid, String, String, Option<String>, String, String, Uuid);
+type Ecarte = (Uuid, String, String, Option<String>, String, String, Uuid);
 type Versement = (NaiveDate, String, String, i64, Option<Uuid>, DateTime<Utc>);
 
 /// Fiche complète d'un cycle : constats, répartition par rubrique, exclusions,
@@ -375,7 +408,7 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
     .bind(id)
     .fetch_all(&mut **op)
     .await?;
-    let exclusions: Vec<Exclusion> = sqlx::query_as(
+    let exclusions: Vec<Ecarte> = sqlx::query_as(
         "SELECT x.employee_id, e.employee_number, p.last_name, p.middle_name, p.first_name,
                     x.reason, x.excluded_by
              FROM payroll_run_exclusions x
@@ -387,9 +420,17 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
     .bind(id)
     .fetch_all(&mut **op)
     .await?;
+    let exceptionnels = exceptionnels(op, id).await?;
     let correctifs: Vec<Correctif> = sqlx::query_as(
-        "SELECT id, period_label, status, created_at FROM payroll_runs
-         WHERE tenant_id = $1 AND corrects_run_id = $2 ORDER BY created_at",
+        "SELECT r.id, r.period_label,
+                CASE WHEN EXISTS (SELECT 1 FROM payslips_due p
+                                   WHERE p.tenant_id = r.tenant_id AND p.payroll_run_id = r.id)
+                     THEN 'partially_paid'
+                     WHEN r.status = 'paid' AND r.closed_at IS NOT NULL THEN 'closed'
+                     ELSE r.status END,
+                r.created_at
+         FROM payroll_runs r
+         WHERE r.tenant_id = $1 AND r.corrects_run_id = $2 ORDER BY r.created_at",
     )
     .bind(tenant_id)
     .bind(id)
@@ -415,17 +456,40 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
     .bind(cycle.reverses_run_id)
     .fetch_optional(&mut **op)
     .await?;
+    let pieces = versement
+        .iter()
+        .filter_map(|versement| versement.4)
+        .chain(exceptionnels.iter().filter_map(|somme| somme.document_id));
+    let lisibles = pieces_lisibles(op, pieces.collect()).await?;
     let recuperation = recuperation(op, &cycle, pendant.as_ref()).await?;
+    let mut parties = remise::sommes_parties(op, id).await?;
+    let verse_faute_de_mieux = op.peut("payroll.pay")
+        && (cycle.status == "approved" || cycle.verse())
+        && versements::auteur_faute_de_mieux(op, &cycle).await?;
+    let refus = if !op.peut("payroll.approve") || cycle.status != "calculated" {
+        None
+    } else if exceptionnels
+        .iter()
+        .any(|somme| somme.included_by == op.acteur.user_id())
+    {
+        Some(SOMME_AJOUTEE)
+    } else {
+        versements::a_garder_pour_verser(op, &cycle)
+            .await?
+            .then_some(versements::A_GARDER)
+    };
     let comptes = cycle
         .comptes()
         .into_iter()
         .chain(exclusions.iter().map(|exclusion| Some(exclusion.6)))
+        .chain(exceptionnels.iter().map(|somme| Some(somme.included_by)))
         .chain(pendant.iter().map(|pendant| Some(pendant.4)));
     let auteurs = Auteurs::lire(op, comptes).await?;
 
     let mut constats = cycle.findings.clone();
     if !montants.visibles {
         masquer(&mut constats);
+        parties.iter_mut().for_each(masquer);
     }
     let mut corps = cycle.json(montants, &auteurs);
     corps["findings"] = constats;
@@ -457,6 +521,27 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
             },
         )
         .collect();
+    corps["exceptional_payments"] = exceptionnels
+        .iter()
+        .map(|somme| {
+            json!({
+                "employee": {
+                    "id": somme.employee_id,
+                    "display_name": nom_affiche(
+                        &somme.last_name,
+                        somme.middle_name.as_deref(),
+                        &somme.first_name,
+                    ),
+                    "employee_number": somme.employee_number,
+                },
+                "amount_minor": montants.json(somme.amount_minor),
+                "currency": somme.currency,
+                "reason": somme.reason,
+                "document_id": somme.document_id.filter(|piece| lisibles.contains(piece)),
+                "included_by": auteurs.json(Some(somme.included_by)),
+            })
+        })
+        .collect();
     corps["corrections"] = correctifs
         .iter()
         .map(|(id, libelle, statut, creation)| {
@@ -472,11 +557,12 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
                 "reference": reference,
                 // Le net du cycle, moins cette somme, donne ce qui reste dû.
                 "base_amount_minor": montants.json(montant),
-                "document_id": piece,
+                "document_id": piece.filter(|piece| lisibles.contains(piece)),
                 "recorded_at": le,
             })
         },
     );
+    corps["payouts"] = json!(parties);
     corps["recovery"] = recuperation
         .into_iter()
         .map(|mut somme| {
@@ -496,8 +582,70 @@ pub(crate) async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Valu
     corps["reverses"] = json!(pendant.as_ref().filter(|_| inverse).map(decrire));
     corps["reversal"] = json!(pendant.as_ref().filter(|_| !inverse).map(decrire));
     let annulation = pendant.as_ref().filter(|_| !inverse).is_some();
-    corps["actions"] = actions(op, &cycle, &correctifs, annulation);
+    corps["actions"] = actions(
+        op,
+        &cycle,
+        &correctifs,
+        annulation,
+        verse_faute_de_mieux,
+        refus,
+    );
     Ok(corps)
+}
+
+/// Une somme sans contrat ne vient d'aucune règle : une seconde personne la relit, même
+/// quand une autre encore a créé le cycle (BR-PAY-05).
+pub(crate) const SOMME_AJOUTEE: &str = "Vous avez ajouté une somme exceptionnelle à ce cycle : une autre personne doit l'approuver, \
+     ou l'auteur du cycle doit la saisir à votre place.";
+
+pub(crate) async fn a_ajoute_une_somme(
+    op: &mut Operation<'_>,
+    cycle: Uuid,
+) -> Result<bool, ErreurApi> {
+    let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payroll_run_inclusions
+                         WHERE tenant_id = $1 AND payroll_run_id = $2 AND included_by = $3)",
+    )
+    .bind(tenant_id)
+    .bind(cycle)
+    .bind(user_id)
+    .fetch_one(&mut **op)
+    .await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct SommeExceptionnelle {
+    employee_id: Uuid,
+    employee_number: String,
+    last_name: String,
+    middle_name: Option<String>,
+    first_name: String,
+    amount_minor: i64,
+    currency: String,
+    reason: String,
+    document_id: Option<Uuid>,
+    included_by: Uuid,
+}
+
+/// Sommes versées à des personnes sans contrat ce mois-là (BR-PAY-02).
+async fn exceptionnels(
+    op: &mut Operation<'_>,
+    cycle: Uuid,
+) -> Result<Vec<SommeExceptionnelle>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_as(
+        "SELECT x.employee_id, e.employee_number, p.last_name, p.middle_name, p.first_name,
+                x.amount_minor, x.currency, x.reason, x.document_id, x.included_by
+         FROM payroll_run_inclusions x
+         JOIN employees e ON e.tenant_id = x.tenant_id AND e.id = x.employee_id
+         JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+         WHERE x.tenant_id = $1 AND x.payroll_run_id = $2 ORDER BY p.search_name",
+    )
+    .bind(tenant_id)
+    .bind(cycle)
+    .fetch_all(&mut **op)
+    .await?)
 }
 
 /// Sommes que ce cycle fait rendre, par devise : trop-perçus d'un correctif, ou
@@ -545,8 +693,17 @@ async fn recuperation(
 
 /// Ce que l'utilisateur peut faire maintenant et, sinon, pourquoi : l'écran
 /// explique la séparation des tâches avant le bouton, pas après un refus.
-/// `annulation` : demandée ou approuvée pour ce cycle.
-fn actions(op: &Operation<'_>, cycle: &Cycle, correctifs: &[Correctif], annulation: bool) -> Value {
+/// `annulation` : demandée ou approuvée pour ce cycle. `faute_de_mieux` : l'auteur le
+/// verse par exception ; `exception` le dit, et l'écran demande alors un motif.
+/// `refus` : pourquoi cette personne ne l'approuve pas, quand elle n'en est pas l'auteur.
+fn actions(
+    op: &Operation<'_>,
+    cycle: &Cycle,
+    correctifs: &[Correctif],
+    annulation: bool,
+    faute_de_mieux: bool,
+    refus: Option<&'static str>,
+) -> Value {
     let moi = op.acteur.user_id();
     let statut = cycle.status.as_str();
     let ouvert = matches!(statut, "draft" | "calculated");
@@ -558,7 +715,7 @@ fn actions(op: &Operation<'_>, cycle: &Cycle, correctifs: &[Correctif], annulati
             "reason": if permission && etat { obstacle } else { None },
         })
     };
-    let approbation = cycle.obstacle_a_l_approbation(moi).or_else(|| {
+    let approbation = cycle.obstacle_a_l_approbation(moi).or(refus).or_else(|| {
         if cycle.anomalies() > 0 {
             Some("Des anomalies bloquent l'approbation. Corrigez-les puis recalculez le cycle.")
         } else if cycle.effectif() == 0 {
@@ -568,20 +725,30 @@ fn actions(op: &Operation<'_>, cycle: &Cycle, correctifs: &[Correctif], annulati
         }
     });
     let suspendu = annulation.then_some("L'annulation de ce cycle attend une décision.");
-    let versement = cycle.obstacle_au_versement(moi);
+    let versement = cycle.obstacle_au_versement(moi).filter(|_| !faute_de_mieux);
+    let verser = |etat: bool| {
+        let mut verser = action(op.peut("payroll.pay"), etat, versement.or(suspendu));
+        verser["exception"] = json!(faute_de_mieux && verser["allowed"] == true);
+        verser
+    };
     let correctif_ouvert = correctifs
         .iter()
         .any(|(_, _, statut, _)| matches!(statut.as_str(), "draft" | "calculated" | "approved"));
     json!({
         "calculate": action(op.peut("payroll.create"), ouvert && !inverse, None),
         "approve": action(op.peut("payroll.approve"), statut == "calculated", approbation),
-        "pay": action(op.peut("payroll.pay"), statut == "approved", versement.or(suspendu)),
-        "pay_payslip": action(
+        "pay": verser(statut == "approved"),
+        "pay_payslip": verser(statut == "partially_paid"),
+        "fail_payslip": action(
             op.peut("payroll.pay"),
-            statut == "partially_paid",
-            versement.or(suspendu),
+            matches!(statut, "paid" | "partially_paid"),
+            versement,
         ),
-        "fail_payslip": action(op.peut("payroll.pay"), cycle.verse(), versement),
+        "close": action(
+            op.peut("payroll.pay") || op.peut("payroll.approve"),
+            statut == "paid",
+            suspendu,
+        ),
         "cancel": action(
             op.peut("payroll.approve") || op.peut("payroll.create"),
             ouvert || ((statut == "approved" || cycle.verse()) && !annulation),
@@ -602,6 +769,9 @@ pub struct Creation {
     period_end: NaiveDate,
     payment_date: Option<NaiveDate>,
     working_days: Option<Decimal>,
+    /// Employés que ce cycle ne paie pas, chacun avec son motif (FR-HR-008).
+    #[serde(default)]
+    exclusions: Vec<Exclusion>,
 }
 
 pub async fn creer(
@@ -671,6 +841,7 @@ pub async fn creer(
             )],
         )
     })?;
+    remplacer_exclusions(&mut op, id, &saisie.exclusions).await?;
     auditer_creation(&mut op, id, &libelle, None).await?;
     let corps = representer(&mut op, id).await?;
     op.valider().await?;
@@ -799,6 +970,38 @@ pub async fn corriger(
     .bind(acteur.user_id())
     .execute(&mut *op)
     .await?;
+    // Une somme exceptionnelle oubliée ici deviendrait un trop-perçu, comme celle qu'un
+    // premier correctif a ajoutée ou changée : reprises de la dernière paie versée du mois.
+    sqlx::query(
+        "INSERT INTO payroll_run_inclusions
+             (id, tenant_id, payroll_run_id, employee_id, amount_minor, currency, reason,
+              document_id, included_by)
+         SELECT gen_random_uuid(), x.tenant_id, $3, x.employee_id, x.amount_minor, x.currency,
+                x.reason, x.document_id, $4
+         FROM payroll_run_inclusions x
+         WHERE x.tenant_id = $1 AND x.payroll_run_id =
+               (SELECT r.id FROM payroll_runs r
+                 WHERE r.tenant_id = $1 AND r.status = 'paid'
+                   AND (r.id = $2 OR r.corrects_run_id = $2)
+                 ORDER BY r.paid_at DESC, r.created_at DESC LIMIT 1)",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .bind(nouveau)
+    .bind(acteur.user_id())
+    .execute(&mut *op)
+    .await?;
+    // Écartée à l'origine puis payée par un correctif : elle n'est plus écartée.
+    sqlx::query(
+        "DELETE FROM payroll_run_exclusions x
+         USING payroll_run_inclusions y
+         WHERE x.tenant_id = $1 AND x.payroll_run_id = $2 AND y.tenant_id = x.tenant_id
+           AND y.payroll_run_id = x.payroll_run_id AND y.employee_id = x.employee_id",
+    )
+    .bind(acteur.tenant_id())
+    .bind(nouveau)
+    .execute(&mut *op)
+    .await?;
     auditer_creation(&mut op, nouveau, &libelle, Some((id, &motif))).await?;
     let corps = representer(&mut op, nouveau).await?;
     op.valider().await?;
@@ -886,7 +1089,8 @@ struct LigneDePaie {
     last_name: String,
     middle_name: Option<String>,
     first_name: String,
-    contract_id: Uuid,
+    /// Absent pour un versement exceptionnel.
+    contract_id: Option<Uuid>,
     currency: String,
     days_covered: Option<i32>,
     days_in_period: Option<i32>,
@@ -921,7 +1125,8 @@ pub async fn lignes(
         .as_deref()
         .map(normaliser)
         .filter(|q| !q.is_empty());
-    let lignes: Vec<LigneDePaie> = sqlx::query_as(concat!(
+    let etat_cherche = filtres.payment_status.filter(|statut| !statut.is_empty());
+    let mut lignes: Vec<LigneDePaie> = sqlx::query_as(concat!(
         "SELECT i.id, i.employee_id, e.employee_number, e.function_title, p.last_name,
                 p.middle_name, p.first_name, i.contract_id, i.currency, i.days_covered,
                 i.days_in_period, i.base_salary_minor, i.gross_minor, i.deductions_minor,
@@ -960,14 +1165,43 @@ pub async fn lignes(
     ))
     .bind(acteur.tenant_id())
     .bind(id)
-    .bind(recherche)
+    .bind(&recherche)
     .bind(pagination.limite())
     .bind(pagination.decalage())
-    .bind(filtres.payment_status.filter(|statut| !statut.is_empty()))
+    .bind(&etat_cherche)
     .fetch_all(&mut *op)
     .await?;
+    let mut fiches: Vec<&mut Value> = lignes
+        .iter_mut()
+        .filter_map(|ligne| ligne.payslip.as_mut())
+        .collect();
+    versements::taire_pieces(&mut op, &mut fiches).await?;
+    let total = match lignes.first() {
+        Some(ligne) => ligne.total,
+        None if pagination.decalage() > 0 => {
+            sqlx::query_scalar(concat!(
+                "SELECT count(*) FROM payroll_items i
+                 JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
+                 JOIN employees e ON e.tenant_id = i.tenant_id AND e.id = i.employee_id
+                 JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+                 LEFT JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
+                 WHERE i.tenant_id = $1 AND i.payroll_run_id = $2
+                   AND ($3::text IS NULL OR strpos(p.search_name, $3) > 0
+                        OR strpos(lower(e.employee_number), $3) > 0)
+                   AND ($4::text IS NULL OR ",
+                crate::etat_de_fiche!(),
+                " = $4)"
+            ))
+            .bind(acteur.tenant_id())
+            .bind(id)
+            .bind(&recherche)
+            .bind(&etat_cherche)
+            .fetch_one(&mut *op)
+            .await?
+        }
+        None => 0,
+    };
     op.valider().await?;
-    let total = lignes.first().map_or(0, |ligne| ligne.total);
     let items = lignes
         .into_iter()
         .map(|ligne| ligne.json(montants))
@@ -981,9 +1215,10 @@ impl LigneDePaie {
     /// Sans `salary.read`, les libellés restent lisibles ; montants, assiettes
     /// et justifications chiffrées disparaissent.
     fn json(self, montants: Montants) -> Value {
-        let mut detail = self.lines;
+        let (mut detail, mut fiche) = (self.lines, self.payslip);
         if !montants.visibles {
             masquer(&mut detail);
+            fiche.iter_mut().for_each(masquer);
             for ligne in detail.as_array_mut().into_iter().flatten() {
                 ligne["note"] = Value::Null;
             }
@@ -1011,7 +1246,7 @@ impl LigneDePaie {
             "net_minor": montants.json(self.net_minor),
             "base_net_minor": montants.json(self.base_net_minor),
             "lines": detail,
-            "payslip": self.payslip,
+            "payslip": fiche,
         })
     }
 }

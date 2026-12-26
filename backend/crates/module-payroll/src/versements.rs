@@ -1,15 +1,16 @@
 //! Versement d'une fiche à la fois (US-14-05). Un virement peut échouer pour un
 //! seul salarié : sa fiche reste due, se signale, et se verse plus tard.
 //!
-//! `payslip_payments` garde une ligne par tentative, une seule en vigueur. Une
-//! avance n'est imputée qu'au versement réel de la fiche qui la retient, et
-//! rétablie si le virement revient.
+//! `payslip_payments` garde une ligne par tentative, une seule en vigueur, dans la
+//! devise réellement remise (`remise.rs`). Une avance n'est imputée qu'au versement
+//! réel de la fiche qui la retient, et rétablie si le virement revient.
 
 use std::collections::HashMap;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::NaiveDate;
+use kernel::Devise;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use socle::mfa::exiger_confirmation;
@@ -18,8 +19,12 @@ use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resul
 use uuid::Uuid;
 
 use crate::annulation;
-use crate::commun::{Controle, Etablissement, Identifiant, introuvable, separation};
-use crate::cycles::{Cycle, verrouiller};
+use crate::commun::{
+    Controle, Etablissement, Identifiant, Montants, introuvable, pieces_lisibles, regle_champ,
+    separation,
+};
+use crate::cycles::{Cycle, masquer, verrouiller};
+use crate::remise::{Change, Net, lire_nets};
 
 /// Ce que l'on sait d'un versement, pour tout un cycle ou pour une fiche.
 #[derive(Debug, Deserialize, Serialize)]
@@ -28,6 +33,15 @@ pub struct Paiement {
     pub reference: String,
     pub payment_date: Option<NaiveDate>,
     pub document_id: Option<Uuid>,
+    /// Devise remise à tous ; absente, chacun reçoit celle de son contrat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<Devise>,
+    /// Taux que l'écran a montré : un autre ne s'applique pas sans le dire.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange_rate_id: Option<Uuid>,
+    /// Exigé de l'auteur du cycle, dans une école sans troisième personne (BR-PAY-05).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exception_reason: Option<String>,
 }
 
 /// Virement refusé au moment où le cycle est versé.
@@ -44,12 +58,30 @@ pub(crate) struct Reglement {
     pub reference: String,
     pub date: NaiveDate,
     pub piece: Option<Uuid>,
+    /// Présent quand au moins un salaire change de devise.
+    pub change: Option<Change>,
 }
 
+impl Reglement {
+    /// Ce qui se garde au journal d'un versement, sans aucun montant.
+    pub fn trace(&self) -> Value {
+        json!({
+            "payment_date": self.date,
+            "payment_method_id": self.mode,
+            "reference": self.reference,
+            "document_id": self.piece,
+            "currency": self.change.as_ref().map(|change| change.vers),
+            "exchange_rate_id": self.change.as_ref().map(Change::taux),
+        })
+    }
+}
+
+/// `nets` : les salaires que ce versement remet.
 pub(crate) async fn controler(
     op: &mut Operation<'_>,
     cycle: &Cycle,
     saisie: &Paiement,
+    nets: &[Net],
 ) -> Result<Reglement, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let aujourd_hui = Etablissement::lire(op).await?.jour;
@@ -88,12 +120,14 @@ pub(crate) async fn controler(
         controle.refuser("document_id", "Cette pièce justificative est introuvable.");
     }
     controle.conclure()?;
+    let change = Change::preparer(op, nets, saisie.currency, date, saisie.exchange_rate_id).await?;
     Ok(Reglement {
         mode: saisie.payment_method_id,
         nom_du_mode: nom_du_mode.unwrap_or_default(),
         reference,
         date,
         piece: saisie.document_id,
+        change,
     })
 }
 
@@ -133,39 +167,182 @@ fn controler_motif(controle: &mut Controle, champ: &str, motif: &str) -> String 
     )
 }
 
-/// Séparation des tâches, et rien à verser tant qu'une annulation est demandée.
-pub(crate) async fn exiger_payeur(op: &mut Operation<'_>, cycle: &Cycle) -> Result<(), ErreurApi> {
-    if let Some(raison) = cycle.obstacle_au_versement(op.acteur.user_id()) {
-        return Err(separation(raison));
-    }
-    annulation::exiger_aucune_demande(op, cycle).await
+/// Qui d'autre que l'auteur d'un cycle peut l'approuver, et qui peut le verser.
+struct Suivants {
+    approbateurs: Vec<Uuid>,
+    payeurs: Vec<Uuid>,
 }
 
-/// Une tentative par paie : versée, ou échouée si `echecs` donne son motif.
-pub(crate) async fn inscrire(
+impl Suivants {
+    async fn lire(op: &mut Operation<'_>, cycle: &Cycle) -> Result<Self, ErreurApi> {
+        let tenant_id = op.acteur.tenant_id();
+        let mut approbateurs = comptes_habilites(op, tenant_id, "payroll.approve", None).await?;
+        let mut payeurs = comptes_habilites(op, tenant_id, "payroll.pay", None).await?;
+        approbateurs.retain(|compte| *compte != cycle.created_by);
+        payeurs.retain(|compte| *compte != cycle.created_by);
+        Ok(Self {
+            approbateurs,
+            payeurs,
+        })
+    }
+
+    /// Une paie peut passer par trois personnes différentes.
+    fn a_trois(&self) -> bool {
+        self.approbateurs
+            .iter()
+            .any(|approbateur| self.payeurs.iter().any(|payeur| payeur != approbateur))
+    }
+}
+
+/// Préparer, approuver et verser une paie reviennent à trois personnes. L'auteur ne
+/// verse donc la sienne que si l'école n'en a pas trois : personne d'autre que lui ne
+/// peut verser une paie qu'un autre encore aurait approuvée (BR-PAY-05).
+pub(crate) async fn auteur_faute_de_mieux(
     op: &mut Operation<'_>,
-    paies: &[Uuid],
-    reglement: &Reglement,
-    echecs: &HashMap<Uuid, String>,
+    cycle: &Cycle,
+) -> Result<bool, ErreurApi> {
+    Ok(cycle.created_by == op.acteur.user_id() && !Suivants::lire(op, cycle).await?.a_trois())
+}
+
+/// Seule personne qui pourrait ensuite verser ce cycle, quand une autre peut l'approuver :
+/// l'approuver elle-même le laisserait sans payeur.
+pub(crate) async fn a_garder_pour_verser(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+) -> Result<bool, ErreurApi> {
+    let moi = op.acteur.user_id();
+    if cycle.reverses_run_id.is_some() || cycle.created_by == moi {
+        return Ok(false);
+    }
+    let suivants = Suivants::lire(op, cycle).await?;
+    Ok(suivants.a_trois() && suivants.payeurs == [moi])
+}
+
+pub(crate) const A_GARDER: &str = "Vous êtes la seule personne qui pourra verser cette paie : \
+                                   laissez une autre personne l'approuver.";
+
+/// Refuse l'approbateur, et l'auteur sauf s'il manque quelqu'un d'autre. Rend `true`
+/// quand cet auteur agit par exception.
+async fn exiger_separation(op: &mut Operation<'_>, cycle: &Cycle) -> Result<bool, ErreurApi> {
+    let Some(raison) = cycle.obstacle_au_versement(op.acteur.user_id()) else {
+        return Ok(false);
+    };
+    if auteur_faute_de_mieux(op, cycle).await? {
+        Ok(true)
+    } else {
+        Err(separation(raison))
+    }
+}
+
+/// Séparation des tâches, et rien à verser tant qu'une annulation est demandée. Rend
+/// le motif de l'auteur qui verse lui-même, faute d'une troisième personne.
+pub(crate) async fn exiger_payeur(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+    motif: Option<&str>,
+) -> Result<Option<String>, ErreurApi> {
+    let par_exception = exiger_separation(op, cycle).await?;
+    annulation::exiger_aucune_demande(op, cycle).await?;
+    if !par_exception {
+        return Ok(None);
+    }
+    let motif = motif.unwrap_or_default();
+    if motif.trim().is_empty() {
+        return Err(regle_champ(
+            "PAYROLL_PAYER_IS_AUTHOR",
+            "exception_reason",
+            "Vous avez préparé cette paie, et votre école n'a pas de troisième personne pour la \
+             verser. Motivez cette exception : elle sera inscrite au journal et signalée au \
+             propriétaire de l'école.",
+        ));
+    }
+    let mut controle = Controle::default();
+    let motif = controle.texte(
+        "exception_reason",
+        motif,
+        (10, 500),
+        "Motivez l'exception en au moins 10 caractères.",
+    );
+    controle.conclure()?;
+    Ok(Some(motif))
+}
+
+/// Le propriétaire de l'école apprend qu'une seule personne a préparé et versé une
+/// paie. Le motif se lit sur le cycle.
+pub(crate) async fn signaler_exception(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
 ) -> Result<(), ErreurApi> {
     let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
+    let proprietaires: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM tenant_memberships
+         WHERE tenant_id = $1 AND is_owner AND status = 'active' AND user_id <> $2",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_all(&mut **op)
+    .await?;
+    op.notifier(
+        &proprietaires,
+        &Notification {
+            type_code: "payroll.paid_by_author",
+            titre: "Paie versée sans troisième personne",
+            corps: &format!(
+                "« {} » : la personne qui a préparé cette paie l'a aussi versée. Son motif se lit \
+                 sur la paie.",
+                cycle.period_label
+            ),
+            lien: Some(&format!("/personnel/paie/{}", cycle.id)),
+            donnees: json!({ "run_id": cycle.id }),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Une tentative par paie : versée, ou échouée si `echecs` donne son motif. Le taux et
+/// la somme remise se figent avec elle, même si le virement n'aboutit pas.
+pub(crate) async fn inscrire(
+    op: &mut Operation<'_>,
+    nets: &[Net],
+    reglement: &Reglement,
+    echecs: &HashMap<Uuid, String>,
+    exception: Option<&str>,
+) -> Result<(), ErreurApi> {
+    let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
+    let paies: Vec<Uuid> = nets.iter().map(|net| net.paie).collect();
     let motifs: Vec<Option<&str>> = paies
         .iter()
         .map(|paie| echecs.get(paie).map(String::as_str))
         .collect();
+    let remises = match &reglement.change {
+        Some(change) => {
+            change.verrouiller(op).await?;
+            nets.iter()
+                .map(|net| change.remettre(net))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        None => vec![None; nets.len()],
+    };
+    let montants: Vec<Option<i64>> = remises.iter().map(|r| r.map(|r| r.montant)).collect();
+    let arrondis: Vec<Option<i64>> = remises.iter().map(|r| r.map(|r| r.arrondi)).collect();
     sqlx::query(
         "INSERT INTO payslip_payments
              (id, tenant_id, payslip_id, status, payment_method_id, payment_method_name, reference,
-              payment_date, document_id, recorded_by, failure_reason, failed_by, failed_at)
+              payment_date, document_id, recorded_by, failure_reason, failed_by, failed_at,
+              currency, amount_minor, exchange_rate_id, rounding_minor, exception_reason)
          SELECT gen_random_uuid(), f.tenant_id, f.id,
                 CASE WHEN x.motif IS NULL THEN 'paid' ELSE 'failed' END, $4, $5, $6, $7, $8, $9,
                 x.motif, CASE WHEN x.motif IS NOT NULL THEN $9 END,
-                CASE WHEN x.motif IS NOT NULL THEN now() END
-         FROM unnest($2::uuid[], $3::text[]) AS x(paie, motif)
+                CASE WHEN x.motif IS NOT NULL THEN now() END,
+                CASE WHEN x.montant IS NOT NULL THEN $12 END, x.montant,
+                CASE WHEN x.montant IS NOT NULL THEN $13 END, x.arrondi, $14
+         FROM unnest($2::uuid[], $3::text[], $10::bigint[], $11::bigint[])
+              AS x(paie, motif, montant, arrondi)
          JOIN payslips f ON f.tenant_id = $1 AND f.payroll_item_id = x.paie",
     )
     .bind(tenant_id)
-    .bind(paies)
+    .bind(&paies)
     .bind(&motifs)
     .bind(reglement.mode)
     .bind(&reglement.nom_du_mode)
@@ -173,22 +350,32 @@ pub(crate) async fn inscrire(
     .bind(reglement.date)
     .bind(reglement.piece)
     .bind(user_id)
+    .bind(&montants)
+    .bind(&arrondis)
+    .bind(reglement.change.as_ref().map(|change| change.vers.code()))
+    .bind(reglement.change.as_ref().map(Change::taux))
+    .bind(exception)
     .execute(&mut **op)
     .await
     .map_err(|err| {
         ErreurApi::contrainte(
             err,
-            &[(
-                "payslip_payments_verse_unique",
-                "PAYSLIP_ALREADY_PAID",
-                DEJA_VERSEE,
-            )],
+            &[
+                (
+                    "payslip_payments_verse_unique",
+                    "PAYSLIP_ALREADY_PAID",
+                    DEJA_VERSEE,
+                ),
+                ("payroll_cloture", "PAYROLL_CLOSED", CLOTUREE),
+            ],
         )
     })?;
     Ok(())
 }
 
 const DEJA_VERSEE: &str = "Cette fiche est déjà versée. Aucun second versement n'a été enregistré.";
+pub(crate) const CLOTUREE: &str = "Cette paie est clôturée : elle ne reçoit plus ni versement ni \
+                                   échec. Ouvrez un cycle correctif pour ce mois.";
 
 /// Retenues d'avances de ces paies, par avance.
 async fn retenues(op: &mut Operation<'_>, paies: &[Uuid]) -> Result<Vec<(Uuid, i64)>, ErreurApi> {
@@ -306,10 +493,81 @@ pub(crate) async fn alerter(
     Ok(())
 }
 
+/// Ce que devient une fiche après son émission.
+pub(crate) enum Suite {
+    /// Le virement est refusé, ou revenu : le salaire reste dû.
+    Attente,
+    /// Le salaire resté dû est versé.
+    Versee,
+    Annulee,
+}
+
+/// Prévient les employés de ces paies. Ni montant, ni motif de la banque ou de
+/// l'école : la fiche, ouverte après contrôle des droits, dit le reste.
+pub(crate) async fn prevenir_employes(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+    paies: &[Uuid],
+    suite: Suite,
+) -> Result<(), ErreurApi> {
+    let comptes = comptes_des_employes(op, paies).await?;
+    let periode = &cycle.period_label;
+    let (titre, corps) = match suite {
+        Suite::Attente => (
+            "Salaire en attente de versement",
+            format!(
+                "Le versement de votre salaire « {periode} » n'a pas abouti : il vous reste dû. \
+                 Votre fiche de paie dira quand il est versé."
+            ),
+        ),
+        Suite::Versee => (
+            "Salaire versé",
+            format!("Votre salaire « {periode} », resté dû jusqu'ici, est versé."),
+        ),
+        Suite::Annulee => (
+            "Fiche de paie annulée",
+            format!(
+                "Votre fiche de paie « {periode} » est annulée : elle ne compte plus. Pour en \
+                 savoir plus, adressez-vous à l'école."
+            ),
+        ),
+    };
+    op.notifier(
+        &comptes,
+        &Notification {
+            type_code: "payroll.payslip_updated",
+            titre,
+            corps: &corps,
+            lien: Some("/compte/fiches-de-paie"),
+            donnees: json!({ "run_id": cycle.id }),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Comptes des employés de ces paies : tous n'en ont pas.
+pub(crate) async fn comptes_des_employes(
+    op: &mut Operation<'_>,
+    paies: &[Uuid],
+) -> Result<Vec<Uuid>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_scalar(
+        "SELECT p.user_id FROM payroll_items i
+         JOIN employees e ON e.tenant_id = i.tenant_id AND e.id = i.employee_id
+         JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+         WHERE i.tenant_id = $1 AND i.id = ANY($2) AND p.user_id IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .bind(paies)
+    .fetch_all(&mut **op)
+    .await?)
+}
+
 #[derive(sqlx::FromRow)]
-struct Fiche {
-    paie: Uuid,
-    cycle: Uuid,
+pub(crate) struct Fiche {
+    pub paie: Uuid,
+    pub cycle: Uuid,
     employe: Uuid,
     numero: String,
     net: i64,
@@ -317,7 +575,7 @@ struct Fiche {
     versement: Option<Uuid>,
 }
 
-async fn lire_fiche(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
+pub(crate) async fn lire_fiche(op: &mut Operation<'_>, id: Uuid) -> Result<Fiche, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     sqlx::query_as(
         "SELECT i.id AS paie, i.payroll_run_id AS cycle, i.employee_id AS employe,
@@ -347,13 +605,42 @@ async fn verrouiller_fiche(op: &mut Operation<'_>, id: Uuid) -> Result<(Cycle, F
              récupère sur les paies suivantes, ou se note remboursée.",
         ));
     }
+    if cycle.closed_at.is_some() {
+        return Err(ErreurApi::conflit("PAYROLL_CLOSED", CLOTUREE));
+    }
     Ok((cycle, lire_fiche(op, id).await?))
+}
+
+fn piece_citee(tentative: &Value) -> Option<Uuid> {
+    tentative["document_id"].as_str()?.parse().ok()
+}
+
+/// Tait, dans ces fiches, les pièces que l'acteur ne peut pas ouvrir.
+pub(crate) async fn taire_pieces(
+    op: &mut Operation<'_>,
+    fiches: &mut [&mut Value],
+) -> Result<(), ErreurApi> {
+    let citees = fiches
+        .iter()
+        .filter_map(|fiche| fiche["payments"].as_array())
+        .flatten()
+        .filter_map(piece_citee)
+        .collect();
+    let lisibles = pieces_lisibles(op, citees).await?;
+    for fiche in fiches {
+        for tentative in fiche["payments"].as_array_mut().into_iter().flatten() {
+            if piece_citee(tentative).is_some_and(|piece| !lisibles.contains(&piece)) {
+                tentative["document_id"] = Value::Null;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Tentatives de versement d'une fiche, de la plus récente à la plus ancienne.
 async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    Ok(sqlx::query_scalar(concat!(
+    let mut fiche: Value = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('id', f.id, 'number', f.number,
                     'payment_status', ",
         crate::etat_de_fiche!(),
@@ -367,10 +654,16 @@ async fn representer(op: &mut Operation<'_>, id: Uuid) -> Result<Value, ErreurAp
     .bind(tenant_id)
     .bind(id)
     .fetch_one(&mut **op)
-    .await?)
+    .await?;
+    taire_pieces(op, &mut [&mut fiche]).await?;
+    if !Montants::de(op).await?.visibles {
+        masquer(&mut fiche);
+    }
+    Ok(fiche)
 }
 
-/// Tentatives de versement de la fiche `f`, en JSON.
+/// Tentatives de versement de la fiche `f` de la paie `i`, en JSON : la somme et la
+/// devise remises, avec leur taux quand ce ne sont pas celles du contrat.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! tentatives {
@@ -379,7 +672,17 @@ macro_rules! tentatives {
               'id', v.id, 'status', v.status, 'payment_date', v.payment_date,
               'method', v.payment_method_name, 'reference', v.reference,
               'document_id', v.document_id, 'recorded_at', v.recorded_at,
-              'failure_reason', v.failure_reason, 'failed_at', v.failed_at)
+              'failure_reason', v.failure_reason, 'failed_at', v.failed_at,
+              'exception_reason', v.exception_reason,
+              'currency', coalesce(v.currency, i.currency),
+              'amount_minor', coalesce(v.amount_minor, i.net_minor),
+              'rounding_minor', coalesce(v.rounding_minor, 0),
+              'exchange_rate', CASE WHEN v.exchange_rate_id IS NOT NULL THEN
+                  (SELECT jsonb_build_object('id', t.id, 'from_currency', t.from_currency,
+                              'to_currency', t.to_currency, 'rate', trim_scale(t.rate)::text,
+                              'effective_at', t.effective_at)
+                     FROM exchange_rates t
+                    WHERE t.tenant_id = v.tenant_id AND t.id = v.exchange_rate_id) END)
               ORDER BY v.recorded_at DESC, v.id DESC)
             FROM payslip_payments v
            WHERE v.tenant_id = f.tenant_id AND v.payslip_id = f.id), '[]'::jsonb)"
@@ -417,30 +720,39 @@ pub async fn verser(
         return Ok(reponse);
     }
     let (cycle, fiche) = verrouiller_fiche(&mut op, id).await?;
-    exiger_payeur(&mut op, &cycle).await?;
+    let exception = exiger_payeur(&mut op, &cycle, saisie.exception_reason.as_deref()).await?;
     if fiche.versement.is_some() {
         return Err(ErreurApi::conflit("PAYSLIP_ALREADY_PAID", DEJA_VERSEE));
     }
-    let reglement = controler(&mut op, &cycle, &saisie).await?;
+    let nets = lire_nets(&mut op, cycle.id, Some(fiche.paie)).await?;
+    let reglement = controler(&mut op, &cycle, &saisie, &nets).await?;
     imputer_avances(&mut op, &[fiche.paie]).await?;
-    inscrire(&mut op, &[fiche.paie], &reglement, &HashMap::new()).await?;
+    inscrire(
+        &mut op,
+        &nets,
+        &reglement,
+        &HashMap::new(),
+        exception.as_deref(),
+    )
+    .await?;
+    let mut trace = reglement.trace();
+    trace["status"] = json!("paid");
+    trace["number"] = json!(fiche.numero);
+    trace["employee_id"] = json!(fiche.employe);
+    trace["run_id"] = json!(cycle.id);
+    trace["exception_reason"] = json!(exception);
     op.auditer(
         "payroll.payslip_paid",
         "payslip",
         Some(id),
         Some(&json!({ "status": "pending" })),
-        Some(&json!({
-            "status": "paid",
-            "number": fiche.numero,
-            "employee_id": fiche.employe,
-            "run_id": cycle.id,
-            "payment_date": reglement.date,
-            "payment_method_id": reglement.mode,
-            "reference": reglement.reference,
-            "document_id": reglement.piece,
-        })),
+        Some(&trace),
     )
     .await?;
+    if exception.is_some() {
+        signaler_exception(&mut op, &cycle).await?;
+    }
+    prevenir_employes(&mut op, &cycle, &[fiche.paie], Suite::Versee).await?;
     let corps = representer(&mut op, id).await?;
     let reponse = op
         .memoriser(PORTEE_VERSEMENT, &cle, StatusCode::CREATED, corps)
@@ -469,9 +781,7 @@ pub async fn signaler_retour(
         return Ok(reponse);
     }
     let (cycle, fiche) = verrouiller_fiche(&mut op, id).await?;
-    if let Some(raison) = cycle.obstacle_au_versement(acteur.user_id()) {
-        return Err(separation(raison));
-    }
+    exiger_separation(&mut op, &cycle).await?;
     let mut controle = Controle::default();
     let motif = controler_motif(&mut controle, "reason", &saisie.reason);
     controle.conclure()?;
@@ -501,6 +811,7 @@ pub async fn signaler_retour(
     retablir_avances(&mut op, &[fiche.paie]).await?;
     auditer_echec(&mut op, &cycle, (id, &fiche.numero, fiche.employe), &motif).await?;
     alerter(&mut op, &cycle, 1).await?;
+    prevenir_employes(&mut op, &cycle, &[fiche.paie], Suite::Attente).await?;
     let corps = representer(&mut op, id).await?;
     let reponse = op
         .memoriser(PORTEE_ECHEC, &cle, StatusCode::OK, corps)

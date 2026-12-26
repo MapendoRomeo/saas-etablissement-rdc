@@ -2,9 +2,11 @@
 //! de paie (US-14-06, BR-PAY-07).
 
 use axum::http::{StatusCode, header};
+use chrono::Months;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use crate::outils::{MES_FICHES, Paie, uuid};
+use crate::outils::{CYCLES, MES_FICHES, Paie, garder_apercu, uuid};
 
 const LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMUlEQVR42u3NMQ0AAAgDsDnAIBrwf2KChKdJ/6Z6XkQsFovFYrFYLBaLxWKxWCy+ixd9Y0yM4+5LRQAAAABJRU5ErkJggg==";
 
@@ -78,6 +80,73 @@ async fn un_employe_ne_consulte_que_ses_propres_fiches() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn les_fiches_d_un_employe_se_retrouvent_depuis_son_dossier() {
+    let paie = Paie::nouvelle().await;
+    let aline = paie.banc.compte("ENSEIGNANT").await;
+    let employe = paie.employe("Kabila", "Aline", Some(aline.user_id)).await;
+    paie.contrat(employe, 40_000, "USD").await;
+    paie.salarie("Mbuyi", 60_000).await;
+    let chemin = format!("/api/v1/payroll/employees/{employe}/payslips");
+    let vide = paie.voir(&chemin).await;
+    assert_eq!((&vide["items"], &vide["total"]), (&json!([]), &json!(0)));
+
+    // Deux mois versés, le plus ancien d'abord.
+    let avant = paie.debut - Months::new(1);
+    let mois = json!({ "period_start": avant, "period_end": paie.debut.pred_opt() });
+    let (statut, corps) = paie.poster(CYCLES, &paie.comptable, mois).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corps}");
+    let ancien = uuid(&corps["id"]);
+    paie.calculer(ancien).await;
+    paie.approuver(ancien).await;
+    paie.verser(ancien).await;
+    paie.cycle_verse().await;
+
+    // Les siennes seulement, de la plus récente à la plus ancienne, page par page.
+    let liste = paie.voir(&chemin).await;
+    assert_eq!(liste["total"], 2);
+    let debuts: Vec<&Value> = liste["items"]
+        .as_array()
+        .expect("fiches")
+        .iter()
+        .map(|fiche| &fiche["period_start"])
+        .collect();
+    assert_eq!(debuts, [&json!(paie.debut), &json!(avant)]);
+    assert_eq!(liste["items"][0]["net_minor"], 40_000);
+    let seconde = paie.voir(&format!("{chemin}?page=2&page_size=1")).await;
+    assert_eq!(seconde["total"], 2);
+    assert_eq!(seconde["items"], json!([liste["items"][1]]));
+    let pdf = format!(
+        "/api/v1/payroll/payslips/{}/pdf",
+        uuid(&liste["items"][0]["id"])
+    );
+    let (statut, _, octets) = paie
+        .banc
+        .appeler_brut("GET", &pdf, Some(&paie.comptable), None, &[])
+        .await;
+    assert!(statut == StatusCode::OK && octets.starts_with(b"%PDF-"));
+
+    // Ni la direction sans `salary.read`, ni une comptable limitée à une classe, ni
+    // l'employée, qui a sa propre liste ; une autre école ne connaît pas l'employé.
+    let limitee = paie.comptable_limitee().await;
+    let (_, etranger) = paie.banc.autre_etablissement().await;
+    for (compte, attendu) in [
+        (&paie.directeur, StatusCode::FORBIDDEN),
+        (&limitee, StatusCode::FORBIDDEN),
+        (&aline, StatusCode::FORBIDDEN),
+        (&etranger, StatusCode::NOT_FOUND),
+    ] {
+        let (statut, corps) = paie.lire(&chemin, compte).await;
+        assert_eq!(statut, attendu, "{corps}");
+    }
+    let inconnu = format!("/api/v1/payroll/employees/{}/payslips", Uuid::now_v7());
+    let (statut, _) = paie.lire(&inconnu, &paie.comptable).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND);
+    let (_, siennes) = paie.lire(MES_FICHES, &aline).await;
+    assert_eq!(siennes["items"], liste["items"]);
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn la_fiche_est_numerotee_figee_et_imprimable() {
     let paie = Paie::nouvelle().await;
     sqlx::query(
@@ -133,14 +202,7 @@ async fn la_fiche_est_numerotee_figee_et_imprimable() {
     assert_eq!(entetes[header::CONTENT_TYPE], "application/pdf");
     assert!(octets.starts_with(b"%PDF-"));
     assert_eq!(images(&octets), 1, "le logo du jour de l'émission");
-    // Contrôle à l'œil : `PAIE_APERCU=<dossier>` y dépose la fiche.
-    if let Some(dossier) = std::env::var_os("PAIE_APERCU") {
-        std::fs::write(
-            std::path::Path::new(&dossier).join("fiche-de-paie.pdf"),
-            &octets,
-        )
-        .expect("aperçu");
-    }
+    garder_apercu("fiche-de-paie.pdf", &octets);
 
     // Un nom, un salaire ou un logo qui change ensuite ne réécrit pas la fiche
     // émise.

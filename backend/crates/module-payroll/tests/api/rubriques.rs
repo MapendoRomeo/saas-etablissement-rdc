@@ -117,7 +117,10 @@ async fn les_rubriques_d_un_contrat_sont_datees_et_se_remplacent_sans_effacer_l_
     let id = paie.pourcentage(contrat, "RET", "deduction", "5").await;
     let chemin = format!("/api/v1/payroll/contracts/{contrat}/components");
 
-    let suite = json!({ "component_id": id, "percentage": "6.5", "effective_from": paie.debut });
+    let suite = json!({
+        "component_id": id, "percentage": "6.5", "effective_from": paie.debut,
+        "reason": "Nouveau taux du conseil",
+    });
     let (statut, corps) = paie.poster(&chemin, &paie.comptable, suite.clone()).await;
     assert_eq!(
         (statut, &corps["code"]),
@@ -180,7 +183,9 @@ async fn un_montant_fixe_suit_la_devise_du_contrat() {
         }))
         .await;
     let chemin = format!("/api/v1/payroll/contracts/{contrat}/components");
-    let saisie = json!({ "component_id": id, "effective_from": paie.debut });
+    let saisie = json!({
+        "component_id": id, "effective_from": paie.debut, "reason": "Transport du personnel",
+    });
     let (statut, corps) = paie.poster(&chemin, &paie.comptable, saisie).await;
     assert_eq!(
         (statut, &corps["code"]),
@@ -212,7 +217,9 @@ async fn une_rubrique_s_applique_a_tous_les_contrats_a_partir_d_une_date() {
     let retenue = paie.pourcentage(premier, "RET", "deduction", "5").await;
 
     let chemin = format!("{RUBRIQUES}/{retenue}/apply");
-    let saisie = json!({ "effective_from": paie.debut, "percentage": "7" });
+    let saisie = json!({
+        "effective_from": paie.debut, "percentage": "7", "reason": "Nouveau taux du conseil",
+    });
     let (statut, corps) = paie.poster(&chemin, &paie.comptable, saisie.clone()).await;
     assert_eq!(statut, StatusCode::OK, "{corps}");
     assert_eq!(
@@ -248,7 +255,7 @@ async fn une_rubrique_s_applique_a_tous_les_contrats_a_partir_d_une_date() {
         .poster(
             &format!("{RUBRIQUES}/{transport}/apply"),
             &paie.comptable,
-            json!({ "effective_from": paie.debut }),
+            json!({ "effective_from": paie.debut, "reason": "Transport du personnel" }),
         )
         .await;
     assert_eq!(statut, StatusCode::OK, "{corps}");

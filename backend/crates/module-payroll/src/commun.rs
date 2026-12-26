@@ -1,12 +1,13 @@
 //! Outils partagés par les ressources de la paie.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use chrono::NaiveDate;
 use kernel::Devise;
+use module_document::acces::{Droits, LECTURE};
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -273,6 +274,52 @@ impl Auteurs {
             Value::Null,
             |compte| json!({ "user_id": compte, "label": self.nom(compte) }),
         )
+    }
+}
+
+/// Parmi ces pièces de versement, celles que l'acteur peut ouvrir. Les autres ne
+/// se citent pas : un bordereau porte souvent les salaires de toute l'école.
+pub async fn pieces_lisibles(
+    op: &mut Operation<'_>,
+    pieces: Vec<Uuid>,
+) -> Result<HashSet<Uuid>, ErreurApi> {
+    if pieces.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let droits = Droits::charger(op, LECTURE).await?;
+    let tenant_id = op.acteur.tenant_id();
+    let lisibles: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT d.id FROM documents d
+          WHERE d.tenant_id = $1 AND d.id = ANY($6) AND d.status = 'available' AND ",
+        module_document::condition_acces!()
+    ))
+    .bind(tenant_id)
+    .bind(&droits.eleves)
+    .bind(&droits.classes)
+    .bind(droits.complet)
+    .bind(&droits.permissions)
+    .bind(&pieces)
+    .fetch_all(&mut **op)
+    .await?;
+    Ok(lisibles.into_iter().collect())
+}
+
+/// Pièce citée par une prime, une avance ou un versement : elle existe et la personne
+/// qui la cite peut l'ouvrir.
+pub async fn exiger_piece(
+    op: &mut Operation<'_>,
+    champ: &str,
+    piece: Option<Uuid>,
+) -> Result<(), ErreurApi> {
+    let Some(piece) = piece else {
+        return Ok(());
+    };
+    if module_document::acces::est_lisible(op, piece).await? {
+        Ok(())
+    } else {
+        Err(ErreurApi::validation(vec![format!(
+            "{champ} : Cette pièce justificative est introuvable."
+        )]))
     }
 }
 

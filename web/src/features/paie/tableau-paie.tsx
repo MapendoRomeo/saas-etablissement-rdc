@@ -33,6 +33,7 @@ import { totauxOrdonnes } from "@/features/paie/resume-cycle";
 import { EtatDuVersement } from "@/features/paie/versement-fiche";
 import type {
   CycleDetail,
+  EmployeRef,
   LignePaie,
   LigneRubrique,
   Montant,
@@ -138,7 +139,7 @@ function Cellule({
 }) {
   if (valeur === undefined) return null;
   if (valeur === null) return <MontantPaie valeur={null} devise={devise} />;
-  if (valeur === 0) return <span className="opacity-60">0</span>;
+  if (valeur === 0) return "0";
   return decouperChiffre(
     texteMontant(colonne.deduction ? -valeur : valeur, devise),
   )[0];
@@ -481,14 +482,18 @@ export function TotauxPaie({
 function DetailPaie({
   cycle,
   ligne,
+  surExclusion,
   surFermeture,
 }: {
   cycle: CycleDetail;
   ligne: LignePaie;
+  surExclusion?: (employe: EmployeRef) => void;
   surFermeture: () => void;
 }) {
   const { currency: devise } = ligne;
+  // Sans contrat, il n'y a pas de jours à compter.
   const partiel =
+    ligne.contract_id !== null &&
     ligne.days_covered !== null &&
     ligne.days_in_period !== null &&
     ligne.days_covered < ligne.days_in_period;
@@ -529,6 +534,18 @@ function DetailPaie({
           </Link>
         </Button>
       ) : null}
+      {surExclusion ? (
+        <Button
+          variant="secondary"
+          className="self-start"
+          onClick={() => {
+            surFermeture();
+            surExclusion(ligne.employee);
+          }}
+        >
+          Écarter de ce cycle…
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -539,7 +556,14 @@ function somme(...montants: Montant[]): Montant {
     : montants.reduce<number>((total, montant) => total + (montant ?? 0), 0);
 }
 
-export function LivreDePaie({ cycle }: { cycle: CycleDetail }) {
+export function LivreDePaie({
+  cycle,
+  surExclusion,
+}: {
+  cycle: CycleDetail;
+  /** Absent : le cycle n'est plus modifiable par cet utilisateur. */
+  surExclusion?: (employe: EmployeRef) => void;
+}) {
   const [recherche, setRecherche] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [ouverte, setOuverte] = React.useState<LignePaie | null>(null);
@@ -555,6 +579,14 @@ export function LivreDePaie({ cycle }: { cycle: CycleDetail }) {
     setPage(1);
   }, []);
   const pages = Math.ceil((lecture.data?.total ?? 0) / PAR_PAGE);
+  // Un recalcul peut vider la page lue : ce n'est pas un cycle sans paie.
+  if (
+    page > 1 &&
+    lecture.data?.items.length === 0 &&
+    !lecture.isPlaceholderData
+  ) {
+    setPage(1);
+  }
 
   return (
     <SectionPage
@@ -644,6 +676,7 @@ export function LivreDePaie({ cycle }: { cycle: CycleDetail }) {
             <DetailPaie
               cycle={cycle}
               ligne={ouverte}
+              surExclusion={surExclusion}
               surFermeture={() => setOuverte(null)}
             />
           ) : null}

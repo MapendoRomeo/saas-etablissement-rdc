@@ -10,6 +10,9 @@ use crate::outils::{
 };
 
 const ECHEC: &str = "payroll.payment_failed";
+/// Avis à l'employé : ce que devient sa fiche.
+const SUITE: &str = "payroll.payslip_updated";
+const DISPONIBLE: &str = "payroll.payslip_available";
 
 /// Empreinte et contenu figés d'une fiche, lus en base.
 async fn fige(paie: &Paie, fiche: Uuid) -> (Value, String) {
@@ -605,6 +608,11 @@ async fn la_preuve_d_un_versement_est_lisible_par_qui_la_cite_et_se_garde() {
     let (statut, corps) = verser(lisible).await;
     assert_eq!(statut, StatusCode::CREATED, "{corps}");
     assert_eq!(corps["payments"][0]["document_id"], json!(lisible));
+    let chemin = format!("/api/v1/payroll/payslips/{fiche}");
+    assert_eq!(
+        paie.voir(&chemin).await["payment"]["document_id"],
+        json!(lisible)
+    );
     let (statut, corps) = paie
         .banc
         .appeler(
@@ -618,4 +626,131 @@ async fn la_preuve_d_un_versement_est_lisible_par_qui_la_cite_et_se_garde() {
         (statut, &corps["code"]),
         (StatusCode::CONFLICT, &json!("DOCUMENT_IN_USE"))
     );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn l_employe_est_prevenu_d_un_salaire_reste_du_puis_de_son_versement() {
+    let paie = Paie::nouvelle().await;
+    let aline = paie.banc.compte("ENSEIGNANT").await;
+    let benoit = paie.banc.compte("ENSEIGNANT").await;
+    for (nom, compte) in [("Kabila", &aline), ("Mbuyi", &benoit)] {
+        let employe = paie.employe(nom, "Essai", Some(compte.user_id)).await;
+        paie.contrat(employe, 40_000, "USD").await;
+    }
+    let cycle = paie.cycle().await;
+    let libelle = paie.calculer(cycle).await["period_label"].clone();
+    let libelle = libelle.as_str().expect("libellé");
+    paie.approuver(cycle).await;
+    let refusee = uuid(&paie.lignes(cycle).await[0]["id"]);
+    paie.verser_sauf(cycle, &[refusee]).await;
+
+    // « Disponible » ne part qu'à qui est payé ; l'autre apprend que son salaire
+    // lui reste dû.
+    let avis = async |compte, type_code| paie.banc.notifications(compte, type_code).await;
+    assert!(avis(&aline, DISPONIBLE).await.is_empty());
+    assert_eq!(avis(&benoit, DISPONIBLE).await.len(), 1);
+    assert!(avis(&benoit, SUITE).await.is_empty());
+    let recus = avis(&aline, SUITE).await;
+    assert_eq!(recus.len(), 1);
+    assert!(
+        recus[0].0.starts_with("Salaire en attente de versement"),
+        "{recus:?}"
+    );
+
+    let fiche = paie.fiches(cycle).await[0];
+    paie.verser_fiche(fiche).await;
+    paie.signaler_retour(fiche).await;
+    paie.verser_fiche(fiche).await;
+    let recus = avis(&aline, SUITE).await;
+    let titres: Vec<bool> = recus
+        .iter()
+        .map(|(texte, ..)| texte.starts_with("Salaire versé"))
+        .collect();
+    assert_eq!(titres, [false, true, false, true], "{recus:?}");
+    for (texte, lien, donnees) in &recus {
+        assert!(texte.contains(libelle), "{texte}");
+        assert!(!texte.contains(MOTIF_BANCAIRE), "motif bancaire : {texte}");
+        let sans_periode = texte.replace(libelle, "");
+        assert!(
+            !sans_periode.contains(|c: char| c.is_ascii_digit()),
+            "montant : {texte}"
+        );
+        assert_eq!(lien.as_deref(), Some("/compte/fiches-de-paie"));
+        assert_eq!(donnees, &json!({ "run_id": cycle }));
+    }
+    assert!(
+        avis(&benoit, SUITE).await.is_empty(),
+        "rien pour un collègue"
+    );
+}
+
+/// La pièce ne se cite qu'à qui peut l'ouvrir, sur l'écran du cycle comme sur
+/// celui de la fiche.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_piece_d_un_versement_se_tait_pour_qui_ne_peut_pas_l_ouvrir() {
+    let paie = Paie::nouvelle().await;
+    let aline = paie.banc.compte("ENSEIGNANT").await;
+    let employe = paie.employe("Kabila", "Aline", Some(aline.user_id)).await;
+    paie.contrat(employe, 40_000, "USD").await;
+    let cycle = paie.cycle().await;
+    paie.calculer(cycle).await;
+    paie.approuver(cycle).await;
+    let document = piece(&paie, "staff").await;
+    let mut corps = paie.versement(cycle).await;
+    corps["document_id"] = json!(document);
+    let cle = Uuid::now_v7().to_string();
+    let (statut, corps) = paie.verser_avec(cycle, &paie.payeuse, corps, &cle).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    assert_eq!(corps["payment"]["document_id"], json!(document));
+
+    let fiche = format!("/api/v1/payroll/payslips/{}", paie.fiches(cycle).await[0]);
+    let cycle = format!("{CYCLES}/{cycle}");
+    let lire = async |compte: &Compte| {
+        let (_, detail) = paie.lire(&cycle, compte).await;
+        let (_, lignes) = paie.lire(&format!("{cycle}/items"), compte).await;
+        let (_, fiche) = paie.lire(&fiche, compte).await;
+        [
+            detail["payment"]["document_id"].clone(),
+            lignes["items"][0]["payslip"]["payments"][0]["document_id"].clone(),
+            fiche["payment"]["document_id"].clone(),
+        ]
+    };
+    let citee = json!(document);
+    assert_eq!(
+        lire(&paie.comptable).await,
+        [citee.clone(), citee.clone(), citee.clone()]
+    );
+    // L'employé lit son versement, sans la pièce qui parle de tous.
+    let (statut, mienne) = paie.lire(&fiche, &aline).await;
+    assert_eq!(statut, StatusCode::OK);
+    assert_eq!(mienne["payment"]["reference"], "VIR-2026-0042");
+    assert_eq!(mienne["payment"]["document_id"], Value::Null);
+
+    // Restreinte, puis retirée : elle se tait pour la comptable aussi.
+    for (sql, proprietaire) in [
+        (
+            "UPDATE documents SET category = 'other', access_level = 'restricted' WHERE id = $1",
+            citee,
+        ),
+        (
+            "UPDATE documents SET access_level = 'staff', status = 'quarantined' WHERE id = $1",
+            Value::Null,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(document)
+            .execute(&paie.banc.admin)
+            .await
+            .expect("document");
+        assert_eq!(
+            lire(&paie.comptable).await,
+            [Value::Null, Value::Null, Value::Null]
+        );
+        assert_eq!(
+            lire(&paie.banc.directeur).await,
+            [proprietaire.clone(), proprietaire.clone(), proprietaire]
+        );
+    }
 }

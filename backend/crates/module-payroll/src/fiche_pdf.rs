@@ -4,15 +4,20 @@
 //! La fiche n'affirme aucune conformité légale (Q28) : elle dit d'où viennent
 //! les rubriques et si aucune retenue n'a été appliquée.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, NaiveDate, Utc};
-use edition::{Bloc, Cadre, Cellule, Colonne, Document, Format, Image, Marges, Style, Tableau};
+use edition::{
+    Bloc, Cadre, Cellule, Colonne, Document, Format, IdImage, Image, Marges, Style, Tableau,
+};
 use kernel::Devise;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::fiches::Reglement;
-use crate::format::{date_lisible, decimal_lisible, montant_lisible};
+use crate::format::{date_lisible, decimal_lisible, montant_lisible, taux_lisible};
 
 #[derive(Deserialize)]
 struct Fiche {
@@ -20,7 +25,8 @@ struct Fiche {
     school: Ecole,
     run: Cycle,
     employee: Employe,
-    contract: Contrat,
+    /// Absent d'un versement exceptionnel.
+    contract: Option<Contrat>,
     currency: Devise,
     base_currency: Devise,
     days_covered: Option<i32>,
@@ -134,10 +140,8 @@ pub(crate) fn composer(
     logo: Option<Image>,
 ) -> Option<Vec<u8>> {
     let fiche = Fiche::deserialize(instantane).ok()?;
-    let montant = |valeur: i64| montant_lisible(valeur, fiche.currency);
-    let reference = format!("Fiche de paie {}", fiche.number);
     let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(16.0));
-    doc.titre(&reference)
+    doc.titre(format!("Fiche de paie {}", fiche.number))
         .auteur(&fiche.school.name)
         .sujet(format!(
             "{}, {}",
@@ -145,10 +149,62 @@ pub(crate) fn composer(
         ))
         .cree_le(emise_le)
         .propriete("Empreinte", empreinte);
+    let logo = logo.map(|logo| doc.ajouter_image(logo));
+    ecrire(&mut doc, &fiche, reglement, empreinte, logo)?;
+    Some(doc.terminer())
+}
+
+/// Une fiche à imprimer avec les autres du même cycle.
+pub(crate) struct Imprimee<'a> {
+    pub instantane: &'a Value,
+    pub reglement: &'a Reglement,
+    pub empreinte: &'a str,
+    /// Logo cité par la fiche, parmi ceux donnés à [`composer_tout`].
+    pub logo: Option<Uuid>,
+}
+
+/// Toutes les fiches d'un cycle dans un seul fichier, chacune sur ses pages, avec son
+/// numéro et son empreinte. `date` : l'émission, pour redonner les mêmes octets.
+pub(crate) fn composer_tout(
+    titre: &str,
+    date: DateTime<Utc>,
+    fiches: &[Imprimee<'_>],
+    logos: Vec<(Uuid, Image)>,
+) -> Option<Vec<u8>> {
+    let mut doc = Document::nouveau(Format::A4Portrait, Marges::toutes(16.0));
+    doc.titre(titre).cree_le(date);
+    let logos: HashMap<Uuid, IdImage> = logos
+        .into_iter()
+        .map(|(id, logo)| (id, doc.ajouter_image(logo)))
+        .collect();
+    for imprimee in fiches {
+        let fiche = Fiche::deserialize(imprimee.instantane).ok()?;
+        let logo = imprimee.logo.and_then(|id| logos.get(&id).copied());
+        doc.auteur(&fiche.school.name).nouvelle_section();
+        ecrire(
+            &mut doc,
+            &fiche,
+            imprimee.reglement,
+            imprimee.empreinte,
+            logo,
+        )?;
+    }
+    Some(doc.terminer())
+}
+
+fn ecrire(
+    doc: &mut Document,
+    fiche: &Fiche,
+    reglement: &Reglement,
+    empreinte: &str,
+    logo: Option<IdImage>,
+) -> Option<()> {
+    let montant = |valeur: i64| montant_lisible(valeur, fiche.currency);
+    let reference = format!("Fiche de paie {}", fiche.number);
     doc.pied(format!("{reference} · empreinte {}", empreinte.get(..16)?));
     doc.rappel(&fiche.school.name, &reference);
 
-    entete(&mut doc, &fiche, logo);
+    entete(doc, fiche, logo);
     if let Some(date) = reglement.annulee_le {
         doc.paragraphe(
             &format!(
@@ -159,15 +215,15 @@ pub(crate) fn composer(
         );
         doc.espace(4.0);
     }
-    identite(&mut doc, &fiche);
-    rubriques(&mut doc, &fiche, &montant);
-    net(&mut doc, &fiche, reglement, &montant);
-    contributions(&mut doc, &fiche, &montant);
-    mentions(&mut doc, &fiche);
-    Some(doc.terminer())
+    identite(doc, fiche);
+    rubriques(doc, fiche, &montant);
+    net(doc, fiche, reglement, &montant);
+    contributions(doc, fiche, &montant);
+    mentions(doc, fiche);
+    Some(())
 }
 
-fn entete(doc: &mut Document, fiche: &Fiche, logo: Option<Image>) {
+fn entete(doc: &mut Document, fiche: &Fiche, logo: Option<IdImage>) {
     let ecole = &fiche.school;
     let mut gauche = Bloc::nouveau(3.0).ligne(&ecole.name, Style::sous_titre());
     let adresse = [ecole.address.as_deref(), ecole.commune.as_deref()]
@@ -200,7 +256,6 @@ fn entete(doc: &mut Document, fiche: &Fiche, logo: Option<Image>) {
         .ligne("FICHE DE PAIE", Style::titre().droite())
         .ligne(&fiche.number, Style::corps().droite())
         .ligne(&fiche.run.period_label, Style::corps().gras().droite());
-    let logo = logo.map(|logo| doc.ajouter_image(logo));
     doc.colonnes_avec_logo(logo, 36.0, 8.0, vec![gauche, droite]);
     doc.espace(5.0);
     doc.filet(0.6);
@@ -208,18 +263,21 @@ fn entete(doc: &mut Document, fiche: &Fiche, logo: Option<Image>) {
 }
 
 fn identite(doc: &mut Document, fiche: &Fiche) {
-    let contrat = match fiche.contract.end_date {
-        Some(fin) => format!(
-            "{}, du {} au {}",
-            fiche.contract.r#type,
-            date_lisible(fiche.contract.start_date),
-            date_lisible(fin)
-        ),
-        None => format!(
-            "{}, depuis le {}",
-            fiche.contract.r#type,
-            date_lisible(fiche.contract.start_date)
-        ),
+    let contrat = match &fiche.contract {
+        Some(contrat) => match contrat.end_date {
+            Some(fin) => format!(
+                "{}, du {} au {}",
+                contrat.r#type,
+                date_lisible(contrat.start_date),
+                date_lisible(fin)
+            ),
+            None => format!(
+                "{}, depuis le {}",
+                contrat.r#type,
+                date_lisible(contrat.start_date)
+            ),
+        },
+        None => "Aucun ce mois-là".into(),
     };
     let periode = format!(
         "du {} au {}",
@@ -231,20 +289,20 @@ fn identite(doc: &mut Document, fiche: &Fiche) {
         _ => "Non renseigné".into(),
     };
     let embauche = date_lisible(fiche.employee.hire_date);
-    doc.champs(
-        2,
-        &[
-            ("Employé", &fiche.employee.display_name),
-            ("Matricule", &fiche.employee.employee_number),
-            ("Fonction", &fiche.employee.function_title),
-            ("Embauche", &embauche),
-            ("Contrat", &contrat),
-            ("Période", &periode),
-            ("Jours sous contrat", &jours),
-            ("Devise", fiche.currency.code()),
-        ],
-        &Style::corps(),
-    );
+    let mut champs: Vec<(&str, &str)> = vec![
+        ("Employé", &fiche.employee.display_name),
+        ("Matricule", &fiche.employee.employee_number),
+        ("Fonction", &fiche.employee.function_title),
+        ("Embauche", &embauche),
+        ("Contrat", &contrat),
+        ("Période", &periode),
+    ];
+    // Sans contrat, il n'y a pas de jours à compter.
+    if fiche.contract.is_some() {
+        champs.push(("Jours sous contrat", &jours));
+    }
+    champs.push(("Devise", fiche.currency.code()));
+    doc.champs(2, &champs, &Style::corps());
     doc.espace(5.0);
 }
 
@@ -342,7 +400,7 @@ fn net(doc: &mut Document, fiche: &Fiche, reglement: &Reglement, montant: &impl 
                 "Équivalent : {} au taux de 1 {} pour {} {}, validé avec effet au {}.",
                 montant_lisible(fiche.totals.base_net_minor, fiche.base_currency),
                 taux.from_currency,
-                taux.rate.replace('.', ","),
+                taux_lisible(&taux.rate),
                 taux.to_currency,
                 date_lisible(taux.effective_at.date_naive()),
             ),
@@ -368,7 +426,33 @@ fn net(doc: &mut Document, fiche: &Fiche, reglement: &Reglement, montant: &impl 
         _ => "En attente de versement.".into(),
     };
     doc.paragraphe(&versement, &Style::corps());
+    if let Some(remise) = somme_remise(fiche, reglement) {
+        doc.paragraphe(&remise, &Style::corps().gras());
+    }
     doc.espace(5.0);
+}
+
+/// Les deux montants et le taux, quand la devise remise n'est pas celle du contrat
+/// (BR-PAY-08), puis ce que l'arrondi au billet a ajouté.
+fn somme_remise(fiche: &Fiche, reglement: &Reglement) -> Option<String> {
+    let devise: Devise = reglement.devise_remise.as_deref()?.parse().ok()?;
+    let taux = Taux::deserialize(reglement.taux.as_ref()?).ok()?;
+    let arrondi = match reglement.arrondi {
+        Some(ecart) if ecart > 0 => format!(
+            " Arrondi au billet supérieur : {} de plus.",
+            montant_lisible(ecart, devise)
+        ),
+        _ => String::new(),
+    };
+    Some(format!(
+        "Somme remise : {}, soit {} au taux de 1 {} pour {} {}, en vigueur le {}.{arrondi}",
+        montant_lisible(reglement.montant_remis?, devise),
+        montant_lisible(fiche.totals.net_minor, fiche.currency),
+        taux.from_currency,
+        taux_lisible(&taux.rate),
+        taux.to_currency,
+        date_lisible(taux.effective_at.date_naive()),
+    ))
 }
 
 fn contributions(doc: &mut Document, fiche: &Fiche, montant: &impl Fn(i64) -> String) {
@@ -418,7 +502,12 @@ fn mentions(doc: &mut Document, fiche: &Fiche) {
         ));
     }
     mentions.push(
-        "Montants établis d'après le contrat et les rubriques saisies par l'établissement.".into(),
+        if fiche.contract.is_some() {
+            "Montants établis d'après le contrat et les rubriques saisies par l'établissement."
+        } else {
+            "Somme convenue hors contrat, saisie par l'établissement."
+        }
+        .into(),
     );
     doc.reserver(20.0);
     doc.paragraphe(&mentions.join("\n"), &Style::mention());

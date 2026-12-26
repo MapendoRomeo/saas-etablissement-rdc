@@ -25,8 +25,8 @@ import {
 } from "@/components/ui/dialog";
 import type {
   CycleDetail,
-  Variable,
-  VariablesDuMois,
+  DecompteVariables,
+  PageDeVariables,
 } from "@/features/paie/types";
 import { useLecture } from "@/lib/api/requetes";
 import { formatDecimal, parseLocalizedNumber } from "@/lib/format";
@@ -34,32 +34,35 @@ import { formatDecimal, parseLocalizedNumber } from "@/lib/format";
 export const AIDE_JOURS_DE_TRAVAIL =
   "Un jour non payé vaut le salaire mensuel divisé par ce nombre.";
 
-export function useVariables(mois: string | null) {
-  return useLecture<VariablesDuMois>(mois ? "/payroll/variables" : null, {
-    parametres: { month: mois },
+/**
+ * Décompte d'un mois ; avec un cycle, sans les employés qu'il écarte. Le serveur
+ * compte tout le mois : la seule ligne demandée ne sert pas.
+ */
+export function useReprise(mois: string | null, cycle?: string) {
+  return useLecture<PageDeVariables>(mois ? "/payroll/variables" : null, {
+    parametres: { month: mois, run_id: cycle, page_size: 1 },
   });
 }
 
 /** « 3 absences et 2 lots d'heures seront repris » ; `null` s'il n'y a rien. */
-export function phraseReprise(variables: readonly Variable[]): string | null {
-  const quantites = variables.filter(({ kind }) => kind === "quantity");
-  const absences = variables.length - quantites.length;
-  if (variables.length === 0) return null;
-  const enHeures = quantites.every(({ component }) =>
-    component?.unit_label.startsWith("heure"),
-  );
+export function phraseReprise({
+  absences,
+  quantities,
+  hours,
+}: DecompteVariables): string | null {
+  if (absences + quantities === 0) return null;
   const s = (nombre: number) => (nombre > 1 ? "s" : "");
   const sujet = [
     absences > 0 && `${absences} absence${s(absences)}`,
-    quantites.length > 0 &&
-      (enHeures
-        ? `${quantites.length} lot${s(quantites.length)} d'heures`
-        : `${quantites.length} élément${s(quantites.length)} à l'unité`),
+    quantities > 0 &&
+      (hours === quantities
+        ? `${quantities} lot${s(quantities)} d'heures`
+        : `${quantities} élément${s(quantities)} à l'unité`),
   ]
     .filter(Boolean)
     .join(" et ");
-  const verbe = variables.length > 1 ? "seront" : "sera";
-  const accord = quantites.length > 0 ? "repris" : `reprise${s(absences)}`;
+  const verbe = absences + quantities > 1 ? "seront" : "sera";
+  const accord = quantities > 0 ? "repris" : `reprise${s(absences)}`;
   return `${sujet} ${verbe} ${accord}`;
 }
 
@@ -80,15 +83,12 @@ export function RappelVariables({
   surJours: () => void;
 }) {
   const mois = cycle.period_start.slice(0, 7);
-  const lecture = useVariables(mois);
+  const lecture = useReprise(mois, cycle.id);
   // Un échec ne cache rien : le calcul signale lui-même ce qui manque.
   if (!lecture.data) return null;
-  const ecartes = new Set(cycle.exclusions.map(({ employee }) => employee.id));
-  const reprises = lecture.data.items.filter(
-    ({ employee }) => !ecartes.has(employee.id),
-  );
-  const phrase = phraseReprise(reprises);
-  const absences = reprises.some(({ kind }) => kind === "absence");
+  const { summary } = lecture.data;
+  const phrase = phraseReprise(summary);
+  const absences = summary.absences > 0;
   return (
     <section
       aria-label="Absences et heures du mois"

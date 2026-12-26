@@ -22,10 +22,12 @@ use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::calcul::{
-    Anomalie, Assiette, Avance, Bulletin, Contrat, Employe, EtatContrat, Nature, NatureLigne,
-    Reglement, Remarque, Revision, Rubrique, Valeur, calculer,
+    Anomalie, Assiette, Avance, Bulletin, Contrat, Employe, EtatContrat, Exceptionnel, Nature,
+    NatureLigne, Reglement, Remarque, Revision, Rubrique, Valeur, calculer,
 };
-use crate::commun::{Controle, CorpsFacultatif, Identifiant, devise, taux_json};
+use crate::commun::{
+    Controle, CorpsFacultatif, Identifiant, devise, exiger_piece, regle_champ, taux_json,
+};
 use crate::cycles::{Cycle, representer, verrouiller};
 use crate::format::{date_lisible, libelle_mois};
 
@@ -68,8 +70,9 @@ struct LigneContrat {
     base_salary_minor: Option<i64>,
 }
 
-/// Personnel de la période : tout employé en poste, et tout employé parti dont
-/// un contrat recoupe le mois. Les employés écartés du cycle n'y sont pas.
+/// Personnel de la période : tout employé en poste, tout employé parti dont un
+/// contrat recoupe le mois, et qui reçoit un versement exceptionnel. Les employés
+/// écartés du cycle n'y sont pas.
 async fn charger_dossiers(
     op: &mut Operation<'_>,
     cycle: &Cycle,
@@ -89,6 +92,9 @@ async fn charger_dossiers(
            AND (c.id IS NOT NULL
                 OR (e.status IN ('active', 'on_leave', 'suspended') AND e.hire_date <= $3
                     AND (e.end_date IS NULL OR e.end_date >= $2))
+                OR EXISTS (SELECT 1 FROM payroll_run_inclusions y
+                            WHERE y.tenant_id = e.tenant_id AND y.payroll_run_id = $4
+                              AND y.employee_id = e.id)
                 OR EXISTS (SELECT 1 FROM payroll_items i
                              JOIN payroll_runs r
                                ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
@@ -118,6 +124,7 @@ async fn charger_dossiers(
     let mut avances = charger_avances(op, &employes, cycle).await?;
     let mut reglements = charger_reglements(op, racine).await?;
     let mut variables = charger_variables(op, cycle).await?;
+    let mut exceptionnels = charger_exceptionnels(op, cycle.id).await?;
 
     let mut dossiers: Vec<Dossier> = Vec::new();
     for ligne in lignes {
@@ -141,6 +148,7 @@ async fn charger_dossiers(
                     deja_regle: reglements.remove(&ligne.employee_id),
                     absences,
                     quantites,
+                    exceptionnel: exceptionnels.remove(&ligne.employee_id),
                 },
             });
         }
@@ -170,6 +178,36 @@ async fn charger_dossiers(
         }
     }
     Ok(dossiers)
+}
+
+/// Sommes convenues avec des personnes sans contrat ce mois-là, par employé.
+async fn charger_exceptionnels(
+    op: &mut Operation<'_>,
+    cycle: Uuid,
+) -> Result<HashMap<Uuid, Exceptionnel>, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let lignes: Vec<(Uuid, i64, String, String)> = sqlx::query_as(
+        "SELECT employee_id, amount_minor, currency, reason FROM payroll_run_inclusions
+         WHERE tenant_id = $1 AND payroll_run_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(cycle)
+    .fetch_all(&mut **op)
+    .await?;
+    lignes
+        .into_iter()
+        .map(|(employe, montant, code, motif)| {
+            let devise = devise(&code)?;
+            Ok((
+                employe,
+                Exceptionnel {
+                    montant,
+                    devise,
+                    motif,
+                },
+            ))
+        })
+        .collect()
 }
 
 async fn charger_revisions(
@@ -392,7 +430,7 @@ async fn charger_reglements(
         return Ok(HashMap::new());
     };
     let tenant_id = op.acteur.tenant_id();
-    let lignes: Vec<(Uuid, Uuid, String, i64)> = sqlx::query_as(
+    let lignes: Vec<(Uuid, Option<Uuid>, String, i64)> = sqlx::query_as(
         "SELECT DISTINCT ON (i.employee_id) i.employee_id, i.contract_id, i.currency,
                 i.gross_minor - i.deductions_minor
          FROM payroll_items i
@@ -690,8 +728,15 @@ fn constat_d_anomalie(dossier: &Dossier, anomalie: &Anomalie, cycle: &Cycle) -> 
         Anomalie::SansContrat => (
             "NO_CONTRACT",
             format!(
-                "Aucun contrat en vigueur en {mois}. Activez un contrat, ou écartez cet employé du \
-                 cycle avec un motif."
+                "Aucun contrat en vigueur en {mois}. Activez un contrat, écartez cet employé du \
+                 cycle avec un motif, ou versez-lui une somme exceptionnelle motivée."
+            ),
+        ),
+        Anomalie::ExceptionnelAvecContrat => (
+            "EXCEPTIONAL_WITH_CONTRACT",
+            format!(
+                "Un versement exceptionnel est prévu, mais cette personne a un contrat en {mois}. \
+                 Retirez-le : elle sera payée selon son contrat."
             ),
         ),
         Anomalie::ContratSuspendu => (
@@ -772,7 +817,9 @@ fn avertissements(
         constat(code, "warning", Some(dossier), message, montants)
     };
     let mut constats = Vec::new();
-    match dossier.statut.as_str() {
+    // Sans contrat ce mois-là, son statut ne change rien à la somme convenue.
+    let statut = bulletin.contrat.and(Some(dossier.statut.as_str()));
+    match statut.unwrap_or_default() {
         "suspended" => constats.push(avertir(
             "EMPLOYEE_SUSPENDED",
             "Employé suspendu mais sous contrat : vérifiez si son salaire reste dû, sinon \
@@ -791,6 +838,11 @@ fn avertissements(
     }
     for remarque in &bulletin.remarques {
         constats.push(match remarque {
+            Remarque::VersementExceptionnel { motif } => avertir(
+                "EXCEPTIONAL_PAYMENT",
+                format!("Versement exceptionnel, sans contrat ce mois-là. Motif : {motif}"),
+                Value::Null,
+            ),
             Remarque::Prorata { jours, sur } => avertir(
                 "PRORATED",
                 format!("Salaire de base proratisé : {jours} jours sous contrat sur {sur}."),
@@ -880,14 +932,31 @@ pub struct Saisie {
     version: Option<i64>,
     /// Remplace la liste des employés écartés ; absente, elle est conservée.
     exclusions: Option<Vec<Exclusion>>,
+    /// Versements exceptionnels ajoutés, ou remplacés pour la même personne. Jamais la
+    /// liste entière : l'écran n'en connaît ni les pièces ni les sommes qu'il masque.
+    #[serde(default)]
+    inclusions: Vec<Inclusion>,
+    /// Personnes dont le versement exceptionnel est retiré.
+    #[serde(default)]
+    withdrawn_inclusions: Vec<Uuid>,
     /// Jours de travail du mois ; absents, ceux du cycle sont conservés.
     working_days: Option<Decimal>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Exclusion {
+pub(crate) struct Exclusion {
     employee_id: Uuid,
     reason: String,
+}
+
+/// Somme versée à une personne sans contrat ce mois-là, avec son motif (BR-PAY-02).
+#[derive(Debug, Deserialize)]
+struct Inclusion {
+    employee_id: Uuid,
+    amount_minor: i64,
+    currency: Devise,
+    reason: String,
+    document_id: Option<Uuid>,
 }
 
 pub async fn calculer_cycle(
@@ -919,6 +988,8 @@ pub async fn calculer_cycle(
     if let Some(exclusions) = &saisie.exclusions {
         remplacer_exclusions(&mut op, id, exclusions).await?;
     }
+    retirer_inclusions(&mut op, id, &saisie.withdrawn_inclusions).await?;
+    inscrire_inclusions(&mut op, &cycle, &saisie.inclusions).await?;
     if let Some(jours) = saisie.working_days {
         let mut controle = Controle::default();
         controle.quantite("working_days", jours, cycle.periode()?.jours());
@@ -949,6 +1020,20 @@ pub async fn calculer_cycle(
     .bind(id)
     .fetch_all(&mut *op)
     .await?;
+    let exceptionnels: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT employee_id, reason FROM payroll_run_inclusions
+         WHERE tenant_id = $1 AND payroll_run_id = $2 ORDER BY created_at, employee_id",
+    )
+    .bind(acteur.tenant_id())
+    .bind(id)
+    .fetch_all(&mut *op)
+    .await?;
+    let nommer = |lignes: &[(Uuid, String)]| -> Vec<Value> {
+        lignes
+            .iter()
+            .map(|(employe, motif)| json!({ "employee_id": employe, "reason": motif }))
+            .collect()
+    };
     op.auditer(
         "payroll.run_calculated",
         "payroll_run",
@@ -962,9 +1047,8 @@ pub async fn calculer_cycle(
                 .filter(|constat| constat["severity"] == "blocking").count(),
             "exchange_rate_id": calcul.taux,
             "working_days": taux_json(cycle.working_days),
-            "exclusions": exclus.iter().map(|(employe, motif)| json!({
-                "employee_id": employe, "reason": motif,
-            })).collect::<Vec<_>>(),
+            "exclusions": nommer(&exclus),
+            "exceptional_payments": nommer(&exceptionnels),
         })),
     )
     .await?;
@@ -973,7 +1057,7 @@ pub async fn calculer_cycle(
     Ok(Json(corps).into_response())
 }
 
-async fn remplacer_exclusions(
+pub(crate) async fn remplacer_exclusions(
     op: &mut Operation<'_>,
     cycle: Uuid,
     exclusions: &[Exclusion],
@@ -1009,6 +1093,8 @@ async fn remplacer_exclusions(
             "exclusions : un des employés n'appartient pas à l'établissement.".into(),
         ]));
     }
+    // Écarter quelqu'un, c'est aussi ne plus lui verser de somme exceptionnelle.
+    retirer_inclusions(op, cycle, &employes).await?;
     // Conserve l'auteur et la date d'une exclusion inchangée.
     sqlx::query(
         "DELETE FROM payroll_run_exclusions x
@@ -1034,6 +1120,125 @@ async fn remplacer_exclusions(
     .bind(&employes)
     .bind(&motifs)
     .bind(user_id)
+    .execute(&mut **op)
+    .await?;
+    Ok(())
+}
+
+async fn retirer_inclusions(
+    op: &mut Operation<'_>,
+    cycle: Uuid,
+    employes: &[Uuid],
+) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    sqlx::query(
+        "DELETE FROM payroll_run_inclusions
+         WHERE tenant_id = $1 AND payroll_run_id = $2 AND employee_id = ANY($3)",
+    )
+    .bind(tenant_id)
+    .bind(cycle)
+    .bind(employes)
+    .execute(&mut **op)
+    .await?;
+    Ok(())
+}
+
+/// Une personne sous contrat ce mois-là reçoit une prime, pas un versement exceptionnel :
+/// ses retenues ne s'appliqueraient sinon qu'à moitié.
+async fn inscrire_inclusions(
+    op: &mut Operation<'_>,
+    cycle: &Cycle,
+    inclusions: &[Inclusion],
+) -> Result<(), ErreurApi> {
+    if inclusions.is_empty() {
+        return Ok(());
+    }
+    let (tenant_id, user_id) = (op.acteur.tenant_id(), op.acteur.user_id());
+    let mut controle = Controle::default();
+    let mut lignes = Vec::with_capacity(inclusions.len());
+    let mut employes: Vec<Uuid> = Vec::with_capacity(inclusions.len());
+    for (rang, inclusion) in inclusions.iter().enumerate() {
+        let champ = |nom: &str| format!("inclusions.{rang}.{nom}");
+        controle.montant(&champ("amount_minor"), inclusion.amount_minor, 1);
+        let motif = controle.texte(
+            &champ("reason"),
+            &inclusion.reason,
+            (5, 300),
+            "Expliquez cette somme en quelques mots.",
+        );
+        if employes.contains(&inclusion.employee_id) {
+            controle.refuser(&champ("employee_id"), "Cette personne figure deux fois.");
+        }
+        employes.push(inclusion.employee_id);
+        lignes.push(json!({
+            "employee_id": inclusion.employee_id, "amount_minor": inclusion.amount_minor,
+            "currency": inclusion.currency, "reason": motif, "document_id": inclusion.document_id,
+        }));
+    }
+    controle.conclure()?;
+    let connus: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT e.id, EXISTS (SELECT 1 FROM contracts c
+                               WHERE c.tenant_id = e.tenant_id AND c.employee_id = e.id
+                                 AND c.status IN ('active', 'suspended', 'ended', 'terminated')
+                                 AND c.start_date <= $4
+                                 AND (c.end_date IS NULL OR c.end_date >= $3))
+         FROM employees e WHERE e.tenant_id = $1 AND e.id = ANY($2)",
+    )
+    .bind(tenant_id)
+    .bind(&employes)
+    .bind(cycle.period_start)
+    .bind(cycle.period_end)
+    .fetch_all(&mut **op)
+    .await?;
+    for (rang, inclusion) in inclusions.iter().enumerate() {
+        let champ = format!("inclusions.{rang}.employee_id");
+        match connus.iter().find(|(id, _)| *id == inclusion.employee_id) {
+            None => {
+                return Err(ErreurApi::validation(vec![format!(
+                    "{champ} : Choisissez une personne de l'établissement."
+                )]));
+            }
+            Some((_, true)) => {
+                return Err(regle_champ(
+                    "PAYROLL_HAS_CONTRACT",
+                    &champ,
+                    "Cette personne a un contrat ce mois-là : ajoutez plutôt une prime à son \
+                     contrat.",
+                ));
+            }
+            Some((_, false)) => {}
+        }
+        exiger_piece(
+            op,
+            &format!("inclusions.{rang}.document_id"),
+            inclusion.document_id,
+        )
+        .await?;
+    }
+    retirer_inclusions(op, cycle.id, &employes).await?;
+    sqlx::query(
+        "INSERT INTO payroll_run_inclusions
+             (id, tenant_id, payroll_run_id, employee_id, amount_minor, currency, reason,
+              document_id, included_by)
+         SELECT gen_random_uuid(), $1, $2, n.employee_id, n.amount_minor, n.currency, n.reason,
+                n.document_id, $4
+         FROM jsonb_to_recordset($3) AS n(employee_id uuid, amount_minor bigint, currency text,
+              reason text, document_id uuid)",
+    )
+    .bind(tenant_id)
+    .bind(cycle.id)
+    .bind(Value::Array(lignes))
+    .bind(user_id)
+    .execute(&mut **op)
+    .await?;
+    // Verser une somme à quelqu'un, c'est ne plus l'écarter.
+    sqlx::query(
+        "DELETE FROM payroll_run_exclusions
+         WHERE tenant_id = $1 AND payroll_run_id = $2 AND employee_id = ANY($3)",
+    )
+    .bind(tenant_id)
+    .bind(cycle.id)
+    .bind(&employes)
     .execute(&mut **op)
     .await?;
     Ok(())

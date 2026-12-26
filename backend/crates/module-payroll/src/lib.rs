@@ -20,7 +20,9 @@ mod decision;
 mod fiche_pdf;
 mod fiches;
 mod format;
+mod historique;
 mod preparation;
+mod remise;
 mod rubriques;
 mod variables;
 mod versements;
@@ -38,6 +40,14 @@ pub fn routes() -> Router<AppState> {
             post(rubriques::appliquer),
         )
         .route("/api/v1/payroll/employees", get(contrats::employes))
+        .route(
+            "/api/v1/payroll/employees/{id}/payslips",
+            get(fiches::d_un_employe),
+        )
+        .route(
+            "/api/v1/payroll/employees/{id}/history",
+            get(historique::lire),
+        )
         .route(
             "/api/v1/payroll/contracts/{id}/components",
             get(contrats::rubriques).post(contrats::rattacher),
@@ -89,11 +99,24 @@ pub fn routes() -> Router<AppState> {
             post(decision::approuver),
         )
         .route("/api/v1/payroll/runs/{id}/pay", post(decision::verser))
+        .route(
+            "/api/v1/payroll/runs/{id}/payout",
+            get(remise::apercu_du_cycle),
+        )
+        .route(
+            "/api/v1/payroll/runs/{id}/payslips/pdf",
+            get(fiches::pdf_du_cycle),
+        )
+        .route("/api/v1/payroll/runs/{id}/close", post(decision::cloturer))
         .route("/api/v1/payroll/runs/{id}/cancel", post(cycles::annuler))
         .route("/api/v1/payroll/runs/{id}/correct", post(cycles::corriger))
         .route("/api/v1/payroll/me/payslips", get(fiches::miennes))
         .route("/api/v1/payroll/payslips/{id}", get(fiches::lire))
         .route("/api/v1/payroll/payslips/{id}/pdf", get(fiches::pdf))
+        .route(
+            "/api/v1/payroll/payslips/{id}/payout",
+            get(remise::apercu_de_la_fiche),
+        )
         .route(
             "/api/v1/payroll/payslips/{id}/payment",
             post(versements::verser),

@@ -22,6 +22,8 @@ export type StatutCycle =
   /** Versé, sauf des fiches dont le virement n'a pas abouti. */
   | "partially_paid"
   | "paid"
+  /** Versé en entier, puis clos : plus aucun versement ni échec. */
+  | "closed"
   | "cancelled"
   /** Cycle inverse approuvé : il a annulé l'original. */
   | "applied";
@@ -39,6 +41,14 @@ export type TotalDevise = {
   base_net_minor: Montant;
 };
 
+export type TauxDeChange = {
+  id: string;
+  from_currency: Currency;
+  to_currency: Currency;
+  rate: string;
+  effective_at: string;
+};
+
 export type Cycle = {
   id: string;
   period_label: string;
@@ -49,13 +59,7 @@ export type Cycle = {
   working_days: string | null;
   status: StatutCycle;
   base_currency: Currency;
-  exchange_rate: {
-    id: string;
-    from_currency: Currency;
-    to_currency: Currency;
-    rate: string;
-    effective_at: string;
-  } | null;
+  exchange_rate: TauxDeChange | null;
   employee_count: number;
   excluded_count: number;
   totals: TotalDevise[];
@@ -72,14 +76,18 @@ export type Cycle = {
   correction_reason: string | null;
   cancel_reason: string | null;
   approval_exception_reason: string | null;
+  /** Motif de l'auteur qui a versé lui-même, faute d'une troisième personne. */
+  payment_exception_reason: string | null;
   created_by: Auteur;
   approved_by: Auteur | null;
   paid_by: Auteur | null;
+  closed_by: Auteur | null;
   cancelled_by: Auteur | null;
   created_at: string;
   calculated_at: string | null;
   approved_at: string | null;
   paid_at: string | null;
+  closed_at: string | null;
   cancelled_at: string | null;
   /** Montants de chaque salarié (`salary.read`). */
   amounts_visible: boolean;
@@ -148,6 +156,39 @@ export type ActionCycle = {
   visible: boolean;
   allowed: boolean;
   reason: string | null;
+  /** L'auteur verse faute de troisième personne : un motif est exigé. */
+  exception?: boolean;
+};
+
+/** Ce qui est parti, par devise de contrat, devise remise et taux. */
+export type SommeRemise = {
+  contract_currency: Currency;
+  currency: Currency;
+  employee_count: number;
+  /** Dans la devise du contrat. */
+  net_minor: Montant;
+  /** Dans la devise remise. */
+  amount_minor: Montant;
+  /** Ajouté pour atteindre un billet qui existe. */
+  rounding_minor: Montant;
+  exchange_rate: TauxDeChange | null;
+};
+
+/** Ce que donnerait le versement dans une devise, calculé par l'API. */
+export type ApercuVersement = {
+  exchange_rate: TauxDeChange | null;
+  rounding_unit_minor: number | null;
+  totals: Omit<SommeRemise, "exchange_rate">[];
+};
+
+/** Somme versée à une personne sans contrat ce mois-là. */
+export type VersementExceptionnel = {
+  employee: EmployeRef;
+  amount_minor: Montant;
+  currency: Currency;
+  reason: string;
+  document_id: string | null;
+  included_by: Auteur;
 };
 
 export type Exclusion = {
@@ -160,6 +201,7 @@ export type CycleDetail = Cycle & {
   findings: Constat[];
   breakdown: PosteRepartition[];
   exclusions: Exclusion[];
+  exceptional_payments: VersementExceptionnel[];
   corrections: {
     id: string;
     period_label: string;
@@ -174,6 +216,7 @@ export type CycleDetail = Cycle & {
     document_id: string | null;
     recorded_at: string;
   } | null;
+  payouts: SommeRemise[];
   /** L'annulation demandée ou approuvée de ce cycle. */
   reversal: CyclePendant | null;
   /** Pour un cycle inverse : la paie qu'il annule. */
@@ -185,6 +228,7 @@ export type CycleDetail = Cycle & {
     | "pay"
     | "pay_payslip"
     | "fail_payslip"
+    | "close"
     | "cancel"
     | "correct",
     ActionCycle
@@ -216,6 +260,13 @@ export type Tentative = {
   recorded_at: string;
   failure_reason: string | null;
   failed_at: string | null;
+  /** Devise remise : pas toujours celle du contrat. */
+  currency: Currency;
+  amount_minor: Montant;
+  rounding_minor: Montant;
+  exchange_rate: TauxDeChange | null;
+  /** Motif de l'auteur du cycle qui a versé lui-même. */
+  exception_reason?: string | null;
 };
 
 export type FicheDeLigne = {
@@ -228,7 +279,8 @@ export type FicheDeLigne = {
 export type LignePaie = {
   id: string;
   employee: EmployeRef;
-  contract_id: string;
+  /** `null` : versement exceptionnel, sans contrat ce mois-là. */
+  contract_id: string | null;
   currency: Currency;
   days_covered: number | null;
   days_in_period: number | null;
@@ -297,6 +349,7 @@ export type RubriqueContrat = {
   amount_minor: Montant;
   currency: Currency;
   reason: string | null;
+  document_id: string | null;
   effective_from: string;
   effective_to: string | null;
   current: boolean;
@@ -313,13 +366,22 @@ export type Variable = {
   component: { id: string; name: string; unit_label: string } | null;
   quantity: string;
   reason: string | null;
+  document_id: string | null;
   /** Reprise par une paie approuvée ou versée : elle ne change plus. */
   locked: boolean;
   version: number;
 };
 
-export type VariablesDuMois = {
-  items: Variable[];
+/** Ce que contient un mois entier, quelles que soient la page et la recherche. */
+export type DecompteVariables = {
+  absences: number;
+  quantities: number;
+  /** Parmi les quantités, celles comptées en heures. */
+  hours: number;
+};
+
+export type PageDeVariables = PageApi<Variable> & {
+  summary: DecompteVariables;
   /** Paie du mois, si elle est préparée. */
   run: { id: string; status: StatutCycle } | null;
 };
@@ -342,6 +404,7 @@ export type Avance = {
   approved_at: string | null;
   cancel_reason: string | null;
   origin_run_id: string | null;
+  document_id: string | null;
   /** Rendu par l'employé lui-même, avec sa référence. */
   repayments: { amount_minor: Montant; reference: string; repaid_on: string }[];
   can_repay: boolean;
@@ -360,6 +423,7 @@ export type MaFiche = {
   /** Absente tant que le versement n'a pas abouti. */
   payment_date: string | null;
   correction: boolean;
+  generated_at: string;
 };
 
 export type Fiche = {
@@ -381,6 +445,55 @@ export type Fiche = {
     base_net_minor: number;
   };
   payment_status: EtatVersement;
-  payment: { date: string; method: string; reference: string } | null;
+  payment: {
+    date: string;
+    method: string;
+    reference: string;
+    /** Absente pour l'employé, et pour qui ne peut pas l'ouvrir. */
+    document_id: string | null;
+    /** Devise et somme remises, avec leur taux si ce ne sont pas celles du contrat. */
+    currency: Currency;
+    amount_minor: number;
+    rounding_minor: number;
+    exchange_rate: TauxDeChange | null;
+  } | null;
   cancelled_on: string | null;
+};
+
+/** Un mois de l'historique de paie d'un employé. */
+export type MoisDePaie = {
+  /** « 2026-12 » */
+  month: string;
+  pays: {
+    run_id: string;
+    period_label: string;
+    correction: boolean;
+    payslip_id: string | null;
+    number: string | null;
+    /** Absent tant que la paie, approuvée, n'est pas versée. */
+    payment_status: EtatVersement | null;
+    payment_date: string | null;
+    contract_type: string | null;
+    contract_start: string | null;
+    currency: Currency;
+    base_salary_minor: number;
+    gross_minor: number;
+    deductions_minor: number;
+    advances_minor: number;
+    /** Un correctif ne verse que l'écart avec cette somme. */
+    already_settled_minor: number;
+    overpaid_minor: number;
+    net_minor: number;
+    paid_currency: Currency;
+    paid_minor: number;
+  }[];
+  changes: {
+    kind: "contract_started" | "contract_ended" | "salary_changed";
+    date: string;
+    contract_type: string;
+    currency: Currency;
+    from_minor: number | null;
+    to_minor: number | null;
+    reason: string | null;
+  }[];
 };

@@ -4,7 +4,7 @@
  * ponctuels d'un mois. */
 
 import * as React from "react";
-import { CalendarX, Plus, Trash2 } from "lucide-react";
+import { CalendarX, FileText, Plus, Trash2 } from "lucide-react";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -36,7 +36,16 @@ import {
 } from "@/components/ui/dialog";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { MontantPaie, NATURES } from "@/features/paie/affichage";
-import { champsValeur, texteCalcul } from "@/features/paie/rubriques";
+import {
+  ChampPiece,
+  PieceOuverte,
+  pieceOptionnelle,
+} from "@/features/paie/piece";
+import {
+  champsValeur,
+  motifExige,
+  texteCalcul,
+} from "@/features/paie/rubriques";
 import type {
   EmployePaye,
   Rubrique,
@@ -58,16 +67,20 @@ const schemaRattachement = z.object({
   effective_from: dateRequise("Indiquez la date de début."),
   effective_to: dateOptionnelle(),
   reason: texteOptionnel(300),
+  document_id: pieceOptionnelle(),
   replace_current: z.boolean(),
 });
 
 function FormulaireRattachement({
   contrat,
+  nom,
   devise,
   rubriques,
   surFermeture,
 }: {
   contrat: string;
+  /** L'employé, pour nommer la pièce jointe. */
+  nom: string;
   devise: Currency;
   rubriques: Rubrique[];
   surFermeture: () => void;
@@ -81,6 +94,7 @@ function FormulaireRattachement({
       effective_from: `${aujourdhui().slice(0, 7)}-01`,
       effective_to: "",
       reason: "",
+      document_id: "",
       replace_current: false,
     },
   });
@@ -105,7 +119,14 @@ function FormulaireRattachement({
   return (
     <Formulaire
       formulaire={formulaire}
-      surEnvoi={rattacher.mutateAsync}
+      surEnvoi={async (saisie) => {
+        const manque = choisie && motifExige(choisie.kind, saisie.reason);
+        if (manque) {
+          formulaire.setError("reason", { message: manque });
+          return;
+        }
+        await rattacher.mutateAsync(saisie);
+      }}
       correspondances={{ amount_minor: "amount" }}
     >
       <ChampChoix
@@ -157,8 +178,18 @@ function FormulaireRattachement({
         nom="reason"
         libelle="Motif"
         aide="Il figure sur la fiche de paie."
-        facultatif
+        // Une contribution de l'employeur ne touche pas le net.
+        facultatif={choisie?.kind === "employer_contribution"}
         maxLength={300}
+      />
+      <ChampPiece
+        aide="Décision ou justificatif. Seules les personnes qui voient les salaires l'ouvrent."
+        rangement={{
+          type: "contract",
+          id: contrat,
+          titre: `${choisie?.name ?? "Rubrique de paie"}, ${nom}`,
+        }}
+        recherche={{ owner_type: "contract", owner_id: contrat }}
       />
       <ChampCase
         nom="replace_current"
@@ -238,6 +269,9 @@ function ListeRattachements({
 }) {
   const [aTerminer, setATerminer] = React.useState<RubriqueContrat | null>(null);
   const [aRetirer, setARetirer] = React.useState<RubriqueContrat | null>(null);
+  const [piece, setPiece] = React.useState<string | null>(null);
+  const fermerPiece = React.useCallback(() => setPiece(null), []);
+  const { souscrit } = usePermissions();
   const retirer = useEcriture<RubriqueContrat>({
     methode: "DELETE",
     chemin: ({ id }) => `/payroll/contracts/${contrat}/components/${id}`,
@@ -275,6 +309,16 @@ function ListeRattachements({
                 {rubrique.reason ? ` · ${rubrique.reason}` : ""}
               </p>
             </div>
+            {rubrique.document_id && souscrit("documents") ? (
+              <Button
+                variant="ghost"
+                size="icone"
+                aria-label={`Ouvrir la pièce de ${rubrique.component.name}`}
+                onClick={() => setPiece(rubrique.document_id)}
+              >
+                <FileText aria-hidden="true" className="size-4.5" />
+              </Button>
+            ) : null}
             {modifiable ? (
               <MenuActions
                 libelle={`Actions sur ${rubrique.component.name}`}
@@ -296,6 +340,7 @@ function ListeRattachements({
           </li>
         ))}
       </ul>
+      {piece ? <PieceOuverte id={piece} surFermeture={fermerPiece} /> : null}
       {aTerminer ? (
         <DialogueFin
           contrat={contrat}
@@ -362,6 +407,7 @@ function RubriquesDuContrat({
         {({ items }) => (
           <FormulaireRattachement
             contrat={contrat.id}
+            nom={employe.display_name}
             devise={contrat.currency}
             rubriques={items.filter(rattachable)}
             surFermeture={() => setAjout(false)}
@@ -435,6 +481,7 @@ export function OngletEmployes() {
           {
             cle: "name",
             titre: "Employé",
+            triable: true,
             rendu: (e) => (
               <span className="flex items-center gap-3">
                 <Initiales nom={e.display_name} />
@@ -445,12 +492,15 @@ export function OngletEmployes() {
           {
             cle: "function",
             titre: "Fonction",
+            triable: true,
             secondaire: true,
             rendu: (e) => e.function_title,
           },
           {
             cle: "salary",
             titre: "Salaire mensuel",
+            // Trier par un salaire masqué n'aurait aucun effet.
+            triable: consulte,
             alignement: "droite",
             mobile: "valeur",
             rendu: (e) =>

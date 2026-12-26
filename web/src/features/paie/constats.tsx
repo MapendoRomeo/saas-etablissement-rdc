@@ -32,6 +32,19 @@ const DANS_LE_CONTRAT = new Set([
   "ZERO_SALARY",
 ]);
 
+/** Avertissements dont le texte conseille d'écarter l'employé. */
+const A_ECARTER = new Set(["EMPLOYEE_SUSPENDED", "ZERO_SALARY"]);
+
+/** Ce que l'écran du cycle sait faire pour l'employé d'un constat. */
+export type ActionsDeConstat = {
+  ecarter: (employe: EmployeRef) => void;
+  /** Absent sans le droit de voir les salaires : la somme ne se relirait pas. */
+  verserSomme?: (employe: EmployeRef) => void;
+  retirerSomme: (employe: EmployeRef) => void;
+  /** Demande les jours de travail du mois, qui manquent à une absence. */
+  jours: () => void;
+};
+
 function lienDeCorrection(
   code: string,
   employe: EmployeRef,
@@ -67,12 +80,10 @@ function precision({ code, amounts }: Constat): string | null {
 
 function LigneConstat({
   constat,
-  surExclusion,
-  surJours,
+  actions,
 }: {
   constat: Constat;
-  surExclusion?: (employe: EmployeRef) => void;
-  surJours?: () => void;
+  actions?: ActionsDeConstat;
 }) {
   const bloquante = constat.severity === "blocking";
   const Icone = bloquante ? CircleAlert : TriangleAlert;
@@ -109,7 +120,7 @@ function LigneConstat({
         </p>
         {detail ? <p className="text-texte-2 tabular">{detail}</p> : null}
       </div>
-      {employee && surExclusion ? (
+      {employee && actions ? (
         <div className="flex flex-wrap gap-2">
           {lien ? (
             <Button asChild variant="ghost" size="sm">
@@ -122,15 +133,34 @@ function LigneConstat({
             </Button>
           ) : null}
           {constat.code === "WORKING_DAYS_REQUIRED" ? (
-            <Button variant="secondary" size="sm" onClick={surJours}>
+            <Button variant="secondary" size="sm" onClick={actions.jours}>
               Indiquer les jours de travail
             </Button>
           ) : null}
-          {bloquante ? (
+          {constat.code === "NO_CONTRACT" && actions.verserSomme ? (
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => surExclusion(employee)}
+              onClick={() => actions.verserSomme?.(employee)}
+              aria-label={`Verser une somme exceptionnelle à ${employee.display_name}`}
+            >
+              Verser une somme
+            </Button>
+          ) : null}
+          {constat.code === "EXCEPTIONAL_WITH_CONTRACT" ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => actions.retirerSomme(employee)}
+              aria-label={`Retirer le versement exceptionnel de ${employee.display_name}`}
+            >
+              Retirer le versement
+            </Button>
+          ) : bloquante || A_ECARTER.has(constat.code) ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => actions.ecarter(employee)}
               aria-label={`Écarter ${employee.display_name} de ce cycle`}
             >
               Écarter du cycle
@@ -144,14 +174,11 @@ function LigneConstat({
 
 export function SectionConstats({
   constats,
-  surExclusion,
-  surJours,
+  actions,
 }: {
   constats: readonly Constat[];
-  /** Absent : le cycle n'est plus modifiable par cet utilisateur. */
-  surExclusion?: (employe: EmployeRef) => void;
-  /** Demande les jours de travail du mois, qui manquent à une absence. */
-  surJours?: () => void;
+  /** Absentes : le cycle n'est plus modifiable par cet utilisateur. */
+  actions?: ActionsDeConstat;
 }) {
   const [tout, setTout] = React.useState(false);
   const bloquants = constats.filter(({ severity }) => severity === "blocking");
@@ -171,8 +198,7 @@ export function SectionConstats({
               <LigneConstat
                 key={rang}
                 constat={constat}
-                surExclusion={surExclusion}
-                surJours={surJours}
+                actions={actions}
               />
             ))}
           </ul>
@@ -185,7 +211,7 @@ export function SectionConstats({
               <LigneConstat
                 key={rang}
                 constat={constat}
-                surExclusion={surExclusion}
+                actions={actions}
               />
             ))}
           </ul>

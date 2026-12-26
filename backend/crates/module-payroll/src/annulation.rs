@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::commun::Etablissement;
 use crate::cycles::{Cycle, verrouiller};
 use crate::variables;
-use crate::versements;
+use crate::versements::{self, Suite};
 
 /// Demande d'annulation d'un cycle déjà verrouillé. Rend le cycle inverse.
 pub(crate) async fn demander(
@@ -256,6 +256,17 @@ pub(crate) async fn appliquer(
         })),
     )
     .await?;
+    // Approuvée mais jamais versée, une paie n'a encore donné aucune fiche.
+    let emises: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.id FROM payroll_items i
+         JOIN payslips f ON f.tenant_id = i.tenant_id AND f.payroll_item_id = i.id
+         WHERE i.tenant_id = $1 AND i.payroll_run_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(origine)
+    .fetch_all(&mut **op)
+    .await?;
+    versements::prevenir_employes(op, &cycle, &emises, Suite::Annulee).await?;
     op.notifier(
         &[inverse.created_by],
         &Notification {

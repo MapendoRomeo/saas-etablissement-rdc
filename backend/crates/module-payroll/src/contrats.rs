@@ -14,7 +14,8 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat,
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Filtres, Identifiant, Identifiants, Montants, introuvable, taux_json,
+    Controle, Filtres, Identifiant, Identifiants, Montants, exiger_piece, introuvable,
+    pieces_lisibles, taux_json,
 };
 use crate::rubriques::{refuser_a_l_unite, valeur_du_contrat};
 use crate::variables::{dernier_jour, premier_jour};
@@ -25,6 +26,11 @@ pub struct Recherche {
     /// « 2027-01 » : ajoute qui est parti, mais avait un contrat ce mois-là. Sa
     /// dernière paie a aussi des absences et des heures.
     month: Option<String>,
+    /// Ajoute qui a quitté l'école : une somme exceptionnelle peut encore lui revenir.
+    #[serde(default)]
+    include_left: bool,
+    /// `name`, `function`, `salary` ; `-` devant pour l'inverse.
+    sort: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -63,8 +69,62 @@ pub async fn employes(
         .map(normaliser)
         .filter(|q| !q.is_empty());
     let mois = filtres.month.as_deref().map(premier_jour).transpose()?;
-    let employes: Vec<EmployePaye> = sqlx::query_as(
-        "SELECT e.id, e.employee_number, e.function_title, e.status,
+    // Un classement par salaire dirait qui gagne le plus à qui ne voit pas les sommes.
+    let tri = filtres
+        .sort
+        .as_deref()
+        .filter(|tri| montants.visibles || !tri.ends_with("salary"));
+    let lire = |limite: i64, decalage: i64| {
+        sqlx::query_as(EMPLOYES)
+            .bind(acteur.tenant_id())
+            .bind(&recherche)
+            .bind(limite)
+            .bind(decalage)
+            .bind(mois)
+            .bind(mois.map(dernier_jour))
+            .bind(tri)
+            .bind(filtres.include_left)
+    };
+    let employes: Vec<EmployePaye> = lire(pagination.limite(), pagination.decalage())
+        .fetch_all(&mut *op)
+        .await?;
+    let total = match employes.first() {
+        Some(employe) => employe.total,
+        None if pagination.decalage() > 0 => {
+            let premiere: Option<EmployePaye> = lire(1, 0).fetch_optional(&mut *op).await?;
+            premiere.map_or(0, |employe| employe.total)
+        }
+        None => 0,
+    };
+    op.valider().await?;
+    let items: Vec<Value> = employes
+        .into_iter()
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "employee_number": e.employee_number,
+                "function_title": e.function_title,
+                "status": e.status,
+                "display_name": nom_affiche(&e.last_name, e.middle_name.as_deref(), &e.first_name),
+                "contract": e.contract_id.map(|id| json!({
+                    "id": id,
+                    "status": e.contract_status,
+                    "start_date": e.start_date,
+                    "end_date": e.end_date,
+                    "currency": e.currency,
+                    "salary_minor": montants.json(e.salary_minor),
+                })),
+                "components_count": e.components_count,
+                "advances_remaining_minor": montants.json(e.advances_minor),
+            })
+        })
+        .collect();
+    let mut corps = page(items, total, &pagination);
+    corps["amounts_visible"] = json!(montants.visibles);
+    Ok(Json(corps).into_response())
+}
+
+const EMPLOYES: &str = "SELECT e.id, e.employee_number, e.function_title, e.status,
                 p.last_name, p.middle_name, p.first_name,
                 c.id AS contract_id, c.status AS contract_status, c.start_date, c.end_date,
                 c.currency, coalesce(s.base_salary_minor, c.base_salary_minor) AS salary_minor,
@@ -91,6 +151,7 @@ pub async fn employes(
              ORDER BY r.effective_date DESC, r.created_at DESC LIMIT 1) s ON true
          WHERE e.tenant_id = $1
            AND (e.status NOT IN ('terminated', 'archived')
+                OR ($8 AND e.status = 'terminated')
                 OR EXISTS (SELECT 1 FROM contracts k
                             WHERE k.tenant_id = e.tenant_id AND k.employee_id = e.id
                               AND k.status IN ('active', 'suspended', 'ended', 'terminated')
@@ -98,45 +159,16 @@ pub async fn employes(
                               AND (k.end_date IS NULL OR k.end_date >= $5)))
            AND ($2::text IS NULL OR strpos(p.search_name, $2) > 0
                 OR strpos(lower(e.employee_number), $2) > 0)
-         ORDER BY p.search_name, e.employee_number
-         LIMIT $3 OFFSET $4",
-    )
-    .bind(acteur.tenant_id())
-    .bind(&recherche)
-    .bind(pagination.limite())
-    .bind(pagination.decalage())
-    .bind(mois)
-    .bind(mois.map(dernier_jour))
-    .fetch_all(&mut *op)
-    .await?;
-    op.valider().await?;
-    let total = employes.first().map_or(0, |employe| employe.total);
-    let items: Vec<Value> = employes
-        .iter()
-        .map(|e| {
-            json!({
-                "id": e.id,
-                "employee_number": e.employee_number,
-                "function_title": e.function_title,
-                "status": e.status,
-                "display_name": nom_affiche(&e.last_name, e.middle_name.as_deref(), &e.first_name),
-                "contract": e.contract_id.map(|id| json!({
-                    "id": id,
-                    "status": e.contract_status,
-                    "start_date": e.start_date,
-                    "end_date": e.end_date,
-                    "currency": e.currency,
-                    "salary_minor": montants.json(e.salary_minor),
-                })),
-                "components_count": e.components_count,
-                "advances_remaining_minor": montants.json(e.advances_minor),
-            })
-        })
-        .collect();
-    let mut corps = page(items, total, &pagination);
-    corps["amounts_visible"] = json!(montants.visibles);
-    Ok(Json(corps).into_response())
-}
+         ORDER BY CASE WHEN $7 = '-name' THEN p.search_name END DESC,
+                  CASE WHEN $7 = 'function' THEN e.function_title END,
+                  CASE WHEN $7 = '-function' THEN e.function_title END DESC,
+                  CASE WHEN $7 IN ('salary', '-salary') THEN c.currency END,
+                  CASE WHEN $7 = 'salary'
+                       THEN coalesce(s.base_salary_minor, c.base_salary_minor) END,
+                  CASE WHEN $7 = '-salary'
+                       THEN coalesce(s.base_salary_minor, c.base_salary_minor) END DESC NULLS LAST,
+                  p.search_name, e.employee_number
+         LIMIT $3 OFFSET $4";
 
 struct Contrat {
     id: Uuid,
@@ -201,6 +233,7 @@ struct Rattachement {
     percentage: Option<Decimal>,
     amount_minor: Option<i64>,
     reason: Option<String>,
+    document_id: Option<Uuid>,
     effective_from: NaiveDate,
     effective_to: Option<NaiveDate>,
     current: bool,
@@ -223,6 +256,7 @@ impl Rattachement {
             "amount_minor": self.amount_minor,
             "currency": devise,
             "reason": self.reason,
+            "document_id": self.document_id,
             "effective_from": self.effective_from,
             "effective_to": self.effective_to,
             "current": self.current,
@@ -239,12 +273,12 @@ async fn rattachements(
     id: Option<Uuid>,
 ) -> Result<Vec<Rattachement>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
-    Ok(sqlx::query_as(
+    let mut lignes: Vec<Rattachement> = sqlx::query_as(
         "SELECT k.id, k.component_id, s.code, s.name, s.kind, s.calculation_type, s.base,
                 coalesce(k.percentage, s.default_percentage) AS percentage,
                 coalesce(k.amount_minor, CASE WHEN s.currency = c.currency
                                               THEN s.default_amount_minor END) AS amount_minor,
-                k.reason, k.effective_from, k.effective_to,
+                k.reason, k.document_id, k.effective_from, k.effective_to,
                 (k.effective_from <= current_date
                  AND (k.effective_to IS NULL OR k.effective_to >= current_date)) AS current,
                 EXISTS (SELECT 1 FROM payroll_item_details d
@@ -267,7 +301,13 @@ async fn rattachements(
     .bind(contrat)
     .bind(id)
     .fetch_all(&mut **op)
-    .await?)
+    .await?;
+    let pieces = lignes.iter().filter_map(|ligne| ligne.document_id);
+    let lisibles = pieces_lisibles(op, pieces.collect()).await?;
+    for ligne in &mut lignes {
+        ligne.document_id = ligne.document_id.filter(|piece| lisibles.contains(piece));
+    }
+    Ok(lignes)
 }
 
 /// `GET /payroll/contracts/{id}/components` : réservé à `salary.read`, car
@@ -306,13 +346,16 @@ pub struct SaisieRattachement {
     amount_minor: Option<i64>,
     effective_from: NaiveDate,
     effective_to: Option<NaiveDate>,
+    /// Exigé d'une prime ou d'une retenue (FR-HR-007) : la fiche de paie l'imprime.
     reason: Option<String>,
+    document_id: Option<Uuid>,
     /// Termine la veille la valeur en cours de la même rubrique.
     #[serde(default)]
     replace_current: bool,
 }
 
 type ValeursCatalogue = (
+    String,
     String,
     String,
     Option<Decimal>,
@@ -331,19 +374,22 @@ pub async fn rattacher(
     let tenant_id = acteur.tenant_id();
     let contrat = contrat(&mut op, id).await?;
     let catalogue: Option<ValeursCatalogue> = sqlx::query_as(
-        "SELECT code, calculation_type, default_percentage, default_amount_minor, currency, active
+        "SELECT code, kind, calculation_type, default_percentage, default_amount_minor, currency,
+                active
          FROM salary_components WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant_id)
     .bind(saisie.component_id)
     .fetch_optional(&mut *op)
     .await?;
+    if let Some((_, _, calcul, ..)) = &catalogue {
+        refuser_a_l_unite(calcul)?;
+    }
     let mut controle = Controle::default();
-    let motif = saisie
-        .reason
-        .as_deref()
-        .map(|motif| controle.texte("reason", motif, (0, 300), ""))
-        .filter(|motif| !motif.is_empty());
+    let nature = catalogue
+        .as_ref()
+        .map_or("", |(_, nature, ..)| nature.as_str());
+    let motif = controler_motif(&mut controle, nature, saisie.reason.as_deref());
     if saisie
         .effective_to
         .is_some_and(|fin| fin < saisie.effective_from)
@@ -362,10 +408,10 @@ pub async fn rattacher(
         controle.refuser("component_id", "Choisissez une rubrique active.");
     }
     controle.conclure()?;
-    let Some((code, calcul, taux, montant, devise, _)) = catalogue else {
+    let Some((code, _, calcul, taux, montant, devise, _)) = catalogue else {
         return Err(introuvable());
     };
-    refuser_a_l_unite(&calcul)?;
+    exiger_piece(&mut op, "document_id", saisie.document_id).await?;
     let (taux, montant) = valeur_du_contrat(
         &calcul,
         &contrat.devise,
@@ -389,8 +435,8 @@ pub async fn rattacher(
     sqlx::query(
         "INSERT INTO contract_salary_components
              (id, tenant_id, contract_id, component_id, percentage, amount_minor, effective_from,
-              effective_to, reason, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+              effective_to, reason, created_by, document_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(rattachement)
     .bind(tenant_id)
@@ -402,6 +448,7 @@ pub async fn rattacher(
     .bind(saisie.effective_to)
     .bind(&motif)
     .bind(acteur.user_id())
+    .bind(saisie.document_id)
     .execute(&mut *op)
     .await
     .map_err(|err| {
@@ -427,6 +474,7 @@ pub async fn rattacher(
             "effective_to": saisie.effective_to,
             "replaced_current": saisie.replace_current,
             "reason": motif,
+            "document_id": saisie.document_id,
         })),
     )
     .await?;
@@ -437,6 +485,27 @@ pub async fn rattacher(
         .json(&contrat.devise);
     op.valider().await?;
     Ok((StatusCode::CREATED, Json(corps)).into_response())
+}
+
+/// Une prime et une retenue disent pourquoi ; une contribution de l'employeur ne touche
+/// pas le net, son libellé suffit.
+pub(crate) fn controler_motif(
+    controle: &mut Controle,
+    nature: &str,
+    motif: Option<&str>,
+) -> Option<String> {
+    let (minimum, manquant) = match nature {
+        "earning" => (3, "Indiquez pourquoi cette prime est versée."),
+        "deduction" => (3, "Indiquez pourquoi cette retenue est faite."),
+        _ => (0, ""),
+    };
+    let motif = controle.texte(
+        "reason",
+        motif.unwrap_or_default(),
+        (minimum, 300),
+        manquant,
+    );
+    Some(motif).filter(|motif| !motif.is_empty())
 }
 
 #[derive(Debug, Deserialize)]

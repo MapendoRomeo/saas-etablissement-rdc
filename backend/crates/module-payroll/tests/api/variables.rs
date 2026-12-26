@@ -5,7 +5,9 @@ use chrono::{Days, Months};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::outils::{CYCLES, Paie, RUBRIQUES, VARIABLES, codes, montants_visibles, uuid};
+use crate::outils::{
+    CYCLES, Paie, RUBRIQUES, VARIABLES, codes, garder_apercu, montants_visibles, uuid,
+};
 
 /// Heures à 5,00 USD.
 async fn heures(paie: &Paie) -> Uuid {
@@ -167,14 +169,7 @@ async fn les_absences_et_les_heures_du_mois_sont_reprises_jusqu_a_la_fiche() {
         .await;
     assert_eq!(statut, StatusCode::OK);
     assert!(octets.starts_with(b"%PDF-"));
-    // Contrôle à l'œil : `PAIE_APERCU=<dossier>` y dépose la fiche.
-    if let Some(dossier) = std::env::var_os("PAIE_APERCU") {
-        std::fs::write(
-            std::path::Path::new(&dossier).join("fiche-absences.pdf"),
-            &octets,
-        )
-        .expect("aperçu");
-    }
+    garder_apercu("fiche-absences.pdf", &octets);
     assert_eq!(paie.banc.audits("payroll.variable_saved").await, 3);
 }
 
@@ -907,4 +902,97 @@ async fn une_rubrique_a_l_unite_a_un_prix_une_unite_et_aucune_place_sur_un_contr
             "{champ}"
         );
     }
+}
+
+/// Une journée d'absence par ligne, écrite directement en base.
+async fn absences(paie: &Paie, employe: Uuid, nombre: i32) {
+    sqlx::query(
+        "INSERT INTO payroll_variables
+             (id, tenant_id, employee_id, month, kind, quantity, created_by)
+         SELECT gen_random_uuid(), $1, $2, $3, 'absence', 1, $4 FROM generate_series(1, $5)",
+    )
+    .bind(paie.banc.tenant)
+    .bind(employe)
+    .bind(paie.debut)
+    .bind(paie.comptable.user_id)
+    .bind(nombre)
+    .execute(&paie.banc.admin)
+    .await
+    .expect("absences");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_lignes_du_mois_se_lisent_page_par_page_et_se_comptent_toutes() {
+    let paie = Paie::nouvelle().await;
+    let (kabila, _) = paie.salarie("Kabila", 40_000).await;
+    let (mbuyi, _) = paie.salarie("Mbuyi", 60_000).await;
+    let ngoy = paie.employe("Ngoy", "Élodie", None).await;
+    paie.contrat(ngoy, 50_000, "USD").await;
+    absences(&paie, kabila, 60).await;
+    absences(&paie, mbuyi, 40).await;
+    absences(&paie, ngoy, 1).await;
+    let vacation = paie
+        .rubrique(json!({
+            "code": "VAC", "name": "Vacation", "kind": "earning", "calculation_type": "per_unit",
+            "default_amount_minor": 900, "currency": "USD", "unit_label": "vacation",
+        }))
+        .await;
+    for rubrique in [heures(&paie).await, vacation] {
+        paie.saisir(json!({
+            "employee_id": ngoy, "kind": "quantity", "component_id": rubrique, "quantity": 3,
+        }))
+        .await;
+    }
+
+    let chemin = format!("{VARIABLES}?month={}", paie.mois_saisi());
+    let toutes = paie.banc.parcourir(&chemin, &paie.comptable, 103).await;
+    let noms: Vec<&str> = toutes
+        .iter()
+        .filter_map(|ligne| ligne["employee"]["last_name"].as_str())
+        .collect();
+    assert!(noms.is_sorted(), "par ordre alphabétique");
+    assert_eq!((noms[0], noms[102]), ("Kabila", "Ngoy"));
+
+    // Le décompte porte sur le mois, pas sur ce que montre la page.
+    let mois = json!({ "absences": 101, "quantities": 2, "hours": 1 });
+    let seconde = paie.voir(&format!("{chemin}&page=2")).await;
+    assert_eq!(seconde["items"].as_array().map(Vec::len), Some(3));
+    assert_eq!(seconde["summary"], mois);
+    let matricule = toutes[102]["employee"]["employee_number"]
+        .as_str()
+        .expect("matricule");
+    for q in ["elodie%20ngoy", "%C3%89LODIE", matricule] {
+        let trouvees = paie.voir(&format!("{chemin}&q={q}")).await;
+        assert_eq!(trouvees["total"], 3, "{q}");
+        assert_eq!(trouvees["items"][0]["employee"]["id"], json!(ngoy), "{q}");
+        assert_eq!(trouvees["summary"], mois, "{q}");
+    }
+    let aucune = paie.voir(&format!("{chemin}&q=introuvable")).await;
+    assert_eq!(
+        (&aucune["total"], &aucune["items"], &aucune["summary"]),
+        (&json!(0), &json!([]), &mois)
+    );
+
+    // Ce qu'un cycle reprendra : sans l'employé qu'il écarte.
+    let cycle = paie.cycle().await;
+    let ecarte = json!([{ "employee_id": kabila, "reason": "Payé par une autre école" }]);
+    paie.calculer_avec(cycle, json!({ "exclusions": ecarte }))
+        .await;
+    let reprises = paie.voir(&format!("{chemin}&run_id={cycle}")).await;
+    assert_eq!(reprises["total"], 43);
+    assert_eq!(
+        reprises["summary"],
+        json!({ "absences": 41, "quantities": 2, "hours": 1 })
+    );
+    assert_eq!(paie.voir(&chemin).await["summary"], mois);
+
+    // Une autre école : ni ligne, ni décompte.
+    let (_, voisine) = paie.banc.autre_etablissement().await;
+    let (statut, corps) = paie.lire(&chemin, &voisine).await;
+    assert_eq!((statut, &corps["total"]), (StatusCode::OK, &json!(0)));
+    assert_eq!(
+        corps["summary"],
+        json!({ "absences": 0, "quantities": 0, "hours": 0 })
+    );
 }

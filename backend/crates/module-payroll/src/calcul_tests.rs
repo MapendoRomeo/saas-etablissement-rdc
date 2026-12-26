@@ -224,7 +224,8 @@ fn deux_contrats_successifs_paient_chaque_jour_une_seule_fois() {
         let bulletin = payer(vec![second.clone(), premier]);
         assert_eq!(bulletin.base, 40_000, "coupure au {fin}");
         assert_eq!(
-            bulletin.contrat, second.id,
+            bulletin.contrat,
+            Some(second.id),
             "le dernier contrat identifie la ligne"
         );
     }
@@ -688,7 +689,7 @@ fn une_absence_oubliee_devient_un_trop_percu_au_correctif() {
     let mut paye = employe(vec![permanent(40_000)]);
     paye.absences = vec![Decimal::TWO];
     paye.deja_regle = Some(Reglement {
-        contrat: Uuid::now_v7(),
+        contrat: Some(Uuid::now_v7()),
         devise: Devise::Usd,
         montant: 40_000,
     });
@@ -701,7 +702,7 @@ fn correctif(contrats: Vec<Contrat>, deja_regle: i64) -> Bulletin {
     let mut paye = employe(contrats);
     paye.avances = vec![avance("2026-11-02", 5_000)];
     paye.deja_regle = Some(Reglement {
-        contrat: Uuid::now_v7(),
+        contrat: Some(Uuid::now_v7()),
         devise: Devise::Usd,
         montant: deja_regle,
     });
@@ -738,4 +739,64 @@ fn un_trop_percu_est_chiffre_sans_net_negatif() {
 
     let sans_contrat = correctif(vec![], 40_000);
     assert_eq!((sans_contrat.brut, sans_contrat.trop_percu), (0, 40_000));
+}
+
+fn somme_convenue(montant: i64) -> Employe {
+    Employe {
+        exceptionnel: Some(Exceptionnel {
+            montant,
+            devise: Devise::Usd,
+            motif: "Surveillance des examens".into(),
+        }),
+        // Une avance en cours n'est pas retenue sur une somme convenue.
+        avances: vec![avance("2026-11-01", 5_000)],
+        ..Employe::default()
+    }
+}
+
+#[test]
+fn une_somme_exceptionnelle_part_telle_quelle_avec_son_motif() {
+    let bulletin = calculer(decembre(), &somme_convenue(12_500), false).expect("bulletin");
+    assert_eq!((bulletin.contrat, bulletin.net), (None, 12_500));
+    assert_eq!((bulletin.avances, bulletin.jours_couverts), (0, 0));
+    assert_eq!(bulletin.lignes.len(), 1);
+    assert_eq!(
+        bulletin.lignes[0].note.as_deref(),
+        Some("Surveillance des examens")
+    );
+    assert!(matches!(
+        bulletin.remarques.as_slice(),
+        [Remarque::VersementExceptionnel { .. }]
+    ));
+}
+
+#[test]
+fn un_correctif_ne_verse_que_l_ecart_d_une_somme_exceptionnelle() {
+    let mut employe = somme_convenue(15_000);
+    let regle = |montant| {
+        Some(Reglement {
+            contrat: None,
+            devise: Devise::Usd,
+            montant,
+        })
+    };
+    employe.deja_regle = regle(12_500);
+    let bulletin = calculer(decembre(), &employe, true).expect("bulletin");
+    assert_eq!((bulletin.net, bulletin.trop_percu), (2_500, 0));
+    employe.deja_regle = regle(18_000);
+    let bulletin = calculer(decembre(), &employe, true).expect("bulletin");
+    assert_eq!((bulletin.net, bulletin.trop_percu), (0, 3_000));
+    employe.deja_regle = regle(15_000);
+    let bulletin = calculer(decembre(), &employe, true).expect("bulletin");
+    assert!(!bulletin.a_regulariser());
+}
+
+#[test]
+fn une_somme_exceptionnelle_ne_double_pas_un_contrat() {
+    let mut employe = somme_convenue(12_500);
+    employe.contrats = vec![permanent(40_000)];
+    assert_eq!(
+        calculer(decembre(), &employe, false),
+        Err(vec![Anomalie::ExceptionnelAvecContrat])
+    );
 }

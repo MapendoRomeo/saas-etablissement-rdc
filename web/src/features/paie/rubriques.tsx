@@ -26,7 +26,7 @@ import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { MenuActions } from "@/components/patterns/menu-actions";
 import { SectionPage } from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
-import { Tableau } from "@/components/patterns/tableau";
+import { SOUS_LE_NOM, Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import {
@@ -36,6 +36,7 @@ import {
   texteMontant,
   texteTaux,
 } from "@/features/paie/affichage";
+import { ChampPiece, pieceOptionnelle } from "@/features/paie/piece";
 import type {
   ModeCalcul,
   NatureRubrique,
@@ -335,7 +336,19 @@ const schemaApplication = z.object({
   effective_from: dateRequise("Indiquez la date d'effet."),
   ...champsValeur,
   reason: texteOptionnel(300),
+  document_id: pieceOptionnelle(),
 });
+
+/** Une prime ou une retenue dit pourquoi (FR-HR-007) ; rend ce qui manque. */
+export const motifExige = (
+  nature: NatureRubrique,
+  motif: string | null,
+): string | null =>
+  nature === "employer_contribution" || (motif ?? "").length >= 3
+    ? null
+    : nature === "earning"
+      ? "Indiquez pourquoi cette prime est versée."
+      : "Indiquez pourquoi cette retenue est faite.";
 
 type ResultatApplication = {
   applied: number;
@@ -375,6 +388,7 @@ function FormulaireApplication({
       currency:
         rubrique.currency ?? (tenant.base_currency as Currency) ?? "USD",
       reason: "",
+      document_id: "",
     },
   });
   const appliquer = useEcriture<
@@ -382,9 +396,8 @@ function FormulaireApplication({
     ResultatApplication
   >({
     chemin: `/payroll/components/${rubrique.id}/apply`,
-    corps: ({ effective_from, percentage, amount, currency, reason }) => ({
-      effective_from,
-      reason,
+    corps: ({ percentage, amount, currency, ...saisie }) => ({
+      ...saisie,
       ...(fixe
         ? { amount_minor: enUniteMineure(amount, currency), currency }
         : { percentage }),
@@ -398,7 +411,14 @@ function FormulaireApplication({
   return (
     <Formulaire
       formulaire={formulaire}
-      surEnvoi={appliquer.mutateAsync}
+      surEnvoi={async (saisie) => {
+        const manque = motifExige(rubrique.kind, saisie.reason);
+        if (manque) {
+          formulaire.setError("reason", { message: manque });
+          return;
+        }
+        await appliquer.mutateAsync(saisie);
+      }}
       correspondances={{ amount_minor: "amount" }}
     >
       <p className="text-small text-texte-2">
@@ -432,8 +452,13 @@ function FormulaireApplication({
         nom="reason"
         libelle="Motif"
         aide="Il figure sur la fiche de paie."
-        facultatif
+        facultatif={rubrique.kind === "employer_contribution"}
         maxLength={300}
+      />
+      <ChampPiece
+        aide="La décision qui vaut pour tous. Seules les personnes qui voient les salaires l'ouvrent."
+        rangement={{ type: "school", id: null, titre: rubrique.name }}
+        recherche={{ owner_type: "school" }}
       />
       <ActionsFormulaire
         libelle="Appliquer aux contrats"
@@ -501,6 +526,7 @@ export function OngletRubriques() {
           {({ items, amounts_visible }) => (
             <Tableau
               legende="Rubriques de paie"
+              className={SOUS_LE_NOM}
               lignes={items}
               cle={(rubrique) => rubrique.id}
               colonnes={[
