@@ -5,6 +5,7 @@ use chrono::Days;
 use kernel::{Devise, Taux};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use socle::banc::{Compte, textes_du_pdf};
 
 use crate::commun::{Plateforme, aujourdhui, cle, texte, uuid};
 
@@ -124,8 +125,8 @@ async fn une_saisie_invalide_ou_sans_permission_ne_touche_pas_la_facture() {
         (StatusCode::UNPROCESSABLE_ENTITY, "PAYMENT_DATE_INVALID")
     );
 
-    // La facturation est séparée de l'administration (PRD § 9.2) : même le
-    // super administrateur ne la voit pas ; l'école ne voit que la sienne.
+    // La facturation est séparée de l'administration (PRD § 9.2) : le super
+    // administrateur la lit sans l'écrire ; l'école ne voit que la sienne.
     for compte in [&p.admin, &client.direction] {
         for (methode, chemin, corps) in [
             ("GET", FACTURES.to_string(), None),
@@ -138,7 +139,12 @@ async fn une_saisie_invalide_ou_sans_permission_ne_touche_pas_la_facture() {
             ),
         ] {
             let (statut, _) = p.banc.appeler(methode, &chemin, compte, corps).await;
-            assert_eq!(statut, StatusCode::FORBIDDEN, "{methode} {chemin}");
+            let attendu = if methode == "GET" && compte.user_id == p.admin.user_id {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(statut, attendu, "{methode} {chemin}");
         }
         let (statut, _) = p
             .banc
@@ -259,6 +265,23 @@ async fn un_reglement_en_francs_fige_le_taux_de_la_plateforme() {
         .await;
     assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(corps["details"].as_array().expect("détails").len(), 2);
+
+    // La liste s'arrête aux cinquante derniers, et le dit.
+    sqlx::query(
+        "INSERT INTO saas_exchange_rates (id, rate, effective_at, source, entered_by)
+         SELECT gen_random_uuid(), 1500 + n, TIMESTAMPTZ '2001-01-01' + make_interval(days => n),
+                'Archive', $1
+         FROM generate_series(1, 51) n",
+    )
+    .bind(p.comptable.user_id)
+    .execute(&p.banc.admin)
+    .await
+    .expect("anciens taux");
+    let (_, liste) = p.banc.appeler("GET", TAUX, &p.comptable, None).await;
+    assert_eq!(liste["limit"], 50);
+    let rendus = liste["items"].as_array().expect("taux");
+    assert_eq!(rendus.len(), 50);
+    assert_eq!(rendus[0]["rate"], "3000.00000000", "les plus récents");
 }
 
 #[tokio::test]
@@ -473,4 +496,170 @@ async fn la_liste_filtre_et_l_ecole_ne_voit_que_ses_factures() {
         )
         .await;
     assert_eq!(vides["total"], 0);
+}
+
+/// Factures et reçus imprimés (FR-SBS-003, UX-TNT-10) : l'école les siens, la plateforme
+/// tous, et personne d'autre.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn factures_et_recus_se_telechargent_des_deux_cotes() {
+    let p = Plateforme::nouvelle().await;
+    let client = p.client().await;
+    let voisine = p.client().await;
+    let offre = p.offre(json!({ "name": "Offre Essentielle" })).await;
+    p.abonner(&client, &offre, false).await;
+    let facture = p.factures(&client).await.remove(0);
+    let (statut, regle) = p.encaisser(&facture, &cle(), reglement(4_000, "USD")).await;
+    assert_eq!(statut, StatusCode::CREATED, "{regle}");
+    let (id, recu) = (
+        texte(&facture["id"]).to_string(),
+        texte(&regle["payment"]["id"]).to_string(),
+    );
+    let lire = async |chemin: &str, compte: &Compte| {
+        p.banc
+            .appeler_brut("GET", chemin, Some(compte), None, &[])
+            .await
+    };
+    for (cote, compte) in [
+        ("platform", &p.comptable),
+        ("platform", &p.admin),
+        ("subscriptions", &client.direction),
+    ] {
+        let (statut, entetes, pdf) =
+            lire(&format!("/api/v1/{cote}/invoices/{id}/pdf"), compte).await;
+        assert_eq!(statut, StatusCode::OK, "{cote}");
+        assert_eq!(entetes["content-type"], "application/pdf");
+        assert_eq!(
+            entetes["content-disposition"],
+            format!(
+                "inline; filename=\"facture-{}.pdf\"",
+                texte(&facture["number"])
+            )
+        );
+        let textes = textes_du_pdf(&pdf).join("\n");
+        for attendu in [
+            "FACTURE",
+            texte(&facture["number"]),
+            "École du banc",
+            "Abonnement Offre Essentielle",
+            "100,00\u{a0}USD",
+            texte(&regle["payment"]["receipt_number"]),
+            "Reste à régler : 60,00\u{a0}USD.",
+            "au taux de la plateforme le jour du",
+        ] {
+            assert!(textes.contains(attendu), "{attendu} : {textes}");
+        }
+        let (statut, _, pdf) = lire(&format!("/api/v1/{cote}/receipts/{recu}/pdf"), compte).await;
+        assert_eq!(statut, StatusCode::OK, "{cote}");
+        let textes = textes_du_pdf(&pdf).join("\n");
+        for attendu in [
+            "REÇU",
+            texte(&regle["payment"]["receipt_number"]),
+            "40,00\u{a0}USD",
+            "Virement, VIR-42",
+        ] {
+            assert!(textes.contains(attendu), "{attendu} : {textes}");
+        }
+    }
+    // Chaque remise est au journal de l'école concernée, qui distingue les siennes.
+    assert_eq!(p.audits(&client, "saas_invoice.downloaded").await, 4);
+    assert_eq!(
+        p.audits(&client, "subscription_invoice.downloaded").await,
+        2
+    );
+    // Un reçu téléchargé se retrouve avec sa facture.
+    let ressources: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT resource_id) FROM audit_events
+          WHERE tenant_id = $1 AND action LIKE '%\\_invoice.downloaded'",
+    )
+    .bind(client.id)
+    .fetch_one(&p.banc.admin)
+    .await
+    .expect("audit");
+    assert_eq!(ressources, 1);
+
+    // Ni l'école voisine, ni une facture prise pour un reçu.
+    for (chemin, compte, attendu) in [
+        (
+            format!("/api/v1/subscriptions/invoices/{id}/pdf"),
+            &voisine.direction,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/v1/subscriptions/receipts/{recu}/pdf"),
+            &voisine.direction,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/v1/subscriptions/receipts/{id}/pdf"),
+            &client.direction,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/v1/platform/invoices/{id}/pdf"),
+            &client.direction,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("/api/v1/platform/receipts/{}/pdf", uuid::Uuid::now_v7()),
+            &p.comptable,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (statut, _, _) = lire(&chemin, compte).await;
+        assert_eq!(statut, attendu, "{chemin}");
+    }
+
+    // Le site passe par un lien signé, comme pour les autres documents.
+    for (chemin, compte) in [
+        (
+            format!("/api/v1/subscriptions/receipts/{recu}/pdf"),
+            &client.direction,
+        ),
+        (format!("/api/v1/platform/invoices/{id}/pdf"), &p.comptable),
+    ] {
+        let (statut, lien) = p
+            .banc
+            .appeler(
+                "POST",
+                "/api/v1/downloads",
+                compte,
+                Some(json!({ "path": chemin })),
+            )
+            .await;
+        assert_eq!(statut, StatusCode::CREATED, "{lien}");
+        let (statut, _, pdf) = p
+            .banc
+            .appeler_brut("GET", texte(&lien["url"]), None, None, &[])
+            .await;
+        assert_eq!(statut, StatusCode::OK);
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    // Annulée par un avoir, la facture le dit en travers de la page.
+    let autre = p.factures(&voisine).await;
+    assert!(autre.is_empty());
+    p.abonner(&voisine, &offre, false).await;
+    let annulee = p.factures(&voisine).await.remove(0);
+    let (statut, _) = p
+        .banc
+        .appeler_avec(
+            "POST",
+            &format!("{FACTURES}/{}/credit-notes", texte(&annulee["id"])),
+            &p.comptable,
+            Some(json!({ "amount_minor": 10_000, "reason": "Erreur d'offre" })),
+            &[("idempotency-key", &cle())],
+        )
+        .await;
+    assert_eq!(statut, StatusCode::CREATED);
+    let chemin = format!(
+        "/api/v1/subscriptions/invoices/{}/pdf",
+        texte(&annulee["id"])
+    );
+    let (_, _, pdf) = lire(&chemin, &voisine.direction).await;
+    let textes = textes_du_pdf(&pdf).join("\n");
+    assert!(
+        textes.contains("ANNULÉE") && textes.contains("Erreur d'offre"),
+        "{textes}"
+    );
 }

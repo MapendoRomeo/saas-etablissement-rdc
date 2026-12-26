@@ -3,10 +3,10 @@
 /** Fiche d'un abonnement : conditions, modules, décisions et historique. */
 
 import * as React from "react";
+import Link from "next/link";
 import {
   Blocks,
   CirclePause,
-  CirclePlay,
   RefreshCw,
   Undo2,
   X,
@@ -47,6 +47,7 @@ import {
   type EvenementAbonnement,
   type OffresEtModules,
 } from "@/features/abonnements/types";
+import { libelleStatutTenant } from "@/features/plateforme/messages-plateforme";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import { formatDate, formatDateHeure } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
@@ -101,7 +102,16 @@ const DECISIONS: Record<
   },
 };
 
-const INVALIDE = [CHEMIN_ABONNEMENTS, "/platform/invoices", "/platform/plans"];
+const INVALIDE = [
+  CHEMIN_ABONNEMENTS,
+  "/platform/invoices",
+  "/platform/plans",
+  "/platform/tenants",
+  "/platform/overview",
+];
+
+/** Celles qui ferment l'école : l'avis que reçoit sa direction en donne le motif. */
+const MOTIF_ENVOYE: ReadonlySet<Decision> = new Set(["suspend", "cancel"]);
 
 const schemaDecision = z.object({ reason: motifRequis, quand: z.string() });
 
@@ -115,7 +125,8 @@ function FormulaireDecision({
   surFin: () => void;
 }) {
   const { bouton, consequence, succes } = DECISIONS[decision];
-  const auChoix = decision === "cancel" && abonnement.status !== "suspended";
+  const ouverte = abonnement.status !== "suspended";
+  const auChoix = decision === "cancel" && ouverte;
   const formulaire = useFormulaire({
     schema: schemaDecision,
     valeurs: { reason: "", quand: "fin" },
@@ -151,7 +162,12 @@ function FormulaireDecision({
         nom="reason"
         libelle="Motif"
         lignes={3}
-        aide="Inscrit au journal de l'établissement."
+        aide={
+          // Déjà fermée, l'école ne reçoit pas de second avis.
+          MOTIF_ENVOYE.has(decision) && ouverte
+            ? "Envoyé à la direction et au comptable de l'école, et inscrit à son journal."
+            : "Inscrit au journal de l'établissement."
+        }
       />
       <ActionsFormulaire libelle={bouton} surAnnulation={surFin} />
     </Formulaire>
@@ -290,7 +306,7 @@ function precisionEvenement(evenement: EvenementAbonnement): string {
 }
 
 /** Ce qui demande une décision, dit en tête de fiche. */
-function AlerteAbonnement({ abonnement }: { abonnement: Abonnement }) {
+export function AlerteAbonnement({ abonnement }: { abonnement: Abonnement }) {
   if (abonnement.status === "past_due" && abonnement.grace_until) {
     return (
       <Alerte
@@ -323,21 +339,97 @@ function AlerteAbonnement({ abonnement }: { abonnement: Abonnement }) {
   return null;
 }
 
-function Contenu({ abonnement }: { abonnement: Abonnement }) {
+/** Les gestes sur un abonnement en cours, et leur feuille : ici et sur la fiche de l'école. */
+export function useGestesAbonnement(abonnement: Abonnement) {
   const { peut } = usePermissions();
   const [panneau, setPanneau] = React.useState<Panneau | null>(null);
-  const catalogue = useLecture<OffresEtModules>("/platform/plans").data?.modules;
   const fermer = () => setPanneau(null);
   const { status } = abonnement;
-  const { libelle, ton, icone } = STATUTS_ABONNEMENT[status];
-  const enCours = !abonnement.ended_at;
-  const gerer = peut("saas.subscription.manage") && enCours;
+  const gerer = peut("saas.subscription.manage") && !abonnement.ended_at;
   const principale: Decision | null =
     status === "trial"
       ? "activate"
       : status === "suspended"
         ? "reactivate"
         : null;
+  const boutons = gerer ? (
+    <>
+      {principale ? (
+        <Button onClick={() => setPanneau(principale)}>
+          {DECISIONS[principale].bouton}
+        </Button>
+      ) : null}
+      <MenuActions
+        contour
+        libelle="Autres actions sur l'abonnement"
+        actions={[
+          {
+            libelle: "Changer d'offre",
+            icone: RefreshCw,
+            surChoix: () => setPanneau("plan"),
+          },
+          {
+            libelle: "Modifier les modules",
+            icone: Blocks,
+            surChoix: () => setPanneau("modules"),
+          },
+          status !== "suspended" &&
+            abonnement.cancellation_requested_at !== null && {
+              libelle: "Annuler la résiliation",
+              icone: Undo2,
+              surChoix: () => setPanneau("resume"),
+            },
+          status !== "suspended" && {
+            libelle: "Suspendre",
+            icone: CirclePause,
+            destructive: true,
+            surChoix: () => setPanneau("suspend"),
+          },
+          (abonnement.cancellation_requested_at === null ||
+            status === "suspended") && {
+            libelle: "Résilier",
+            icone: X,
+            destructive: true,
+            surChoix: () => setPanneau("cancel"),
+          },
+        ]}
+      />
+    </>
+  ) : null;
+  const feuille = (
+    <Sheet open={panneau !== null} onOpenChange={(v) => !v && fermer()}>
+      <SheetContent
+        titre={
+          panneau === "plan" || panneau === "modules"
+            ? TITRES[panneau]
+            : panneau
+              ? DECISIONS[panneau].titre
+              : ""
+        }
+        description={abonnement.tenant.name}
+      >
+        {panneau === "plan" ? (
+          <FormulaireChangementOffre abonnement={abonnement} surFin={fermer} />
+        ) : panneau === "modules" ? (
+          <FormulaireModules abonnement={abonnement} surFin={fermer} />
+        ) : panneau ? (
+          <FormulaireDecision
+            abonnement={abonnement}
+            decision={panneau}
+            surFin={fermer}
+          />
+        ) : null}
+      </SheetContent>
+    </Sheet>
+  );
+  return { boutons, feuille };
+}
+
+function Contenu({ abonnement }: { abonnement: Abonnement }) {
+  const { peut } = usePermissions();
+  const catalogue = useLecture<OffresEtModules>("/platform/plans").data?.modules;
+  const { boutons, feuille } = useGestesAbonnement(abonnement);
+  const { libelle, ton, icone } = STATUTS_ABONNEMENT[abonnement.status];
   return (
     <>
       <EntetePage
@@ -352,52 +444,7 @@ function Contenu({ abonnement }: { abonnement: Abonnement }) {
             libelle
           )
         }
-        actions={
-          gerer ? (
-            <>
-              {principale ? (
-                <Button onClick={() => setPanneau(principale)}>
-                  {DECISIONS[principale].bouton}
-                </Button>
-              ) : null}
-              <MenuActions
-                contour
-                libelle="Autres actions sur l'abonnement"
-                actions={[
-                  {
-                    libelle: "Changer d'offre",
-                    icone: RefreshCw,
-                    surChoix: () => setPanneau("plan"),
-                  },
-                  {
-                    libelle: "Modifier les modules",
-                    icone: Blocks,
-                    surChoix: () => setPanneau("modules"),
-                  },
-                  status !== "suspended" &&
-                    abonnement.cancellation_requested_at !== null && {
-                      libelle: "Annuler la résiliation",
-                      icone: Undo2,
-                      surChoix: () => setPanneau("resume"),
-                    },
-                  status !== "suspended" && {
-                    libelle: "Suspendre",
-                    icone: status === "active" ? CirclePause : CirclePlay,
-                    destructive: true,
-                    surChoix: () => setPanneau("suspend"),
-                  },
-                  (abonnement.cancellation_requested_at === null ||
-                    status === "suspended") && {
-                    libelle: "Résilier",
-                    icone: X,
-                    destructive: true,
-                    surChoix: () => setPanneau("cancel"),
-                  },
-                ]}
-              />
-            </>
-          ) : null
-        }
+        actions={boutons}
       />
       <AlerteAbonnement abonnement={abonnement} />
       <Conditions abonnement={abonnement} />
@@ -406,15 +453,21 @@ function Contenu({ abonnement }: { abonnement: Abonnement }) {
           elements={[
             { libelle: "Début", valeur: formatDate(abonnement.start_date) },
             {
-              libelle: "Statut de l'établissement",
-              valeur:
-                abonnement.tenant.status === "active"
-                  ? "Actif"
-                  : abonnement.tenant.status === "suspended"
-                    ? "Suspendu"
-                    : abonnement.tenant.status === "archived"
-                      ? "Archivé"
-                      : "En configuration",
+              libelle: "École",
+              valeur: peut("saas.tenant.read") ? (
+                <Link
+                  href={`/plateforme/etablissements/${abonnement.tenant.id}`}
+                  className="text-action underline-offset-4 hover:underline"
+                >
+                  {abonnement.tenant.name}
+                </Link>
+              ) : (
+                abonnement.tenant.name
+              ),
+            },
+            {
+              libelle: "État de l'école",
+              valeur: libelleStatutTenant(abonnement.tenant.status),
             },
             {
               libelle: "Modules ouverts",
@@ -446,10 +499,12 @@ function Contenu({ abonnement }: { abonnement: Abonnement }) {
             },
             {
               cle: "auteur",
-              titre: "Origine",
-              secondaire: true,
+              titre: "Décidé par",
+              mobile: "precision",
               rendu: (evenement) =>
-                evenement.automatic ? "Échéance automatique" : "Plateforme",
+                evenement.automatic
+                  ? "Échéance automatique"
+                  : (evenement.actor ?? "Compte inconnu"),
             },
             {
               cle: "date",
@@ -460,30 +515,7 @@ function Contenu({ abonnement }: { abonnement: Abonnement }) {
           ]}
         />
       </SectionPage>
-      <Sheet open={panneau !== null} onOpenChange={(v) => !v && fermer()}>
-        <SheetContent
-          titre={
-            panneau === "plan" || panneau === "modules"
-              ? TITRES[panneau]
-              : panneau
-                ? DECISIONS[panneau].titre
-                : ""
-          }
-          description={abonnement.tenant.name}
-        >
-          {panneau === "plan" ? (
-            <FormulaireChangementOffre abonnement={abonnement} surFin={fermer} />
-          ) : panneau === "modules" ? (
-            <FormulaireModules abonnement={abonnement} surFin={fermer} />
-          ) : panneau ? (
-            <FormulaireDecision
-              abonnement={abonnement}
-              decision={panneau}
-              surFin={fermer}
-            />
-          ) : null}
-        </SheetContent>
-      </Sheet>
+      {feuille}
     </>
   );
 }

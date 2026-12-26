@@ -20,6 +20,22 @@ export function messageErreurProvisionnement(code: string): string {
   }
 }
 
+/** Renvoi de l'invitation du premier administrateur (US-05-01). */
+export function messageErreurInvitation(code: string): string {
+  switch (code) {
+    case "OWNER_ALREADY_ACTIVE":
+      return "Cet établissement a déjà un propriétaire : c'est à lui d'inviter ses utilisateurs.";
+    case "TENANT_STATE_INVALID":
+      return "Cet établissement est fermé : personne ne pourrait accepter l'invitation.";
+    case "VALIDATION_ERROR":
+      return "Cette adresse n'est pas valide.";
+    case "FORBIDDEN":
+      return "Vous n'avez pas la permission de plateforme requise pour inviter cet administrateur.";
+    default:
+      return messageErreurCycleVie(code);
+  }
+}
+
 /** Libellé français d'un statut d'établissement (US-05-02). */
 export function libelleStatutTenant(statut: string): string {
   switch (statut) {

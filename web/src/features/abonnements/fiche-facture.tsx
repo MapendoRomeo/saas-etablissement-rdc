@@ -28,6 +28,7 @@ import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { StatusBadge } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { BoutonPdf } from "@/features/abonnements/bouton-pdf";
 import { DetailFacture } from "@/features/abonnements/detail-facture";
 import { EchecEcriture } from "@/features/abonnements/echec-ecriture";
 import { CHEMIN_FACTURES } from "@/features/abonnements/factures";
@@ -55,7 +56,13 @@ import {
 } from "@/lib/format";
 import { usePermissions } from "@/lib/session";
 
-const INVALIDE = [CHEMIN_FACTURES, "/platform/subscriptions"];
+const INVALIDE = [
+  CHEMIN_FACTURES,
+  "/platform/subscriptions",
+  "/platform/tenants",
+  "/platform/overview",
+  "/platform/reports/result",
+];
 
 const schemaReglement = z
   .object({
@@ -312,7 +319,17 @@ function Contenu({ facture }: { facture: FactureARegler }) {
         }
       />
       <EchecEcriture erreur={reemettre.error} />
-      <DetailFacture facture={facture} />
+      <DetailFacture
+        facture={facture}
+        racine="/platform"
+        commandes={
+          <BoutonPdf
+            chemin={`${CHEMIN_FACTURES}/${facture.id}/pdf`}
+            nomFichier={`facture-${facture.number}.pdf`}
+            libelle="Télécharger la facture"
+          />
+        }
+      />
       <Sheet open={panneau !== null} onOpenChange={(v) => !v && fermer()}>
         <SheetContent
           titre={

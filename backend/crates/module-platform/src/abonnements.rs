@@ -32,12 +32,14 @@ const STATUTS: &[&str] = &[
     "expired",
 ];
 const TRANSITIONS: &[&str] = &["activate", "suspend", "reactivate", "cancel", "resume"];
+const TRIS: &[&str] = &["tenant", "plan", "students", "period_end"];
 
 #[derive(Debug, Deserialize)]
 pub struct Filtres {
     status: Option<String>,
     alert: Option<String>,
     q: Option<String>,
+    sort: Option<String>,
 }
 
 /// Liste paginée, abonnements en cours par défaut, échéance la plus proche en
@@ -62,14 +64,16 @@ pub async fn lister(
         "alert",
         "alerte inconnue.",
     );
+    let tri = anomalies.tri(filtres.sort.as_deref(), TRIS);
     anomalies.verifier()?;
     let mut corps = op
         .appeler(
-            sqlx::query_scalar("SELECT saas_lister_abonnements($1, $2, $3, $4, $5, $6)")
+            sqlx::query_scalar("SELECT saas_lister_abonnements($1, $2, $3, $4, $5, $6, $7)")
                 .bind(acteur.user_id())
                 .bind(statut)
                 .bind(alerte)
                 .bind(non_vide(filtres.q.as_deref()))
+                .bind(tri)
                 .bind(pagination.limite())
                 .bind(pagination.decalage()),
         )

@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
+edition.workspace = true
+iam.workspace = true
 kernel.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true

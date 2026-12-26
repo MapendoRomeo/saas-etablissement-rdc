@@ -24,10 +24,12 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useEcheances } from "@/features/abonnements/abonnements";
 import {
   apparenceFacture,
+  type EncaisseDevise,
   type FacturePlateforme,
   type TauxPlateforme,
   type TotalDevise,
 } from "@/features/abonnements/types";
+import { FiltrePose } from "@/features/plateforme/filtre-pose";
 import { useEcriture, useLecture, type PageApi } from "@/lib/api/requetes";
 import {
   formatDate,
@@ -43,6 +45,8 @@ export const CHEMIN_TAUX = `${CHEMIN_FACTURES}/exchange-rates`;
 export type TauxEtHistorique = {
   current: TauxPlateforme | null;
   items: TauxPlateforme[];
+  /** Taux rendus au plus, les derniers d'abord. */
+  limit: number;
 };
 
 export function StatutFactureLigne({
@@ -107,6 +111,19 @@ const COLONNES_SUITE: readonly Colonne<FacturePlateforme>[] = [
 /** Colonnes d'une facture vue par l'établissement lui-même. */
 export const COLONNES_FACTURE = [COLONNE_NUMERO, ...COLONNES_SUITE];
 
+/** Celles que l'API sait trier, côté plateforme. */
+const TRIABLES = new Set(["number", "tenant", "due_date", "amount", "balance"]);
+
+const COLONNE_ECOLE: Colonne<FacturePlateforme> = {
+  cle: "tenant",
+  titre: "Établissement",
+  rendu: (f) => f.tenant.name,
+};
+
+const COLONNES_PLATEFORME = [COLONNE_NUMERO, COLONNE_ECOLE, ...COLONNES_SUITE].map(
+  (colonne) => ({ ...colonne, triable: TRIABLES.has(colonne.cle) }),
+);
+
 const schemaTaux = z.object({
   rate: decimalRequis("Indiquez le nombre de francs pour un dollar.", 9_999_999),
   source: texteRequis("Indiquez d'où vient ce taux.", 120),
@@ -158,27 +175,39 @@ export function PanneauTaux({ surFin }: { surFin: () => void }) {
             </p>
           }
         >
-          {({ items }) => (
-            <Tableau
-              legende="Taux de change de la plateforme"
-              lignes={items}
-              cle={(taux) => taux.id}
-              colonnes={[
-                {
-                  cle: "date",
-                  titre: "Date d'effet",
-                  rendu: (taux) => formatDateHeure(taux.effective_at),
-                },
-                { cle: "source", titre: "Source", rendu: (taux) => taux.source },
-                {
-                  cle: "rate",
-                  titre: "1 USD",
-                  alignement: "droite",
-                  mobile: "valeur",
-                  rendu: (taux) => `${formatDecimal(taux.rate)} CDF`,
-                },
-              ]}
-            />
+          {({ items, limit }) => (
+            <div className="flex flex-col gap-3">
+              <Tableau
+                legende="Taux de change de la plateforme"
+                lignes={items}
+                cle={(taux) => taux.id}
+                colonnes={[
+                  {
+                    cle: "date",
+                    titre: "Date d'effet",
+                    rendu: (taux) => formatDateHeure(taux.effective_at),
+                  },
+                  {
+                    cle: "source",
+                    titre: "Source",
+                    rendu: (taux) => taux.source,
+                  },
+                  {
+                    cle: "rate",
+                    titre: "1 USD",
+                    alignement: "droite",
+                    mobile: "valeur",
+                    rendu: (taux) => `${formatDecimal(taux.rate)} CDF`,
+                  },
+                ]}
+              />
+              {items.length >= limit ? (
+                <p className="text-small text-texte-2">
+                  Seuls les {limit} derniers taux sont affichés. Un règlement
+                  garde le sien, même plus ancien.
+                </p>
+              ) : null}
+            </div>
           )}
         </EtatLecture>
       </SectionPage>
@@ -186,35 +215,43 @@ export function PanneauTaux({ surFin }: { surFin: () => void }) {
   );
 }
 
-function contexteTotaux(totaux: TotalDevise[] | undefined) {
-  if (!totaux) return undefined;
-  if (totaux.length === 0) return "Aucune somme en attente.";
+function contexteTotaux(page: PageFactures | undefined) {
+  if (!page) return undefined;
+  const { currency_totals: totaux, collected: encaisse } = page;
   // Une somme par devise : on n'additionne jamais des dollars et des francs.
-  return totaux.flatMap(({ currency, outstanding_minor, overdue_minor }) => [
-    `${formatMontant(outstanding_minor, currency)} à recevoir`,
-    overdue_minor > 0
-      ? `dont ${formatMontant(overdue_minor, currency)} en retard`
-      : null,
-  ]);
+  return [
+    ...(totaux.length === 0
+      ? ["Aucune somme en attente"]
+      : totaux.flatMap(({ currency, outstanding_minor, overdue_minor }) => [
+          `${formatMontant(outstanding_minor, currency)} à recevoir`,
+          overdue_minor > 0
+            ? `dont ${formatMontant(overdue_minor, currency)} en retard`
+            : null,
+        ])),
+    ...encaisse.map(
+      ({ currency, amount_minor }) =>
+        `${formatMontant(amount_minor, currency)} encaissés ce mois-ci`,
+    ),
+  ];
 }
+
+type PageFactures = PageApi<FacturePlateforme> & {
+  currency_totals: TotalDevise[];
+  collected: EncaisseDevise[];
+};
 
 export function EcranFactures() {
   const { peut } = usePermissions();
   const [taux, setTaux] = React.useState(false);
   const echeances = useEcheances();
   const liste = useListe<FacturePlateforme>(CHEMIN_FACTURES, {
-    filtres: ["status", "overdue"],
+    filtres: ["status", "overdue", "tenant_id"],
   });
-  const totaux = (
-    liste.lecture.data as
-      | (PageApi<FacturePlateforme> & { currency_totals: TotalDevise[] })
-      | undefined
-  )?.currency_totals;
   return (
     <CorpsPage>
       <EntetePage
         titre="Facturation"
-        contexte={contexteTotaux(totaux)}
+        contexte={contexteTotaux(liste.lecture.data as PageFactures | undefined)}
         actions={
           // Au téléphone, le second bouton passe à la ligne.
           <div className="flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2">
@@ -227,6 +264,13 @@ export function EcranFactures() {
         }
       />
       {echeances.echec}
+      {liste.valeurs.tenant_id ? (
+        <FiltrePose
+          libelle="École"
+          valeur={liste.lecture.data?.items[0]?.tenant.name ?? "celle choisie"}
+          surRetrait={() => liste.modifier({ tenant_id: null })}
+        />
+      ) : null}
       <TableauListe
         liste={liste}
         legende="Factures de la plateforme"
@@ -251,15 +295,7 @@ export function EcranFactures() {
         ]}
         cle={(facture) => facture.id}
         href={(facture) => `/plateforme/factures/${facture.id}`}
-        colonnes={[
-          COLONNE_NUMERO,
-          {
-            cle: "tenant",
-            titre: "Établissement",
-            rendu: (facture) => facture.tenant.name,
-          },
-          ...COLONNES_SUITE,
-        ]}
+        colonnes={COLONNES_PLATEFORME}
         vide={
           <EmptyState
             title="Aucune facture n'a encore été émise."

@@ -35,6 +35,7 @@ import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { EchecEcriture } from "@/features/abonnements/echec-ecriture";
+import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import {
   STATUTS_ACCES,
   formatDuree,
@@ -48,6 +49,12 @@ export const CHEMIN_SUPPORT = "/platform/support";
 
 const DUREES = [30, 60, 120, 240, 480];
 
+/** Celles que la plateforme accepte ; au moins une, même sous la demi-heure. */
+export function dureesAdmises(plafond: number): number[] {
+  const admises = DUREES.filter((minutes) => minutes <= plafond);
+  return admises.length > 0 ? admises : [plafond];
+}
+
 const schemaDemande = z.object({
   tenant_id: choixRequis("Choisissez l'établissement."),
   ticket: texteRequis("Indiquez le numéro du ticket.", 60),
@@ -59,7 +66,14 @@ const schemaDemande = z.object({
   duration_minutes: choixRequis("Choisissez la durée."),
 });
 
-function FormulaireDemande({ surFin }: { surFin: () => void }) {
+function FormulaireDemande({
+  plafond,
+  surFin,
+}: {
+  /** Durée la plus longue, réglée dans les paramètres de la plateforme. */
+  plafond: number;
+  surFin: () => void;
+}) {
   const formulaire = useFormulaire({
     schema: schemaDemande,
     valeurs: { tenant_id: "", ticket: "", reason: "", duration_minutes: "" },
@@ -99,7 +113,7 @@ function FormulaireDemande({ surFin }: { surFin: () => void }) {
       <ChampSegmente
         nom="duration_minutes"
         libelle="Durée"
-        segments={DUREES.map((minutes) => ({
+        segments={dureesAdmises(plafond).map((minutes) => ({
           valeur: String(minutes),
           libelle: minutes < 60 ? `${minutes} min` : `${minutes / 60} h`,
         }))}
@@ -165,10 +179,121 @@ function useCloture() {
   return { dialogue, terminer: setCible };
 }
 
+const schemaDeblocage = z.object({
+  email: z.string().trim().min(1, "Indiquez l'adresse du compte.").max(254),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Indiquez le motif, en 5 caractères au moins.")
+    .max(500, "500 caractères au maximum."),
+});
+
+type Deblocage = { email_sent: boolean; expires_at: string };
+
+/**
+ * Une personne n'a plus ni téléphone ni code de secours (US-02-08). Le support ne
+ * retire rien : il autorise un remplacement, et un lien part à l'adresse du compte.
+ */
+function CompteBloque() {
+  const [ouvert, setOuvert] = React.useState(false);
+  const [issue, setIssue] = React.useState<
+    (Deblocage & { email: string }) | null
+  >(null);
+  const formulaire = useFormulaire({
+    schema: schemaDeblocage,
+    valeurs: { email: "", reason: "" },
+  });
+  const autoriser = useEcriture<z.output<typeof schemaDeblocage>, Deblocage>({
+    chemin: "/platform/accounts/mfa-replacement",
+    apresSucces: (reponse, { email }) => {
+      setIssue({ ...reponse, email });
+      setOuvert(false);
+      formulaire.reset();
+    },
+  });
+  const { executer, dialogue } = useConfirmationIdentite(
+    "platform.mfa_replacement",
+    "Pour envoyer ce lien, confirmez que c'est bien vous.",
+  );
+  return (
+    <SectionPage
+      titre="Compte bloqué"
+      aide="Une personne n'a plus ni téléphone ni code de secours : autorisez-la à activer un nouveau second facteur."
+      actions={
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setIssue(null);
+            setOuvert(true);
+          }}
+        >
+          Débloquer un compte
+        </Button>
+      }
+    >
+      {issue ? (
+        issue.email_sent ? (
+          <Alerte ton="succes" titre={`Lien envoyé à ${issue.email}.`}>
+            Il est valable jusqu&apos;à {formatTime(issue.expires_at)} et ne sert
+            qu&apos;une fois. L&apos;ancien second facteur reste en place
+            jusque-là.
+          </Alerte>
+        ) : (
+          <Alerte
+            ton="danger"
+            titre={`Le lien n'a pas pu partir à ${issue.email}.`}
+          >
+            Vérifiez l&apos;envoi des e-mails, puis recommencez.
+          </Alerte>
+        )
+      ) : null}
+      <Sheet open={ouvert} onOpenChange={setOuvert}>
+        <SheetContent
+          titre="Débloquer un compte"
+          description="Son mot de passe lui sera demandé. S'il est oublié aussi, il se change d'abord : un nouveau mot de passe annule ce lien."
+        >
+          <Formulaire
+            formulaire={formulaire}
+            surEnvoi={(saisie) =>
+              executer(() => autoriser.mutateAsync(saisie))
+            }
+          >
+            <Alerte ton="attention" titre="Vérifiez d'abord son identité.">
+              Par un autre canal que l&apos;e-mail : appelez un numéro déjà
+              connu, ou la direction de son établissement.
+            </Alerte>
+            <ChampTexte
+              nom="email"
+              libelle="Adresse exacte du compte"
+              type="email"
+              maxLength={254}
+            />
+            <ChampZoneTexte
+              nom="reason"
+              libelle="Motif"
+              lignes={3}
+              aide="Chaque établissement de cette personne le lira dans son journal."
+            />
+            <ActionsFormulaire
+              libelle="Envoyer le lien"
+              libelleEnCours="Envoi…"
+              surAnnulation={() => setOuvert(false)}
+            />
+          </Formulaire>
+        </SheetContent>
+      </Sheet>
+      {dialogue}
+    </SectionPage>
+  );
+}
+
 export function EcranSupport() {
   const [ouvert, setOuvert] = React.useState(false);
   const { dialogue, terminer } = useCloture();
   const liste = useListe<AccesSupport>(CHEMIN_SUPPORT, { filtres: ["status"] });
+  const plafond =
+    (liste.lecture.data as { max_duration_minutes?: number } | undefined)
+      ?.max_duration_minutes ?? DUREES.at(-1)!;
   const demander = (
     <Button onClick={() => setOuvert(true)}>
       <Plus aria-hidden="true" className="size-4.5" />
@@ -266,10 +391,11 @@ export function EcranSupport() {
           />
         }
       />
+      <CompteBloque />
       {dialogue}
       <Sheet open={ouvert} onOpenChange={setOuvert}>
         <SheetContent titre="Demander un accès support">
-          <FormulaireDemande surFin={() => setOuvert(false)} />
+          <FormulaireDemande plafond={plafond} surFin={() => setOuvert(false)} />
         </SheetContent>
       </Sheet>
     </CorpsPage>

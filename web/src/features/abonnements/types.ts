@@ -40,7 +40,12 @@ export type ModuleCatalogue = {
   core: boolean;
 };
 
-export type OffresEtModules = { items: Offre[]; modules: ModuleCatalogue[] };
+export type OffresEtModules = {
+  items: Offre[];
+  modules: ModuleCatalogue[];
+  /** Délais proposés pour une offre nouvelle (Paramètres de la plateforme). */
+  defaults: { trial_days: number; grace_days: number };
+};
 
 export type StatutAbonnement =
   | "trial"
@@ -58,6 +63,8 @@ export type EvenementAbonnement = {
   reason: string | null;
   details: Record<string, unknown>;
   automatic: boolean;
+  /** Adresse de la personne qui a décidé ; absente pour une échéance. */
+  actor: string | null;
   created_at: string;
 };
 
@@ -181,6 +188,9 @@ export type TotalDevise = {
   outstanding_minor: number;
   overdue_minor: number;
 };
+
+/** Encaissé depuis le début du mois, dans la devise reçue. */
+export type EncaisseDevise = { currency: Currency; amount_minor: number };
 
 export type TauxPlateforme = {
   id: string;

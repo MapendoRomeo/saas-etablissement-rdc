@@ -348,6 +348,10 @@ async fn app_rw_n_atteint_ces_donnees_que_par_les_fonctions_prevues() {
         "saas_payments",
         "saas_credit_notes",
         "support_access_grants",
+        "saas_settings",
+        "saas_expenses",
+        "saas_messages",
+        "saas_message_schools",
     ] {
         for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"] {
             let accorde: bool = sqlx::query_scalar("SELECT has_table_privilege('app_rw', $1, $2)")
@@ -386,6 +390,18 @@ async fn app_rw_n_atteint_ces_donnees_que_par_les_fonctions_prevues() {
         "SELECT saas_lister_taux($1)",
         "SELECT support_lister_acces($1, NULL, 10, 0)",
         "SELECT to_jsonb(saas_etablissement_concerne($1, 'tenant', gen_random_uuid()))",
+        "SELECT saas_vue_d_ensemble($1)",
+        "SELECT saas_fiche_etablissement($1, gen_random_uuid())",
+        "SELECT saas_lister_depenses($1, NULL, NULL, NULL, NULL, NULL, NULL, 10, 0)",
+        "SELECT saas_resultat($1, DATE '2026-01-01', DATE '2026-12-31')",
+        "SELECT saas_enregistrer_parametres($1, 1, 'Nom', NULL, NULL, 30, 15, 60)",
+        "SELECT saas_lister_messages($1, NULL, 10, 0)",
+        "SELECT saas_reprendre_message($1, gen_random_uuid())",
+        "SELECT saas_imprimer($1, 'invoice', gen_random_uuid())",
+        "SELECT saas_lister_comptes($1, 10, 0)",
+        "SELECT saas_donner_role($1, 'x@example.cd', 'SUPER_ADMIN', '!')",
+        "SELECT saas_retirer_role($1, gen_random_uuid(), 'SUPER_ADMIN')",
+        "SELECT saas_journal($1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 10, 0)",
     ] {
         let erreur = sqlx::query_scalar::<_, Value>(sql)
             .bind(directeur)
@@ -479,4 +495,39 @@ async fn ouvrir_l_ecole_au_support_demande_de_confirmer_son_identite() {
         )
         .await;
     assert_eq!(statut, StatusCode::OK, "{corps}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_liste_des_acces_d_une_ecole_s_arrete_aux_cent_derniers_et_le_dit() {
+    let p = Plateforme::nouvelle().await;
+    let client = p.client().await;
+    let lire = async || {
+        let chemin = "/api/v1/subscriptions/support";
+        let (statut, corps) = p.banc.appeler("GET", chemin, &client.direction, None).await;
+        assert_eq!(statut, StatusCode::OK, "{corps}");
+        corps
+    };
+    assert_eq!(lire().await, json!({ "items": [], "limit": 100 }));
+    sqlx::query(
+        "INSERT INTO support_access_grants
+             (id, tenant_id, agent_user_id, ticket, reason, duration_minutes, requested_at,
+              request_expires_at)
+         SELECT gen_random_uuid(), $1, $2, 'TCK-' || n, 'Demande restée sans réponse', 60,
+                now() - make_interval(days => 10 + n), now() - make_interval(days => 3 + n)
+         FROM generate_series(1, 101) n",
+    )
+    .bind(client.id)
+    .bind(p.admin.user_id)
+    .execute(&p.banc.admin)
+    .await
+    .expect("anciennes demandes");
+    let corps = lire().await;
+    let acces = corps["items"].as_array().expect("accès");
+    assert_eq!((acces.len(), &corps["limit"]), (100, &json!(100)));
+    assert_eq!(
+        (&acces[0]["ticket"], &acces[99]["ticket"]),
+        (&json!("TCK-1"), &json!("TCK-100")),
+        "les plus récents d'abord"
+    );
 }

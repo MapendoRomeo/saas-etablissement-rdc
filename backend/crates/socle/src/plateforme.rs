@@ -7,7 +7,10 @@
 //!   initial (`role_code = PROMOTEUR`, marqueur `is_initial_admin`).
 //! - `GET /api/v1/platform/tenants` : liste les établissements de la
 //!   plateforme (`saas.tenant.read`), page par page, avec recherche par nom,
-//!   code ou domaine.
+//!   code ou domaine, et l'état de l'invitation du premier administrateur.
+//! - `POST /api/v1/platform/tenants/{tenant_id}/invitation` : renvoie cette
+//!   invitation, à la même adresse ou à une adresse corrigée, tant que
+//!   l'établissement n'a pas de propriétaire actif. L'ancienne est révoquée.
 //! - `POST /api/v1/platform/tenants/{tenant_id}/activate|suspend|reactivate|archive` :
 //!   transitions de cycle de vie motivées (`reason`, 5 à 500 caractères)
 //!   vérifiées en base (`saas.tenant.approve`, `saas.tenant.suspend`,
@@ -29,7 +32,8 @@
 //!   jeton brut, sans hachage et avec e-mail masqué ; chaque transition est
 //!   auditée (`tenant.activated`, `tenant.suspended`, `tenant.reactivated`,
 //!   `tenant.archived`) avec le motif, l'état avant/après et le nombre de
-//!   sessions révoquées, dans la même transaction que la mise à jour.
+//!   sessions révoquées, dans la même transaction que la mise à jour. La direction
+//!   de l'école en est prévenue par la même occasion ([`annoncer_acces`]).
 //! - Limite connue : les sessions actuelles sont scopées à un tenant actif
 //!   (`sessions.tenant_id NOT NULL`) ; l'administrateur de plateforme exerce
 //!   donc depuis une session de son établissement de rattachement. Le
@@ -38,6 +42,8 @@
 //!
 //! Toute l'opération est atomique : en cas d'échec (domaine déjà utilisé,
 //! erreur d'audit…), aucun tenant partiel n'est visible.
+
+use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
@@ -50,16 +56,19 @@ use iam::{
 use kernel::{TenantId, UserId};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::contient_les_mots;
 use crate::iam::{
-    construire_message_invitation, erreur_interne, est_violation_unique, masquer_email,
-    reponse_erreur, texte_obligatoire,
+    construire_message_invitation, erreur_interne, masquer_email, reponse_erreur, texte_obligatoire,
 };
+use crate::journal_audit::{ContexteAudit, EntreeAudit, ecrire_evenement};
+use crate::mail::expedier;
+use crate::notifier::{Notification, comptes_avec_roles, notifier};
 use crate::observability::RequestContext;
 use crate::requete::{
-    Acteur, ErreurApi, Pagination, PaginationLarge, Resultat, mots_recherche, page,
+    Acteur, Corps, ErreurApi, Pagination, PaginationLarge, Resultat, mots_recherche, page,
 };
 use crate::session::valider_bearer;
 use crate::state::AppState;
@@ -68,8 +77,8 @@ const PERMISSION_PLATEFORME_CREER_TENANT: &str = "saas.tenant.approve";
 const PERMISSION_PLATEFORME_LIRE_TENANTS: &str = "saas.tenant.read";
 const PERMISSION_PLATEFORME_SUSPENDRE_TENANT: &str = "saas.tenant.suspend";
 const PERMISSION_PLATEFORME_ARCHIVER_TENANT: &str = "saas.tenant.archive";
-const TAILLE_MOTIF_MIN: usize = 5;
-const TAILLE_MOTIF_MAX: usize = 500;
+pub(crate) const TAILLE_MOTIF_MIN: usize = 5;
+pub(crate) const TAILLE_MOTIF_MAX: usize = 500;
 const ROLE_ADMIN_INITIAL: &str = "PROMOTEUR";
 const TYPES_ETABLISSEMENT: [&str; 4] = ["maternelle", "primaire", "secondaire", "mixte"];
 
@@ -83,9 +92,52 @@ const MESSAGE_TRANSITION_INVALIDE: &str =
     "Cet établissement ne peut pas passer à cet état depuis son état actuel.";
 const MESSAGE_MOTIF_INVALIDE: &str = "Le motif du changement d'état est invalide.";
 
+/// Rôles prévenus par la plateforme dans une école, en plus de ses propriétaires.
+pub const RESPONSABLES: &[&str] = &["PROMOTEUR", "DIRECTEUR", "COMPTABLE"];
+
+/// Dit à la direction que l'accès de l'école vient de se fermer ou de se rouvrir
+/// (FR-SAAS-010), avec l'adresse où écrire si la plateforme en a une. À appeler dans la
+/// transaction du changement, ouverte dans le contexte de l'école. L'avis part aussi par
+/// e-mail : école fermée, personne ne peut ouvrir sa boîte.
+pub async fn annoncer_acces(
+    conn: &mut PgConnection,
+    etablissement: Uuid,
+    titre: &str,
+    corps: &str,
+) -> Result<(), sqlx::Error> {
+    let contact: Option<String> =
+        sqlx::query_scalar("SELECT saas_parametres() ->> 'support_email'")
+            .fetch_one(&mut *conn)
+            .await?;
+    let corps = match contact {
+        Some(adresse) => format!("{corps} Pour en parler, écrivez à {adresse}."),
+        None => corps.to_string(),
+    };
+    let comptes = comptes_avec_roles(&mut *conn, etablissement, RESPONSABLES).await?;
+    notifier(
+        conn,
+        etablissement,
+        &comptes,
+        &Notification {
+            type_code: "subscription.access_changed",
+            titre,
+            corps: &corps,
+            lien: None,
+            donnees: json!({}),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Un motif saisi, à la fin d'une phrase qui reçoit son propre point.
+pub fn motif_en_phrase(motif: &str) -> &str {
+    motif.trim_end_matches(['.', ' '])
+}
+
 /// Normalise un domaine saisi (espaces, casse, point final) sans accepter de
 /// schéma, de chemin ni de port. Retourne `None` si le format reste invalide.
-fn normaliser_domaine(brut: &str) -> Option<String> {
+pub(crate) fn normaliser_domaine(brut: &str) -> Option<String> {
     let domaine = brut.trim().trim_end_matches('.').to_ascii_lowercase();
     if !(4..=253).contains(&domaine.len()) || !domaine.is_ascii() {
         return None;
@@ -170,6 +222,271 @@ async fn charge_permissions_globales(
         .bind(user_id)
         .fetch_all(state.pool())
         .await
+}
+
+/// Invitation du premier administrateur, qui deviendra propriétaire.
+struct PremiereInvitation {
+    id: Uuid,
+    expires_at: String,
+    /// Remis par e-mail seulement ; seul son hachage est en base.
+    jeton: String,
+}
+
+impl PremiereInvitation {
+    fn en_json(&self, tenant: TenantId, email: &str) -> Value {
+        json!({
+            "id": self.id,
+            "tenant_id": tenant,
+            "email": email,
+            "role_code": ROLE_ADMIN_INITIAL,
+            "expires_at": self.expires_at,
+            "status": "pending",
+            "is_initial_admin": true,
+        })
+    }
+}
+
+async fn inviter_premier_administrateur(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    acteur: Uuid,
+    email: &str,
+    heures: i64,
+) -> Result<PremiereInvitation, sqlx::Error> {
+    let (jeton, jeton_hache) = generate_invitation_token(tenant);
+    let (id, expires_at): (Uuid, String) = sqlx::query_as(
+        "INSERT INTO tenant_invitations
+             (id, tenant_id, email, role_code, token_hash, status, invited_by, expires_at,
+              is_initial_admin)
+         VALUES ($1, $2, $3, $4, $5, 'pending', $6,
+                 now() + make_interval(hours => $7::int), true)
+         RETURNING id,
+                   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(email)
+    .bind(ROLE_ADMIN_INITIAL)
+    .bind(&jeton_hache)
+    .bind(acteur)
+    .bind(heures)
+    .fetch_one(conn)
+    .await?;
+    Ok(PremiereInvitation {
+        id,
+        expires_at,
+        jeton,
+    })
+}
+
+/// Inscrit l'invitation au journal de l'école, adresse masquée. `revoquees` :
+/// invitations que celle-ci remplace.
+async fn auditer_premiere_invitation(
+    conn: &mut PgConnection,
+    contexte: &ContexteAudit<'_>,
+    invitation: &PremiereInvitation,
+    email: &str,
+    revoquees: u64,
+) -> Result<(), sqlx::Error> {
+    let metadata = json!({
+        "email_masked": masquer_email(email),
+        "role_code": ROLE_ADMIN_INITIAL,
+        "expires_at": invitation.expires_at,
+        "is_initial_admin": true,
+        "invitations_revoked": revoquees,
+    });
+    let apres = json!({
+        "status": "pending",
+        "role_code": ROLE_ADMIN_INITIAL,
+        "expires_at": invitation.expires_at,
+        "is_initial_admin": true,
+    });
+    ecrire_evenement(
+        conn,
+        contexte,
+        EntreeAudit {
+            action: crate::audit_matrice::ACTION_INVITATION_CREATED,
+            ressource_type: "tenant_invitation",
+            ressource_id: Some(invitation.id),
+            avant: None,
+            apres: Some(&apres),
+            metadata: &metadata,
+        },
+    )
+    .await
+}
+
+/// Envoie le lien après la validation de la transaction : un échec n'annule rien,
+/// l'invitation reste en attente et se renvoie.
+async fn envoyer_premiere_invitation(
+    state: &AppState,
+    context: &RequestContext,
+    email: &str,
+    etablissement: &str,
+    invitation: &PremiereInvitation,
+    heures: i64,
+) -> bool {
+    let message = construire_message_invitation(email, etablissement, &invitation.jeton, heures);
+    match expedier(&state.mailer, message).await {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(
+                request_id = %context.request_id,
+                error = %err,
+                "plateforme_invitation_admin_email_send_failed"
+            );
+            false
+        }
+    }
+}
+
+/// Établissement à créer, saisie déjà contrôlée.
+pub(crate) struct NouvelEtablissement {
+    pub nom: String,
+    /// Tiré du nom quand personne ne l'a choisi.
+    pub code: Option<String>,
+    pub type_etablissement: String,
+    pub pays: String,
+    pub domaine: String,
+    pub email_admin: String,
+    /// Durée de validité de l'invitation.
+    pub heures: i64,
+}
+
+/// Établissement créé « en configuration », et l'invitation de son premier
+/// administrateur.
+pub(crate) struct EtablissementCree {
+    tenant: TenantId,
+    code: String,
+    saisie: NouvelEtablissement,
+    invitation: PremiereInvitation,
+}
+
+impl NouvelEtablissement {
+    /// Crée l'établissement, invite son premier administrateur et inscrit les deux à son
+    /// journal, dans la transaction de l'appelant, ouverte dans le contexte de `tenant`.
+    /// Le journal ne reçoit ni jeton ni adresse en clair.
+    pub(crate) async fn creer(
+        self,
+        conn: &mut PgConnection,
+        contexte: &RequestContext,
+        acteur: Uuid,
+        tenant: TenantId,
+    ) -> Result<EtablissementCree, ErreurApi> {
+        let code = self
+            .code
+            .clone()
+            .unwrap_or_else(|| code_tenant_depuis_nom(&self.nom, tenant.as_uuid()));
+        let autorise: bool =
+            sqlx::query_scalar("SELECT iam_creer_tenant_plateforme($1, $2, $3, $4, $5, $6, $7)")
+                .bind(tenant.as_uuid())
+                .bind(&code)
+                .bind(&self.nom)
+                .bind(&self.type_etablissement)
+                .bind(&self.pays)
+                .bind(&self.domaine)
+                .bind(acteur)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|erreur| {
+                    ErreurApi::contrainte(
+                        erreur,
+                        &[
+                            (
+                                "tenants_domain_unique",
+                                "DOMAIN_ALREADY_USED",
+                                MESSAGE_DOMAINE_UTILISE,
+                            ),
+                            (
+                                "tenants_code_unique",
+                                "CODE_ALREADY_USED",
+                                "Ce code est déjà celui d'un autre établissement.",
+                            ),
+                        ],
+                    )
+                })?;
+        if !autorise {
+            return Err(ErreurApi::nouvelle(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                MESSAGE_PERMISSION_REFUSEE,
+            ));
+        }
+        let invitation =
+            inviter_premier_administrateur(conn, tenant, acteur, &self.email_admin, self.heures)
+                .await?;
+
+        let contexte_audit =
+            ContexteAudit::depuis_requete(tenant.as_uuid(), Some(acteur), contexte);
+        let metadata = json!({
+            "establishment_type": self.type_etablissement,
+            "country": self.pays,
+            "domain": self.domaine,
+            "initial_admin_email_masked": masquer_email(&self.email_admin),
+            "initial_admin_role_code": ROLE_ADMIN_INITIAL,
+            "invitation_expires_at": invitation.expires_at,
+        });
+        let apres = json!({
+            "code": code,
+            "name": self.nom,
+            "status": "configuration",
+            "establishment_type": self.type_etablissement,
+            "country": self.pays,
+            "domain": self.domaine,
+        });
+        ecrire_evenement(
+            conn,
+            &contexte_audit,
+            EntreeAudit {
+                action: crate::audit_matrice::ACTION_TENANT_PROVISIONED,
+                ressource_type: "tenant",
+                ressource_id: Some(tenant.as_uuid()),
+                avant: None,
+                apres: Some(&apres),
+                metadata: &metadata,
+            },
+        )
+        .await?;
+        auditer_premiere_invitation(conn, &contexte_audit, &invitation, &self.email_admin, 0)
+            .await?;
+        Ok(EtablissementCree {
+            tenant,
+            code,
+            saisie: self,
+            invitation,
+        })
+    }
+}
+
+impl EtablissementCree {
+    /// Une fois la transaction validée : envoie l'invitation, et rend l'établissement avec
+    /// elle.
+    pub(crate) async fn annoncer(&self, state: &AppState, context: &RequestContext) -> Value {
+        let saisie = &self.saisie;
+        let envoyee = envoyer_premiere_invitation(
+            state,
+            context,
+            &saisie.email_admin,
+            &saisie.nom,
+            &self.invitation,
+            saisie.heures,
+        )
+        .await;
+        let corps = json!({
+            "tenant": {
+                "id": self.tenant,
+                "code": self.code,
+                "name": saisie.nom,
+                "status": "configuration",
+                "establishment_type": saisie.type_etablissement,
+                "country": saisie.pays,
+                "domain": saisie.domaine,
+            },
+            "invitation": self.invitation.en_json(self.tenant, &saisie.email_admin),
+            "invitation_email_sent": envoyee,
+        });
+        crate::iam::avec_jeton_de_test(corps, &self.invitation.jeton)
+    }
 }
 
 /// `POST /api/v1/platform/tenants` — provisionne un tenant en état
@@ -346,196 +663,161 @@ pub async fn creer_tenant(
     };
 
     let tenant = TenantId::new();
-    let code = code_tenant_depuis_nom(&nom, tenant.as_uuid());
-    let mut tx = match state
+    let nouveau = NouvelEtablissement {
+        nom,
+        code: None,
+        type_etablissement,
+        pays,
+        domaine,
+        email_admin,
+        heures: expires_in_hours,
+    };
+    let creation = async {
+        let mut tx = state
+            .tenant_db
+            .begin(tenant, Some(UserId::from_uuid(acteur)))
+            .await?;
+        let cree = nouveau.creer(&mut tx, &context, acteur, tenant).await?;
+        tx.commit().await?;
+        Ok::<_, ErreurApi>(cree)
+    };
+    match creation.await {
+        Ok(cree) => {
+            let corps = cree.annoncer(&state, &context).await;
+            (StatusCode::CREATED, Json(corps)).into_response()
+        }
+        Err(erreur) => erreur.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenvoiInvitation {
+    /// Adresse corrigée ; sans elle, l'invitation repart à la dernière adresse.
+    email: Option<String>,
+}
+
+/// `POST /api/v1/platform/tenants/{tenant_id}/invitation` — renvoie l'invitation du
+/// premier administrateur (`saas.tenant.approve`). Refusé dès que l'établissement a
+/// un propriétaire actif : c'est alors à lui d'inviter.
+pub async fn renvoyer_premiere_invitation(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Path(tenant_id): Path<Uuid>,
+    Corps(saisie): Corps<RenvoiInvitation>,
+) -> Resultat {
+    let contexte = &acteur.contexte;
+    exiger_permission_globale(
+        &etat,
+        contexte,
+        acteur.user_id(),
+        PERMISSION_PLATEFORME_CREER_TENANT,
+        "Vous n'avez pas la permission de plateforme requise pour inviter l'administrateur d'un \
+         établissement.",
+    )
+    .await?;
+    let refus_adresse = |raison: String| ErreurApi::validation(vec![format!("email : {raison}")]);
+    let corrigee = match saisie.email.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(brute) => {
+            Some(normalize_email(brute).map_err(|erreur| refus_adresse(erreur.to_string()))?)
+        }
+    };
+
+    let tenant = TenantId::from_uuid(tenant_id);
+    let mut tx = etat
         .tenant_db
-        .begin(tenant, Some(UserId::from_uuid(acteur)))
-        .await
-    {
-        Ok(tx) => tx,
-        Err(err) => return erreur_interne(&context, &err),
+        .begin(tenant, Some(UserId::from_uuid(acteur.user_id())))
+        .await?;
+    let identite: Option<(String, String)> =
+        sqlx::query_as("SELECT name, status FROM tenant_courant()")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((nom, statut)) = identite else {
+        return Err(ErreurApi::nouvelle(
+            StatusCode::NOT_FOUND,
+            "TENANT_NOT_FOUND",
+            MESSAGE_TENANT_INTROUVABLE,
+        ));
     };
-
-    let creation: Result<bool, sqlx::Error> =
-        sqlx::query_scalar("SELECT iam_creer_tenant_plateforme($1, $2, $3, $4, $5, $6, $7)")
-            .bind(tenant.as_uuid())
-            .bind(&code)
-            .bind(&nom)
-            .bind(&type_etablissement)
-            .bind(&pays)
-            .bind(&domaine)
-            .bind(acteur)
-            .fetch_one(&mut *tx)
-            .await;
-    match creation {
-        Ok(true) => {}
-        Ok(false) => {
-            let _ = tx.rollback().await;
-            return reponse_erreur(
-                &context,
-                StatusCode::FORBIDDEN,
-                "FORBIDDEN",
-                MESSAGE_PERMISSION_REFUSEE,
-                vec![],
-            );
-        }
-        Err(err) if est_violation_unique(&err) => {
-            let _ = tx.rollback().await;
-            return reponse_erreur(
-                &context,
-                StatusCode::CONFLICT,
-                "DOMAIN_ALREADY_USED",
-                MESSAGE_DOMAINE_UTILISE,
-                vec![],
-            );
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
+    if !matches!(statut.as_str(), "configuration" | "active") {
+        return Err(ErreurApi::conflit(
+            "TENANT_STATE_INVALID",
+            "Cet établissement est fermé : personne ne pourrait accepter l'invitation.",
+        ));
     }
-
-    let (jeton, jeton_hache) = generate_invitation_token(tenant);
-    let invitation_id = Uuid::now_v7();
-    let insertion: Result<(Uuid, String), sqlx::Error> = sqlx::query_as(
-        "INSERT INTO tenant_invitations
-             (id, tenant_id, email, role_code, token_hash, status, invited_by, expires_at,
-              is_initial_admin)
-         VALUES ($1, $2, $3, $4, $5, 'pending', $6,
-                 now() + make_interval(hours => $7::int), true)
-         RETURNING id,
-                   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    // Une invitation acceptée au même instant est attendue ici : son auteur est alors
+    // propriétaire, et la suite le voit.
+    let derniere: Option<String> = sqlx::query_scalar(
+        "SELECT email FROM tenant_invitations
+         WHERE tenant_id = $1 AND is_initial_admin
+         ORDER BY created_at DESC, id DESC LIMIT 1
+         FOR UPDATE",
     )
-    .bind(invitation_id)
-    .bind(tenant.as_uuid())
-    .bind(&email_admin)
-    .bind(ROLE_ADMIN_INITIAL)
-    .bind(&jeton_hache)
-    .bind(acteur)
-    .bind(expires_in_hours)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let possede: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tenant_memberships
+                         WHERE tenant_id = $1 AND is_owner AND status = 'active')",
+    )
+    .bind(tenant_id)
     .fetch_one(&mut *tx)
-    .await;
-    let (invitation_id, expires_at) = match insertion {
-        Ok(ligne) => ligne,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return erreur_interne(&context, &err);
-        }
+    .await?;
+    if possede {
+        return Err(ErreurApi::conflit(
+            "OWNER_ALREADY_ACTIVE",
+            "Cet établissement a déjà un propriétaire. C'est à lui d'inviter ses utilisateurs.",
+        ));
+    }
+    let Some(email) = corrigee.or(derniere) else {
+        return Err(refus_adresse(
+            "indiquez l'adresse du premier administrateur.".to_string(),
+        ));
     };
 
-    // Audit de la création du tenant : aucune donnée métier d'un autre tenant,
-    // e-mail administrateur masqué, jamais de jeton.
-    let contexte_audit = crate::journal_audit::ContexteAudit::depuis_requete(
-        tenant.as_uuid(),
-        Some(acteur),
-        &context,
-    );
-    let metadata_creation = json!({
-        "establishment_type": type_etablissement,
-        "country": pays,
-        "domain": domaine,
-        "initial_admin_email_masked": masquer_email(&email_admin),
-        "initial_admin_role_code": ROLE_ADMIN_INITIAL,
-        "invitation_expires_at": expires_at,
-    });
-    let apres_creation = json!({
-        "code": code,
-        "name": nom,
-        "status": "configuration",
-        "establishment_type": type_etablissement,
-        "country": pays,
-        "domain": domaine,
-    });
-    let audit_creation = crate::journal_audit::ecrire_evenement(
+    let revoquees = sqlx::query(
+        "UPDATE tenant_invitations
+         SET status = 'revoked', revoked_at = now(), updated_at = now(), version = version + 1
+         WHERE tenant_id = $1 AND status = 'pending' AND (is_initial_admin OR email = $2)",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let invitation = inviter_premier_administrateur(
         &mut tx,
-        &contexte_audit,
-        crate::journal_audit::EntreeAudit {
-            action: crate::audit_matrice::ACTION_TENANT_PROVISIONED,
-            ressource_type: "tenant",
-            ressource_id: Some(tenant.as_uuid()),
-            avant: None,
-            apres: Some(&apres_creation),
-            metadata: &metadata_creation,
-        },
+        tenant,
+        acteur.user_id(),
+        &email,
+        DEFAULT_EXPIRATION_HOURS,
+    )
+    .await?;
+    auditer_premiere_invitation(
+        &mut tx,
+        &ContexteAudit::depuis_requete(tenant_id, Some(acteur.user_id()), contexte),
+        &invitation,
+        &email,
+        revoquees,
+    )
+    .await?;
+    tx.commit().await?;
+
+    let envoyee = envoyer_premiere_invitation(
+        &etat,
+        contexte,
+        &email,
+        &nom,
+        &invitation,
+        DEFAULT_EXPIRATION_HOURS,
     )
     .await;
-    if let Err(err) = audit_creation {
-        let _ = tx.rollback().await;
-        return erreur_interne(&context, &err);
-    }
-
-    let metadata_invitation = json!({
-        "email_masked": masquer_email(&email_admin),
-        "role_code": ROLE_ADMIN_INITIAL,
-        "expires_at": expires_at,
-        "is_initial_admin": true,
-    });
-    let apres_invitation = json!({
-        "status": "pending",
-        "role_code": ROLE_ADMIN_INITIAL,
-        "expires_at": expires_at,
-        "is_initial_admin": true,
-    });
-    let audit_invitation = crate::journal_audit::ecrire_evenement(
-        &mut tx,
-        &contexte_audit,
-        crate::journal_audit::EntreeAudit {
-            action: crate::audit_matrice::ACTION_INVITATION_CREATED,
-            ressource_type: "tenant_invitation",
-            ressource_id: Some(invitation_id),
-            avant: None,
-            apres: Some(&apres_invitation),
-            metadata: &metadata_invitation,
-        },
-    )
-    .await;
-    if let Err(err) = audit_invitation {
-        let _ = tx.rollback().await;
-        return erreur_interne(&context, &err);
-    }
-
-    if let Err(err) = tx.commit().await {
-        return erreur_interne(&context, &err);
-    }
-
-    // Envoi de l'invitation après le commit : un échec d'envoi n'annule pas le
-    // provisionnement ; l'invitation reste en attente et peut être renvoyée.
-    let message = construire_message_invitation(&email_admin, &nom, &jeton, expires_in_hours);
-    let invitation_email_sent = match state.mailer.envoyer(&message) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::warn!(
-                request_id = %context.request_id,
-                error = %err,
-                "plateforme_invitation_admin_email_send_failed"
-            );
-            false
-        }
-    };
-
     let corps = json!({
-        "tenant": {
-            "id": tenant,
-            "code": code,
-            "name": nom,
-            "status": "configuration",
-            "establishment_type": type_etablissement,
-            "country": pays,
-            "domain": domaine,
-        },
-        "invitation": {
-            "id": invitation_id,
-            "tenant_id": tenant,
-            "email": email_admin,
-            "role_code": ROLE_ADMIN_INITIAL,
-            "expires_at": expires_at,
-            "status": "pending",
-            "is_initial_admin": true,
-        },
-        "invitation_email_sent": invitation_email_sent,
+        "invitation": invitation.en_json(tenant, &email),
+        "invitation_email_sent": envoyee,
     });
-    let corps = crate::iam::avec_jeton_de_test(corps, &jeton);
-    (StatusCode::CREATED, Json(corps)).into_response()
+    let corps = crate::iam::avec_jeton_de_test(corps, &invitation.jeton);
+    Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
 
 /// Ligne retournée par `iam_lister_tenants_plateforme` :
@@ -673,6 +955,37 @@ impl TransitionTenant {
         }
     }
 
+    /// Titre et texte envoyés à la direction de l'école.
+    fn annonce(self, motif: &str) -> (&'static str, String) {
+        let motif = motif_en_phrase(motif);
+        match self {
+            Self::Activer => (
+                "Votre établissement est ouvert",
+                "Vous pouvez maintenant vous connecter avec votre adresse.".to_string(),
+            ),
+            Self::Suspendre => (
+                "Accès de l'établissement suspendu",
+                format!(
+                    "La plateforme a suspendu l'accès de votre établissement. Motif : {motif}. Vos \
+                     données sont conservées : le propriétaire peut encore en demander une copie, \
+                     à la page de connexion du site."
+                ),
+            ),
+            Self::Reactiver => (
+                "Accès de l'établissement rétabli",
+                "Vous pouvez de nouveau vous connecter.".to_string(),
+            ),
+            Self::Archiver => (
+                "Établissement archivé",
+                format!(
+                    "Plus personne ne peut se connecter à votre établissement. Motif : {motif}. Vos \
+                     données sont conservées : le propriétaire peut encore en demander une copie, \
+                     à la page de connexion du site."
+                ),
+            ),
+        }
+    }
+
     fn action_audit(self) -> &'static str {
         match self {
             Self::Activer => crate::audit_matrice::ACTION_TENANT_ACTIVATED,
@@ -683,7 +996,7 @@ impl TransitionTenant {
     }
 }
 
-async fn exiger_permission_globale(
+pub(crate) async fn exiger_permission_globale(
     state: &AppState,
     context: &RequestContext,
     acteur: Uuid,
@@ -726,7 +1039,11 @@ pub struct FiltresTenants {
     /// Mots du nom, du code ou du domaine.
     q: Option<String>,
     status: Option<String>,
+    /// `name` ou `created_at`, précédé de `-` pour décroître.
+    sort: Option<String>,
 }
+
+const TRIS_TENANT: [&str; 4] = ["name", "-name", "created_at", "-created_at"];
 
 macro_rules! tenants_filtres {
     () => {
@@ -741,8 +1058,8 @@ macro_rules! tenants_filtres {
     };
 }
 
-/// `GET /api/v1/platform/tenants` — établissements de la plateforme, le plus
-/// récent d'abord (`saas.tenant.read`).
+/// `GET /api/v1/platform/tenants` — établissements de la plateforme (`saas.tenant.read`),
+/// le plus récent d'abord sans tri demandé.
 pub async fn lister_tenants(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -766,6 +1083,10 @@ pub async fn lister_tenants(
             "status : statut inconnu.".into(),
         ]));
     }
+    let tri = filtres.sort.unwrap_or_default();
+    if !tri.is_empty() && !TRIS_TENANT.contains(&tri.as_str()) {
+        return Err(ErreurApi::validation(vec!["sort : tri inconnu.".into()]));
+    }
     let mots = mots_recherche(filtres.q.as_deref());
     let pagination = Pagination::from(pagination);
     let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", tenants_filtres!()))
@@ -778,20 +1099,62 @@ pub async fn lister_tenants(
         "SELECT t.tenant_id, t.code, t.name, t.status, t.establishment_type, t.country, t.domain,
                 t.activated_at, t.suspended_at, t.archived_at, t.created_at, t.updated_at",
         tenants_filtres!(),
-        " ORDER BY t.created_at DESC, t.tenant_id LIMIT $4 OFFSET $5"
+        " ORDER BY CASE $4 WHEN 'name' THEN lower(t.name) WHEN 'created_at' THEN t.created_at END,
+                   CASE $4 WHEN '-name' THEN lower(t.name) END DESC,
+                   t.created_at DESC, t.tenant_id LIMIT $5 OFFSET $6"
     ))
     .bind(acteur.user_id())
     .bind(&statut)
     .bind(&mots)
+    .bind(tri)
     .bind(pagination.limite())
     .bind(pagination.decalage())
     .fetch_all(etat.pool())
     .await?;
+    let mut invitations = premieres_invitations(&etat, &acteur, &lignes).await?;
     let tenants = lignes
         .into_iter()
-        .map(|ligne| EtablissementPlateforme::depuis_ligne(ligne).en_json())
+        .map(|ligne| {
+            let etablissement = EtablissementPlateforme::depuis_ligne(ligne);
+            let mut json = etablissement.en_json();
+            json["first_invitation"] = invitations.remove(&etablissement.id).into();
+            json
+        })
         .collect();
     Ok(Json(page(tenants, total, &pagination)).into_response())
+}
+
+/// `(tenant_id, statut, email, expire_le, owned)`.
+type LignePremiereInvitation = (Uuid, Option<String>, Option<String>, Option<String>, bool);
+
+/// Où en est l'invitation du premier administrateur de ces établissements. L'adresse
+/// n'est rendue que tant qu'elle peut encore être corrigée.
+async fn premieres_invitations(
+    etat: &AppState,
+    acteur: &Acteur,
+    etablissements: &[LigneTenant],
+) -> Result<HashMap<Uuid, Value>, sqlx::Error> {
+    let ids: Vec<Uuid> = etablissements.iter().map(|ligne| ligne.0).collect();
+    let lignes: Vec<LignePremiereInvitation> = sqlx::query_as(
+        "SELECT tenant_id, statut, email, expire_le, owned
+         FROM iam_premieres_invitations($1, $2)",
+    )
+    .bind(acteur.user_id())
+    .bind(&ids)
+    .fetch_all(etat.pool())
+    .await?;
+    Ok(lignes
+        .into_iter()
+        .map(|(tenant_id, statut, email, expire_le, owned)| {
+            let invitation = json!({
+                "status": statut,
+                "email": email,
+                "expires_at": expire_le,
+                "owner_active": owned,
+            });
+            (tenant_id, invitation)
+        })
+        .collect())
 }
 
 /// `POST /api/v1/platform/tenants/{tenant_id}/activate`.
@@ -1085,6 +1448,11 @@ async fn transitionner_tenant(
             )
             .await;
             if let Err(err) = audit {
+                let _ = tx.rollback().await;
+                return erreur_interne(context, &err);
+            }
+            let (titre, corps) = transition.annonce(&motif);
+            if let Err(err) = annoncer_acces(&mut tx, tenant_id, titre, &corps).await {
                 let _ = tx.rollback().await;
                 return erreur_interne(context, &err);
             }

@@ -2,7 +2,11 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AbonnementEtablissement } from "@/features/abonnements/abonnement-etablissement";
-import { DiagnosticSupport, EcranSupport } from "@/features/abonnements/support";
+import {
+  DiagnosticSupport,
+  EcranSupport,
+  dureesAdmises,
+} from "@/features/abonnements/support";
 import type { AccesSupport } from "@/features/abonnements/types";
 import { rendreEcran, simulerApi } from "../aide/ecran";
 
@@ -44,6 +48,13 @@ const AGENT = { platform_permissions: ["saas.support.access"] };
 afterEach(() => vi.unstubAllGlobals());
 
 describe("accès support, côté plateforme", () => {
+  it("ne propose que les durées admises par les paramètres", () => {
+    expect(dureesAdmises(480)).toEqual([30, 60, 120, 240, 480]);
+    expect(dureesAdmises(120)).toEqual([30, 60, 120]);
+    // Sous la demi-heure, il reste la durée réglée.
+    expect(dureesAdmises(20)).toEqual([20]);
+  });
+
   it("demande un accès motivé et borné", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
@@ -99,6 +110,51 @@ describe("accès support, côté plateforme", () => {
       ticket: "TCK-1042",
       reason: "Bulletins introuvables après publication",
       duration_minutes: 60,
+    });
+  });
+
+  it("débloque un compte par un lien, son identité vérifiée autrement que par e-mail", async () => {
+    const user = userEvent.setup({ delay: null });
+    let confirme = false;
+    const appels = simulerApi({
+      "GET /platform/support": page([]),
+      "POST /platform/accounts/mfa-replacement": () =>
+        confirme
+          ? { statut: 201, corps: { email_sent: true, expires_at: "2026-12-25T21:00:00Z" } }
+          : {
+              statut: 401,
+              corps: { code: "STEP_UP_REQUIRED", message: "À confirmer.", details: [] },
+            },
+      "POST /api/auth/step-up": () => {
+        confirme = true;
+        return { corps: { verified: true, expires_in: 300 } };
+      },
+    });
+    rendreEcran(<EcranSupport />, { url: "/plateforme/support", session: AGENT });
+    await user.click(await screen.findByRole("button", { name: "Débloquer un compte" }));
+    const panneau = await screen.findByRole("dialog", { name: "Débloquer un compte" });
+    expect(within(panneau).getByText("Vérifiez d'abord son identité.")).toBeVisible();
+    await user.type(
+      within(panneau).getByLabelText("Adresse exacte du compte"),
+      "comptable@ecole.test",
+    );
+    await user.type(within(panneau).getByLabelText("Motif"), "Téléphone volé");
+    await user.click(within(panneau).getByRole("button", { name: "Envoyer le lien" }));
+    const identite = await screen.findByRole("dialog", { name: "Confirmer votre identité" });
+    await user.type(within(identite).getByLabelText(/Mot de passe/), "secret-de-test");
+    await user.click(within(identite).getByRole("button", { name: "Confirmer" }));
+
+    expect(
+      await screen.findByText("Lien envoyé à comptable@ecole.test."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/L'ancien second facteur reste en place/)).toBeInTheDocument();
+    const envois = appels.mock.calls
+      .map(([appel]) => appel)
+      .filter(({ chemin }) => chemin === "/platform/accounts/mfa-replacement");
+    expect(envois).toHaveLength(2);
+    expect(envois[1]!.corps).toEqual({
+      email: "comptable@ecole.test",
+      reason: "Téléphone volé",
     });
   });
 
@@ -208,7 +264,7 @@ describe("abonnement vu par l'établissement", () => {
     let confirme = false;
     const appels = simulerApi({
       ...sansAbonnement,
-      "GET /subscriptions/support": () => ({ corps: { items: acces } }),
+      "GET /subscriptions/support": () => ({ corps: { items: acces, limit: 100 } }),
       "POST /subscriptions/support/s-1/approve": () => {
         if (!confirme) {
           return {
@@ -253,7 +309,7 @@ describe("abonnement vu par l'établissement", () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       ...sansAbonnement,
-      "GET /subscriptions/support": { corps: { items: [EN_COURS] } },
+      "GET /subscriptions/support": { corps: { items: [EN_COURS], limit: 100 } },
       "POST /subscriptions/support/s-2/revoke": {
         corps: { ...EN_COURS, status: "revoked" },
       },
@@ -276,7 +332,9 @@ describe("abonnement vu par l'établissement", () => {
   it("ne laisse décider que la direction", async () => {
     simulerApi({
       ...sansAbonnement,
-      "GET /subscriptions/support": { corps: { items: [DEMANDE, EN_COURS] } },
+      "GET /subscriptions/support": {
+        corps: { items: [DEMANDE, EN_COURS], limit: 100 },
+      },
     });
     rendreEcran(<AbonnementEtablissement />, {
       url: "/configuration/abonnement",
@@ -286,5 +344,31 @@ describe("abonnement vu par l'établissement", () => {
     for (const nom of ["Autoriser", "Refuser", "Révoquer"]) {
       expect(screen.queryByRole("button", { name: nom })).not.toBeInTheDocument();
     }
+    expect(screen.queryByText(/dernières demandes/)).not.toBeInTheDocument();
+  });
+
+  it("dit que la liste s'arrête aux dernières demandes", async () => {
+    simulerApi({
+      ...sansAbonnement,
+      "GET /subscriptions/support": {
+        corps: {
+          items: Array.from({ length: 100 }, (_, rang) => ({
+            ...EN_COURS,
+            id: `s-${rang}`,
+            status: "expired",
+          })),
+          limit: 100,
+        },
+      },
+    });
+    rendreEcran(<AbonnementEtablissement />, {
+      url: "/configuration/abonnement",
+      session: { permissions: ["tenant.subscription.read"] },
+    });
+    expect(
+      await screen.findByText(
+        "Seules les 100 dernières demandes sont affichées. Votre journal d'audit les garde toutes.",
+      ),
+    ).toBeInTheDocument();
   });
 });

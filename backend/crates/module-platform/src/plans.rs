@@ -6,6 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
+use serde_json::json;
 use socle::{Acteur, AppState, Corps, ErreurApi, Resultat};
 use uuid::Uuid;
 
@@ -20,6 +21,9 @@ const LECTURE: &[&str] = &[
 ];
 const GESTION: &[&str] = &["saas.plan.manage"];
 pub const RYTHMES: &[&str] = &["monthly", "quarterly", "yearly"];
+/// Les factures sont en dollars et se règlent aussi en francs, au taux du jour
+/// (FR-SBS-003). Une offre en francs enregistrée avant cette règle garde sa devise.
+const EN_DOLLARS: &str = "une offre se facture en dollars ; l'école peut régler en francs.";
 
 #[derive(Debug, Deserialize)]
 pub struct SaisieOffre {
@@ -44,12 +48,18 @@ const fn vrai() -> bool {
     true
 }
 
+/// Offres, modules, et délais proposés pour une nouvelle offre (`defaults`).
 pub async fn lister(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = OperationPlateforme::ouvrir(&etat, &acteur, LECTURE).await?;
-    let corps = op
+    let mut corps = op
         .appeler(sqlx::query_scalar("SELECT saas_lister_plans($1)").bind(acteur.user_id()))
         .await?;
+    let parametres = op.parametres().await?;
     op.valider().await?;
+    corps["defaults"] = json!({
+        "trial_days": parametres["default_trial_days"],
+        "grace_days": parametres["default_grace_days"],
+    });
     Ok(Json(corps).into_response())
 }
 
@@ -102,6 +112,11 @@ async fn enregistrer(
         "le prix ne peut pas être négatif.",
     );
     anomalies.devise("currency", &saisie.currency);
+    anomalies.exiger(
+        id.is_some() || saisie.currency != "CDF",
+        "currency",
+        EN_DOLLARS,
+    );
     anomalies.exiger(
         saisie.max_students.is_none_or(|plafond| plafond > 0),
         "max_students",
@@ -163,6 +178,11 @@ async fn enregistrer(
         }
     })?;
     let offre = &resultat["plan"];
+    if offre["currency"] == "CDF" && resultat["before"]["currency"] != "CDF" {
+        return Err(ErreurApi::validation(vec![format!(
+            "currency : {EN_DOLLARS}"
+        )]));
+    }
     let identifiant = offre["id"].as_str().and_then(|id| id.parse().ok());
     let avant = Some(&resultat["before"]).filter(|avant| !avant.is_null());
     op.auditer(

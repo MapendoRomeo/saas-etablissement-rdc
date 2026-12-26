@@ -1,14 +1,8 @@
 "use client";
 
 import * as React from "react";
-import {
-  Archive,
-  ChevronDown,
-  CirclePause,
-  Clock,
-  Plus,
-  type LucideIcon,
-} from "lucide-react";
+import Link from "next/link";
+import { ChevronDown, Plus } from "lucide-react";
 import { Alerte } from "@/components/patterns/alerte";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { RelectureEchouee } from "@/components/patterns/etat-lecture";
@@ -21,7 +15,7 @@ import {
 } from "@/components/patterns/liste";
 import { EntetePage } from "@/components/patterns/page";
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
-import { Statut, type StatusTone } from "@/components/patterns/status-badge";
+import { MenuTri } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -35,9 +29,15 @@ import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
 import { Pagination } from "@/features/compte/pagination";
 import {
+  RenvoiInvitation,
+  peutRenvoyer,
+  phraseInvitation,
+} from "@/features/plateforme/invitation-administrateur";
+import {
   libelleStatutTenant,
   messageErreurCycleVie,
 } from "@/features/plateforme/messages-plateforme";
+import { StatutEcole } from "@/features/plateforme/statut-ecole";
 
 /**
  * Liste des établissements et pilotage de leur cycle de vie (US-05-02,
@@ -49,14 +49,14 @@ import {
  * `reactivate`, `archive`) : le motif est obligatoire (5 à 500 caractères) et
  * chaque changement est audité. Une suspension ou un archivage indique le
  * nombre de sessions actives révoquées. L'archivage est un état terminal qui
- * interdit toute écriture sans supprimer les données.
+ * interdit toute écriture sans supprimer les données. Tant qu'un établissement n'a
+ * pas de propriétaire, l'invitation du premier administrateur se renvoie d'ici.
  */
 
+/** Les seuls états où l'application place une école ; un impayé se lit sur l'abonnement. */
 const STATUTS: readonly StatutTenant[] = [
   "configuration",
-  "pending",
   "active",
-  "past_due",
   "suspended",
   "archived",
 ];
@@ -69,6 +69,11 @@ const FILTRE_STATUT: FiltreListe = {
     libelle: libelleStatutTenant(valeur),
   })),
 };
+
+const TRIS = [
+  { cle: "name", titre: "Nom", triable: true },
+  { cle: "created_at", titre: "Date de création", triable: true },
+];
 
 type ActionDisponible = {
   transition: TransitionTenant;
@@ -110,24 +115,6 @@ function libelleTransition(transition: TransitionTenant): string {
     case "archive":
       return "Établissement archivé";
   }
-}
-
-/** Un établissement actif s'écrit simplement ; le reste se signale. */
-const SIGNAUX: Record<string, { ton: StatusTone; icone: LucideIcon }> = {
-  configuration: { ton: "info", icone: Clock },
-  pending: { ton: "info", icone: Clock },
-  past_due: { ton: "warning", icone: Clock },
-  suspended: { ton: "danger", icone: CirclePause },
-  archived: { ton: "neutral", icone: Archive },
-};
-
-function StatutEtablissement({ statut }: { statut: string }) {
-  const signal = SIGNAUX[statut];
-  return (
-    <Statut ton={signal?.ton} icone={signal?.icone}>
-      {libelleStatutTenant(statut)}
-    </Statut>
-  );
 }
 
 /** Dates du cycle de vie, de la plus récente à la création. */
@@ -197,7 +184,10 @@ function LigneEtablissement({
           `${libelleTransition(transitionEffective)} : l'établissement est désormais « ${libelleStatutTenant(reponse.tenant.status)} ».${sessions}`,
         );
         setMotif("");
-        onMiseAJour(reponse.tenant);
+        onMiseAJour({
+          ...reponse.tenant,
+          first_invitation: tenant.first_invitation,
+        });
         return;
       }
       if (reponse.code === "SESSION_INVALID") {
@@ -210,6 +200,8 @@ function LigneEtablissement({
     }
   }
 
+  const premiere = tenant.first_invitation;
+  const invitation = premiere ? phraseInvitation(premiere) : null;
   const inputId = `motif-${tenant.id}`;
   const selectId = `transition-${tenant.id}`;
 
@@ -224,22 +216,56 @@ function LigneEtablissement({
         <div className="flex min-w-0 flex-1 flex-col gap-x-4 gap-y-1.5 md:flex-row md:justify-between">
           <div className="flex min-w-0 flex-col gap-0.5">
             <h2 className="text-headline font-semibold break-words text-texte-1">
-              {tenant.name}
+              <Link
+                href={`/plateforme/etablissements/${tenant.id}`}
+                className="underline-offset-4 hover:underline"
+              >
+                {tenant.name}
+              </Link>
             </h2>
             <p className="text-small break-words text-texte-2">
               {tenant.code}
               {tenant.domain ? ` · ${tenant.domain}` : ""}
             </p>
             <p className="text-caption text-texte-3">{historiqueDe(tenant)}</p>
+            {invitation ? (
+              <p
+                className={
+                  premiere?.status === "expired" && !premiere.owner_active
+                    ? "text-caption font-semibold text-alerte"
+                    : "text-caption text-texte-3"
+                }
+              >
+                {invitation}
+              </p>
+            ) : null}
           </div>
           <span
             data-slot="statut-tenant"
             className="shrink-0 text-small md:pt-2"
           >
-            <StatutEtablissement statut={tenant.status} />
+            <StatutEcole statut={tenant.status} />
           </span>
         </div>
       </header>
+
+      {peutRenvoyer(tenant) ? (
+        <details className="pl-13">
+          <summary className="inline-flex min-h-11 cursor-pointer items-center text-small font-semibold text-action underline-offset-4 hover:underline md:min-h-9">
+            Renvoyer l&apos;invitation
+          </summary>
+          <div className="pt-3 pb-4">
+            <RenvoiInvitation
+              tenantId={tenant.id}
+              nom={tenant.name}
+              email={premiere?.email ?? ""}
+              surRenvoi={(renvoyee) =>
+                onMiseAJour({ ...tenant, first_invitation: renvoyee })
+              }
+            />
+          </div>
+        </details>
+      ) : null}
 
       {actions.length > 0 ? (
         <details className="group/etat pl-13">
@@ -328,8 +354,12 @@ export function ListeEtablissements() {
       ? modifie
       : tenant;
   });
+  // Le zéro d'une recherche qu'on vient d'effacer ne dit rien de la liste entière.
   const aucunEncore =
-    lecture.data !== undefined && total === 0 && !liste.filtree;
+    lecture.data !== undefined &&
+    !lecture.isPlaceholderData &&
+    total === 0 &&
+    !liste.filtree;
   const trouves = total > 1 ? "trouvés" : "trouvé";
 
   const creer = (
@@ -403,12 +433,18 @@ export function ListeEtablissements() {
           <ChampRechercheListe
             valeur={liste.q}
             surChangement={chercher}
-            invite="Rechercher par nom, code ou domaine…"
+            invite="Nom, code ou domaine"
           />
           <MenuFiltre
             filtre={FILTRE_STATUT}
             valeur={liste.valeurs.status ?? ""}
             surChangement={(status) => modifier({ status })}
+          />
+          <MenuTri
+            colonnes={TRIS}
+            tri={liste.tri}
+            surTri={liste.trier}
+            className="mb-0 md:inline-flex md:min-h-10"
           />
         </div>
         <RelectureEchouee lecture={lecture} />
@@ -437,12 +473,14 @@ export function ListeEtablissements() {
             ))}
           </div>
         )}
-        <Pagination
-          libelle="Pagination des établissements"
-          page={liste.page}
-          pages={Math.ceil(total / liste.parPage)}
-          surPage={(page) => modifier({ page: String(page) })}
-        />
+        {lecture.data ? (
+          <Pagination
+            libelle="Pagination des établissements"
+            page={liste.page}
+            pages={Math.ceil(total / liste.parPage)}
+            surPage={(page) => modifier({ page: String(page) })}
+          />
+        ) : null}
       </div>
     );
   }

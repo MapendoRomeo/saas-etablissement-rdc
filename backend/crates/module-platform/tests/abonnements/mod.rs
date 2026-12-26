@@ -396,9 +396,18 @@ async fn reactiver_l_etablissement_releve_l_abonnement_suspendu() {
         )
         .await;
     assert_eq!(statut, StatusCode::OK);
+    // Les échéances d'un autre test peuvent passer aussitôt après : le retour se lit
+    // dans l'historique.
     let lu = p.lire(&abonnement).await;
-    assert_eq!(lu["status"], "active");
-    assert_eq!(lu["events"][0]["reason"], "Établissement réactivé");
+    let retour = lu["events"]
+        .as_array()
+        .expect("historique")
+        .iter()
+        .find(|evenement| evenement["type"] == "reactivated")
+        .expect("retour");
+    assert_eq!(retour["to_status"], "active");
+    assert_eq!(retour["reason"], "Établissement réactivé");
+    assert_eq!(retour["actor"], json!(p.admin.email));
     // La facture reste due : nouveau délai de grâce, pas de coupure immédiate.
     p.traiter_echeances().await;
     let lu = p.lire(&abonnement).await;
@@ -556,9 +565,15 @@ async fn changer_d_offre_garde_les_factures_et_l_historique() {
     let annuelle = p
         .offre(json!({
             "name": "Annuelle", "billing_interval": "yearly", "price_minor": 2_500_000,
-            "currency": "CDF", "modules": ["finance", "payroll"],
+            "modules": ["finance", "payroll"],
         }))
         .await;
+    // Une offre en francs ne se crée plus ; celles d'avant continuent de facturer.
+    sqlx::query("UPDATE saas_plans SET currency = 'CDF' WHERE id = $1")
+        .bind(uuid(&annuelle["id"]))
+        .execute(&p.banc.admin)
+        .await
+        .expect("offre d'avant la règle");
     let abonnement = p.abonner(&client, &mensuelle, false).await;
     let saisie = json!({
         "plan_id": annuelle["id"], "reason": "Passage à l'année", "version": abonnement["version"],

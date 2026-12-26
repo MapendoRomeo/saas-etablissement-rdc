@@ -104,7 +104,14 @@ const schemaSouscription = z.object({
   auto_renew: z.boolean(),
 });
 
-function FormulaireSouscription({ surFin }: { surFin: () => void }) {
+export function FormulaireSouscription({
+  ecole,
+  surFin,
+}: {
+  /** Déjà connue depuis sa fiche : elle ne se choisit pas. */
+  ecole?: Pick<EtablissementResume, "id" | "name">;
+  surFin: () => void;
+}) {
   // Un seul suffit pour savoir s'il en reste ; le choix se fait par recherche.
   const etablissements = useLecture<PageApi<EtablissementResume>>(
     CHEMIN_SANS_ABONNEMENT,
@@ -114,7 +121,7 @@ function FormulaireSouscription({ surFin }: { surFin: () => void }) {
   const formulaire = useFormulaire({
     schema: schemaSouscription,
     valeurs: {
-      tenant_id: "",
+      tenant_id: ecole?.id ?? "",
       plan_id: "",
       depart: "",
       start_date: aujourdhui(),
@@ -124,7 +131,13 @@ function FormulaireSouscription({ surFin }: { surFin: () => void }) {
   const souscrire = useEcriture<z.output<typeof schemaSouscription>, Abonnement>({
     chemin: CHEMIN_ABONNEMENTS,
     corps: ({ depart, ...saisie }) => ({ ...saisie, trial: depart === "essai" }),
-    invalide: [CHEMIN_ABONNEMENTS, "/platform/invoices", "/platform/plans"],
+    invalide: [
+      CHEMIN_ABONNEMENTS,
+      "/platform/invoices",
+      "/platform/plans",
+      "/platform/tenants",
+      "/platform/overview",
+    ],
     succes: (abonnement) => `${abonnement.tenant.name} est abonné.`,
     apresSucces: surFin,
   });
@@ -141,14 +154,16 @@ function FormulaireSouscription({ surFin }: { surFin: () => void }) {
     >
       {() => (
         <Formulaire formulaire={formulaire} surEnvoi={souscrire.mutateAsync}>
-          <ChampRecherche<EtablissementResume>
-            nom="tenant_id"
-            libelle="Établissement"
-            chemin={CHEMIN_SANS_ABONNEMENT}
-            cleDe={(item) => item.id}
-            libelleDe={(item) => item.name}
-            detailDe={(item) => item.code}
-          />
+          {ecole ? null : (
+            <ChampRecherche<EtablissementResume>
+              nom="tenant_id"
+              libelle="Établissement"
+              chemin={CHEMIN_SANS_ABONNEMENT}
+              cleDe={(item) => item.id}
+              libelleDe={(item) => item.name}
+              detailDe={(item) => item.code}
+            />
+          )}
           <ChampRecherche
             nom="plan_id"
             libelle="Offre"
@@ -283,6 +298,7 @@ export function EcranAbonnements() {
           {
             cle: "tenant",
             titre: "Établissement",
+            triable: true,
             rendu: (a) => (
               <span className="flex items-center gap-3">
                 <Initiales nom={a.tenant.name} />
@@ -290,7 +306,7 @@ export function EcranAbonnements() {
               </span>
             ),
           },
-          { cle: "plan", titre: "Offre", rendu: (a) => a.plan.name },
+          { cle: "plan", titre: "Offre", triable: true, rendu: (a) => a.plan.name },
           {
             cle: "price",
             titre: "Prix",
@@ -302,6 +318,7 @@ export function EcranAbonnements() {
           {
             cle: "students",
             titre: "Élèves",
+            triable: true,
             alignement: "droite",
             secondaire: true,
             mobile: "masquee",
@@ -310,6 +327,7 @@ export function EcranAbonnements() {
           {
             cle: "period_end",
             titre: "Échéance",
+            triable: true,
             mobile: "precision",
             rendu: (a) => (
               <span className="whitespace-nowrap">

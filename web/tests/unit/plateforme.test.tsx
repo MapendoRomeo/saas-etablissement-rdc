@@ -181,6 +181,15 @@ describe("FormulaireProvisionnement", () => {
 
     const alerte = await screen.findByText(/L'invitation n'a pas pu partir à/);
     expect(alerte.closest("[role='alert']")).not.toBeNull();
+    // Le remède est là, avec l'adresse à corriger au besoin.
+    expect(screen.getByLabelText(/^Adresse du premier administrateur/)).toHaveValue(
+      INVITATION.email,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Renvoyer l'invitation pour École Les Horizons",
+      }),
+    ).toBeEnabled();
   });
 
   it("ouvre l'établissement juste après sa création, et dit pourquoi", async () => {

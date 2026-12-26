@@ -41,6 +41,18 @@ impl Anomalies {
         Some(valeur.to_string())
     }
 
+    /// `champ`, ou `-champ` pour décroître, parmi `admis` ; absent, l'ordre par défaut.
+    pub fn tri<'a>(&mut self, valeur: Option<&'a str>, admis: &[&str]) -> Option<&'a str> {
+        let valeur = valeur.map(str::trim).filter(|valeur| !valeur.is_empty())?;
+        let champ = valeur.strip_prefix('-').unwrap_or(valeur);
+        self.exiger(
+            admis.contains(&champ),
+            "sort",
+            &format!("tri inconnu ; choisissez parmi {}.", admis.join(", ")),
+        );
+        Some(valeur)
+    }
+
     pub fn devise(&mut self, champ: &str, valeur: &str) {
         if valeur.parse::<Devise>().is_err() {
             self.ajouter(champ, "la devise doit être USD ou CDF.");

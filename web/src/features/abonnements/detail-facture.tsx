@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import { Avancement } from "@/components/patterns/avancement";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { ListeDefinitions, SectionPage } from "@/components/patterns/page";
 import { Tableau } from "@/components/patterns/tableau";
+import { BoutonPdf } from "@/features/abonnements/bouton-pdf";
 import {
   MODES_REGLEMENT,
   type FactureComplete,
@@ -43,11 +45,21 @@ function Solde({ facture }: { facture: FactureComplete }) {
 }
 
 /** Contenu d'une facture, identique pour la plateforme et pour l'école. */
-export function DetailFacture({ facture }: { facture: FactureComplete }) {
+export function DetailFacture({
+  facture,
+  racine,
+  commandes,
+}: {
+  facture: FactureComplete;
+  /** Où lire les PDF : chacun a sa route, avec ses droits. */
+  racine: "/platform" | "/subscriptions";
+  commandes?: ReactNode;
+}) {
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   return (
     <>
       <Solde facture={facture} />
+      {commandes}
       <SectionPage titre="Détail">
         <ListeDefinitions
           elements={[
@@ -83,6 +95,14 @@ export function DetailFacture({ facture }: { facture: FactureComplete }) {
             legende="Règlements de la facture"
             lignes={facture.payments}
             cle={(reglement) => reglement.id}
+            actions={(reglement) => (
+              <BoutonPdf
+                chemin={`${racine}/receipts/${reglement.id}/pdf`}
+                nomFichier={`recu-${reglement.receipt_number}.pdf`}
+                libelle={`Télécharger le reçu ${reglement.receipt_number}`}
+                compact
+              />
+            )}
             colonnes={[
               {
                 cle: "receipt",

@@ -122,6 +122,7 @@ async fn envoyer(
     jeton: Option<&str>,
     corps: Option<Value>,
 ) -> (StatusCode, Option<Value>) {
+    let corps = crate::test_support::avec_version_lue(app, methode, uri, jeton, corps).await;
     let mut builder = Request::builder().method(methode).uri(uri);
     if let Some(jeton) = jeton {
         builder = builder.header(header::AUTHORIZATION, jeton);
@@ -1124,6 +1125,28 @@ async fn cycle_de_vie_tenant_suspend_reactivation_archivage_audites() -> anyhow:
     assert_eq!(corps["code"], "TENANT_STATE_INVALID");
     assert_eq!(corps["message"], MESSAGE_TRANSITION_INVALIDE);
 
+    // La session de l'acteur passe par l'établissement support : il ne le ferme pas.
+    let etat_support = async || {
+        sqlx::query_scalar::<_, String>("SELECT status FROM tenants WHERE id = $1")
+            .bind(support.as_uuid())
+            .fetch_one(&admin)
+            .await
+    };
+    let etat_avant = etat_support().await?;
+    for action in ["suspend", "archive"] {
+        let (status, corps) = envoyer(
+            &app,
+            "POST",
+            &format!("{CHEMIN_PLATEFORME}/{}/{action}", support.as_uuid()),
+            Some(&bearer_acteur),
+            Some(json!({ "reason": "Fermeture de mon propre établissement" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action} : {corps:?}");
+        assert_eq!(corps.expect("corps 409")["code"], "OWN_TENANT");
+    }
+    assert_eq!(etat_support().await?, etat_avant);
+
     // Fonction de transition directe sous app_rw sans permission : refus et
     // aucun changement d'état.
     let resultat_direct: String = sqlx::query_scalar(
@@ -1633,11 +1656,192 @@ async fn les_etablissements_se_lisent_page_par_page_et_se_cherchent_sans_accents
         .parcourir(&format!("{chemin}&status=suspended"), agent, 1)
         .await;
     assert_eq!(suspendus[0]["name"], format!("Lycée des Sœurs no7z {mot}"));
-    let (statut, corps) = banc
-        .appeler("GET", &format!("{chemin}&status=ferme"), agent, None)
+    // Trois écoles, dont une plus ancienne : le nom, puis la date, dans les deux sens.
+    sqlx::query(
+        "INSERT INTO tenants (id, code, name, status, created_at)
+         SELECT gen_random_uuid(), 'tri-' || jours || '-' || $1, nom || ' tri' || $1, 'active',
+                now() - make_interval(days => jours)
+           FROM (VALUES ('Baobab', 3), ('acacia', 2), ('Cèdre', 1)) v (nom, jours)",
+    )
+    .bind(&mot)
+    .execute(&banc.admin)
+    .await
+    .expect("établissements à trier");
+    for (tri, attendu) in [
+        ("", ["Cèdre", "acacia", "Baobab"]),
+        ("name", ["acacia", "Baobab", "Cèdre"]),
+        ("-name", ["Cèdre", "Baobab", "acacia"]),
+        ("created_at", ["Baobab", "acacia", "Cèdre"]),
+    ] {
+        let (_, corps) = banc
+            .appeler(
+                "GET",
+                &format!("{CHEMIN_PLATEFORME}?q=tri{mot}&sort={tri}"),
+                agent,
+                None,
+            )
+            .await;
+        let noms: Vec<&str> = corps["items"]
+            .as_array()
+            .expect("établissements")
+            .iter()
+            .filter_map(|tenant| tenant["name"].as_str()?.split(' ').next())
+            .collect();
+        assert_eq!(noms, attendu, "{tri}");
+    }
+    for invalide in ["status=ferme", "sort=domain"] {
+        let (statut, corps) = banc
+            .appeler("GET", &format!("{chemin}&{invalide}"), agent, None)
+            .await;
+        assert_eq!(
+            (statut, &corps["code"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!("VALIDATION_ERROR")),
+            "{invalide}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_premiere_invitation_se_renvoie_tant_que_l_ecole_n_a_pas_de_proprietaire() {
+    let banc = crate::banc::Banc::nouveau(axum::Router::new()).await;
+    let agent = banc.compte("ENSEIGNANT").await;
+    attribuer_role_global(&banc.admin, agent.user_id, "SUPER_ADMIN", agent.user_id)
+        .await
+        .expect("rôle de plateforme");
+    let mot = TenantId::new().as_uuid().simple().to_string();
+    let creation = json!({
+        "name": format!("École {mot}"),
+        "establishment_type": "primaire",
+        "country": "CD",
+        "domain": format!("e{mot}.cd"),
+        "initial_admin_email": format!("faute.{mot}@example.rdc"),
+    });
+    let (statut, cree) = banc
+        .appeler("POST", CHEMIN_PLATEFORME, &agent, Some(creation))
         .await;
+    assert_eq!(statut, StatusCode::CREATED, "{cree}");
+    let ecole: Uuid = cree["tenant"]["id"].as_str().unwrap().parse().unwrap();
+    let chemin = format!("{CHEMIN_PLATEFORME}/{ecole}/invitation");
+    let renvoyer = async |compte: &crate::banc::Compte, saisie: Value| {
+        banc.appeler("POST", &chemin, compte, Some(saisie)).await
+    };
+    let etat = async || {
+        let recherche = format!("{CHEMIN_PLATEFORME}?q={mot}");
+        banc.parcourir(&recherche, &agent, 1).await[0]["first_invitation"].clone()
+    };
+    let accepter = async |jeton: &Value| {
+        let saisie = json!({ "token": jeton, "password": "FleuveCongo2026" });
+        let (statut, _, octets) = banc
+            .appeler_brut(
+                "POST",
+                "/api/v1/invitations/accept",
+                None,
+                Some(saisie),
+                &[],
+            )
+            .await;
+        let corps: Value = serde_json::from_slice(&octets).expect("corps JSON");
+        (statut, corps)
+    };
+
+    let attente = etat().await;
+    assert_eq!(attente["status"], "pending");
+    assert_eq!(attente["email"], format!("faute.{mot}@example.rdc"));
+    assert_eq!(attente["owner_active"], false);
+    let (statut, _) = renvoyer(&banc.directeur, json!({})).await;
+    assert_eq!(statut, StatusCode::FORBIDDEN);
+    let (statut, corps) = renvoyer(&agent, json!({ "email": "sans-arobase" })).await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY, "{corps}");
+
+    // Expirée : elle repart à la même adresse, et l'ancien lien ne vaut plus rien.
+    sqlx::query(
+        "UPDATE tenant_invitations SET created_at = now() - interval '4 days',
+                expires_at = now() - interval '1 day' WHERE tenant_id = $1",
+    )
+    .bind(ecole)
+    .execute(&banc.admin)
+    .await
+    .expect("invitation expirée");
+    assert_eq!(etat().await["status"], "expired");
+    let deja = banc.emails.messages().len();
+    let (statut, renvoi) = renvoyer(&agent, json!({})).await;
+    assert_eq!(statut, StatusCode::CREATED, "{renvoi}");
+    assert_eq!(renvoi["invitation_email_sent"], true);
     assert_eq!(
-        (statut, &corps["code"]),
-        (StatusCode::UNPROCESSABLE_ENTITY, &json!("VALIDATION_ERROR"))
+        banc.emails.messages()[deja].destinataire,
+        format!("faute.{mot}@example.rdc")
     );
+    assert_eq!(etat().await["status"], "pending");
+    let (statut, corps) = accepter(&cree["invitation_token"]).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
+
+    // Adresse corrigée : celle d'avant est révoquée elle aussi.
+    let juste = format!("juste.{mot}@example.rdc");
+    let (statut, corrige) = renvoyer(&agent, json!({ "email": juste })).await;
+    assert_eq!(statut, StatusCode::CREATED, "{corrige}");
+    assert_eq!(etat().await["email"], juste);
+    let (statut, _) = accepter(&renvoi["invitation_token"]).await;
+    assert_eq!(statut, StatusCode::NOT_FOUND);
+    let en_attente: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tenant_invitations WHERE tenant_id = $1 AND status = 'pending'",
+    )
+    .bind(ecole)
+    .fetch_one(&banc.admin)
+    .await
+    .expect("invitations");
+    assert_eq!(en_attente, 1);
+    let traces: Vec<Value> = sqlx::query_scalar(
+        "SELECT metadata FROM audit_events
+         WHERE tenant_id = $1 AND action = 'iam.invitation_created' ORDER BY created_at",
+    )
+    .bind(ecole)
+    .fetch_all(&banc.admin)
+    .await
+    .expect("traces");
+    assert_eq!(traces.len(), 3);
+    assert_eq!(traces[2]["invitations_revoked"], 1);
+    assert!(!format!("{traces:?}").contains(&juste), "{traces:?}");
+
+    // Une fois l'école à quelqu'un, la plateforme n'invite plus.
+    let (statut, corps) = accepter(&corrige["invitation_token"]).await;
+    assert_eq!(statut, StatusCode::OK, "{corps}");
+    let fini = etat().await;
+    assert_eq!(fini["status"], "accepted");
+    assert_eq!(fini["owner_active"], true);
+    assert_eq!(fini["email"], Value::Null, "plus rien à corriger");
+    let (statut, corps) = renvoyer(&agent, json!({})).await;
+    assert_eq!(statut, StatusCode::CONFLICT, "{corps}");
+    assert_eq!(corps["code"], "OWNER_ALREADY_ACTIVE");
+
+    // Son départ rouvre la voie, tant que l'école n'est pas fermée.
+    for (changement, code) in [
+        (
+            "UPDATE tenant_memberships SET status = 'revoked' WHERE tenant_id = $1",
+            None,
+        ),
+        (
+            "UPDATE tenants SET status = 'archived', archived_at = now() WHERE id = $1",
+            Some("TENANT_STATE_INVALID"),
+        ),
+    ] {
+        sqlx::query(changement)
+            .bind(ecole)
+            .execute(&banc.admin)
+            .await
+            .expect("changement");
+        let (statut, corps) = renvoyer(&agent, json!({})).await;
+        match code {
+            None => assert_eq!(statut, StatusCode::CREATED, "{corps}"),
+            Some(code) => assert_eq!(
+                (statut, &corps["code"]),
+                (StatusCode::CONFLICT, &json!(code))
+            ),
+        }
+    }
+    let inconnue = format!("{CHEMIN_PLATEFORME}/{}/invitation", Uuid::now_v7());
+    let (statut, corps) = banc
+        .appeler("POST", &inconnue, &agent, Some(json!({})))
+        .await;
+    assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
 }

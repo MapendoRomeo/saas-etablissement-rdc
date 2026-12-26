@@ -27,6 +27,7 @@ import { StatusBadge } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { BoutonPdf } from "@/features/abonnements/bouton-pdf";
 import { Conditions } from "@/features/abonnements/conditions";
 import { DetailFacture } from "@/features/abonnements/detail-facture";
 import { COLONNES_FACTURE } from "@/features/abonnements/factures";
@@ -166,7 +167,17 @@ function Factures() {
         <SheetContent titre={`Facture ${ouverte?.number ?? ""}`}>
           {ouverte ? (
             <div className="flex flex-col gap-8">
-              <DetailFacture facture={ouverte} />
+              <DetailFacture
+                facture={ouverte}
+                racine={CHEMIN}
+                commandes={
+                  <BoutonPdf
+                    chemin={`${CHEMIN}/invoices/${ouverte.id}/pdf`}
+                    nomFichier={`facture-${ouverte.number}.pdf`}
+                    libelle="Télécharger la facture"
+                  />
+                }
+              />
             </div>
           ) : null}
         </SheetContent>
@@ -221,9 +232,10 @@ function AccesDuSupport() {
   const { peut } = usePermissions();
   const decide = peut("tenant.settings.update");
   // Une demande peut arriver pendant que l'écran est ouvert.
-  const lecture = useLecture<{ items: AccesSupport[] }>(`${CHEMIN}/support`, {
-    intervalle: 60_000,
-  });
+  const lecture = useLecture<{ items: AccesSupport[]; limit: number }>(
+    `${CHEMIN}/support`,
+    { intervalle: 60_000 },
+  );
   const [aAutoriser, setAAutoriser] = React.useState<AccesSupport | null>(null);
   const [action, setAction] = React.useState<ActionAcces | null>(null);
   const autoriser = useEcriture<AccesSupport, AccesSupport>({
@@ -255,7 +267,7 @@ function AccesDuSupport() {
           </p>
         }
       >
-        {({ items }) => {
+        {({ items, limit }) => {
           const demandes = items.filter(({ status }) => status === "requested");
           const acces = items.filter(({ status }) => status !== "requested");
           return (
@@ -338,6 +350,12 @@ function AccesDuSupport() {
               }
             />
             ) : null}
+            {items.length >= limit ? (
+              <p className="text-small text-texte-2">
+                Seules les {limit} dernières demandes sont affichées. Votre
+                journal d&apos;audit les garde toutes.
+              </p>
+            ) : null}
           </>
           );
         }}
@@ -390,9 +408,12 @@ function AccesDuSupport() {
 }
 
 export function AbonnementEtablissement() {
-  const lecture = useLecture<{ subscription: AbonnementEcole | null }>(
-    `${CHEMIN}/current`,
-  );
+  const lecture = useLecture<{
+    subscription: AbonnementEcole | null;
+    /** Où écrire à la plateforme ; absent si elle n'a rien réglé. */
+    support_email: string | null;
+  }>(`${CHEMIN}/current`);
+  const contact = lecture.data?.support_email;
   const abonnement = lecture.data?.subscription;
   const apparence = abonnement && STATUTS_ABONNEMENT[abonnement.status];
   return (
@@ -429,6 +450,18 @@ export function AbonnementEtablissement() {
         }
       </EtatLecture>
       <Factures />
+      {contact ? (
+        <p className="text-small text-texte-2">
+          Une question sur l&apos;abonnement ou sur une facture ? Écrivez à{" "}
+          <a
+            href={`mailto:${contact}`}
+            className="font-semibold break-all text-action underline-offset-4 hover:underline"
+          >
+            {contact}
+          </a>
+          .
+        </p>
+      ) : null}
       <AccesDuSupport />
     </CorpsPage>
   );

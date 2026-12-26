@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use socle::notifier::Notification;
 use socle::observability::RequestContext;
+use socle::plateforme::{annoncer_acces, motif_en_phrase};
 use socle::{Acteur, AppState, ErreurApi, Resultat};
 use tenant_db::TenantDb;
 use uuid::Uuid;
@@ -172,7 +173,19 @@ pub async fn consigner(
             .await?;
             tracer_etablissement(op, evenement).await?;
         }
-        if let Some((titre, corps)) = message(type_evenement, evenement) {
+        // Un accès qui se ferme ou se rouvre s'annonce une seule fois, et part par
+        // e-mail : l'école fermée ne peut plus lire sa boîte.
+        if let Some((titre, corps)) = message_acces(evenement) {
+            let etablissement = op.etablissement();
+            annoncer_acces(op.connexion(), etablissement, titre, &corps).await?;
+            continue;
+        }
+        let se_ferme = type_evenement == "due_soon"
+            && sqlx::query_scalar::<_, bool>("SELECT saas_ferme_a_l_echeance($1)")
+                .bind(identifiant(&evenement["subscription_id"]))
+                .fetch_one(op.connexion())
+                .await?;
+        if let Some((titre, corps)) = message(type_evenement, evenement, se_ferme) {
             op.notifier(&Notification {
                 type_code: "subscription.changed",
                 titre,
@@ -193,7 +206,15 @@ async fn tracer_etablissement(
     evenement: &Value,
 ) -> Result<(), ErreurApi> {
     let etablissement = op.etablissement();
-    let apres = |statut: &str| json!({ "status": statut, "cause": evenement["type"] });
+    let apres = |statut: &str| {
+        json!({
+            "status": statut,
+            "cause": evenement["type"],
+            "from_status": evenement["from_status"],
+            "reason": evenement["reason"],
+            "automatic": evenement["automatic"],
+        })
+    };
     if evenement["tenant_suspended"] == true {
         op.auditer(
             "tenant.suspended",
@@ -221,9 +242,56 @@ fn identifiant(valeur: &Value) -> Option<Uuid> {
     valeur.as_str().and_then(|texte| texte.parse().ok())
 }
 
+/// Pourquoi l'accès de l'école vient de se fermer, ou qu'il est rétabli ; `None` si
+/// l'événement n'y change rien.
+fn message_acces(evenement: &Value) -> Option<(&'static str, String)> {
+    if evenement["tenant_restored"] == true {
+        return Some((
+            "Accès de l'établissement rétabli",
+            "L'abonnement est de nouveau actif : vous pouvez vous reconnecter.".to_string(),
+        ));
+    }
+    if evenement["tenant_suspended"] != true {
+        return None;
+    }
+    let raison = match evenement["type"].as_str().unwrap_or_default() {
+        "suspended" if evenement["automatic"] == true => {
+            "Une facture d'abonnement est restée impayée après le délai de grâce ; son règlement \
+             rétablit l'accès."
+                .to_string()
+        }
+        "expired" if evenement["from_status"] == "trial" => {
+            "L'essai est terminé et n'a pas été suivi d'un abonnement.".to_string()
+        }
+        "expired" => "L'abonnement est arrivé à son terme et n'a pas été renouvelé.".to_string(),
+        autre => {
+            let debut = if autre == "cancelled" {
+                "L'abonnement est résilié."
+            } else {
+                "La plateforme a suspendu l'abonnement."
+            };
+            match evenement["reason"].as_str() {
+                Some(motif) => format!("{debut} Motif : {}.", motif_en_phrase(motif)),
+                None => debut.to_string(),
+            }
+        }
+    };
+    Some((
+        "Accès de l'établissement suspendu",
+        format!(
+            "{raison} Vos données sont conservées : le propriétaire peut encore en demander une \
+             copie, à la page de connexion du site."
+        ),
+    ))
+}
+
 /// Texte destiné à l'établissement, sans montant : le détail se lit sur l'écran
-/// de l'abonnement. Une suspension n'est pas notifiée : elle ferme l'accès.
-fn message(type_evenement: &str, evenement: &Value) -> Option<(&'static str, String)> {
+/// de l'abonnement. `se_ferme` : l'accès s'arrête au bout de la période.
+fn message(
+    type_evenement: &str,
+    evenement: &Value,
+    se_ferme: bool,
+) -> Option<(&'static str, String)> {
     let jour = |champ: &str| date_francaise(evenement[champ].as_str().unwrap_or_default());
     Some(match type_evenement {
         "invoice_issued" => (
@@ -235,7 +303,22 @@ fn message(type_evenement: &str, evenement: &Value) -> Option<(&'static str, Str
         ),
         "due_soon" => (
             "Échéance de l'abonnement proche",
-            format!("La période en cours se termine le {}.", jour("period_end")),
+            match (se_ferme, evenement["to_status"] == "trial") {
+                (true, true) => format!(
+                    "L'essai se termine le {}. Sans abonnement, l'accès de l'établissement se \
+                     fermera le lendemain ; vos données seront conservées.",
+                    jour("period_end")
+                ),
+                (true, false) => format!(
+                    "L'abonnement se termine le {} et ne se renouvelle pas. L'accès de \
+                     l'établissement se fermera le lendemain ; vos données seront conservées.",
+                    jour("period_end")
+                ),
+                (false, _) => format!(
+                    "La période en cours se termine le {}. L'abonnement se renouvelle ensuite.",
+                    jour("period_end")
+                ),
+            },
         ),
         "past_due" => (
             "Abonnement en retard de paiement",
@@ -307,11 +390,61 @@ mod tests {
             "type": "invoice_issued",
             "invoice": { "number": "FS-2026-00001", "amount_minor": 12_345, "currency": "USD" },
         });
-        let (_, corps) = message("invoice_issued", &facture).expect("message");
+        let (_, corps) = message("invoice_issued", &facture, false).expect("message");
         assert_eq!(corps, "La facture FS-2026-00001 est disponible.");
         let retard = json!({ "grace_until": "2027-01-09" });
-        let (_, corps) = message("past_due", &retard).expect("message");
+        let (_, corps) = message("past_due", &retard, false).expect("message");
         assert!(corps.contains("09/01/2027"), "{corps}");
-        assert!(message("suspended", &json!({})).is_none());
+        assert!(message("suspended", &json!({}), false).is_none());
+    }
+
+    #[test]
+    fn le_rappel_dit_si_l_acces_se_ferme_ensuite() {
+        let lire = |statut: &str, se_ferme: bool| {
+            let rappel = json!({ "period_end": "2027-01-09", "to_status": statut });
+            message("due_soon", &rappel, se_ferme).expect("message").1
+        };
+        assert!(lire("trial", true).starts_with("L'essai se termine le 09/01/2027."));
+        assert!(lire("active", true).contains("ne se renouvelle pas"));
+        assert!(lire("active", true).contains("se fermera le lendemain"));
+        assert!(!lire("active", false).contains("fermera"));
+    }
+
+    #[test]
+    fn la_fermeture_d_une_ecole_dit_pourquoi_et_jamais_combien() {
+        let lire = |evenement: Value| message_acces(&evenement);
+        let impaye = lire(json!({
+            "type": "suspended", "automatic": true, "tenant_suspended": true,
+            "reason": "Impayé à la fin du délai de grâce",
+        }));
+        let (titre, corps) = impaye.expect("annonce");
+        assert_eq!(titre, "Accès de l'établissement suspendu");
+        assert!(corps.contains("impayée") && corps.contains("données sont conservées"));
+        assert!(corps.contains("demander une copie, à la page de connexion"));
+        assert!(!corps.chars().any(|c| c.is_ascii_digit()), "{corps}");
+        for (evenement, attendu) in [
+            (
+                json!({ "type": "expired", "from_status": "trial", "tenant_suspended": true }),
+                "L'essai est terminé",
+            ),
+            (
+                json!({ "type": "expired", "from_status": "active", "tenant_suspended": true }),
+                "n'a pas été renouvelé",
+            ),
+            (
+                json!({ "type": "cancelled", "reason": "Départ du réseau.", "tenant_suspended": true }),
+                "L'abonnement est résilié. Motif : Départ du réseau. Vos données",
+            ),
+            (
+                json!({ "type": "regularized", "tenant_restored": true }),
+                "vous reconnecter",
+            ),
+        ] {
+            let (_, corps) = lire(evenement).expect("annonce");
+            assert!(corps.contains(attendu), "{corps}");
+        }
+        // L'école était déjà fermée par ailleurs, ou n'a jamais cessé d'être ouverte.
+        assert!(lire(json!({ "type": "suspended", "tenant_suspended": false })).is_none());
+        assert!(lire(json!({ "type": "plan_changed" })).is_none());
     }
 }

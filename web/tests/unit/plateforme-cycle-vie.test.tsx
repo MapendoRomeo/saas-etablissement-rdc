@@ -219,6 +219,104 @@ describe("ListeEtablissements", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each([
+    [
+      { status: "pending", expires_at: "2026-12-28T10:00:00Z", owner_active: false },
+      /^Invitation envoyée, valable jusqu'au 28\/12\/2026 à /,
+      true,
+    ],
+    [
+      { status: "expired", expires_at: "2026-12-20T10:00:00Z", owner_active: false },
+      /^Invitation expirée le 20\/12\/2026 à /,
+      true,
+    ],
+    [
+      { status: "accepted", expires_at: "2026-12-20T10:00:00Z", owner_active: true },
+      /^Invitation acceptée\.$/,
+      false,
+    ],
+  ])("dit où en est la première invitation (%o)", async (invitation, phrase, renvoi) => {
+    const first_invitation = { email: "direction@ecole-horizons.cd", ...invitation };
+    installerFetch(reponse(200, page([{ ...TENANT_ACTIF, first_invitation }])));
+    rendre();
+    expect(await screen.findByText(phrase)).toBeInTheDocument();
+    expect(screen.queryAllByText("Renvoyer l'invitation").length > 0).toBe(renvoi);
+  });
+
+  it("renvoie la première invitation à une adresse corrigée", async () => {
+    const appels = simulerApi({
+      "GET /api/platform/tenants": {
+        corps: page([
+          {
+            ...TENANT_ACTIF,
+            first_invitation: {
+              status: "expired",
+              email: "faute@ecole-horizons.cd",
+              expires_at: "2026-12-20T10:00:00Z",
+              owner_active: false,
+            },
+          },
+        ]),
+      },
+      [`POST /platform/tenants/${TENANT_ID}/invitation`]: ({ corps }) => ({
+        statut: 201,
+        corps: {
+          invitation: {
+            id: "0195f000-0000-7000-8000-000000000110",
+            tenant_id: TENANT_ID,
+            email: (corps as { email: string }).email,
+            role_code: "PROMOTEUR",
+            expires_at: "2026-12-28T10:00:00Z",
+            status: "pending",
+            is_initial_admin: true,
+          },
+          invitation_email_sent: true,
+        },
+      }),
+    });
+    const user = userEvent.setup({ delay: null });
+    rendre();
+    const champ = await screen.findByLabelText(/^Adresse du premier administrateur/);
+    expect(champ).toHaveValue("faute@ecole-horizons.cd");
+    await user.clear(champ);
+    await user.type(champ, "juste@ecole-horizons.cd");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Renvoyer l'invitation pour École Les Horizons",
+      }),
+    );
+    expect(
+      await screen.findByText("Invitation envoyée à juste@ecole-horizons.cd."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^Invitation envoyée, valable jusqu'au 28\/12\/2026/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Invitation expirée/)).not.toBeInTheDocument();
+    const envoi = appels.mock.calls.find(([appel]) => appel.methode === "POST")![0];
+    expect(envoi.corps).toEqual({ email: "juste@ecole-horizons.cd" });
+  });
+
+  it("garde la recherche à l'écran quand on efface un filtre sans résultat", async () => {
+    // La liste entière n'arrive jamais : reste ce que l'écran dit en l'attendant.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((entree: string) =>
+        entree.includes("q=zzz")
+          ? Promise.resolve(reponse(200, page([])))
+          : new Promise(() => {}),
+      ),
+    );
+    const user = userEvent.setup({ delay: null });
+    rendre("/plateforme/etablissements?q=zzz");
+    const champ = await screen.findByRole("searchbox", {
+      name: "Nom, code ou domaine",
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Effacer les filtres" }),
+    );
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(champ).toBeInTheDocument();
+    expect(screen.queryByText(/encore enregistré/)).not.toBeInTheDocument();
+  });
+
   it("atteint l'établissement de la page suivante et cherche sur le serveur", async () => {
     const tous = Array.from({ length: 26 }, (_, rang) => ({
       ...TENANT_ACTIF,
@@ -248,7 +346,7 @@ describe("ListeEtablissements", () => {
 
     await user.type(
       screen.getByRole("searchbox", {
-        name: "Rechercher par nom, code ou domaine…",
+        name: "Nom, code ou domaine",
       }),
       "horizons",
     );
@@ -260,11 +358,23 @@ describe("ListeEtablissements", () => {
     expect([derniere.get("q"), derniere.get("page")]).toEqual(["horizons", "1"]);
 
     await user.click(screen.getByRole("combobox", { name: "Statut" }));
-    await user.click(await screen.findByRole("option", { name: "Suspendu" }));
+    // Seulement les états où une école peut être : un filtre trouve toujours.
+    expect(
+      (await screen.findAllByRole("option")).map((option) => option.textContent),
+    ).toEqual(["Tous", "En configuration", "Actif", "Suspendu", "Archivé"]);
+    await user.click(screen.getByRole("option", { name: "Suspendu" }));
     await waitFor(() =>
       expect(appels.mock.calls.at(-1)![0].recherche.get("status")).toBe(
         "suspended",
       ),
     );
+
+    for (const attendu of ["name", "-name"]) {
+      await user.click(screen.getByRole("button", { name: /^Tri/ }));
+      await user.click(await screen.findByRole("menuitem", { name: /^Nom/ }));
+      await waitFor(() =>
+        expect(appels.mock.calls.at(-1)![0].recherche.get("sort")).toBe(attendu),
+      );
+    }
   });
 });

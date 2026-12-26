@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   ActionsFormulaire,
   Champ,
+  ChampMontant,
   ChampSegmente,
   ChampTexte,
   ChampZoneTexte,
@@ -66,7 +67,7 @@ const schemaOffre = z
       ),
     description: texteOptionnel(500),
     billing_interval: choixRequis("Choisissez le rythme de facturation."),
-    currency: choixRequis("Choisissez la devise."),
+    currency: z.string(),
     price: z.string(),
     max_students: plafond,
     modules: z.array(z.string()),
@@ -87,12 +88,18 @@ const schemaOffre = z
 function FormulaireOffre({
   offre,
   catalogue,
+  delais,
   surFin,
 }: {
   offre: Offre | null;
   catalogue: readonly ModuleCatalogue[];
+  /** Proposés pour une offre nouvelle, depuis les paramètres de la plateforme. */
+  delais: OffresEtModules["defaults"];
   surFin: () => void;
 }) {
+  // Un abonnement se facture en dollars (FR-SBS-003). Une offre d'avant cette règle
+  // garde sa devise.
+  const devise = offre?.currency ?? "USD";
   const formulaire = useFormulaire({
     schema: schemaOffre,
     valeurs: {
@@ -100,13 +107,13 @@ function FormulaireOffre({
       code: offre?.code ?? "",
       description: offre?.description ?? "",
       billing_interval: offre?.billing_interval ?? "",
-      currency: offre?.currency ?? "",
+      currency: devise,
       price: offre ? enSaisie(offre.price_minor, offre.currency) : "",
       max_students: offre?.max_students?.toString() ?? "",
       modules: offre?.modules ?? [],
-      trial_days: offre?.trial_days.toString() ?? "",
+      trial_days: String(offre?.trial_days ?? delais.trial_days),
       payment_terms_days: offre?.payment_terms_days.toString() ?? "",
-      grace_days: offre?.grace_days.toString() ?? "",
+      grace_days: String(offre?.grace_days ?? delais.grace_days),
       reminder_days: offre?.reminder_days.toString() ?? "",
     },
   });
@@ -147,22 +154,12 @@ function FormulaireOffre({
           libelle,
         }))}
       />
-      <RangeeChamps>
-        <ChampTexte
-          nom="price"
-          libelle="Prix par période"
-          inputMode="decimal"
-          aide="0 pour une offre gratuite."
-        />
-        <ChampSegmente
-          nom="currency"
-          libelle="Devise"
-          segments={[
-            { valeur: "USD", libelle: "USD" },
-            { valeur: "CDF", libelle: "CDF" },
-          ]}
-        />
-      </RangeeChamps>
+      <ChampMontant
+        nom="price"
+        libelle="Prix par période"
+        devise={devise}
+        aide="0 pour une offre gratuite. L'école peut régler en francs, au taux du jour."
+      />
       <ChampTexte
         nom="max_students"
         libelle="Plafond d'élèves"
@@ -344,6 +341,7 @@ export function EcranOffres() {
             <FormulaireOffre
               offre={edition === "nouvelle" ? null : edition}
               catalogue={lecture.data.modules}
+              delais={lecture.data.defaults}
               surFin={() => setEdition(null)}
             />
           ) : null}

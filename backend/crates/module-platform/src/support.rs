@@ -12,7 +12,7 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::notifier::Notification;
-use socle::{Acteur, AppState, Corps, Pagination, Resultat};
+use socle::{Acteur, AppState, Corps, ErreurApi, Pagination, Resultat};
 use uuid::Uuid;
 
 use crate::abonnements::{non_vide, paginer};
@@ -21,9 +21,10 @@ use crate::saisie::Anomalies;
 
 const PERMISSION: &[&str] = &["saas.support.access"];
 const STATUTS: &[&str] = &["requested", "active", "refused", "revoked", "expired"];
-/// Bornes de `support_access_grants_duration_check` (migration 0029).
-const DUREE_MIN: i32 = 15;
-const DUREE_MAX: i32 = 480;
+/// Bornes de `support_access_grants_duration_check` (migration 0029) ; la plateforme peut
+/// baisser la plus haute dans ses réglages.
+pub const DUREE_MIN: i32 = 15;
+pub const DUREE_MAX: i32 = 480;
 
 #[derive(Debug, Deserialize)]
 pub struct Filtres {
@@ -54,9 +55,19 @@ pub async fn lister(
                 .bind(pagination.decalage()),
         )
         .await?;
+    // L'écran ne propose que les durées qui passeront.
+    corps["max_duration_minutes"] = plafond(&mut op).await?.into();
     op.valider().await?;
     paginer(&mut corps, &pagination);
     Ok(Json(corps).into_response())
+}
+
+/// Durée la plus longue que la plateforme accepte de demander.
+async fn plafond(op: &mut OperationPlateforme<'_>) -> Result<i32, ErreurApi> {
+    let reglage = op.parametres().await?["support_max_minutes"].as_i64();
+    Ok(reglage
+        .and_then(|minutes| i32::try_from(minutes).ok())
+        .unwrap_or(DUREE_MAX))
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,10 +93,11 @@ pub async fn demander(
     let mut anomalies = Anomalies::default();
     let ticket = anomalies.texte("ticket", &saisie.ticket, 2, 60);
     let motif = anomalies.texte("reason", &saisie.reason, 10, 500);
+    let plafond = plafond(&mut op).await?;
     anomalies.exiger(
-        (DUREE_MIN..=DUREE_MAX).contains(&saisie.duration_minutes),
+        (DUREE_MIN..=plafond).contains(&saisie.duration_minutes),
         "duration_minutes",
-        &format!("entre {DUREE_MIN} et {DUREE_MAX} minutes."),
+        &format!("entre {DUREE_MIN} et {plafond} minutes."),
     );
     anomalies.verifier()?;
     let acces = op

@@ -6,15 +6,13 @@ use serde_json::{Value, json};
 use socle::journal_audit::{ContexteAudit, EntreeAudit, ecrire_evenement};
 use socle::notifier::{Notification, comptes_avec_roles, notifier};
 use socle::observability::RequestContext;
+use socle::plateforme::RESPONSABLES;
 use socle::{Acteur, AppState, ErreurApi};
 use sqlx::postgres::PgArguments;
 use sqlx::query::QueryScalar;
 use sqlx::{PgConnection, Postgres};
 use tenant_db::{TenantDb, TenantTx};
 use uuid::Uuid;
-
-/// Rôles prévenus dans un établissement, en plus de ses propriétaires.
-const DESTINATAIRES: &[&str] = &["PROMOTEUR", "DIRECTEUR", "COMPTABLE"];
 
 /// Ressource dont l'établissement est résolu en base avant d'ouvrir la
 /// transaction.
@@ -23,6 +21,7 @@ pub enum Cible {
     Etablissement(Uuid),
     Abonnement(Uuid),
     Facture(Uuid),
+    Reglement(Uuid),
     Support(Uuid),
 }
 
@@ -32,6 +31,7 @@ impl Cible {
             Self::Etablissement(id) => ("tenant", id),
             Self::Abonnement(id) => ("subscription", id),
             Self::Facture(id) => ("invoice", id),
+            Self::Reglement(id) => ("payment", id),
             Self::Support(id) => ("support", id),
         }
     }
@@ -82,6 +82,27 @@ impl<'a> OperationPlateforme<'a> {
         Self::commencer(
             &etat.tenant_db,
             etablissement,
+            Some(acteur.user_id()),
+            acteur.contexte.clone(),
+        )
+        .await
+    }
+
+    /// Ce que la plateforme fait pour elle-même (dépenses, réglages, comptes) :
+    /// contexte de son espace technique, où l'acte est audité. Avant que cet espace
+    /// n'existe, celui de la session.
+    pub async fn ouvrir_espace(
+        etat: &'a AppState,
+        acteur: &Acteur,
+        permissions: &[&str],
+    ) -> Result<Self, ErreurApi> {
+        exiger_permission(etat, acteur.user_id(), permissions).await?;
+        let espace: Option<Uuid> = sqlx::query_scalar("SELECT saas_espace_plateforme()")
+            .fetch_one(etat.pool())
+            .await?;
+        Self::commencer(
+            &etat.tenant_db,
+            espace.unwrap_or_else(|| acteur.tenant_id()),
             Some(acteur.user_id()),
             acteur.contexte.clone(),
         )
@@ -151,11 +172,17 @@ impl<'a> OperationPlateforme<'a> {
         Ok(())
     }
 
-    /// Prévient la direction et la comptabilité de l'établissement.
-    pub async fn notifier(&mut self, notification: &Notification<'_>) -> Result<(), ErreurApi> {
-        let comptes = comptes_avec_roles(&mut self.tx, self.etablissement, DESTINATAIRES).await?;
-        notifier(&mut self.tx, self.etablissement, &comptes, notification).await?;
-        Ok(())
+    /// Prévient la direction et la comptabilité de l'établissement ; rend le nombre de
+    /// personnes prévenues.
+    pub async fn notifier(&mut self, notification: &Notification<'_>) -> Result<u64, ErreurApi> {
+        let comptes = comptes_avec_roles(&mut self.tx, self.etablissement, RESPONSABLES).await?;
+        Ok(notifier(&mut self.tx, self.etablissement, &comptes, notification).await?)
+    }
+
+    /// Réglages de la plateforme (`saas_settings`).
+    pub async fn parametres(&mut self) -> Result<Value, ErreurApi> {
+        self.appeler(sqlx::query_scalar("SELECT saas_parametres()"))
+            .await
     }
 
     pub async fn valider(self) -> Result<(), ErreurApi> {

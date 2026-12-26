@@ -18,10 +18,11 @@ use crate::acces::{Cible, OperationPlateforme, traduire};
 use crate::echeances::consigner;
 use crate::saisie::Anomalies;
 
-const LECTURE: &[&str] = &["saas.billing.read", "saas.billing.manage"];
+pub const LECTURE: &[&str] = &["saas.billing.read", "saas.billing.manage"];
 const GESTION: &[&str] = &["saas.billing.manage"];
 const STATUTS: &[&str] = &["issued", "partially_paid", "paid", "void"];
 const MODES: &[&str] = &["transfer", "mobile_money", "card", "cash", "other"];
+const TRIS: &[&str] = &["number", "tenant", "due_date", "amount", "balance"];
 
 #[derive(Debug, Deserialize)]
 pub struct Filtres {
@@ -30,6 +31,7 @@ pub struct Filtres {
     overdue: bool,
     tenant_id: Option<Uuid>,
     q: Option<String>,
+    sort: Option<String>,
 }
 
 pub async fn lister(
@@ -46,15 +48,17 @@ pub async fn lister(
         "status",
         "statut de facture inconnu.",
     );
+    let tri = anomalies.tri(filtres.sort.as_deref(), TRIS);
     anomalies.verifier()?;
     let mut corps = op
         .appeler(
-            sqlx::query_scalar("SELECT saas_lister_factures($1, $2, $3, $4, $5, $6, $7)")
+            sqlx::query_scalar("SELECT saas_lister_factures($1, $2, $3, $4, $5, $6, $7, $8)")
                 .bind(acteur.user_id())
                 .bind(statut)
                 .bind(filtres.overdue)
                 .bind(filtres.tenant_id)
                 .bind(non_vide(filtres.q.as_deref()))
+                .bind(tri)
                 .bind(pagination.limite())
                 .bind(pagination.decalage()),
         )
@@ -235,13 +239,18 @@ async fn cloturer(
     Ok((StatusCode::CREATED, Json(corps)).into_response())
 }
 
-/// `current` : taux en vigueur (nul si aucun) ; `items` : les cinquante derniers.
+/// Ce que rend `saas_lister_taux` au plus (migration 0029).
+const TAUX_RENDUS: usize = 50;
+
+/// `current` : taux en vigueur (nul si aucun) ; `items` : les derniers, `limit`
+/// au plus. Un règlement garde le sien : aucun taux plus ancien n'est perdu.
 pub async fn lister_taux(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = OperationPlateforme::ouvrir(&etat, &acteur, LECTURE).await?;
-    let corps = op
+    let mut corps = op
         .appeler(sqlx::query_scalar("SELECT saas_lister_taux($1)").bind(acteur.user_id()))
         .await?;
     op.valider().await?;
+    corps["limit"] = TAUX_RENDUS.into();
     Ok(Json(corps).into_response())
 }
 

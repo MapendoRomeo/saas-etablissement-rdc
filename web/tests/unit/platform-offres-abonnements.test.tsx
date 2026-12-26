@@ -72,10 +72,14 @@ const ABONNEMENT: Abonnement = {
       reason: null,
       details: {},
       automatic: false,
+      actor: "agent@plateforme.example",
       created_at: "2026-12-01T08:00:00Z",
     },
   ],
 };
+
+/** Délais proposés par les paramètres de la plateforme. */
+const DELAIS = { trial_days: 21, grace_days: 12 };
 
 const SYNTHESE = {
   open: 12,
@@ -99,26 +103,28 @@ describe("offres de la plateforme", () => {
   it("crée une offre avec les valeurs saisies, prix en unité mineure", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
-      "GET /platform/plans": { corps: { items: [], modules: MODULES } },
+      "GET /platform/plans": {
+        corps: { items: [], modules: MODULES, defaults: DELAIS },
+      },
       "POST /platform/plans": { statut: 201, corps: OFFRE },
     });
     rendreEcran(<EcranOffres />, { url: "/plateforme/plans", session: ADMIN });
     await user.click(await screen.findByRole("button", { name: "Créer une offre" }));
     const panneau = await screen.findByRole("dialog", { name: "Créer une offre" });
-    // Aucun prix ni délai n'est proposé : la plateforme les décide.
+    // L'essai et la grâce viennent des paramètres de la plateforme ; le prix se décide.
     expect(within(panneau).getByLabelText("Prix par période")).toHaveValue("");
-    expect(within(panneau).getByLabelText("Délai de grâce, en jours")).toHaveValue("");
+    expect(within(panneau).getByLabelText("Essai, en jours")).toHaveValue("21");
+    expect(within(panneau).getByLabelText("Délai de grâce, en jours")).toHaveValue("12");
+    // Un abonnement se facture en dollars : aucune devise à choisir.
+    expect(within(panneau).queryByRole("radio", { name: "CDF" })).toBeNull();
 
     await user.type(within(panneau).getByLabelText("Nom"), "Essentielle");
     await user.type(within(panneau).getByLabelText("Code"), "essentiel");
     await user.click(within(panneau).getByRole("radio", { name: "Mensuel" }));
     await user.type(within(panneau).getByLabelText("Prix par période"), "125,50");
-    await user.click(within(panneau).getByRole("radio", { name: "USD" }));
     await user.click(within(panneau).getByRole("checkbox", { name: "Finances" }));
     for (const [champ, valeur] of [
-      ["Essai, en jours", "30"],
       ["Délai de paiement, en jours", "10"],
-      ["Délai de grâce, en jours", "5"],
       ["Rappel, en jours", "7"],
     ] as const) {
       await user.type(within(panneau).getByLabelText(champ), valeur);
@@ -137,28 +143,38 @@ describe("offres de la plateforme", () => {
       currency: "USD",
       max_students: null,
       modules: ["finance"],
-      trial_days: 30,
-      grace_days: 5,
+      trial_days: 21,
+      grace_days: 12,
     });
   });
 
-  it("refuse des centimes en francs et retire une offre avec sa version", async () => {
+  it("garde la devise d'une offre d'avant la règle, et retire une offre avec sa version", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
-      "GET /platform/plans": { corps: { items: [OFFRE], modules: MODULES } },
+      "GET /platform/plans": {
+        corps: {
+          items: [{ ...OFFRE, currency: "CDF", price_minor: 250_000 }],
+          modules: MODULES,
+          defaults: DELAIS,
+        },
+      },
       "PUT /platform/plans/o-1": { corps: { ...OFFRE, active: false } },
     });
     rendreEcran(<EcranOffres />, { url: "/plateforme/plans", session: ADMIN });
     const tableau = await screen.findByRole("table", {
       name: "Offres de la plateforme",
     });
-    expect(within(tableau).getByText(/125,50 USD par mois/)).toBeInTheDocument();
+    expect(within(tableau).getByText(/250\s000 CDF par mois/)).toBeInTheDocument();
 
     const menu = () => screen.getAllByRole("button", { name: "Actions pour Essentielle" })[0]!;
     await user.click(menu());
     await user.click(await screen.findByRole("menuitem", { name: "Modifier" }));
     const panneau = await screen.findByRole("dialog", { name: "Modifier l'offre" });
-    await user.click(within(panneau).getByRole("radio", { name: "CDF" }));
+    // Ses délais sont les siens, pas ceux qu'on propose aujourd'hui.
+    expect(within(panneau).getByLabelText("Délai de grâce, en jours")).toHaveValue("5");
+    const prix = within(panneau).getByLabelText("Prix par période");
+    await user.clear(prix);
+    await user.type(prix, "2500,50");
     await user.click(within(panneau).getByRole("button", { name: "Enregistrer l'offre" }));
     expect(
       (await within(panneau).findAllByText(/les francs n'ont pas de centimes/)).length,
@@ -203,7 +219,9 @@ describe("abonnements des établissements", () => {
     });
     simulerApi({
       "GET /platform/subscriptions": LISTE,
-      "GET /platform/plans": { corps: { items: [OFFRE], modules: MODULES } },
+      "GET /platform/plans": {
+        corps: { items: [OFFRE], modules: MODULES, defaults: DELAIS },
+      },
       "GET /platform/subscriptions/unsubscribed": ({ recherche }) => {
         const cherche = recherche.get("q");
         return {
@@ -273,7 +291,9 @@ describe("abonnements des établissements", () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       "GET /platform/subscriptions/a-1": { corps: ABONNEMENT },
-      "GET /platform/plans": { corps: { items: [OFFRE], modules: MODULES } },
+      "GET /platform/plans": {
+        corps: { items: [OFFRE], modules: MODULES, defaults: DELAIS },
+      },
       "POST /platform/subscriptions/a-1/cancel": { corps: ABONNEMENT },
     });
     rendreEcran(<FicheAbonnement id="a-1" />, {
@@ -284,6 +304,8 @@ describe("abonnements des établissements", () => {
       await screen.findByRole("heading", { level: 1, name: "Institut Lumière" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("Établissement, Finances")).toBeInTheDocument();
+    // Qui a décidé, et non « la plateforme ».
+    expect(screen.getAllByText("agent@plateforme.example").length).toBeGreaterThan(0);
     await user.click(
       screen.getByRole("button", { name: "Autres actions sur l'abonnement" }),
     );
@@ -291,6 +313,7 @@ describe("abonnements des établissements", () => {
     const panneau = await screen.findByRole("dialog", {
       name: "Résilier l'abonnement",
     });
+    expect(within(panneau).getByText(/^Envoyé à la direction/)).toBeInTheDocument();
     const envoyer = within(panneau).getByRole("button", {
       name: "Résilier l'abonnement",
     });

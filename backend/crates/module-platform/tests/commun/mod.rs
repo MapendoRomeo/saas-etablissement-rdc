@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 pub struct Plateforme {
     pub banc: Banc,
-    /// SUPER_ADMIN : offres, abonnements, support ; aucun accès à la facturation.
+    /// SUPER_ADMIN : offres, abonnements, support ; il lit la facturation sans l'écrire.
     pub admin: Compte,
     /// SUPER_COMPTABLE : facturation, lecture des abonnements.
     pub comptable: Compte,

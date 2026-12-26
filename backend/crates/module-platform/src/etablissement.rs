@@ -16,18 +16,21 @@ use crate::acces::traduire;
 use crate::saisie::Anomalies;
 use crate::support::trace;
 
-const LECTURE: &str = "tenant.subscription.read";
+pub const LECTURE: &str = "tenant.subscription.read";
 /// Ouvrir ses données à un tiers relève de la direction.
 const DECISION: &str = "tenant.settings.update";
 
-/// `{ "subscription": … | null }` : l'abonnement en cours, sinon le dernier.
+/// `{ "subscription": … | null, "support_email": … | null }` : l'abonnement en cours,
+/// sinon le dernier, et où écrire à la plateforme.
 pub async fn abonnement(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = acteur.ouvrir(&etat, LECTURE).await?;
-    let abonnement: Option<Value> = sqlx::query_scalar("SELECT saas_abonnement_etablissement()")
-        .fetch_one(&mut *op)
-        .await?;
+    let (abonnement, contact): (Option<Value>, Option<String>) = sqlx::query_as(
+        "SELECT saas_abonnement_etablissement(), saas_parametres() ->> 'support_email'",
+    )
+    .fetch_one(&mut *op)
+    .await?;
     op.valider().await?;
-    Ok(Json(json!({ "subscription": abonnement })).into_response())
+    Ok(Json(json!({ "subscription": abonnement, "support_email": contact })).into_response())
 }
 
 /// Modules ouverts, pour tout membre : la navigation masque les autres.
@@ -56,12 +59,18 @@ pub async fn factures(
     Ok(Json(corps).into_response())
 }
 
+/// Ce que rend `support_acces_etablissement` au plus (migration 0029).
+const ACCES_RENDUS: usize = 100;
+
+/// Les dernières demandes du support, `limit` au plus. Aucune n'est perdue : le
+/// journal d'audit de l'école les garde toutes.
 pub async fn acces_support(acteur: Acteur, State(etat): State<AppState>) -> Resultat {
     let mut op = acteur.ouvrir(&etat, LECTURE).await?;
-    let corps: Value = sqlx::query_scalar("SELECT support_acces_etablissement()")
+    let mut corps: Value = sqlx::query_scalar("SELECT support_acces_etablissement()")
         .fetch_one(&mut *op)
         .await?;
     op.valider().await?;
+    corps["limit"] = ACCES_RENDUS.into();
     Ok(Json(corps).into_response())
 }
 

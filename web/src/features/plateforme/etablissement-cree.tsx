@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { Alerte } from "@/components/patterns/alerte";
 import { Button } from "@/components/ui/button";
+import { RenvoiInvitation } from "@/features/plateforme/invitation-administrateur";
 import { messageErreurCycleVie } from "@/features/plateforme/messages-plateforme";
 import {
   changerStatutTenant,
@@ -68,10 +69,17 @@ export function EtablissementCree({
         ) : null}
       </div>
       {emailSent ? null : (
-        <Alerte ton="danger" titre={`L'invitation n'a pas pu partir à ${invitation.email}.`}>
-          L&apos;établissement est bien créé. Vérifiez l&apos;envoi des e-mails, puis
-          renvoyez une invitation.
-        </Alerte>
+        <>
+          <Alerte ton="danger" titre={`L'invitation n'a pas pu partir à ${invitation.email}.`}>
+            L&apos;établissement est bien créé. Vérifiez l&apos;envoi des e-mails, puis
+            renvoyez l&apos;invitation.
+          </Alerte>
+          <RenvoiInvitation
+            tenantId={tenant.id}
+            nom={tenant.name}
+            email={invitation.email}
+          />
+        </>
       )}
       <div aria-live="polite">
         {ouverture.etape === "faite" ? (
