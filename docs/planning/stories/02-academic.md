@@ -234,6 +234,13 @@
 - **Epic** : E-05 · **Priorité** : P1 · **Taille** : L → à découper
 - **Besoin** : permettre à un établissement de s'inscrire, choisir un plan et être
   provisionné sans intervention manuelle, avec vérification et antifraude.
+- **Déjà dans la première version** (FR-SAAS-001 à 003, P0 ; UC-SAS-001 et 002 ; UX-PLT-01
+  à 03) : l'école dépose sa demande sans compte (`/inscription-ecole`), la suit par un lien
+  reçu par e-mail, et la plateforme l'accepte, la met en attente ou la refuse
+  (`/plateforme/demandes`). Preuves : `backend/crates/socle/src/demandes_tests.rs`,
+  `web/tests/unit/demandes-inscription.test.tsx`, `web/tests/unit/platform-demandes.test.tsx`.
+- **Reste pour cette story** : se passer de l'accord de la plateforme, donc l'offre choisie
+  en ligne, la vérification et l'antifraude automatiques.
 - **Dépend de** : politiques commerciales, Q27.
 
 ### US-05-08 — Tableau de bord de la plateforme — P1

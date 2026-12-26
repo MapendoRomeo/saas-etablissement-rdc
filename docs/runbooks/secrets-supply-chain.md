@@ -1,9 +1,9 @@
 # Runbook — Secrets, images sécurisées et chaîne d'approvisionnement
 
-> Story : **EN-01-05** — Secrets externalisés et images sécurisées (sprint S1,
-> architecture § 13.1, § 13.2, § 16.2, § 16.3).
+> Story : **EN-01-05** — Secrets externalisés et images sécurisées (architecture § 13.1,
+> § 13.2, § 16.2, § 16.3).
 > Aucun secret réel ne doit être présent dans le dépôt, les logs, les images ou
-> les sorties CI. Dernière vérification locale : 2026-12-18.
+> les sorties CI. Le dépôt est public, et les journaux d'Actions aussi.
 
 ## 1. Principes
 
@@ -56,8 +56,8 @@ ni par les variables d'environnement des workflows.
 | `DATABASE_URL` | secret (`secret`) | Chaîne de connexion RDS PostgreSQL avec le rôle propriétaire (migrations, seed) | **Obligatoire** pour `operations` (`migrate`, `compte-plateforme`) ; **refusée** dans `api`, `web` et `worker` |
 | `REDIS_URL` | en clair | Adresse d'ElastiCache dans le réseau privé. Elle ne contient aucun mot de passe : ElastiCache n'en propose pas sans TLS, que le client de l'API ne parle pas ([`infrastructure.md`](infrastructure.md) § 4) | Recommandé |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | secret (`secret`) | Clé d'un compte IAM limité à un compartiment, dans `saas/<environnement>/s3`. L'application signe elle-même ses adresses et ne sait pas utiliser le jeton d'un rôle de tâche ; à changer chaque année | **Obligatoire** pour `api` et `worker` |
-| `AUTH_JWT_SECRET` | secret (`secret`) | Secret HS256 de signature des jetons d'accès et tickets de sélection (US-02-04), **≥ 32 caractères aléatoires** ; **obligatoire** au démarrage de l'API (l'API refuse de démarrer s'il manque ou est trop court). Jamais dans le dépôt ni dans les journaux ; la valeur d'`.env.example` est factice et réservée au développement local. Rotation : mettre à jour le secret puis redéployer (les jetons émis avant rotation deviennent invalides — reconnexion) | **Obligatoire** pour `api` |
-| `AUTH_MFA_ENCRYPTION_KEY` | secret (`secret`) | Clé de chiffrement AES-256-GCM des secrets TOTP au repos (US-02-08), **≥ 32 caractères aléatoires** ; dérivée en clé 32 octets par SHA-256 à domaine séparé (`saas-etablissement:mfa-encryption:v1:`). **Facultative** : absente ou vide, les endpoints MFA répondent `503 MFA_UNAVAILABLE` et la connexion d'un rôle sensible sans MFA ne peut pas se terminer ; à fournir en staging/production (Secrets Manager / OIDC), jamais dans le dépôt (la valeur d'`.env.example` est factice, développement local uniquement) ni dans les journaux. **Rotation non outillée** : changer la clé rendrait les secrets TOTP existants illisibles — prévoir une migration/re-enrôlement avant rotation | Recommandée (requise pour le MFA) pour `api` |
+| `AUTH_JWT_SECRET` | secret (`secret`) | Clé HS256 des jetons d'accès, des tickets de connexion (choix d'école, second facteur, école fermée), des confirmations d'identité et du lien de suivi d'une demande d'inscription, **≥ 32 caractères aléatoires** ; l'API refuse de démarrer si elle manque ou est trop courte. Rotation : mettre à jour le secret puis redéployer. Les jetons d'accès déjà émis sont refusés et chaque appareil en redemande un ; **aucune session ne se ferme** ([`infrastructure.md`](infrastructure.md) § 5) | **Obligatoire** pour `api` |
+| `AUTH_MFA_ENCRYPTION_KEY` | secret (`secret`) | Clé de chiffrement AES-256-GCM des secrets TOTP au repos (US-02-08), **≥ 32 caractères aléatoires** ; dérivée en clé 32 octets par SHA-256 à domaine séparé (`saas-etablissement:mfa-encryption:v1:`). Absente ou vide, les endpoints MFA répondent `503 MFA_UNAVAILABLE` : un compte dont le second facteur est actif ou exigé ne se connecte plus. **Rotation non outillée** : changer la clé rend illisibles les seconds facteurs en place, et chacun doit remplacer le sien ([`incidents.md`](incidents.md) § 4.5) | Facultative au démarrage ; sans elle, ni propriétaire, ni promoteur, ni comptable, ni plateforme ne se connecte |
 | `FCM_CREDENTIALS` | secret (`secret`) | Contenu du fichier JSON du compte de service Firebase, dans `saas/<environnement>/fcm-credentials`. Va avec `FCM_PROJECT_ID`, écrit en clair dans `api` et `worker` | Facultative, `worker` **seulement** |
 | `APNS_PRIVATE_KEY` | secret (`secret`) | Contenu du fichier `.p8` d'Apple, dans `saas/<environnement>/apns-private-key`. Va avec `APNS_TOPIC`, écrit en clair dans `api` et `worker`, et avec `APNS_TEAM_ID` et `APNS_KEY_ID`, en clair dans `worker` | Facultative, `worker` **seulement** |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | secret (`secret`) | Compte d'envoi des e-mails, dans `saas/<environnement>/smtp`. `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS` et `WEB_PUBLIC_URL` sont en clair | Facultatif au démarrage ; sans lui, aucune invitation ni aucun mot de passe oublié ne part |
@@ -142,14 +142,14 @@ Ainsi, une task definition mal configurée ne peut pas être déployée.
   ni secret n'est journalisé.
 - **Seed de démonstration** : le mot de passe généré est écrit dans
   `.demo-admin-password` (mode restreint `0600` sous Unix), jamais sur stdout.
-- **Tests** : `backend/crates/api/src/main.rs` —
+- **Tests** : `backend/crates/socle/src/lib.rs` —
   `les_logs_json_excluent_secrets_et_pii` envoie un en-tête `Authorization`, une
   query string avec token/e-mail et un corps avec mot de passe, puis vérifie que
   l'événement JSON ne contient que les champs autorisés et aucune de ces valeurs.
 
 ## 4. Détection de secrets (Gitleaks)
 
-- CI : job `secrets` (`gitleaks/gitleaks-action@v3.0.0`, historique Git complet,
+- CI : job `secrets` (`gitleaks/gitleaks-action` v3.0.0, historique Git complet,
   `fetch-depth: 0`). Configuration `.gitleaks.toml` : règles par défaut +
   autorisation du seul modèle `.env.example` (valeurs de développement
   factices). Commentaires de PR et upload d'artefacts désactivés pour rester en
@@ -178,7 +178,7 @@ gitleaks detect --source . --config .gitleaks.toml --redact -v
   1. `docker build` de la cible correspondante ;
   2. vérification de l'utilisateur : `Config.User` renseigné et différent de
      `root`/`0`, puis `id -u` exécuté dans l'image ≠ 0 ;
-  3. scan **Trivy** (`aquasecurity/trivy-action@v0.36.0`) : vulnérabilités
+  3. scan **Trivy** (`aquasecurity/trivy-action` v0.36.0) : vulnérabilités
      `CRITICAL` et `HIGH` corrigeables (`ignore-unfixed: true`), type
      `os,library`, **bloquant** (`exit-code: 1`).
 - Reproduction locale (Docker démarré) :
@@ -197,8 +197,9 @@ trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 local/api
 | Rust (`backend/`) | `Cargo.lock` versionné ; build Docker `cargo build --locked` | job `dependencies` : `cargo audit` (RustSec) | Dependabot `cargo` hebdomadaire |
 | Web (`web/`) | `package-lock.json` versionné ; `npm ci` | job `dependencies` : `npm audit --audit-level=high --package-lock-only` | Dependabot `npm` hebdomadaire |
 | Android (`mobile/android/`) | Wrapper Gradle avec `distributionSha256Sum` ; versions centralisées dans le catalogue Gradle | Pas encore d'outil d'audit Android en CI | Dependabot `gradle` hebdomadaire |
-| iOS (`mobile/ios/`) | Aucune dépendance tierce à ce stade (SwiftUI/Foundation) | — | Dependabot `github-actions`/écosystèmes suivis |
-| Actions GitHub | Versions majeures épinglées ; Dependabot `github-actions` | Suivi des alertes GitHub | Mise à jour hebdomadaire via PR |
+| iOS (`mobile/ios/`) | Aucune dépendance tierce ; `SaasKit` est dans le dépôt | — | — |
+| Actions GitHub | Épinglées par SHA de commit, version en commentaire | Suivi des alertes GitHub | Dependabot `github-actions` hebdomadaire |
+| Terraform (`infra/terraform/`) | `.terraform.lock.hcl` versionnés, identiques en staging et en production | job `infra` : `init -lockfile=readonly` | Pas de mise à jour automatique |
 | Images Docker | Bases `rust:1.100-bookworm`, `debian:bookworm-slim`, `node:24-alpine` | Scan Trivy `images` | Dependabot `docker` hebdomadaire |
 
 Reproduction locale :
@@ -210,32 +211,15 @@ cd ../web && npm audit --audit-level=high --package-lock-only
 
 Les alertes Dependabot et la mise à jour automatique nécessitent que
 l'onglet *Security → Dependabot* du dépôt GitHub soit activé (réglage hors
-dépôt, gratuit pour les dépôts privés).
+dépôt).
 
-## 7. Vérifications locales (2026-12-18)
-
-- Gitleaks 8.30.1 : `detect` sur l'historique Git (11 commits) et avec
-  `.gitleaks.toml` → aucun secret détecté.
-- `seed-demo` : test unitaire d'écriture du fichier de mot de passe (1 test) ;
-  aucun affichage du mot de passe.
-- Logs JSON API : test `les_logs_json_excluent_secrets_et_pii` vert.
-- Dépendances : `cargo audit` (RustSec, 1662 avis chargés, 212 crates
-  analysées) et `npm audit --audit-level=high` exécutés localement ;
-  0 vulnérabilité signalée.
-- Images Docker : **non construites localement** (démon Docker arrêté) ; build,
-  vérification non root et scan Trivy sont exécutés par le job CI `images`.
-
-## 8. Limites connues
+## 7. Limites connues
 
 - SBOM et signature d'images (Sigstore/Cosign) de l'architecture § 16.3 ne sont
   pas encore en place ; à ajouter avant la promotion production.
 - Pas encore d'audit automatisé des dépendances Android en CI (Dependabot et
   vérification du wrapper Gradle fournis) ; à compléter avec la
-  vérification de dépendances Gradle (`--write-verification-metadata`) lors de
-  l'ajout des bibliothèques métier.
-- La vérification `validate-secrets` et le scan d'images n'ont pas encore été
-  exécutés contre l'infrastructure AWS staging (non provisionnée) ; le premier
-  passe sur la PR de la story valide le job CI `images`.
-- Les actions GitHub sont épinglées par version majeure et non par SHA de
-  commit ; l'épinglage par SHA complet est recommandé avant l'ouverture du
-  dépôt.
+  vérification de dépendances Gradle (`--write-verification-metadata`).
+- `validate-secrets` n'a encore jamais tourné : il attend l'infrastructure AWS
+  ([`infrastructure.md`](infrastructure.md)).
+- La clé d'accès au stockage est durable, et aucune rotation n'est automatique.

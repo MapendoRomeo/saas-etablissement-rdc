@@ -4,9 +4,9 @@
 > Références : NFR-004, NFR-014 ; architecture § 14 ; mesures existantes :
 > [`observability.md`](observability.md) ; qui prévenir :
 > [`incidents.md`](incidents.md).
-> Établi le 25 décembre 2026, avant tout environnement en service.
+> **Aucun environnement n'est en service** : aucune alerte n'a encore servi.
 
-## 1. État au 25 décembre 2026
+## 1. État
 
 - **Une seule alerte est branchée** : l'échec du workflow de sauvegarde
   ([§ 3.6](#36-sauvegardes)), à partir de la fusion sur `main`. Les autres sont définies
@@ -17,8 +17,8 @@
 - **Aucun propriétaire n'est nommé.** Les rôles sont ceux du
   [plan de release § 4.1](../planning/mvp-release-plan.md) ; les noms se mettent dans
   l'outil d'astreinte, jamais ici : ce dépôt est public.
-- **Les mesures de la base, de la file, du worker et de la synchronisation sont neuves**
-  (§ 4) : écrites ce même jour, à voir vertes en CI avant de compter dessus.
+- **Aucune mesure n'a encore été lue en service.** Celles de la base, de la file, du worker
+  et de la synchronisation (§ 4) ne sont vérifiées que par des essais.
 - **Les règles sont prêtes à charger** dans Prometheus :
   [`infra/alertes/regles.yml`](../../infra/alertes/regles.yml), avec un
   [tableau de bord](../../infra/alertes/tableau-de-bord.json) (§ 6). Un test du serveur
@@ -27,8 +27,8 @@
 ## 2. Vue d'ensemble
 
 Gravités : définies dans [`incidents.md`](incidents.md), § 2.
-« Existe » : mesurable avec `/metrics` ou les journaux JSON avant ce jour. « § 4 » : mesure
-neuve.
+« Existe » : compteur HTTP, du limiteur, ou ligne de journal. « § 4 » : mesure
+d'exploitation, décrite là.
 
 | Domaine | Alerte | Seuil | Durée | Gravité | Propriétaire | Mesure |
 |---|---|---|---|---|---|---|
@@ -264,9 +264,10 @@ d'une seconde. Il contient la requête, jamais ses valeurs.
 
 ### 3.5 Files et tâches
 
-La file est la table `outbox_events` : e-mails de notification, analyse des documents,
-gros exports. Le worker la relit toutes les deux secondes. Après huit échecs, soit
-environ une heure, un événement est abandonné.
+La file est la table `outbox_events` : notifications par e-mail et vers les téléphones,
+analyse des documents, gros exports, copie des données d'une école. Cette dernière compte
+sous `event_type="other"`. Le worker relit la file toutes les deux secondes. Après huit
+échecs, soit environ une heure, un événement est abandonné.
 
 Le worker n'a pas de port HTTP : il note son passage en base toutes les quinze secondes, et
 l'API expose l'âge du dernier.
@@ -308,7 +309,7 @@ environ, puis abandonné : cette alerte laisse le temps d'agir avant.
 
 1. Lire le motif dans les journaux du worker : `evenement_a_reprendre`.
 2. `notification.created` : serveur `SMTP_*`, ou service de messages aux téléphones.
-   `document.uploaded` : ClamAV ou stockage. `report.export_requested` : stockage.
+   `document.uploaded` : ClamAV ou stockage. `report.export_requested` et `other` : stockage.
 3. La cause levée, les reprises aboutissent seules.
 4. Le fournisseur reste en panne plus d'une heure : les e-mails de la période ne partiront
    pas. Prévenir les écoles ([`incidents.md`](incidents.md), § 4.3).
@@ -329,7 +330,7 @@ max by (event_type) (
    s'ouvre tant que ce n'est pas réglé. Vérifier `CLAMAV_ADDR` et `S3_*`, puis le service
    ClamAV.
 3. `notification.created` : vérifier `SMTP_*` et l'état du fournisseur d'e-mail.
-4. `report.export_requested` : vérifier `S3_*`.
+4. `report.export_requested`, `other` : vérifier `S3_*`.
 5. La cause levée, le worker reprend seul. Ne pas modifier la table à la main.
 
 #### EvenementsAbandonnes
@@ -348,6 +349,10 @@ technique) et le motif.
    le site et les applications. Un bulletin ou une échéance de frais est concerné :
    prévenir l'école.
 
+La copie d'une école s'arrête d'elle-même après trois essais, sans déclencher cette alerte :
+journal `copie_abandonnee`, et un e-mail à ses propriétaires
+([`donnees-d-une-ecole.md`](donnees-d-une-ecole.md), § 5).
+
 #### MesuresAbsentes
 
 ```promql
@@ -365,9 +370,9 @@ plus que la base. Le résumé de l'alerte dit laquelle manque.
 3. Rien du tout : la collecte ne lit plus `/metrics`. Vérifier le réseau privé.
 4. « Plus rien n'appelle /health/ready » : remettre la tâche « sonde-dependances » (§ 5).
 
-Les tâches horaires (échéances d'abonnement, factures en retard, contrats à terme,
-exports périmés) n'ont pas de mesure. Un journal `ERROR` finissant par `_impossible` ou
-`_impossibles` deux heures de suite se traite comme `TraitementBloque`.
+Les tâches horaires n'ont pas de mesure. Leur liste et leurs journaux sont dans
+[`observability.md`](observability.md) § 4.3 : une ligne `ERROR` de l'une d'elles deux heures
+de suite se traite comme `TraitementBloque`.
 
 ### 3.6 Sauvegardes
 
@@ -389,8 +394,8 @@ sinon GitHub ne les prévient pas. Procédure : [`backup-restore.md`](backup-res
 
 Un workflow qui ne démarre pas n'échoue pas : il ne prévient personne. GitHub retarde
 parfois ses tâches planifiées, peut en sauter, et les coupe après 60 jours sans activité
-sur un dépôt public. Relevé du 19 au 25 décembre 2026 : prévue à 01:17 UTC, la sauvegarde
-est partie entre 06:15 et 07:41. D'où un seuil de 30 heures, et non de 24.
+sur un dépôt public. Prévue à 01:17 UTC, la sauvegarde part couramment cinq à six heures et
+demie plus tard. D'où un seuil de 30 heures, et non de 24.
 
 La mesure doit donc venir d'AWS : `NumberOfBackupJobsCompleted` (espace `AWS/Backup`),
 somme sur 30 heures inférieure à 1, **absence de donnée comptée comme une panne**. AWS
@@ -487,16 +492,15 @@ sum(increase(rate_limit_unavailable_total[5m])) > 0
 Sans Redis, l'API laisse passer les demandes au lieu de les limiter. Même procédure que
 `DependanceEnPanne`, étape 4.
 
-## 4. Mesures ajoutées dans le code
+## 4. Mesures d'exploitation
 
-Avant le 25 décembre 2026, `/metrics` exposait seulement `http_requests_total`,
-`http_errors_total`, `http_request_duration_seconds`, `rate_limit_exceeded_total`,
-`rate_limit_unavailable_total` et `request_timeouts_total`. Les suivantes ont été demandées
-pour ces alertes. Fichiers : à partir de `backend/crates/`.
+Les compteurs HTTP et ceux du limiteur sont décrits dans
+[`observability.md`](observability.md) § 4.1. Les mesures suivantes servent d'abord aux
+alertes. Fichiers : à partir de `backend/crates/`.
 
 | Nom | Type | Étiquettes | Où elle est relevée |
 |---|---|---|---|
-| `http_request_duration_seconds` | histogramme existant | inchangées | `socle/src/metrics.rs` : bornes **300** et **800** ms en plus. Sans elles, un p95 entre 250 et 500 ms était deviné |
+| `http_request_duration_seconds` | histogramme | `method`, `route`, `le` | `socle/src/metrics.rs` : deux de ses bornes, **300** et **800** ms, sont les budgets de NFR-001. Sans elles, un p95 entre 250 et 500 ms serait deviné |
 | `db_pool_connections` | jauge | `state` = `used`, `idle` | `socle/src/exploitation.rs`, à chaque lecture, sans requête |
 | `db_pool_max_connections` | jauge | aucune | idem |
 | `db_up` | jauge, 1 ou 0 | aucune | idem, requête témoin toutes les 15 secondes |
@@ -511,7 +515,7 @@ pour ces alertes. Fichiers : à partir de `backend/crates/`.
 | `account_emails_total` | compteur | `result` = `sent`, `failed` | `socle/src/metrics.rs`, autour de l'envoi |
 
 `event_type` vaut `notification.created`, `document.upload_requested`, `document.uploaded`,
-`report.export_requested` ou `other`.
+`report.export_requested` ou `other` (copie des données d'une école, et tout type inconnu).
 
 À savoir en écrivant une règle :
 
@@ -523,7 +527,8 @@ pour ces alertes. Fichiers : à partir de `backend/crates/`.
 - Une série HTTP n'apparaît qu'à son premier événement, et `increase()` ne voit pas ce
   premier pas. Les compteurs de synchronisation, d'e-mails et d'indisponibilité du limiteur
   existent, eux, à zéro dès le démarrage.
-- Les tâches horaires du worker n'ont pas de mesure : seulement leurs journaux (§ 3.5).
+- Les tâches horaires du worker n'ont pas de mesure : seulement leurs journaux
+  ([`observability.md`](observability.md) § 4.3).
 
 ## 5. Mesures hors du code
 
@@ -575,7 +580,7 @@ non plus.
 
 | Reste à faire | Qui |
 |---|---|
-| Voir vertes en CI les mesures du § 4 | Backend Rust |
+| Donner une mesure aux tâches horaires du worker, et son propre type à la copie d'une école | Backend Rust |
 | Créer l'environnement, la collecte et la sonde externe, puis y charger `infra/alertes/` | DevOps / SRE, une fois le compte AWS ouvert |
 | Poser `RequetesLentes`, `SauvegardeAbsente` et le palier à 10 % d'`EspaceBase` dans CloudWatch ; celui à 20 % est écrit dans `infra/terraform/` | DevOps / SRE |
 | Nommer les propriétaires et choisir le canal ([`incidents.md`](incidents.md), § 1) | Product Owner |

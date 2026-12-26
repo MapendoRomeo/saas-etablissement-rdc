@@ -71,6 +71,7 @@ Procédure complète, prérequis et dépannage : [`docs/runbooks/dev-setup.md`](
 | 12 — Développement | Runbook observabilité et health checks | [`docs/runbooks/observability.md`](docs/runbooks/observability.md) |
 | 12 — Développement | Runbook secrets, images sécurisées et chaîne d'approvisionnement | [`docs/runbooks/secrets-supply-chain.md`](docs/runbooks/secrets-supply-chain.md) |
 | 12 — Développement | Runbook sauvegarde et restauration | [`docs/runbooks/backup-restore.md`](docs/runbooks/backup-restore.md) |
+| 12 — Développement | Runbook données d'une école : suspension, copie, fin de contrat | [`docs/runbooks/donnees-d-une-ecole.md`](docs/runbooks/donnees-d-une-ecole.md) |
 | 12 — Développement | Runbook infrastructure AWS (Terraform), coût et premier accès à la plateforme | [`docs/runbooks/infrastructure.md`](docs/runbooks/infrastructure.md) |
 | 12 — Développement | Runbook alertes : règles, seuils et procédures | [`docs/runbooks/alertes.md`](docs/runbooks/alertes.md) |
 | 12 — Développement | Runbook incidents : astreinte, gravité, communication | [`docs/runbooks/incidents.md`](docs/runbooks/incidents.md) |

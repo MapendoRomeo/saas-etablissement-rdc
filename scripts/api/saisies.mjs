@@ -117,30 +117,44 @@ const LUS_PAR_CLE = {
   "email_verification::renvoyer": "email!",
   "password_reset::demander_reinitialisation": "email!",
   "password_reset::reinitialiser": "token! password!",
-  "mfa::demarrer_enrolement": "enrollment_ticket",
-  "mfa::confirmer_enrolement": "enrollment_ticket code!",
+  "mfa::demarrer_enrolement": "enrollment_ticket replace",
+  "mfa::confirmer_enrolement": "enrollment_ticket code! replace",
   "mfa::verifier_mfa": "mfa_ticket! code recovery_code",
   "mfa::step_up": "password code recovery_code action",
-  "iam::creer_invitation": "email! role_code! expires_in_hours",
+  "iam::creer_invitation": "email! person_name roles expires_in_hours",
+  "iam::renvoyer_invitation": "email expires_in_hours",
   "iam::accepter_invitation": "token! password!",
   "plateforme::creer_tenant": "name! establishment_type! country! domain! initial_admin_email! expires_in_hours",
   "plateforme::activer_tenant": "reason!",
   "plateforme::suspendre_tenant": "reason!",
   "plateforme::reactiver_tenant": "reason!",
   "plateforme::archiver_tenant": "reason!",
-  "etablissement::mettre_a_jour_niveaux_enseignement": "levels!",
+  "etablissement::mettre_a_jour_niveaux_enseignement": "levels! version",
   "roles_personnalises::creer_role_personnalise": "code! name! description! permissions! scopes",
-  "roles_personnalises::modifier_role_personnalise": "code name! description! permissions! scopes",
+  "roles_personnalises::modifier_role_personnalise": "code name! description! permissions! scopes version",
   "attributions_roles::attribuer_role_membre": "role_code custom_role_id scopes",
   "roles_personnalises::lister_roles_personnalises": "scope_type scope_id",
   "roles_personnalises::supprimer_role_personnalise": "confirmer",
   "audit::lister_evenements": "action actor_user_id resource_type resource_id target_user_id from to result page page_size",
-  "audit::exporter_evenements": "action actor_user_id resource_type resource_id target_user_id from to result page page_size",
+  "audit::exporter_evenements":
+    "format action actor_user_id resource_type resource_id target_user_id from to result page page_size",
+  "attributions_roles::changer_portee_role_membre": "scopes version",
   "notes::lire": "period_id",
   "presences::lire": "from to",
-  "accueil::lire": "year_id class_id period_id from to currency payment_method_id run_id",
-  "export::lire": "year_id class_id period_id from to currency payment_method_id run_id",
-  "export::exporter": "format table year_id class_id period_id from to currency payment_method_id run_id",
+  "accueil::lire": "year_id class_id period_id from to currency payment_method_id run_id employee_id function status",
+  "export::lire": "year_id class_id period_id from to currency payment_method_id run_id employee_id expiring_page function status",
+  "export::exporter": "format table year_id class_id period_id from to currency payment_method_id run_id employee_id function status",
+};
+
+/** Où vaut un rôle. */
+const PORTEES = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: { type: { type: "string", parmi: ["iam", "education_level"] }, id: { type: ["string", "null"], format: "uuid" } },
+    required: ["type"],
+  },
+  description: "Absente ou vide : tout l'établissement.",
 };
 
 /** Type d'une clé lue à la main ; un texte sinon. `parmi` : une valeur connue du groupe, lu dans le code. */
@@ -149,7 +163,7 @@ const TYPES_DES_CLES = {
   initial_admin_email: { type: "string", format: "email" },
   password: { type: "string", format: "password" },
   enrollment_ticket: { type: "string", description: "Remis par la connexion ; inutile avec une session ouverte." },
-  code: { type: "string" },
+  replace: { type: "boolean", description: "Vrai pour remplacer le second facteur en place." },
   recovery_code: { type: "string", description: "Code de secours, à la place de `code`." },
   expires_in_hours: { type: "integer" },
   page: { type: "integer", minimum: 1, default: 1 },
@@ -158,26 +172,33 @@ const TYPES_DES_CLES = {
   to: { type: "string", format: "date" },
   permissions: { type: "array", items: { type: "string" }, minItems: 1 },
   levels: { type: "array", items: { type: "string", parmi: ["socle", "maternelle"] }, minItems: 1 },
-  scopes: {
+  scopes: PORTEES,
+  roles: {
     type: "array",
-    items: {
-      type: "object",
-      properties: { type: { type: "string", parmi: ["iam", "education_level"] }, id: { type: ["string", "null"], format: "uuid" } },
-      required: ["type"],
-    },
-    description: "Absente ou vide : tout l'établissement.",
+    items: { type: "object", properties: { role_code: { type: "string" }, scopes: PORTEES }, required: ["role_code"] },
+    minItems: 1,
+    description: "Rôles promis, chacun avec sa portée. Sans elle, `role_code` et `scopes` se lisent à la racine.",
   },
   scope_type: { type: "string", parmi: ["iam", "education_level"] },
   establishment_type: { type: "string", parmi: ["socle", "mixte"] },
   result: { type: "string", parmi: ["socle", "refused"] },
   format: { type: "string", parmi: ["module-reporting", "csv"], default: "csv" },
+  "audit::exporter_evenements.format": { type: "string", enum: ["csv", "xlsx"], default: "csv" },
+  "module-reporting.status": {
+    type: "string",
+    enum: ["calculated", "approved", "partially_paid", "paid", "closed", "cancelled", "applied"],
+    description: "État d'un cycle, pour le rapport de paie.",
+  },
+  "module-reporting.function": { type: "string", description: "Fonction de l'employé, pour les rapports de paie et du personnel." },
+  "module-reporting.expiring_page": { type: "integer", minimum: 1, default: 1, description: "Page des contrats qui se terminent." },
+  version: { type: "integer", description: "Version lue. `409 VERSION_CONFLICT` si une autre personne a enregistré entre-temps." },
   currency: { type: "string", parmi: ["kernel", "CDF"] },
   confirmer: { type: "string", description: "Code du rôle, pour supprimer un rôle encore utilisé." },
 };
 const PERIODE_OU_ANNEE = { type: "string", description: "Identifiant d'une période, ou `annual`." };
 
 /** Morceau de chemin qui n'est pas un identifiant : une valeur connue de son groupe. */
-const CHOIX_DU_CHEMIN = { report: "enrollments", genre: "logo", transition: "reactivate", decision: "approve", token: null };
+const CHOIX_DU_CHEMIN = { report: "enrollments", genre: "logo", transition: "reactivate", decision: "approve", token: null, code: null };
 
 const CASSES = {
   lowercase: (nom) => nom.toLowerCase(),
@@ -478,7 +499,9 @@ export function lecteurDeSaisies(crates) {
     return prevues.map((prevue) => {
       const champ = prevue.replace("!", "");
       const { description: doc = "", ...schema } = avecValeurs(
-        TYPES_DES_CLES[champ] ??
+        TYPES_DES_CLES[`${cle}.${champ}`] ??
+          TYPES_DES_CLES[`${crate.nom}.${champ}`] ??
+          TYPES_DES_CLES[champ] ??
           (champ === "period_id" && crate.nom === "module-reporting" ? PERIODE_OU_ANNEE : null) ??
           (champ.endsWith("_id") ? SIMPLES.Uuid : SIMPLES.String),
       );
@@ -489,6 +512,7 @@ export function lecteurDeSaisies(crates) {
   /** Schéma d'un morceau de chemin. */
   function morceauDeChemin(crate, nom, type) {
     if (type.nom.split("::").at(-1) === "Uuid" || nom === "id" || nom.endsWith("_id")) return SIMPLES.Uuid;
+    if (SIMPLES[type.nom]?.type === "integer") return SIMPLES[type.nom];
     if (!(nom in CHOIX_DU_CHEMIN)) {
       arreter(`{${nom}} : dites ses valeurs dans CHOIX_DU_CHEMIN (scripts/api/saisies.mjs).`);
     }

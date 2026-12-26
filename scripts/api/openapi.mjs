@@ -2,18 +2,24 @@
  * Documentation OpenAPI 3.1 du serveur : routes, droits, paramètres et corps lus
  * dans le code, réponses observées pendant les tests.
  *
- *   node scripts/api/openapi.mjs                      réécrit docs/api, formes des réponses gardées
- *   node scripts/api/openapi.mjs --releve=<dossier>   … avec les réponses relevées par tous les tests
- *   node scripts/api/openapi.mjs --releve=<dossier> --ajouter   … ajoutées à celles du fichier
+ *   node scripts/api/openapi.mjs --tests              rejoue tous les tests et réécrit docs/api
+ *   node scripts/api/openapi.mjs --tests -- <commande>   … avec une autre commande de test
+ *   node scripts/api/openapi.mjs                      réécrit docs/api sans test : les réponses connues restent
  *   node scripts/api/openapi.mjs --verifier           échoue si docs/api ne suit plus le code
  *
- * Le relevé s'obtient en lançant les tests avec OPENAPI_RELEVE=<dossier>.
+ * Avec `--ajouter`, les réponses des tests complètent celles du fichier au lieu
+ * de les remplacer : pour les tests d'un seul module. `--releve=<dossier>` part
+ * d'un relevé déjà fait (tests lancés avec OPENAPI_RELEVE=<dossier>).
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { COMPOSANTS_PARTAGES, depuisSchema, fusionner, lireReleves, versSchema } from "./formes.mjs";
+import {
+  COMPOSANTS_PARTAGES, composantsConnus, depuisSchema, fusionner, lireReleves, regrouper, sansIdentite, vue,
+} from "./formes.mjs";
 import { ETIQUETTES, description, lireContrats, resume } from "./intitules.mjs";
 import { RACINE, arreter, lireCrates, lireMigrations, lireRoutes, trouver } from "./lecture-code.mjs";
 import { lecteurDeSaisies, objet, parametres } from "./saisies.mjs";
@@ -37,6 +43,7 @@ const ERREURS = {
   403: ["Interdit", "Droit manquant, ou module hors de l'abonnement"],
   404: ["Introuvable", "Élément absent, ou hors du périmètre de l'acteur"],
   409: ["Conflit", "Conflit : version périmée, doublon ou état incompatible"],
+  410: ["LienExpire", "Lien expiré, déjà utilisé ou remplacé"],
   413: ["TropVolumineux", "Corps trop volumineux"],
   415: ["TypeRefuse", "Le corps doit être en JSON"],
   422: ["SaisieRefusee", "Saisie invalide ou règle métier non respectée"],
@@ -45,6 +52,8 @@ const ERREURS = {
   503: ["Indisponible", "Service momentanément indisponible"],
   504: ["DelaiDepasse", "Délai dépassé"],
 };
+
+const ATTENTE = { headers: { "Retry-After": { description: "Secondes à attendre.", schema: { type: "integer" } } } };
 
 const REUSSITES = {
   200: "Réussite",
@@ -61,6 +70,12 @@ const PARAMETRES = {
     required: true,
     description:
       "Clé choisie par le client, une par opération voulue. Même clé et même corps : la réponse enregistrée est rejouée. Même clé et autre corps : `409 IDEMPOTENCY_KEY_REUSED`.",
+    schema: { type: "string", minLength: 8, maxLength: 128 },
+  },
+  CleIdempotenceFacultative: {
+    name: "Idempotency-Key",
+    in: "header",
+    description: "Facultative : protège d'un envoi répété, comme sur les routes qui l'exigent.",
     schema: { type: "string", minLength: 8, maxLength: 128 },
   },
   IdentiteConfirmee: {
@@ -112,6 +127,7 @@ function lireSignature(crates, saisies, route) {
       case "HeaderMap":
         break;
       case "Acteur":
+      case "Sortant":
         lu.acteur = true;
         break;
       case "Identifiant":
@@ -133,7 +149,12 @@ function lireSignature(crates, saisies, route) {
         );
         break;
       case "Corps":
-        lu.corps = { schema: saisies.schemaDe(proprietaire, module, dedans), required: true };
+        lu.corps = {
+          schema: dedans.nom === "Value"
+            ? objet(saisies.parCles(proprietaire, module, nom, variable(motif)))
+            : saisies.schemaDe(proprietaire, module, dedans),
+          required: true,
+        };
         break;
       case "CorpsFacultatif":
         lu.corps = { schema: saisies.schemaDe(proprietaire, module, dedans), required: false };
@@ -146,6 +167,11 @@ function lireSignature(crates, saisies, route) {
         break;
       case "CleIdempotence":
         lu.entetes.push("CleIdempotence");
+        break;
+      // Lue après le contrôle du débit ou du corps : `Result<CleIdempotence, _>`.
+      case "Result":
+        if (dedans.nom !== "CleIdempotence") arreter(`${route.methode} ${route.chemin} : argument ${type.nom} de ${dedans.nom} inconnu.`);
+        lu.entetes.push("CleIdempotenceFacultative");
         break;
       default:
         arreter(`${route.methode} ${route.chemin} : argument ${type.nom} inconnu dans ${route.fichier}.`);
@@ -166,7 +192,9 @@ function droits(route, session) {
   let acces = "Accès : sans session.";
   if (route.membre) acces = "Accès : tout membre actif de l'établissement";
   else if (exigees.length > 0) acces = `Droit exigé : ${exigees.map(code).join(" ou ")}`;
-  else if (session) acces = "Accès : toute session ouverte";
+  else if (route.sortant) {
+    acces = "Accès : propriétaire d'une école fermée, avec le ticket de sortie rendu par la connexion refusée (`TENANT_INACTIVE`) ou une session ouverte dans une autre école";
+  } else if (session) acces = "Accès : toute session ouverte";
   if (session) {
     const conditionnels = route.membre ? [...exigees, ...cas] : cas;
     acces += conditionnels.length > 0 ? ` ; selon le cas ${conditionnels.map(code).join(", ")}.` : ".";
@@ -193,37 +221,36 @@ function erreursCommunes(lu, session, restreinte) {
   ].filter(Boolean);
 }
 
-function reponses(route, vues, communes) {
+function reponses(route, vues, communes, schemaDe) {
   const resultat = {};
   for (const statut of [...new Set([...communes, ...(vues?.keys() ?? [])])].sort((a, b) => a - b)) {
-    const vue = vues?.get(statut);
+    const observee = vues?.get(statut);
     if (statut < 400) {
-      const contenu = [...vue.types].sort(([a], [b]) => a.localeCompare(b));
+      const contenu = [...observee.types].sort(([a], [b]) => a.localeCompare(b));
       resultat[statut] = {
         description: REUSSITES[statut] ?? arreter(`statut ${statut} sans libellé dans scripts/api/openapi.mjs.`),
         ...(contenu.length > 0
-          ? { content: Object.fromEntries(contenu.map(([type, forme]) => [type, forme ? { schema: versSchema(forme) } : {}])) }
+          ? { content: Object.fromEntries(contenu.map(([type, forme]) => [type, forme ? { schema: schemaDe(forme) } : {}])) }
           : {}),
       };
       continue;
     }
     const [composant, titre] = ERREURS[statut] ?? arreter(`statut ${statut} sans libellé dans scripts/api/openapi.mjs.`);
-    if (!vue) {
+    if (!observee) {
       resultat[statut] = { $ref: `#/components/responses/${composant}` };
       continue;
     }
-    const enveloppe = vue.types.get("application/json")?.objet;
-    const etrangers = [...(enveloppe?.champs.keys() ?? [])].filter((champ) => !(champ in SCHEMA_ERREUR.properties));
-    if (etrangers.length > 0 || [...vue.types.keys()].some((type) => type !== "application/json")) {
-      arreter(`${route} : une erreur ${statut} sort de l'enveloppe commune (${etrangers.join(", ") || "pas en JSON"}).`);
+    if (observee.ecarts.size > 0) {
+      arreter(`${route} : une erreur ${statut} sort de l'enveloppe commune (${[...observee.ecarts].join(", ")}).`);
     }
-    const donnees = enveloppe?.champs.get("data");
+    const { codes, donnees } = observee;
     resultat[statut] = {
-      description: vue.codes.size > 0 ? `${titre}. Vu : ${[...vue.codes].sort().map(code).join(", ")}` : titre,
+      description: codes.size > 0 ? `${titre}. Vu : ${[...codes].sort().map(code).join(", ")}` : titre,
+      ...(statut === 429 ? ATTENTE : {}),
       content: donnees
         ? {
             "application/json": {
-              schema: { allOf: [ERREUR, { type: "object", properties: { data: versSchema(donnees, "data") } }] },
+              schema: { allOf: [ERREUR, { type: "object", properties: { data: schemaDe(donnees, "data") } }] },
             },
           }
         : JSON_ERREUR,
@@ -233,11 +260,15 @@ function reponses(route, vues, communes) {
   return resultat;
 }
 
-function construire(observees) {
+function construire({ observees, connus }) {
   const crates = lireCrates();
   const routes = lireRoutes(crates, lireMigrations().permissions).filter((r) => r.chemin.startsWith("/api/v1/"));
   const saisies = lecteurDeSaisies(crates);
   const { conventions, lignes } = lireContrats();
+  const { schemaDe, composants } = regrouper(
+    new Map(routes.map((r) => `${r.methode} ${r.chemin}`).filter((r) => observees.has(r)).map((r) => [r, observees.get(r)])),
+    connus,
+  );
   const paths = {};
   const etiquettes = new Set();
   const identifiants = new Set();
@@ -286,7 +317,7 @@ function construire(observees) {
       ...(lu.corps
         ? { requestBody: { required: lu.corps.required, content: { "application/json": { schema: lu.corps.schema } } } }
         : {}),
-      responses: reponses(`${route.methode} ${route.chemin}`, vues, erreursCommunes(lu, session, restreinte)),
+      responses: reponses(`${route.methode} ${route.chemin}`, vues, erreursCommunes(lu, session, restreinte), schemaDe),
     };
     if (operation.parameters.length === 0) delete operation.parameters;
     (paths[route.chemin] ??= {})[methode] = operation;
@@ -322,16 +353,18 @@ function construire(observees) {
             nom,
             {
               description: titre,
-              ...(statut === "429"
-                ? { headers: { "Retry-After": { description: "Secondes à attendre.", schema: { type: "integer" } } } }
-                : {}),
+              ...(statut === "429" ? ATTENTE : {}),
               content: JSON_ERREUR,
             },
           ]),
         ),
         AutreErreur: { description: "Toute autre erreur, dans la même enveloppe", content: JSON_ERREUR },
       },
-      schemas: { Erreur: SCHEMA_ERREUR, ...COMPOSANTS_PARTAGES, ...Object.fromEntries([...saisies.composants].sort()) },
+      schemas: {
+        Erreur: SCHEMA_ERREUR,
+        ...COMPOSANTS_PARTAGES,
+        ...Object.fromEntries([...saisies.composants, ...Object.entries(composants)].sort(([a], [b]) => (a < b ? -1 : 1))),
+      },
     },
   };
   return { document: sansInutiles(document), muettes, total: routes.length };
@@ -358,42 +391,49 @@ function sansInutiles(document) {
   return document;
 }
 
-/** Réponses observées, relues dans le fichier publié. */
-function reponsesDuFichier(document) {
-  const routes = new Map();
-  for (const [chemin, operations] of Object.entries(document?.paths ?? {})) {
+/** Réponses observées et structures communes, relues dans le fichier publié. */
+function duFichier(document) {
+  const observees = new Map();
+  const { schemas } = document.components;
+  for (const [chemin, operations] of Object.entries(document.paths)) {
     for (const [methode, { responses }] of Object.entries(operations)) {
       const statuts = new Map();
       for (const [statut, reponse] of Object.entries(responses)) {
         if (reponse.$ref) continue;
-        const types = new Map(
-          Object.entries(reponse.content ?? {}).map(([type, { schema }]) => [
-            type,
-            schema ? depuisSchema(schema, document.components.schemas) : null,
-          ]),
-        );
-        // Une erreur porte l'enveloppe commune ; seul `data` lui est propre.
-        if (statut >= 400 && !reponse.content["application/json"].schema.allOf) types.clear();
-        const codes = new Set([...reponse.description.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map(([, c]) => c));
-        statuts.set(Number(statut), { types, codes });
+        const lue = vue();
+        if (statut < 400) {
+          for (const [type, { schema }] of Object.entries(reponse.content ?? {})) {
+            lue.types.set(type, schema ? depuisSchema(schema, schemas) : null);
+          }
+        } else {
+          lue.codes = new Set([...reponse.description.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map(([, c]) => c));
+          const donnees = reponse.content["application/json"].schema.allOf?.[1].properties.data;
+          if (donnees) lue.donnees = sansIdentite(depuisSchema(donnees, schemas));
+        }
+        statuts.set(Number(statut), lue);
       }
-      routes.set(`${methode.toUpperCase()} ${chemin}`, statuts);
+      observees.set(`${methode.toUpperCase()} ${chemin}`, statuts);
     }
   }
-  return routes;
+  return { observees, connus: composantsConnus(schemas, (nom) => DU_CODE.test(nom)) };
 }
+
+/** Un composant tiré du code finit par le nom d'une structure Rust. */
+const DU_CODE = /(^|\.)[A-Z]\w*$/;
 
 function reunir(a, b) {
   const routes = new Map(a);
   for (const [route, statuts] of b) {
     const connus = new Map(routes.get(route));
-    for (const [statut, vue] of statuts) {
-      const connue = connus.get(statut);
-      const types = new Map(connue?.types);
-      for (const [type, forme] of vue.types) {
-        types.set(type, forme && types.get(type) ? fusionner(types.get(type), forme) : forme);
-      }
-      connus.set(statut, { types, codes: new Set([...(connue?.codes ?? []), ...vue.codes]) });
+    for (const [statut, { types, codes, donnees, ecarts }] of statuts) {
+      const avant = connus.get(statut) ?? vue();
+      const deux = (x, y) => (x && y ? fusionner(x, y) : (x ?? y));
+      connus.set(statut, {
+        types: new Map([...new Set([...avant.types.keys(), ...types.keys()])].map((t) => [t, deux(avant.types.get(t), types.get(t)) ?? null])),
+        codes: new Set([...avant.codes, ...codes]),
+        donnees: deux(avant.donnees, donnees),
+        ecarts: new Set([...avant.ecarts, ...ecarts]),
+      });
     }
     routes.set(route, connus);
   }
@@ -413,11 +453,12 @@ function ecrire(valeur, marge = "") {
 }
 
 /** Partie générée du LISEZ-MOI : ce que les tests n'ont pas montré. */
-function rendreListe(muettes, total) {
+function rendreListe(muettes, total, texte) {
+  const inconnus = texte.split('"x-non-observe": true').length - 1;
   return [
     DEBUT,
     "",
-    `${total} routes ; ${total - muettes.length} ont au moins une réponse de succès observée.`,
+    `${total} routes ; ${total - muettes.length} ont au moins une réponse de succès observée. ${inconnus} champs ou listes n'ont montré aucun contenu (\`x-non-observe\`).`,
     "",
     muettes.length === 0
       ? "Aucune route sans réponse observée."
@@ -452,7 +493,7 @@ function faits(document) {
     }
   }
   for (const [nom, schema] of Object.entries(document.components.schemas)) {
-    if (!nom.includes(".")) continue;
+    if (!nom.includes(".") || !DU_CODE.test(nom)) continue;
     liste.set(`corps ${nom}`, { route: `corps ${nom}`, valeur: JSON.stringify(schema.enum) ?? "" });
     for (const [champ, valeur] of Object.entries(schema.properties ?? {})) {
       const { description: _, ...type } = valeur;
@@ -484,31 +525,72 @@ function ecarts(publie, attendu) {
   return messages;
 }
 
-const options = process.argv.slice(2);
-const releve = options.find((o) => o.startsWith("--releve="))?.slice("--releve=".length);
-const inconnue = options.find((o) => !/^--(verifier|ajouter|releve=.+)$/.test(o));
+/** Le fichier publié connaissait-il une réponse de succès de cette route ? */
+function connue(route) {
+  const [methode, chemin] = route.split(" ");
+  return Object.keys(publie?.paths[chemin]?.[methode.toLowerCase()]?.responses ?? {}).some((statut) => statut < 400);
+}
+
+/** Lance les tests du serveur, qui déposent la forme de leurs réponses dans un dossier. */
+function rejouer(commande) {
+  const dossier = mkdtempSync(join(tmpdir(), "openapi-releve-"));
+  console.log(`openapi : ${commande.join(" ")}\n  relevé dans ${dossier}`);
+  const { status, error } = spawnSync(commande[0], commande.slice(1), {
+    cwd: join(RACINE, "backend"),
+    env: { ...process.env, OPENAPI_RELEVE: dossier },
+    stdio: "inherit",
+  });
+  if (error) arreter(`${commande[0]} ne se lance pas (${error.message}).`);
+  return { dossier, echec: status !== 0 };
+}
+
+const TESTS = ["cargo", "test", "--workspace", "--no-fail-fast", "--", "--include-ignored"];
+
+const separateur = process.argv.indexOf("--");
+const options = process.argv.slice(2, separateur === -1 ? undefined : separateur);
+const autres = separateur === -1 ? [] : process.argv.slice(separateur + 1);
+const inconnue = options.find((o) => !/^--(verifier|ajouter|tests|releve=.+)$/.test(o));
 if (inconnue) arreter(`option inconnue : ${inconnue}.`);
+
+const lisezMoi = lire(LISEZ_MOI);
+const [debut, fin] = [lisezMoi.indexOf(DEBUT), lisezMoi.indexOf(FIN)];
+if (debut === -1 || fin === -1) arreter("les repères de la partie générée ont disparu de docs/api/README.md.");
+
+// Un type ou une route illisibles s'annoncent avant les tests, pas dix minutes après.
+if (options.includes("--tests")) construire({ observees: new Map(), connus: new Map() });
+const essais = options.includes("--tests") ? rejouer(autres.length > 0 ? autres : TESTS) : null;
+const releve = essais?.dossier ?? options.find((o) => o.startsWith("--releve="))?.slice("--releve=".length);
 
 let texte = "";
 try {
   texte = lire(FICHIER);
 } catch {
-  if (!releve) arreter("docs/api/openapi.json n'existe pas encore : il lui faut un relevé (--releve=<dossier>).");
+  if (!releve) arreter("docs/api/openapi.json n'existe pas encore : lancez node scripts/api/openapi.mjs --tests.");
 }
 const publie = texte ? JSON.parse(texte) : null;
-const gardees = releve && !options.includes("--ajouter") ? new Map() : reponsesDuFichier(publie);
-const { document, muettes, total } = construire(releve ? reunir(gardees, lireReleves(releve)) : gardees);
+const complet = releve && !options.includes("--ajouter");
+const { observees, connus } = complet || !publie ? { observees: new Map(), connus: new Map() } : duFichier(publie);
+const relevees = releve ? lireReleves(releve) : new Map();
+if (releve && relevees.size === 0) arreter(`aucune réponse relevée dans ${releve}.`);
+const { document, muettes, total } = construire({ observees: reunir(observees, relevees), connus });
 const nouveau = `${ecrire(document)}\n`;
+const nouveauLisezMoi = lisezMoi.slice(0, debut) + rendreListe(muettes, total, nouveau) + lisezMoi.slice(fin + FIN.length);
 
-const lisezMoi = lire(LISEZ_MOI);
-const [debut, fin] = [lisezMoi.indexOf(DEBUT), lisezMoi.indexOf(FIN)];
-if (debut === -1 || fin === -1) arreter("les repères de la partie générée ont disparu de docs/api/README.md.");
-const nouveauLisezMoi = lisezMoi.slice(0, debut) + rendreListe(muettes, total) + lisezMoi.slice(fin + FIN.length);
+// Un relevé partiel effacerait ce que les autres tests avaient montré.
+const perdues = muettes.filter(connue);
+if (perdues.length > 0) {
+  console.error(`openapi : ces réponses étaient connues et n'ont pas été observées :\n  ${perdues.join("\n  ")}`);
+}
+if (essais?.echec && perdues.length > 0) {
+  arreter(
+    `des tests ont échoué, rien n'est écrit. Corrigez-les, ou acceptez ce relevé : node scripts/api/openapi.mjs --releve="${releve}"`,
+  );
+}
 
 if (nouveau === texte && nouveauLisezMoi === lisezMoi) {
   console.log(`openapi : à jour, ${total} routes.`);
 } else if (options.includes("--verifier")) {
-  const differences = ecarts(publie, document);
+  const differences = publie ? ecarts(publie, document) : [];
   if (differences.length === 0) {
     const [a, b] = [texte.split("\n"), nouveau.split("\n")];
     const rang = b.findIndex((ligne, i) => ligne !== a[i]);
@@ -524,4 +606,11 @@ if (nouveau === texte && nouveauLisezMoi === lisezMoi) {
   writeFileSync(FICHIER, nouveau);
   writeFileSync(LISEZ_MOI, nouveauLisezMoi);
   console.log(`openapi : docs/api réécrit, ${total} routes, ${muettes.length} sans réponse de succès observée.`);
+}
+
+if (essais?.echec) {
+  console.error(`openapi : des tests ont échoué ; leurs réponses manquent peut-être. Relevé gardé dans ${releve}.`);
+  process.exitCode = 1;
+} else if (essais) {
+  rmSync(essais.dossier, { recursive: true, force: true });
 }

@@ -11,7 +11,7 @@
 > `docs/planning/stories/01-foundation.md` (US-18-02) et
 > `docs/planning/stories/02-academic.md` (US-05-01, US-05-02), backlog
 > `docs/planning/developer-backlog.md` § 3.2 et § 3.3.
-> Dernière mise à jour : 2026-12-24 (US-05-02).
+> Dernière mise à jour : 2026-12-25.
 
 Ce rapport est **vérifié en CI** par les tests unitaires
 `audit_matrice::tests` (`backend/crates/socle/src/audit_matrice.rs`) :
@@ -42,28 +42,32 @@ les constantes `ACTION_*` de `audit_matrice.rs` comme source unique des codes.
 
 ## 1. Catégories sensibles (FR-AUD-003)
 
-État de couverture à la livraison d'US-18-02 (V0) :
+Toutes les catégories sont instrumentées. Le détail est au § 2 pour les comptes et la
+plateforme, et dans la dernière partie pour les modules métier.
 
 | Code catégorie | Libellé | Référence | Statut | Vague | Stories |
 |---|---|---|---|---|---|
-| `authentification` | Authentification, sessions et MFA | FR-AUTH, architecture § 13.4 | Instrumentée | V0 | US-02-01 à US-02-08 |
-| `invitations` | Invitations et activation de compte | FR-IAM, architecture § 13.4 | Instrumentée | V0 | US-02-01, US-03-05 |
-| `roles_permissions` | Rôles, permissions et attributions | FR-AUD-003 (rôles, permissions) | Instrumentée | V0 | US-03-02, US-03-03, US-03-04, US-03-06 |
-| `suppression_archivage` | Suppression et archivage | FR-AUD-003 (suppression/archivage) | Instrumentée | V0 | US-03-02, US-03-05, US-05-02 |
-| `configuration_sensible` | Configuration sensible | FR-AUD-003 (configuration sensible) | Instrumentée | V0 | US-03-06, US-05-01, US-05-02 ; à compléter par US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01 |
-| `journal_audit` | Journal d'audit et export | FR-AUD-004, architecture § 13.4 (export massif) | Instrumentée | V0 | US-03-07 |
-| `notes` | Notes et résultats | FR-AUD-003 (note) | Prévue | V3A | US-11-03.c, US-11-04, US-12-07 |
-| `paiements` | Paiements et encaissements | FR-AUD-003 (paiement) | Prévue | V3B | US-13-04, US-13-05, US-05-05 |
-| `remboursements` | Remboursements et annulations | FR-AUD-003 (remboursement) | Prévue | V3B | US-13-08 |
-| `salaires` | Salaires et paie | FR-AUD-003 (salaire) | Prévue | V3B | US-14-03, US-14-04, US-14-05.c |
-| `publications` | Publications (bulletins, emploi du temps…) | FR-AUD-003 (publication) | Prévue | V2/V3A | US-09-03, US-12-05, US-12-07 |
+| `authentification` | Authentification, sessions et MFA | FR-AUTH, architecture § 13.4 | Instrumentée (§ 2.1) | V0 | US-02-01 à US-02-08 |
+| `invitations` | Invitations et activation de compte | FR-IAM, architecture § 13.4 | Instrumentée (§ 2.2) | V0 | US-02-01, US-03-05 |
+| `roles_permissions` | Rôles, permissions et attributions | FR-AUD-003 (rôles, permissions) | Instrumentée (§ 2.3) | V0 | US-03-02, US-03-03, US-03-04, US-03-06 |
+| `suppression_archivage` | Suppression et archivage | FR-AUD-003 (suppression/archivage) | Instrumentée (§ 2.4) | V0 | US-03-02, US-03-05, US-05-02 |
+| `configuration_sensible` | Configuration sensible | FR-AUD-003 (configuration sensible) | Instrumentée (§ 2.5) | V0 | US-03-06, US-05-01, US-05-02, US-06-01, US-11-01, US-12-01, US-13-01, US-13-10, US-14-01 |
+| `journal_audit` | Journal d'audit et export | FR-AUD-004, architecture § 13.4 (export massif) | Instrumentée (§ 2.6) | V0 | US-03-07 |
+| `notes` | Notes et résultats | FR-AUD-003 (note) | Instrumentée (modules) | V3A | US-11-03.c, US-11-04, US-12-07 |
+| `paiements` | Paiements et encaissements | FR-AUD-003 (paiement) | Instrumentée (modules) | V3B | US-13-04, US-13-05, US-05-05 |
+| `remboursements` | Remboursements et annulations | FR-AUD-003 (remboursement) | Instrumentée (modules) | V3B | US-13-08 |
+| `salaires` | Salaires et paie | FR-AUD-003 (salaire) | Instrumentée (modules) | V3B | US-14-03, US-14-04, US-14-05.c |
+| `publications` | Publications (bulletins, emploi du temps…) | FR-AUD-003 (publication) | Instrumentée (modules) | V2/V3A | US-09-03, US-12-05, US-12-07 |
+| `scolarite` | Structure, élèves, inscriptions et emploi du temps | architecture § 13.4 | Instrumentée (modules) | V1/V2 | US-06-04 à US-09-03 |
+| `presences` | Présences et synchronisation | FR-ATT, architecture § 10 | Instrumentée (modules) | V2/V4 | US-10-01 à US-10-03, US-20-02, US-20-04 |
+| `personnel` | Personnel, contrats et affectations | FR-AUD-003 | Instrumentée (modules) | V2 | US-08-01 à US-08-06 |
+| `donnees_sensibles` | Données médicales | US-18-04 | Instrumentée (modules) | V2 | US-18-04 |
+| `finances` | Taux, frais, remises et factures | FR-AUD-003 (configuration, annulation) | Instrumentée (modules) | V3B | US-13-01, US-13-02, US-13-06, US-13-10 |
+| `documents` | Documents et fichiers | architecture § 9.6 | Instrumentée (modules) | V1 | US-15-01 à US-15-04 |
+| `plateforme` | Abonnements, facturation SaaS et accès support | architecture § 6.5 | Instrumentée (modules) | V1/V3B | US-05-03 à US-05-06 |
 
-Les fonctionnalités `notes`, `paiements`, `remboursements`, `salaires` et
-`publications` ne sont pas encore livrées en V0 : leurs catégories sont
-déclarées `Prévue` sans aucune action. Dès qu'une de ces fonctionnalités est
-ajoutée, la garde-fou CI (scan des codes d'action et cohérence du registre)
-échoue tant que l'action n'est pas déclarée dans `ACTIONS_AUDIT`, testée et
-documentée ici ; la preuve transverse finale est attendue à la porte G5.
+Une catégorie ajoutée sans aucune action se déclare `Prévue` ; la CI refuse ensuite toute
+action écrite par le code sans être déclarée, testée et citée ici.
 
 ## 2. Matrice actions sensibles → événements d'audit (V0)
 
@@ -84,10 +88,14 @@ valeurs JSON sont masquées avant insertion.
 | `iam.email_verified` | `user` | `null` / `null` | `backend/crates/socle/src/email_verification_tests.rs` — `le_lien_de_verification_est_a_usage_unique_hashe_et_expirant` |
 | `iam.password_reset_requested` | `user` | `null` / `null` | `backend/crates/socle/src/password_reset_tests.rs` — `demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation_auditee` |
 | `iam.password_reset_completed` | `user` | `null` / `null` | `backend/crates/socle/src/password_reset_tests.rs` — `demande_generique_jeton_usage_unique_hashe_expirant_et_reinitialisation_auditee` |
+| `iam.password_changed` | `user` | `null` / `null` | `backend/crates/socle/src/password_reset_tests.rs` — `changer_son_mot_de_passe_ferme_les_autres_sessions_et_garde_celle_ci` |
 | `iam.mfa_enrollment_started` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et_bloque_le_rejeu` |
 | `iam.mfa_enabled` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `enrolement_active_le_mfa_affiche_les_codes_de_secours_une_seule_fois_et_bloque_le_rejeu` |
 | `iam.mfa_verified` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `connexion_mfa_verifie_code_totp_ou_code_de_secours_et_consomme_le_defi` |
 | `iam.mfa_failed` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `connexion_mfa_verifie_code_totp_ou_code_de_secours_et_consomme_le_defi` |
+| `iam.mfa_replaced` | `user` | `null` / `null` | `backend/crates/socle/src/remplacement_mfa_tests.rs` — `un_second_facteur_se_remplace_depuis_une_session_avec_un_code` |
+| `iam.mfa_replacement_authorized` | `user` | `null` / `null` | `backend/crates/socle/src/remplacement_mfa_tests.rs` — `le_support_autorise_un_remplacement_sans_rien_retirer` |
+| `iam.mfa_recovery_codes_renewed` | `user` | `null` / `null` | `backend/crates/socle/src/remplacement_mfa_tests.rs` — `dix_nouveaux_codes_de_secours_demandent_un_code_et_annulent_les_anciens` |
 | `iam.step_up_granted` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `step_up_accepte_mot_de_passe_totp_ou_code_de_secours_et_audite` |
 | `iam.step_up_failed` | `user` | `null` / `null` | `backend/crates/socle/src/mfa_tests.rs` — `step_up_accepte_mot_de_passe_totp_ou_code_de_secours_et_audite` |
 | `iam.user_sessions_revoked` | `tenant_membership` | `null` / `null` | `backend/crates/socle/src/utilisateurs_tests.rs` — `cycle_de_vie_utilisateur_desactive_archive_et_audite` |
@@ -98,6 +106,7 @@ valeurs JSON sont masquées avant insertion.
 |---|---|---|---|
 | `iam.invitation_created` | `tenant_invitation` | `null` / `{ status: "pending", role_code, expires_at }` (+ `is_initial_admin: true` et métadonnées masquées pour l'administrateur initial, US-05-01) | `backend/crates/socle/src/iam_tests.rs` — `invitation_et_activation_respectent_les_regles_iam` ; `backend/crates/socle/src/plateforme_tests.rs` — `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` |
 | `iam.invitation_accepted` | `tenant_invitation` | `{ status: "pending" }` / `{ status: "accepted", role_code, user_id, membership_id, account_created, role_assigned, is_initial_admin }` | `backend/crates/socle/src/attributions_roles_tests.rs` — `niveaux_d_enseignement_et_acceptation_d_invitation` |
+| `iam.invitation_revoked` | `tenant_invitation` | `{ status: "pending" }` / `{ status: "revoked" }` | `backend/crates/socle/src/invitations_tests.rs` — `une_invitation_partie_a_une_mauvaise_adresse_s_annule` |
 
 ### 2.3 `roles_permissions` — Rôles, permissions et attributions
 
@@ -106,6 +115,7 @@ valeurs JSON sont masquées avant insertion.
 | `iam.privilege_escalation_refused` | `tenant_invitation` / `custom_role` / `tenant_membership` | `null` / `null` | `backend/crates/socle/src/attributions_roles_tests.rs` — `regles_d_attribution_et_anti_escalade` |
 | `iam.role_assigned` | `tenant_membership` | `null` / `{ assigned: true, assignment_id, role_kind, role_code, role_name, custom_role_id, scope, scopes, assigned_by }` | `backend/crates/socle/src/attributions_roles_tests.rs` — `attribution_et_retrait_de_role_effectifs_immediatement_et_audites` |
 | `iam.role_removed` | `tenant_membership` | `{ assigned: true, assignment_id, role_kind, role_code, role_name, custom_role_id, scope, scopes, assigned_by, assigned_at }` / `{ assigned: false }` | `backend/crates/socle/src/attributions_roles_tests.rs` — `attribution_et_retrait_de_role_effectifs_immediatement_et_audites` |
+| `iam.assignment_scope_updated` | `tenant_membership` | `{ scopes }` / `{ scopes }` | `backend/crates/socle/src/attributions_portees_tests.rs` — `la_portee_d_un_role_attribue_change_sans_le_retirer` |
 | `iam.role_created` | `custom_role` | `null` / `{ code, name, permissions, scopes, active: true }` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `la_modification_et_les_basculements_sont_audites` |
 | `iam.role_updated` | `custom_role` | `{ code, name, permissions, scopes }` / `{ code, name, permissions, scopes }` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `la_modification_et_les_basculements_sont_audites` |
 | `iam.role_scope_updated` | `custom_role` | `{ scopes }` / `{ scopes }` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `les_modifications_de_portee_sont_auditees_et_contraintes_en_base` |
@@ -121,6 +131,7 @@ valeurs JSON sont masquées avant insertion.
 | `iam.role_deleted` | `custom_role` | `{ code, name, permissions, scopes }` / `null` | `backend/crates/socle/src/roles_personnalises_tests.rs` — `les_modifications_de_portee_sont_auditees_et_contraintes_en_base` |
 | `iam.user_deactivated` | `tenant_membership` | `{ status }` / `{ status }` | `backend/crates/socle/src/utilisateurs_tests.rs` — `cycle_de_vie_utilisateur_desactive_archive_et_audite` |
 | `iam.user_archived` | `tenant_membership` | `{ status }` / `{ status }` | `backend/crates/socle/src/utilisateurs_tests.rs` — `cycle_de_vie_utilisateur_desactive_archive_et_audite` |
+| `iam.user_reactivated` | `tenant_membership` | `{ status, is_owner }` / `{ status, is_owner }` | `backend/crates/socle/src/reactivation_tests.rs` — `un_compte_archive_se_rouvre_avec_les_seuls_roles_choisis` |
 | `tenant.archived` | `tenant` | `{ status }` / `{ status: "archived", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/socle/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
 
 ### 2.5 `configuration_sensible` — Configuration sensible
@@ -128,10 +139,14 @@ valeurs JSON sont masquées avant insertion.
 | Action | Ressource | Avant / après | Test de référence |
 |---|---|---|---|
 | `tenant.education_levels_updated` | `tenant` | `{ levels }` / `{ levels }` | `backend/crates/socle/src/attributions_roles_tests.rs` — `niveaux_d_enseignement_et_acceptation_d_invitation` |
+| `tenant.ownership_updated` | `tenant` | `{ ownership }` / `{ ownership }` | `backend/crates/socle/src/attributions_portees_tests.rs` — `le_promoteur_ne_se_donne_que_dans_une_ecole_privee` |
 | `tenant.provisioned` | `tenant` | `null` / `{ code, name, status: "configuration", establishment_type, country, domain }` | `backend/crates/socle/src/plateforme_tests.rs` — `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` |
 | `tenant.activated` | `tenant` | `{ status }` / `{ status: "active", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/socle/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
 | `tenant.suspended` | `tenant` | `{ status }` / `{ status: "suspended", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/socle/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
 | `tenant.reactivated` | `tenant` | `{ status }` / `{ status: "active", code, name, establishment_type, country, domain, activated_at, suspended_at, archived_at }` (+ `metadata` : transition, motif, statut avant/après, sessions révoquées) | `backend/crates/socle/src/plateforme_tests.rs` — `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` |
+| `tenant.application_accepted` | `school_application` | `{ status }` / `{ status: "accepted" }` (+ `metadata` : référence ; au journal de l'école créée) | `backend/crates/socle/src/demandes_tests.rs` — `accepter_cree_l_ecole_et_invite_son_responsable_en_une_fois` |
+| `tenant.application_refused` | `school_application` | `{ status }` / `{ status: "refused" }` (+ `metadata` : référence et motif, rien de la personne ; au journal de l'établissement par lequel passe la session de plateforme) | `backend/crates/socle/src/demandes_tests.rs` — `refuser_ou_mettre_en_attente_se_motive_se_confirme_et_se_dit` |
+| `tenant.application_held` | `school_application` | `{ status }` / `{ status: "on_hold" }` (+ `metadata` : comme un refus) | `backend/crates/socle/src/demandes_tests.rs` — `refuser_ou_mettre_en_attente_se_motive_se_confirme_et_se_dit` |
 
 ### 2.6 `journal_audit` — Journal d'audit et export
 
@@ -141,27 +156,14 @@ valeurs JSON sont masquées avant insertion.
 
 ## 3. Synthèse de couverture
 
-- 38 actions d'audit répertoriées dans `ACTIONS_AUDIT`
+- 49 actions d'audit répertoriées dans `ACTIONS_AUDIT`
   (`backend/crates/socle/src/audit_matrice.rs`), toutes instrumentées et
   couvertes par un test de la matrice.
-- 6 catégories instrumentées en V0 : `authentification`, `invitations`,
-  `roles_permissions`, `suppression_archivage`, `configuration_sensible`,
-  `journal_audit`.
-- 5 catégories prévues (fonctionnalités futures) : `notes`, `paiements`,
-  `remboursements`, `salaires`, `publications`.
+- Les actions des modules métier ont leur propre registre (`audit_modules.rs`), avec les
+  mêmes contrôles ; elles sont listées dans la dernière partie.
 - Codes non-action exemptés du scan : `audit.read` et
   `tenant.settings.read` / `tenant.settings.update` (permissions du catalogue
   RBAC, pas des événements d'audit).
-- Réserve connue : la catégorie `configuration_sensible` couvre à ce stade
-  les niveaux d'enseignement (`tenant.education_levels_updated`), le
-  provisionnement d'un établissement (`tenant.provisioned`, US-05-01) et les
-  transitions de cycle de vie (`tenant.activated`, `tenant.suspended`,
-  `tenant.reactivated`, US-05-02) ; les autres paramètres sensibles (année
-  scolaire, périodes, barèmes, paramètres de paie, etc.) seront instrumentés
-  par les stories citées (US-06-01, US-11-01, US-12-01, US-13-01, US-13-10,
-  US-14-01) et le garde-fou CI imposera leur déclaration ici. La catégorie
-  `suppression_archivage` couvre aussi l'archivage d'un établissement
-  (`tenant.archived`, US-05-02), qui conserve toutes les données.
 
 ## 4. Garde-fou CI et procédure d'ajout
 
@@ -191,8 +193,6 @@ rapport, ou si une catégorie `Prévue` porte déjà une action.
   `backend/crates/api/src` (hors commentaires et hors `audit_matrice.rs`) ;
   il ne détecte pas un code d'action construit dynamiquement à l'exécution,
   mais `journal_audit::ecrire_evenement` refuse alors l'écriture à l'exécution.
-- Les catégories prévues ci-dessus restent à instrumenter au fil des stories
-  produit ; la recette transverse finale est planifiée à la porte G5.
 - Le détail des garanties d'immuabilité, de masquage et d'indexation reste
   décrit dans [`docs/security/journal-audit.md`](journal-audit.md).
 
@@ -201,9 +201,6 @@ rapport, ou si une catégorie `Prévue` porte déjà une action.
 Registre : `backend/crates/socle/src/audit_modules.rs`. La CI vérifie que toute action
 auditée par un module y est déclarée, qu'un test du module l'exerce et qu'elle figure
 ci-dessous.
-
-Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi du temps),
-`presences` (Présences et synchronisation), `personnel` (Personnel, contrats et affectations), `donnees_sensibles` (Données médicales), `finances` (Taux, frais, remises et factures), `documents` (Documents et fichiers), `plateforme` (Abonnements, facturation SaaS et accès support) ; vagues V1, V1/V2, V1/V3B, V2, V2/V4 et V3B.
 
 | Module | Action | Libellé |
 |---|---|---|
@@ -229,6 +226,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-academic` | `academic.class_created` | Classe créée |
 | `module-academic` | `academic.class_updated` | Classe modifiée |
 | `module-academic` | `academic.class_archived` | Classe archivée |
+| `module-academic` | `academic.class_settings_saved` | Règles des classes enregistrées |
 | `module-academic` | `academic.subject_saved` | Matière enregistrée |
 | `module-academic` | `academic.offering_saved` | Offre de matière enregistrée |
 | `module-academic` | `academic.offering_removed` | Offre de matière retirée |
@@ -238,13 +236,25 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-people` | `student.updated` | Élève modifié |
 | `module-people` | `student.archived` | Élève archivé |
 | `module-people` | `student.restored` | Élève restauré |
+| `module-people` | `student.photo_updated` | Photo d'un élève modifiée |
+| `module-people` | `student.duplicate_dismissed` | Doublon possible écarté |
+| `module-people` | `student.duplicate_restored` | Doublon possible remis à vérifier |
+| `module-people` | `student.removed` | Élève retiré, son import est annulé |
+| `module-people` | `student_import.deposited` | Fichier d'élèves déposé |
+| `module-people` | `student_import.abandoned` | Fichier d'élèves abandonné |
+| `module-people` | `student_import.confirmed` | Élèves importés |
+| `module-people` | `student_import.cancelled` | Import d'élèves annulé |
 | `module-people` | `guardian.created` | Tuteur créé |
 | `module-people` | `guardian.updated` | Tuteur modifié |
 | `module-people` | `guardian.linked` | Tuteur lié à un élève |
 | `module-people` | `guardian.unlinked` | Lien tuteur-élève terminé |
 | `module-people` | `guardian.verified` | Lien tuteur-élève vérifié |
 | `module-people` | `person.account_linked` | Personne rattachée à un compte |
+| `module-people` | `student_category.saved` | Catégorie d'élèves enregistrée |
 | `module-people` | `enrollment.created` | Inscription créée |
+| `module-people` | `enrollment.draft_created` | Préinscription créée |
+| `module-people` | `enrollment.confirmed` | Préinscription confirmée |
+| `module-people` | `enrollment.abandoned` | Préinscription abandonnée |
 | `module-people` | `enrollment.class_changed` | Changement de classe |
 | `module-people` | `enrollment.transferred` | Élève transféré |
 | `module-people` | `enrollment.withdrawn` | Inscription retirée |
@@ -265,6 +275,9 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-staff` | `assignment.homeroom_ended` | Titulariat terminé |
 | `module-staff` | `assignment.course_set` | Cours affecté |
 | `module-staff` | `assignment.course_ended` | Affectation terminée |
+| `module-staff` | `assignment.replaced` | Remplaçant désigné |
+| `module-staff` | `assignment.replacement_stopped` | Remplacement arrêté |
+| `module-staff` | `person.contact_updated` | Coordonnées modifiées |
 | `module-staff` | `salary.revised` | Salaire révisé |
 | `module-timetable` | `room.saved` | Salle enregistrée |
 | `module-timetable` | `time_slot.saved` | Créneau enregistré |
@@ -272,10 +285,13 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-timetable` | `timetable.entry_saved` | Cours planifié |
 | `module-timetable` | `timetable.entry_deleted` | Cours retiré de l'emploi du temps |
 | `module-timetable` | `timetable.published` | Emploi du temps publié |
+| `module-timetable` | `timetable.settings_saved` | Règle des heures prévues enregistrée |
 | `module-attendance` | `attendance.session_opened` | Appel ouvert |
 | `module-attendance` | `attendance.recorded` | Présences saisies |
 | `module-attendance` | `attendance.submitted` | Appel validé |
 | `module-attendance` | `attendance.corrected` | Présence corrigée |
+| `module-attendance` | `attendance.conflict_detected` | Deux saisies différentes à l'appel |
+| `module-attendance` | `attendance.conflict_resolved` | Conflit d'appel tranché |
 | `module-attendance` | `attendance.locked` | Feuille d'appel verrouillée |
 | `module-attendance` | `attendance.justification_submitted` | Justificatif déposé |
 | `module-attendance` | `attendance.justification_reviewed` | Justificatif traité |
@@ -287,6 +303,9 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-assessment` | `evaluation.updated` | Évaluation modifiée |
 | `module-assessment` | `evaluation.deleted` | Évaluation supprimée |
 | `module-assessment` | `evaluation.published` | Notes publiées |
+| `module-assessment` | `evaluation.hidden` | Notes masquées aux familles |
+| `module-assessment` | `evaluation.shown` | Notes montrées de nouveau aux familles |
+| `module-assessment` | `evaluation.reminded` | Enseignant relancé pour des notes manquantes |
 | `module-assessment` | `mark.recorded` | Notes saisies |
 | `module-assessment` | `mark.corrected` | Note corrigée |
 | `module-assessment` | `result.computed` | Résultats calculés |
@@ -313,6 +332,9 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-finance` | `credit_note.downloaded` | Avoir téléchargé |
 | `module-finance` | `payment_plan.granted` | Échéancier accordé |
 | `module-finance` | `payment_plan.removed` | Échéancier retiré |
+| `module-finance` | `invoice.reminded` | Facture relancée |
+| `module-finance` | `balances.exported` | Impayés exportés |
+| `module-finance` | `finance_settings.saved` | Règles financières enregistrées |
 | `module-finance` | `invoice.downloaded` | Facture téléchargée |
 | `module-cash` | `payment_method.saved` | Mode de paiement enregistré |
 | `module-cash` | `cash_register.saved` | Caisse enregistrée |
@@ -323,6 +345,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-cash` | `expense_category.saved` | Catégorie de dépense enregistrée |
 | `module-cash` | `expense.created` | Dépense créée |
 | `module-cash` | `expense.submitted` | Dépense soumise |
+| `module-cash` | `expense.first_approved` | Premier accord sur une dépense |
 | `module-cash` | `expense.approved` | Dépense approuvée |
 | `module-cash` | `expense.rejected` | Dépense refusée |
 | `module-cash` | `expense.paid` | Dépense payée |
@@ -346,6 +369,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-payroll` | `payroll.run_calculated` | Paie calculée |
 | `module-payroll` | `payroll.run_approved` | Paie approuvée |
 | `module-payroll` | `payroll.run_paid` | Paie versée |
+| `module-payroll` | `payroll.run_closed` | Paie clôturée |
 | `module-payroll` | `payroll.run_cancelled` | Cycle de paie annulé |
 | `module-payroll` | `payroll.payslip_paid` | Salaire versé |
 | `module-payroll` | `payroll.payslip_payment_failed` | Virement de salaire non abouti |
@@ -355,6 +379,7 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-document` | `document.scanned` | Document analysé |
 | `module-document` | `document.downloaded` | Document téléchargé |
 | `module-document` | `document.deleted` | Document supprimé |
+| `module-document` | `document.purged` | Fichier supprimé effacé du stockage |
 | `module-notification` | `notification.sent` | Annonce envoyée |
 | `module-notification` | `notification.preferences_updated` | Préférences de notification modifiées |
 | `module-notification` | `notification.device_registered` | Téléphone inscrit aux notifications |
@@ -362,6 +387,10 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-reporting` | `report.exported` | Rapport exporté |
 | `module-reporting` | `report.export_requested` | Export demandé |
 | `module-reporting` | `report.export_downloaded` | Export téléchargé |
+| `module-reporting` | `school.data_export_requested` | Copie des données de l'école demandée |
+| `module-reporting` | `support.data_export_requested` | Copie des données de l'école lancée par la plateforme |
+| `module-reporting` | `school.data_exported` | Copie des données de l'école préparée |
+| `module-reporting` | `school.data_export_downloaded` | Copie des données de l'école téléchargée |
 | `module-platform` | `subscription.plan_saved` | Plan d'abonnement enregistré |
 | `module-platform` | `subscription.created` | Abonnement créé |
 | `module-platform` | `subscription.changed` | Abonnement modifié |
@@ -376,6 +405,13 @@ Catégories ajoutées : `scolarite` (Structure, élèves, inscriptions et emploi
 | `module-platform` | `support.access_requested` | Accès support demandé |
 | `module-platform` | `support.access_refused` | Accès support refusé |
 | `module-platform` | `support.access_used` | Données consultées par le support |
+| `module-platform` | `saas_invoice.downloaded` | Facture ou reçu d'abonnement téléchargé |
+| `module-platform` | `subscription_invoice.downloaded` | Facture ou reçu d'abonnement téléchargé par l'école |
+| `module-platform` | `saas_expense.recorded` | Dépense de la plateforme enregistrée |
+| `module-platform` | `saas_expense.reversed` | Dépense de la plateforme annulée |
+| `module-platform` | `saas_report.exported` | Résultat de la plateforme exporté |
+| `module-platform` | `saas_settings.updated` | Réglages de la plateforme modifiés |
+| `module-platform` | `saas_message.sent` | Message envoyé par la plateforme |
 | `module-family` | `family.report_cards_read` | Bulletins consultés par la famille |
 | `module-family` | `family.finance_read` | Situation financière consultée par la famille |
 | `module-sync` | `sync.conflict_resolved` | Conflit de synchronisation résolu |

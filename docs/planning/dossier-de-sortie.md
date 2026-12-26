@@ -97,7 +97,7 @@ Une gêne sans conséquence sur les données ne déclenche rien : elle se corrig
 | Schéma de la base | Il reste en place : une migration n'efface rien, et l'ancienne version doit savoir lire le nouveau schéma | aucune | Au 25 décembre 2026, aucune migration ne supprime ni ne renomme de table ou de colonne. Que l'ancienne version sache lire le nouveau schéma n'est testé nulle part |
 | Applications | Arrêter la diffusion progressive ; l'API garde l'ancien contrat | aucune | Un téléphone déjà à jour ne revient pas : corriger par une nouvelle version |
 | Données abîmées | Restaurer à côté, comparer, puis basculer ([procédure](../runbooks/backup-restore.md), § 7.1) | tout ce qui est écrit après l'instant choisi | Dernier recours : l'école devra ressaisir |
-| Une école quitte le service | Rapports et exports remis à la direction, comptes fermés, données gardées | aucune | L'export complet d'une école en une fois (NFR-020) n'existe pas |
+| Une école quitte le service | Copie complète de ses données remise à son propriétaire, puis école archivée, données gardées ([procédure](../runbooks/donnees-d-une-ecole.md)) | aucune | Durée de conservation après l'archivage : à décider (Q29) |
 
 Après tout retour arrière : vérifier le service ([incidents](../runbooks/incidents.md),
 § 4.1, étape 7), prévenir (§ 5), rédiger un post-mortem.

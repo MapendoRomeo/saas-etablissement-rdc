@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { depuisReleve, depuisSchema, fusionner, versSchema } from "./formes.mjs";
+import { composantsConnus, depuisReleve, depuisSchema, regrouper, vue } from "./formes.mjs";
 
 const RACINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CAISSE = "backend/crates/module-cash/src";
@@ -123,26 +123,77 @@ test("une clé lue à la main et non déclarée l'arrête aussi", () => {
   );
 });
 
-test("les réponses relevées se fusionnent en un schéma, et le fichier les rend telles quelles", () => {
-  const vues = [
-    { id: "uuid", name: "string", score: "decimal", class: { id: "uuid", display_name: "string" }, by_day: { "*": ["integer"] }, tags: [] },
-    { id: "uuid", name: "digits", score: "digits", class: "null", note: "string", by_day: {}, tags: [] },
-  ].map(depuisReleve);
-  const schema = versSchema(vues.reduce(fusionner));
-  assert.deepEqual(schema, {
-    type: "object",
-    properties: {
-      by_day: { type: "object", additionalProperties: { type: "integer" } },
-      class: { anyOf: [{ $ref: "#/components/schemas/ClassRef" }, { type: "null" }] },
-      id: { type: "string", format: "uuid" },
-      name: { type: "string" },
-      note: { type: "string" },
-      score: { type: "string", format: "decimal" },
-      tags: { type: "array", items: { "x-non-observe": true } },
-    },
-    // `note` manquait à une réponse : elle n'est pas promise.
-    required: ["by_day", "class", "id", "name", "score", "tags"],
+/** Réponses `200` de plusieurs routes, telles que le banc les relève. */
+function observer(routes) {
+  return new Map(
+    Object.entries(routes).map(([route, forme]) => [
+      route,
+      new Map([[200, { ...vue(), types: new Map([["application/json", depuisReleve(forme)]]) }]]),
+    ]),
+  );
+}
+
+test("les réponses d'une route se fusionnent en un seul schéma", () => {
+  const route = "GET /api/v1/essais";
+  const observees = observer({
+    [route]: [
+      { id: "uuid", name: "string", score: "decimal", class: { id: "uuid", display_name: "string" }, by_day: { "*": ["integer"] }, tags: [] },
+      { id: "uuid", name: "digits", score: "digits", class: "null", note: "string", by_day: {}, tags: [] },
+    ],
   });
-  const { components } = JSON.parse(readFileSync(join(copie, "docs/api/openapi.json"), "utf8"));
-  assert.deepEqual(versSchema(depuisSchema(schema, components.schemas)), schema);
+  const { schemaDe } = regrouper(observees, new Map());
+  assert.deepEqual(schemaDe(observees.get(route).get(200).types.get("application/json")), {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        by_day: { type: "object", additionalProperties: { type: "integer" } },
+        class: { anyOf: [{ $ref: "#/components/schemas/ClassRef" }, { type: "null" }] },
+        id: { type: "string", format: "uuid" },
+        name: { type: "string" },
+        note: { type: "string" },
+        score: { type: "string", format: "decimal" },
+        tags: { type: "array", items: { "x-non-observe": true } },
+      },
+      // `note` manquait à une réponse : elle n'est pas promise.
+      required: ["by_day", "class", "id", "name", "score", "tags"],
+    },
+  });
+});
+
+test("une structure rendue par plusieurs routes devient un composant, complété par chacune, et se relit", () => {
+  const facture = { id: "uuid", number: "string", total_minor: "integer", version: "integer", lines: [] };
+  const observees = observer({
+    "GET /api/v1/invoices/{id}": { ...facture, voided_at: "null" },
+    "POST /api/v1/invoices/{id}/void": { ...facture, voided_at: "date-time", lines: [{ label: "string" }] },
+  });
+  const { schemaDe, composants } = regrouper(observees, new Map());
+  const reference = { $ref: "#/components/schemas/invoices.id" };
+  const attendu = {
+    "invoices.id": {
+      type: "object",
+      properties: {
+        id: { type: "string", format: "uuid" },
+        lines: { type: "array", items: { type: "object", properties: { label: { type: "string" } }, required: ["label"] } },
+        number: { type: "string" },
+        total_minor: { type: "integer" },
+        version: { type: "integer" },
+        voided_at: { type: ["string", "null"], format: "date-time" },
+      },
+      required: ["id", "lines", "number", "total_minor", "version", "voided_at"],
+    },
+  };
+  assert.deepEqual(composants, attendu);
+  for (const statuts of observees.values()) {
+    assert.deepEqual(schemaDe(statuts.get(200).types.get("application/json")), reference);
+  }
+
+  // Relu dans le fichier publié, le tout se réécrit à l'identique.
+  const relues = new Map(
+    [...observees.keys()].map((route) => [
+      route,
+      new Map([[200, { ...vue(), types: new Map([["application/json", depuisSchema(reference, attendu)]]) }]]),
+    ]),
+  );
+  assert.deepEqual(regrouper(relues, composantsConnus(attendu, () => false)).composants, attendu);
 });

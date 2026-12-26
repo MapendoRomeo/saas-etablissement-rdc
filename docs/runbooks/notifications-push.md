@@ -2,9 +2,9 @@
 
 > Stories : **US-16-03**, **US-21-07** (Android), **US-22-07** (iPhone).
 > Code : `backend/crates/module-notification/src/push*`, migration `0062`.
-> État au 25 décembre 2026 : le serveur est prêt et testé contre de faux serveurs de
-> Google et d'Apple. **Aucun compte Firebase ni Apple n'existe encore** : le canal est
-> donc annoncé indisponible, rien ne part, et rien n'est simulé.
+> Le serveur est prêt et testé contre de faux serveurs de Google et d'Apple. **Aucun compte
+> Firebase ni Apple n'existe encore** : le canal est donc annoncé indisponible, rien ne part,
+> et rien n'est simulé.
 
 ## 1. Comment cela marche
 
@@ -61,7 +61,7 @@ réglage manquant.
 
 - **Jamais dans le dépôt**, même le temps d'un essai : il est public.
 - Sur un poste de développement : dans un dossier personnel hors du dépôt, et son chemin
-  dans `backend/.env` (ignoré par Git).
+  dans `.env` (ignoré par Git).
 - En staging et en production : le contenu des deux fichiers va dans AWS Secrets
   Manager, puis dans `FCM_CREDENTIALS` et `APNS_PRIVATE_KEY` par le bloc `secrets` de la
   task definition du **worker seulement**. Leurs noms font échouer le déploiement s'ils

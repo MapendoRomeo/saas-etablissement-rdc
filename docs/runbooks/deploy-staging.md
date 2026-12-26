@@ -1,10 +1,10 @@
 # Runbook — Déploiement staging et migrations
 
-> Stories : **EN-01-03** — Déploiement staging et exécution des migrations,
-> complété par **EN-01-05** (contrôle bloquant `validate-secrets`)
-> (sprint S1, architecture § 16.3 à § 16.5).
+> Stories : **EN-01-03** (déploiement et migrations), complétée par **EN-01-05** (contrôle
+> bloquant `validate-secrets`) ; architecture § 16.3 à § 16.5.
 > Workflow : [`.github/workflows/deploy-staging.yml`](../../.github/workflows/deploy-staging.yml).
-> Dernière vérification locale : 2026-12-18.
+> **Jamais exécuté sur AWS** : Terraform décrit l'infrastructure, qui n'est pas encore créée
+> ([`infrastructure.md`](infrastructure.md)).
 
 ## 1. Principes
 
@@ -49,23 +49,17 @@
   - `version` : `APP_VERSION` (défaut : version Cargo) ;
   - `git_sha` : `GIT_SHA` d'exécution, repli sur le `GIT_SHA` embarqué à la
     compilation de l'image ;
-  - `environment` : `APP_ENVIRONMENT` (défaut : `development` ; `staging` est
-    positionné dans les task definitions staging via Secrets Manager/variables
-    d'environnement).
-- **Web** : le pied de page affiche `Version <version> · <sha court>`
-  (`NEXT_PUBLIC_APP_VERSION`, `NEXT_PUBLIC_GIT_SHA`, injectés par les
-  `build-args` du `web/Dockerfile`).
+  - `environment` : `APP_ENVIRONMENT`, posé par Terraform (défaut : `development`).
+- **Web** : le bas du menu du compte affiche `Version <version> · <sha court>`
+  (`NEXT_PUBLIC_APP_VERSION`, `NEXT_PUBLIC_GIT_SHA`, tirés des arguments
+  `APP_VERSION` et `GIT_SHA` de `web/Dockerfile`).
 - Les images sont taguées `sha-<commit>` dans ECR ; la task definition active
   d'un service ECS désigne donc l'image et la version déployées.
 
 ## 4. Prérequis d'infrastructure (AWS staging)
 
-> Ces éléments sont décrits en Terraform, sans avoir encore été créés. Création,
-> variables à reporter et coût : [`infrastructure.md`](infrastructure.md).
-
-L'infrastructure AWS staging **n'est pas provisionnée dans ce dépôt à ce jour**
-(elle relève de l'IaC Terraform, architecture § 16.5) ; le workflow est
-prêt à s'exécuter dès qu'elle existe. Éléments attendus dans le compte AWS
+Terraform décrit tout ce qui suit, sans l'avoir encore créé. Création, variables à reporter
+et coût : [`infrastructure.md`](infrastructure.md). Éléments attendus dans le compte AWS
 staging (`af-south-1`) :
 
 - cluster ECS Fargate et services `api`, `web`, `worker` (task definitions
@@ -74,11 +68,10 @@ staging (`af-south-1`) :
 - dépôts ECR `saas-staging/api`, `saas-staging/worker`, `saas-staging/web` ;
 - sous-réseaux privés et groupe de sécurité permettant aux tâches Fargate
   d'atteindre RDS PostgreSQL (et le serveur SMTP/S3 selon les services) ;
-- rôle IAM assumable via OIDC GitHub (trust limité au dépôt et à la branche
-  `main`) autorisant `ecr:*` sur les dépôts ci-dessus, `ecs:RegisterTaskDefinition`,
-  `ecs:DescribeTaskDefinition`, `ecs:RunTask`, `ecs:DescribeTasks`,
-  `ecs:UpdateService`, `ecs:DescribeServices`, `ecs:ListTaskDefinitions`,
-  `iam:PassRole` vers les rôles de tâche/exécution ;
+- rôle IAM assumable via OIDC GitHub (confiance limitée au dépôt, à l'environnement
+  `staging` et à la branche `main`) : pousser les images dans les dépôts ci-dessus,
+  enregistrer les task definitions, lancer la seule tâche `operations`, mettre à jour et
+  suivre les trois services, `iam:PassRole` vers leurs rôles d'exécution, publier une alerte ;
 - base RDS PostgreSQL avec suivi `_sqlx_migrations` (les migrations sont déjà
   testées en CI par `backend/crates/worker/tests/migrations_integration.rs`) ;
   sauvegardes automatiques/PITR, coffre AWS Backup, compartiment de sauvegarde
@@ -89,7 +82,8 @@ staging (`af-south-1`) :
 ## 5. Configuration de l'environnement GitHub `staging`
 
 Créer l'environnement `staging` (Settings → Environments), restreindre ses
-branches de déploiement à `main`, puis renseigner :
+branches de déploiement à `main`, puis renseigner ce que `terraform output` donne
+([`infrastructure.md`](infrastructure.md) § 3.4) :
 
 **Variables (`vars.*`)**
 
@@ -112,7 +106,8 @@ branches de déploiement à `main`, puis renseigner :
 
 Aucun autre secret n'est stocké dans GitHub ni dans le dépôt :
 `APP_DATABASE_URL` (rôle applicatif `app_rw`), `DATABASE_URL` (rôle
-propriétaire, tâche `operations`), `REDIS_URL`, clés S3/SMTP, etc. sont fournis aux
+propriétaire, tâche `operations`), `AUTH_JWT_SECRET`, `AUTH_MFA_ENCRYPTION_KEY`, les clés
+de S3 et de SMTP, `FCM_CREDENTIALS` et `APNS_PRIVATE_KEY` sont fournis aux
 conteneurs par AWS Secrets Manager au travers du bloc `secrets` des task
 definitions. Le job `validate-secrets` refuse le déploiement si `api` ou `worker`
 ne reçoit pas `APP_DATABASE_URL` depuis Secrets Manager, si `operations` n'en
@@ -126,31 +121,44 @@ PostgreSQL et provisionnement du mot de passe `app_rw` :
 ### 5.1 Réglages des services
 
 Tous sont facultatifs : sans eux, le service démarre et la fonction correspondante
-reste indisponible, visiblement. Une valeur présente mais invalide empêche le
-démarrage.
+reste indisponible, visiblement. Une valeur présente mais invalide empêche
+l'API ou le worker de démarrer. Terraform pose ceux qui comptent
+(`infra/terraform/modules/saas/conteneurs.tf`) ; la liste entière, avec les valeurs de
+développement, est dans [`.env.example`](../../.env.example).
 
 | Variable | `api` | `worker` | Effet |
 |---|:---:|:---:|---|
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD` | oui | oui | Invitations et mot de passe (`api`), notifications (`worker`). Sans `SMTP_HOST`, aucun e-mail ne part |
 | `SMTP_PORT`, `SMTP_TLS`, `SMTP_TIMEOUT_SECONDS` | oui | oui | `starttls` sur 587 par défaut ; `none` n'est accepté que vers `localhost` |
-| `WEB_PUBLIC_URL` | oui | oui | Base des liens envoyés par e-mail |
-| `S3_*` | oui | oui | Dépôt et téléchargement par URL signée, lecture par l'analyse |
+| `WEB_PUBLIC_URL` | oui | oui | Adresse publique du site : liens envoyés par e-mail, code QR des bulletins (`api`). Sans elle, `http://localhost:3000` |
+| `S3_*` | oui | oui | Dépôt et téléchargement par URL signée, lecture par l'analyse, gros exports et copie d'une école |
+| `FCM_PROJECT_ID`, `APNS_TOPIC` | oui | oui | Notifications des téléphones Android et iPhone. Sans eux, le canal est annoncé indisponible |
+| `FCM_CREDENTIALS`, `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_PRIVATE_KEY` | | oui | De quoi envoyer. Un groupe commencé doit être complet ([`notifications-push.md`](notifications-push.md)) |
 | `CLAMAV_ADDR` | | oui | `hôte:port` de clamd. Sans lui, un document déposé reste « en attente d'analyse » |
 | `DOCUMENTS_CONSERVATION_JOURS` | | oui | Jours entre la suppression d'un document et l'effacement de son fichier : 30 par défaut, de 30 à 3650. Ce qu'il en reste ensuite : [`infrastructure.md`](infrastructure.md) § 4.1 |
-| `WORKER_POLL_SECONDS` | | oui | Attente quand la file d'événements est vide (2 s) |
+| `WORKER_POLL_SECONDS` | | oui | Attente quand la file d'événements est vide : 2 s par défaut, de 1 à 60 |
+| `RUST_LOG` | oui | oui | Détail du journal, `info` par défaut |
+| `APP_ENVIRONMENT` | oui | | Environnement annoncé par `GET /version` |
 | `API_DB_MAX_CONNECTIONS` | oui | | Connexions PostgreSQL au plus, 20 par défaut ; à dimensionner avec le nombre d'instances |
 | `API_TRUSTED_PROXY_HOPS` | oui | | **`1` derrière un répartiteur AWS**, pour le site comme pour les téléphones. Sans lui (`0`), l'API ne connaît que deux adresses, celle du répartiteur et celle du site : limites communes à tous, journal d'audit sans adresse utile |
 | `API_RATE_LIMIT_AUTH_IP_PER_MINUTE` | oui | | Demandes sans session par adresse, 600 par défaut ; à relever si une grande école ou un opérateur mobile partage une seule adresse |
 
-`API_TRUSTED_PROXY_HOPS=1` suppose que `API_URL`, sur le service `web`, désigne
+Le service `web` en lit deux, sans erreur s'ils manquent :
+
+| Variable | Effet |
+|---|---|
+| `API_URL` | Adresse interne de l'API. Sans elle, `http://127.0.0.1:8081` : hors d'un poste de développement, personne ne se connecte |
+| `STORAGE_PUBLIC_URL` | Adresse du stockage, ajoutée à la politique de contenu. Sans elle, le navigateur refuse de déposer un document et d'en montrer l'aperçu |
+
+`API_TRUSTED_PROXY_HOPS=1` suppose que `API_URL` désigne
 l'adresse interne de l'API et non son répartiteur, et que les groupes de sécurité
 n'ouvrent l'API qu'à son répartiteur et au site, et le site qu'au sien. Détail et
 vérification : [`garde-fous-reseau.md`](garde-fous-reseau.md) § 2.5. La route
 `/metrics` de l'API n'est pas authentifiée : ne la publiez pas sur le répartiteur.
 
-`SMTP_USERNAME`, `SMTP_PASSWORD` et les clés S3 viennent de Secrets Manager, comme
-les autres secrets. Le worker supporte plusieurs instances : un événement n'est
-réclamé que par une seule à la fois.
+Le worker supporte plusieurs instances : un événement n'est réclamé que par une seule à la
+fois, et ses tâches horaires se rejouent sans effet ([`observability.md`](observability.md)
+§ 4.3).
 
 ## 6. Rollback (annulation de déploiement sans perte de données)
 
@@ -166,41 +174,25 @@ réclamé que par une seule à la fois.
 
 ## 7. Vérifications locales
 
+Les contrôles de la CI se rejouent sur un poste : [`ci.md`](ci.md). Reste propre au
+déploiement la lecture des workflows et de la configuration de Gitleaks :
+
 ```bash
-# Backend : version et tests (3 tests version + 3 tests kernel)
-cd backend
-cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
-
-# Web : 83 tests Vitest, dont 2 pour formatBuildVersion
-cd ../web
-npm run lint && npm run typecheck && npm test && npm run build
-
-# YAML des workflows et configuration Gitleaks
 python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/deploy-staging.yml', '.github/dependabot.yml']]; print('YAML valide')"
 python -c "import tomllib; tomllib.load(open('.gitleaks.toml','rb')); print('TOML valide')"
 ```
 
 ## 8. Limites connues
 
-- **Workflow non exécuté sur AWS** : infrastructure staging non provisionnée et
-  environnement GitHub `staging` non encore configuré ; les task definitions,
-  rôles et sous-réseaux sont des prérequis ops décrits au § 4. Les task
-  definitions devront injecter `APP_DATABASE_URL` (rôle `app_rw`, US-04-01)
-  pour `api` et `worker`, et `DATABASE_URL` (rôle propriétaire) pour
-  `operations` seulement.
-- **Images Docker non construites localement** le 2026-12-18 (démon Docker
-  arrêté) : les Dockerfiles sont fournis (multi-étapes, utilisateur non root
-  UID 10001) et le build Next.js standalone web est vérifié localement via
-  `npm run build`. Le job CI `images` (EN-01-05) construit l'image de chaque
-  cible, vérifie l'utilisateur non root et exécute un scan Trivy bloquant.
-- **Non couverts à ce stade** : signature d'images et SBOM (EN-01-05 couvre le
-  scan de vulnérabilités, l'audit des dépendances, la détection de secrets et
-  les images non root), promotion production avec approbation manuelle (sprints
-  ultérieurs), Terraform staging (IaC à versionner). L'observabilité
-  (`/health/live`, `/health/ready`, `/metrics`, logs JSON) est livrée par
-  EN-01-04 ; collecte et alerting CloudWatch restent à configurer avec
-  l'infrastructure.
+- **Jamais exécuté sur AWS** : ni l'infrastructure ni l'environnement GitHub `staging`
+  n'existent encore.
+- **Images** : le job CI `images` construit chaque cible, vérifie l'utilisateur non root
+  (UID 10001) et exécute un scan Trivy bloquant. Elles ne sont ni signées ni accompagnées
+  d'un inventaire de leurs composants (SBOM).
+- **Production** : aucun workflow ne la déploie encore ([`infrastructure.md`](infrastructure.md)
+  § 8).
+- Une définition de tâche ne change qu'au déploiement suivant : un réglage modifié dans
+  Terraform attend `deploy`.
 - Le rollback choisit la révision active précédente du service ; un retour à un
   commit plus ancien encore s'effectue par un nouveau `workflow_dispatch` de
   type `deploy` sur le commit voulu ou par `aws ecs update-service` manuel

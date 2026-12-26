@@ -213,6 +213,9 @@ Clé choisie par le serveur ; PDF, JPEG et PNG reconnus à leurs octets
 (`le_contenu_reel_prime_sur_le_type_et_la_taille_annonces`) ; aucune lecture avant l'antivirus ;
 fichier infecté effacé (`un_fichier_infecte_est_mis_en_quarantaine_efface_et_signale`) ; copie sans
 métadonnées ; téléchargement forcé, par une adresse signée de cinq minutes, inscrit au journal.
+« Effacé » veut dire écrasé par un objet vide : l'application ne peut plus le lire. Dans S3,
+l'ancien contenu reste un temps, hors de sa portée
+([`infrastructure.md`](../runbooks/infrastructure.md) § 4.1).
 
 ## À faire avant l'ouverture
 

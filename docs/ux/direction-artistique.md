@@ -116,7 +116,7 @@ Piège : Radix n'attend que les `animation` CSS. Une sortie écrite en `transiti
 | Semaine | `BandeJours` |
 | Personne | `Initiales` + nom |
 | Un choix parmi cinq | `ChoixSegmente` ; un écran en parties : `Onglets` |
-| Lignes à comparer | `Tableau` ; lignes à parcourir ou à traiter : `ListeGroupee` |
+| Lignes à comparer | `Tableau` ; au téléphone, titre, détail, valeur à droite, puis précisions « Libellé : valeur ». Lignes à parcourir ou à traiter : `ListeGroupee` |
 | État | `Statut` dans une liste, `StatusBadge` une fois par fiche |
 | Rien à montrer | `EmptyState` : pourquoi, puis quoi faire |
 

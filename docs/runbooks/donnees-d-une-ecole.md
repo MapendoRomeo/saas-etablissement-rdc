@@ -21,7 +21,8 @@ ensuite n'a pas ce droit.
 
 1. **Suspendre** : *Plateforme → Établissements → l'école → Suspendre l'école*, avec le motif.
    Un impayé suspend tout seul à la fin du délai de grâce. La direction et la comptabilité
-   reçoivent un e-mail avec le motif et l'adresse où écrire.
+   reçoivent un e-mail avec le motif et, si *Plateforme → Paramètres* en a une, l'adresse où
+   écrire.
 2. **Régulariser** : *Réactiver l'école* rouvre tout, à l'identique.
 3. **Archiver** : quand le contrat est fini. L'état est définitif. Avant de l'archiver :
    - vérifier que l'école a un propriétaire actif : sinon sa fiche l'écrit sous *Copie de ses
@@ -56,8 +57,9 @@ l'école quand elle est prête, ou si elle a échoué. Elle s'efface après sept
    l'école* quand son propriétaire a pris tous les fichiers, et non le premier seulement.
 
 La plateforme ne reçoit jamais la copie : aucune route ne la lui remet. Si le propriétaire
-a perdu son second facteur : *Plateforme → Accès support*, remplacement du second facteur.
-S'il a perdu son mot de passe : « Mot de passe oublié » à la page de connexion.
+a perdu son second facteur : *Plateforme → Accès support → Débloquer un compte*, même quand
+l'école est fermée ([`incidents.md`](incidents.md), § 4.5). S'il a perdu son mot de passe :
+« Mot de passe oublié » à la page de connexion.
 
 ### 3.3 Il n'y a plus de propriétaire
 
@@ -101,16 +103,34 @@ Une école ne prépare qu'une copie à la fois, et cinq par jour au plus, sans c
 qui ont échoué. Une copie est faite par étapes : un worker interrompu reprend au dernier
 fichier joint.
 
-## 6. Durées de conservation : à décider (Q29)
+## 6. Ce qui s'efface, ce qui reste
 
-Les données d'une école archivée sont conservées **sans limite** tant que la politique de
+### 6.1 Ce qui s'efface tout seul
+
+| Donnée | Quand | Ce qui reste |
+|---|---|---|
+| Fichier d'un document supprimé | 30 jours après la suppression (`DOCUMENTS_CONSERVATION_JOURS`, jamais moins) | sa fiche, et `document.purged` au journal |
+| Envoi d'un document jamais confirmé | 24 heures | sa fiche, marquée supprimée |
+| Gros export, copie d'une école | 7 jours | la ligne qui dit qui l'a demandé et quand |
+| Photo d'un élève retirée ou remplacée | aussitôt | le journal dit qu'elle a changé |
+| Lignes d'un import d'élèves laissées de côté | 30 jours sans y toucher, au dépôt du fichier suivant | les élèves déjà importés |
+| Demande d'inscription d'une école | 90 jours après la réponse de la plateforme ; une demande encore à traiter reste | rien, sauf la trace de la décision au journal |
+| Jeton d'un téléphone | à la fermeture ou à l'échéance de sa session | le nom du téléphone, ses dates et l'empreinte du jeton |
+| Événement de la file du worker | 30 jours après son traitement ; un événement abandonné reste | rien |
+
+Le ménage passe chaque heure ([`observability.md`](observability.md) § 4.3). Un fichier est
+remplacé par un fichier vide : plus personne ne peut alors le prendre par l'application. Les
+anciennes versions du stockage et ses sauvegardes le gardent encore un temps, écrit dans
+[infrastructure](infrastructure.md), § 4.1.
+
+### 6.2 Ce qui attend une décision (Q29)
+
+Tout le reste, école archivée comprise, est conservé **sans limite** tant que la politique de
 rétention n'est pas validée avec le conseil juridique (échéance : 31 mars 2027). D'ici là :
 
 - aucune école n'est supprimée, et aucune commande ne le permet ;
-- la copie, elle, s'efface après sept jours : le ménage du worker, chaque heure, remplace
-  l'archive par un fichier vide. Plus personne ne peut alors la prendre par l'application ;
-  les anciennes versions du stockage et ses sauvegardes la gardent encore un temps, écrit
-  dans [infrastructure](infrastructure.md), § 4.1 ;
+- les sessions échues restent en base avec leur adresse IP et leur appareil, comme les jetons
+  déjà utilisés, hachés ;
 - ne promettre à une école ni une durée, ni un effacement.
 
 Quand Q29 sera tranchée, compléter ici : durée après l'archivage, ce qui doit être gardé plus

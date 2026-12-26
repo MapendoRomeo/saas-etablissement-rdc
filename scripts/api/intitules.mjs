@@ -33,17 +33,28 @@ export const ETIQUETTES = {
   "module-sync": ["Synchronisation mobile", "Saisies faites hors ligne et données du périmètre."],
 };
 
+/** Fins de chemin qui disent un geste sur la ressource, et non une autre ressource. */
+const GESTES = new Set([
+  "accept", "activate", "amend", "approve", "archive", "calculate", "cancel", "change-class", "close", "complete", "compute",
+  "correct", "deactivate", "download", "duplicate", "end", "export", "initialize", "issue", "lock", "open", "pay",
+  "publish", "reactivate", "rebill", "reject", "reopen", "repay", "restore", "reverse", "review", "revoke", "scan",
+  "submit", "suspend", "transfer", "validate", "verify", "void", "withdraw",
+]);
+
 /**
  * Ressource d'un chemin sans ses identifiants : `[une, plusieurs]`, ou un seul
  * texte. « POST x » ou « x/{}/y » précisent un cas. Une route sans ressource
  * connue prend la première phrase du commentaire de sa fonction.
  */
 const RESSOURCES = {
+  "auth/change-password": "son mot de passe",
   "auth/login": "un compte par e-mail et mot de passe",
   "auth/logout": "la session",
   "auth/mfa": "l'état du second facteur",
   "auth/mfa/confirm": "l'ajout d'un second facteur",
   "auth/mfa/enroll": "l'ajout d'un second facteur",
+  "auth/mfa/recovery-codes": "les codes de secours",
+  "auth/mfa/replacement": "le lien de remplacement du second facteur",
   "auth/mfa/verify": "le second facteur d'une connexion",
   "auth/refresh": "la session",
   "auth/request-password-reset": "un lien de réinitialisation du mot de passe",
@@ -59,11 +70,14 @@ const RESSOURCES = {
   "audit/events": "les événements du journal d'audit",
   invitations: ["une invitation", "les invitations en attente"],
   permissions: "les permissions",
+  "platform/accounts/mfa-replacement": "le remplacement d'un second facteur",
   "platform/tenants": ["un établissement", "les établissements"],
+  "platform/tenants/invitation": "l'invitation du premier administrateur",
   roles: "les rôles fournis",
   "roles/custom": ["un rôle personnalisé", "les rôles personnalisés"],
   "tenant/education-levels": "les niveaux d'enseignement",
   users: ["un membre", "les membres"],
+  "users/password-reset": "un lien de réinitialisation à un membre",
   "users/roles": ["un rôle à un membre", "les rôles d'un membre"],
   "users/sessions": "les sessions d'un membre",
   "academics/class-subjects": ["un cours d'une classe", "les cours d'une classe"],
@@ -94,6 +108,7 @@ const RESSOURCES = {
   "assessment/results": "les résultats d'une classe",
   "assessment/schemes": ["un barème", "les barèmes"],
   "attendance/classes/summary": "l'assiduité d'une classe",
+  "attendance/lessons": "les cours où faire l'appel",
   "attendance/justifications": ["un justificatif d'absence", "les justificatifs d'absence"],
   "attendance/sessions": ["une feuille d'appel", "les feuilles d'appel"],
   "attendance/sessions/records": "les présences d'une feuille d'appel",
@@ -167,6 +182,7 @@ const RESSOURCES = {
   "payroll/employees": "le personnel à payer",
   "payroll/me/payslips": "ses propres fiches de paie",
   "payroll/payslips": ["une fiche de paie", "les fiches de paie"],
+  "payroll/payslips/payment": "une fiche de paie",
   "payroll/payslips/payment/fail": "un virement renvoyé par la banque",
   "payroll/payslips/pdf": "une fiche de paie en PDF",
   "payroll/runs": ["un cycle de paie", "les cycles de paie"],
@@ -254,9 +270,9 @@ const RESSOURCES = {
 /** Verbe tiré du nom de la fonction, dont le code n'a pas les accents. */
 const VERBES = {
   accepter: "Accepter", accorder: "Accorder", activer: "Activer", affecter: "Affecter", ajouter: "Ajouter",
-  attribuer: "Attribuer", basculer: "Changer", confirmer: "Confirmer", connecter: "Connecter",
+  attribuer: "Attribuer", autoriser: "Autoriser", basculer: "Changer", confirmer: "Confirmer", connecter: "Connecter",
   deconnexion: "Fermer", demarrer: "Commencer", mettre: "Remplacer", rafraichir: "Renouveler",
-  reactiver: "Réactiver", reinitialiser: "Réinitialiser", renvoyer: "Renvoyer", revoquer: "Révoquer",
+  reactiver: "Réactiver", reinitialiser: "Réinitialiser", renouveler: "Renouveler", renvoyer: "Renvoyer", revoquer: "Révoquer",
   selectionner: "Choisir", step: "Confirmer", suspendre: "Suspendre",
   amender: "Amender", annuler: "Annuler", abandonner: "Abandonner", apercu: "Calculer", appliquer: "Appliquer",
   approuver: "Approuver", archiver: "Archiver", calculer: "Calculer", changer: "Changer", cloturer: "Clôturer",
@@ -293,7 +309,8 @@ export function resume(route, doc) {
   const segments = statique(route.chemin);
   const [mot, ...suite] = route.gestionnaire.split("::").at(-1).split("_");
   const complet = route.chemin.slice(PREFIXE.length + 1).replace(/\{[^}]*\}/g, "{}");
-  const cles = segments.map((_, i) => segments.slice(0, segments.length - i).join("/"));
+  const gestes = [...segments].reverse().findIndex((segment) => !GESTES.has(segment));
+  const cles = segments.slice(0, gestes + 1).map((_, i) => segments.slice(0, segments.length - i).join("/"));
   const cle = [`${route.methode} ${cles[0]}`, complet, ...cles].find((c) => c in RESSOURCES);
   if (!cle) return majuscule(premierePhrase(sansChemin(doc)) || [mot, ...suite].join(" "));
   const ressource = RESSOURCES[cle];
@@ -341,7 +358,9 @@ export function lireContrats() {
       }
     }
   }
-  return { conventions: sections[2].slice(sections[2].indexOf("\n")).trim(), lignes };
+  // Le tableau seulement : les exemples qui le suivent portent des noms de personnes.
+  const conventions = sections[2].split("\n").filter((ligne) => ligne.startsWith("|")).join("\n");
+  return { conventions, lignes };
 }
 
 /** « /x/{logo|signature} » ou « /x/approve|reject » : un chemin par choix, et celui du code. */

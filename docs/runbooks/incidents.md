@@ -4,8 +4,8 @@
 > post-mortem). Références : [plan de release](../planning/mvp-release-plan.md),
 > § 6.2, § 8.2 et § 8.3 ; architecture § 16.6.
 > Alertes et procédures détaillées : [`alertes.md`](alertes.md).
-> Établi le 25 décembre 2026. **Rien ici n'a encore servi** : aucune école n'utilise le
-> service, aucune astreinte n'est nommée.
+> **Rien ici n'a encore servi** : aucune école n'utilise le service, aucune astreinte n'est
+> nommée.
 
 Ce dépôt est public. N'y écrire ni nom, ni numéro, ni adresse, ni nom d'école, ni détail
 d'une faille non corrigée. Cela vaut aussi pour les issues et les pull requests.
@@ -96,15 +96,19 @@ corriger la base à la main ; demander aux écoles de ne pas ressaisir un paieme
 2. Garder les preuves : heures, `trace_id`, export du journal d'audit
    (`GET /api/v1/audit/events/export`). Ne pas effacer les journaux.
 3. Limiter les dégâts :
-   - un compte : fermer ses sessions (`POST /api/v1/users/{user_id}/sessions/revoke`), puis
-     le désactiver ;
-   - une école : la suspendre depuis la plateforme. Ses sessions se ferment aussitôt, ses
-     données restent ;
+   - un compte d'une école : sa direction ferme ses sessions puis le désactive, depuis sa
+     fiche (*Administration → Utilisateurs*). La plateforme n'a pas ce pouvoir ;
+   - un compte de la plateforme : *Plateforme → Comptes*, retirer son accès. Sans autre accès,
+     toutes ses sessions se ferment ;
+   - une école, ou une direction qui ne répond pas : la suspendre depuis la plateforme. Ses
+     sessions se ferment aussitôt, ses données restent ;
    - plusieurs écoles se voient entre elles : arrêter le service `api`.
 4. Un secret a pu sortir : le remplacer dans Secrets Manager et redéployer
-   ([`secrets-supply-chain.md`](secrets-supply-chain.md), § 2.3). Attention à
-   `AUTH_MFA_ENCRYPTION_KEY` : la changer oblige chaque personne à refaire son second
-   facteur.
+   ([`secrets-supply-chain.md`](secrets-supply-chain.md), § 2.3).
+   - `AUTH_JWT_SECRET` : tout jeton d'accès déjà émis est refusé, mais aucune session ne se
+     ferme. Fermer aussi celles qui sont en cause.
+   - `AUTH_MFA_ENCRYPTION_KEY` : les seconds facteurs en place ne se lisent plus. Chacun doit
+     remplacer le sien (§ 4.5) : à ne changer que si elle a vraiment pu sortir.
 5. Établir ce qui a été vu, par qui, pour quelles écoles, avant tout message.
 6. Prévenir selon le § 3. Le service ne rouvre qu'avec l'accord de Sécurité.
 
@@ -112,9 +116,10 @@ corriger la base à la main ; demander aux écoles de ne pas ressaisir un paieme
 
 | Fournisseur | Ce qui s'arrête | Ce qui continue | Que faire |
 |---|---|---|---|
-| E-mail | notifications par e-mail ; liens d'invitation et de mot de passe oublié | tout le reste ; les notifications se lisent dans le site et les applications | notifications : le worker réessaie environ une heure, puis abandonne. Invitations et mots de passe oubliés ne sont pas réessayés : les faire refaire une fois l'envoi rétabli |
+| E-mail | notifications par e-mail ; liens d'invitation, de mot de passe oublié et de suivi d'une demande d'inscription | tout le reste ; les notifications se lisent dans le site et les applications | notifications : le worker réessaie environ une heure, puis abandonne. Les liens ne sont pas réessayés : les faire redemander une fois l'envoi rétabli |
+| Firebase, Apple | messages affichés sur les téléphones | tout le reste, e-mails compris | rien : le worker réessaie environ une heure, puis abandonne ([`notifications-push.md`](notifications-push.md), § 6) |
 | Antivirus | ouverture des documents déposés | le reste | rien n'est perdu : si l'antivirus n'est pas réglé, l'analyse est redemandée toutes les 10 minutes ; s'il échoue une heure, la relancer depuis l'écran du document |
-| Stockage objet | dépôt et lecture des documents, gros exports | reçus, factures, bulletins et fiches de paie, faits à partir de la base | vérifier l'état de S3 ; sinon [`backup-restore.md`](backup-restore.md), § 8 |
+| Stockage objet | dépôt et lecture des documents, gros exports, copie des données d'une école | reçus, factures, bulletins et fiches de paie, faits à partir de la base ; logo de l'école et photos des élèves | vérifier l'état de S3 ; sinon [`backup-restore.md`](backup-restore.md), § 8 |
 | Redis | la limitation de débit, donc une protection | tout le reste | rétablir vite : une protection manque tant que Redis est arrêté |
 | Région AWS | tout | la saisie hors ligne des présences et des notes sur téléphone | prévenir les écoles ; la reprise dans une autre région n'est pas prête ([`backup-restore.md`](backup-restore.md), § 12) |
 | GitHub | déploiements et sauvegarde planifiée | le service | sauvegarde manuelle si l'arrêt dépasse 24 heures |
@@ -135,7 +140,7 @@ Sans téléphone, deux codes de secours suffisent : un pour se connecter, un aut
    pu être prise.
 2. Mot de passe oublié aussi : le lui faire changer d'abord (« Mot de passe oublié » sur l'écran
    de connexion). Un nouveau mot de passe annule le lien de l'étape 4.
-3. Plateforme, « Support », « Débloquer un compte » : son adresse exacte, et comment son
+3. *Plateforme → Accès support*, « Débloquer un compte » : son adresse exacte, et comment son
    identité a été vérifiée. Chacune de ses écoles lit ce motif dans son journal.
 4. Un lien part à son adresse, valable une heure et une seule fois. Rien n'est retiré :
    l'ancien second facteur sert jusqu'à ce qu'elle ait donné son mot de passe et activé le
@@ -143,10 +148,12 @@ Sans téléphone, deux codes de secours suffisent : un pour se connecter, un aut
 5. Aucun message reçu : vérifier l'adresse et l'envoi des e-mails, puis recommencer. Une
    nouvelle demande annule la précédente.
 
-Droit : `saas.support.access` (`SUPER_ADMIN`). Personne ne se débloque soi-même : il faut
-toujours au moins deux administrateurs de la plateforme. S'il n'en reste qu'un et qu'il est
-bloqué, en nommer un autre avec `compte-plateforme` ([`infrastructure.md`](infrastructure.md),
-§ 3.4), qui le débloquera.
+Droit : `saas.support.access` (`SUPER_ADMIN`). Le propriétaire d'une école suspendue ou
+archivée se débloque de la même façon, pour reprendre ses données : aucune session ne s'ouvre
+pour autant ([`donnees-d-une-ecole.md`](donnees-d-une-ecole.md)). Personne ne se débloque
+soi-même : il faut toujours au moins deux administrateurs de la plateforme. S'il n'en reste
+qu'un et qu'il est bloqué, en nommer un autre avec `compte-plateforme`
+([`infrastructure.md`](infrastructure.md), § 3.4), qui le débloquera.
 
 Un appel qui presse, qui refuse d'être rappelé, ou un compte qui n'a rien demandé : traiter
 comme un compte détourné (§ 4.2).

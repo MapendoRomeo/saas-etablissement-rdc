@@ -37,10 +37,9 @@ hasard et écrits directement dans Secrets Manager.
 Le compte maître de RDS n'est ni `SUPERUSER` ni `BYPASSRLS`, et ne peut recevoir aucun des
 deux. [AWS le décrit][maitre] comme `NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION`, et
 PostgreSQL ne laisse donner [`BYPASSRLS`][attribut] que par un rôle qui l'a. Or l'isolation
-des écoles est forcée : elle s'applique aussi au propriétaire des tables. Jusqu'au
-25 décembre 2026, les migrations, la connexion et la sauvegarde logique échouaient donc
-avec un tel compte, sans que rien ne le montre sur les postes ni en CI, où le propriétaire
-est superutilisateur.
+des écoles est forcée : elle s'applique aussi au propriétaire des tables. Sans règle pour lui,
+les migrations, la connexion et la sauvegarde logique échoueraient, et rien ne le montrerait
+sur un poste de développement, où le propriétaire est superutilisateur.
 
 - La migration `0031` donne au propriétaire, et à lui seul, une politique nommée sur
   chaque table. L'isolation reste forcée pour tout autre compte
@@ -178,9 +177,7 @@ terraform apply creation.tfplan         # une demi-heure environ, surtout la bas
 5. **Sur GitHub, limiter l'environnement `staging`** à la branche `main`.
 6. **Déployer** : `Actions → Deploy staging → deploy`.
 7. **Donner le premier accès à la plateforme**, après un déploiement réussi et avec un
-   serveur d'e-mail. Dans la commande affichée, remplacer `ADRESSE`. La facturation se
-   confie à une autre personne : pour elle, remplacer aussi `SUPER_ADMIN` par
-   `SUPER_COMPTABLE`.
+   serveur d'e-mail. Dans la commande affichée, remplacer `ADRESSE`.
 
    ```bash
    terraform output -raw tache_compte_plateforme
@@ -188,9 +185,14 @@ terraform apply creation.tfplan         # une demi-heure environ, surtout la bas
    ```
 
    Aucun mot de passe n'est créé ni affiché : la personne ouvre le site, choisit « Mot de
-   passe oublié », suit le lien reçu, puis installe son second facteur. Pour retirer tout
-   accès à la plateforme et fermer les sessions du compte, remplacer
-   `"ADRESSE","SUPER_ADMIN"` par `"--retirer","ADRESSE"`.
+   passe oublié », suit le lien reçu, puis installe son second facteur.
+
+   Les accès suivants se donnent et se retirent sur le site, *Plateforme → Comptes*, avec un
+   motif et une identité confirmée. En nommer aussitôt deux : un second `SUPER_ADMIN`, car
+   personne ne se débloque soi-même, et un `SUPER_COMPTABLE` pour la facturation. Personne n'y
+   change ses propres accès, et le dernier `SUPER_ADMIN` ne se retire pas. Si plus personne ne
+   peut entrer, la commande ci-dessus sert encore ; `"--retirer","ADRESSE"` à la place de
+   `"ADRESSE","SUPER_ADMIN"` retire tout accès à la plateforme et ferme les sessions du compte.
 8. **Essayer les notifications** sur un vrai téléphone, si elles sont réglées :
    [`notifications-push.md`](notifications-push.md) § 5.
 
@@ -217,7 +219,8 @@ compteurs, dans un sous-réseau sans Internet, ouvert à l'API et au worker seul
 minutes. La règle CORS du compartiment n'admet que le site : `PUT` pour déposer, `GET` pour
 lire dans la visionneuse. Un stockage autre que S3 doit avoir la même règle. Sans `GET`,
 l'aperçu échoue et il ne reste que le téléchargement ; sans `PUT`, rien ne se dépose depuis
-le site.
+le site. De son côté, la politique de contenu du site n'admet que l'adresse donnée par
+`STORAGE_PUBLIC_URL`.
 
 ### 4.1 Ce que devient un fichier effacé
 
@@ -259,7 +262,11 @@ l'avis juridique (Q29). Aucune réplication n'est en place.
 - **Mots de passe de la base** : `version_mots_de_passe = 2`, `apply`, tâche `role-app`,
   puis `aws ecs update-service --force-new-deployment` pour `api` et `worker`. Prévoir
   une courte coupure.
-- **Clé des sessions** : `version_cle_sessions = 2`, même suite ; chacun se reconnecte.
+- **Clé des sessions** : `version_cle_sessions = 2`, même suite. Tout jeton d'accès signé avant
+  est refusé ; chaque appareil en redemande un, sans nouvelle connexion. Changer la clé ne ferme
+  donc pas les sessions : pour cela, les révoquer ([`incidents.md`](incidents.md), § 4.2). Une
+  connexion commencée est à refaire, et une école mise en attente ensuite doit se faire
+  renvoyer le lien de suivi de sa demande.
 - **`auth-mfa-encryption-key` ne se change pas** : les seconds facteurs seraient perdus.
 
 ## 6. Détruire
@@ -352,6 +359,10 @@ service, accès de GitHub limité.
   `tenants/*/exports/`.
 - **Certificat de la base non vérifié** : la connexion est chiffrée (`sslmode=require`),
   mais l'image n'a pas l'autorité de RDS pour `verify-full`.
+- **Deux instances du site en production** : chacune garde en mémoire le dernier échange de
+  jeton de session. Le répartiteur doit donc renvoyer un même visiteur à la même instance,
+  règle que `repartiteur.tf` ne pose pas encore. D'ici là, une seule instance de `web` : avec
+  deux, des personnes seraient déconnectées sans raison.
 - **Journaux publics** : le dépôt est public, donc les journaux d'Actions aussi. Ils
   montreront le numéro du compte AWS (`aws sts get-caller-identity`).
 - **Alarmes** : `EspaceBase` est posée à 20 % d'espace libre. Son palier à 10 %,

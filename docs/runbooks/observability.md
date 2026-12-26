@@ -1,6 +1,6 @@
 # Runbook — Observabilité de base et health checks
 
-> Story : **EN-01-04** — Observabilité de base et health checks (sprint S1).
+> Stories : **EN-01-04** (observabilité de base), **US-25-05** (mesures d'exploitation).
 > Référence : architecture § 14 (logs, traces, métriques, alertes, santé).
 > Aucune donnée personnelle, aucun secret, aucun en-tête ni corps de requête
 > n'est journalisé par l'observabilité.
@@ -15,7 +15,8 @@
 | Métriques | Exposition Prometheus texte (`/metrics`) | `backend/crates/socle/src/metrics.rs` |
 | Base, file du worker, battement | Relevé toutes les 15 secondes, montré par `/metrics` (US-25-05) | `backend/crates/socle/src/exploitation.rs`, migration `0058` |
 | Santé | `/health/live`, `/health/ready` (+ `/health/live/db` conservé) | `backend/crates/socle/src/health.rs` |
-| État partagé | `AppState { pool, readiness, metrics }` | `backend/crates/socle/src/state.rs` |
+| Tâches horaires du worker | Ménage, échéances et avis (§ 4.3) | `backend/crates/worker/src/boucle.rs` |
+| État partagé | `AppState { tenant_db, readiness, metrics, mailer, auth, garde_fous }` | `backend/crates/socle/src/state.rs` |
 
 ## 2. Identifiants de corrélation
 
@@ -47,7 +48,7 @@ Le subscriber `tracing` émet une ligne JSON par événement (`flatten_event`,
 `RUST_LOG` pour le filtre, `info` par défaut). Chaque requête produit :
 
 ```json
-{"timestamp":"...","level":"INFO","message":"http_request","request_id":"req_...","trace_id":"...","method":"GET","route":"/health/live","status":200,"duration_ms":0.42,"target":"api::observability"}
+{"timestamp":"...","level":"INFO","message":"http_request","request_id":"req_...","trace_id":"...","method":"GET","route":"/health/live","status":200,"duration_ms":0.42,"target":"socle::observability"}
 ```
 
 Champs journalisés : identifiants de corrélation, méthode, **motif de route**
@@ -66,6 +67,11 @@ Les garde-fous réseau (US-04-05) émettent, sans IP ni jeton :
 - `rate_limit_unavailable` (`WARN`) : `request_id`, `trace_id`, `route`,
   `classe`, `error` (backend Redis indisponible, échec ouvert) ;
 - `request_timeout` (`WARN`) : `request_id`, `trace_id`, `route`, `timeout_ms`.
+
+Le worker écrit une ligne par événement de la file, avec `event_id`, `tenant_id`,
+`event_type` et la tentative ou le motif, jamais le contenu : `evenement_traite` et
+`evenement_reporte` (`INFO`), `evenement_a_reprendre` (`WARN`), `evenement_abandonne`
+(`ERROR`, après huit tentatives).
 
 ### Journal d'audit distinct des logs techniques (US-18-01)
 
@@ -132,7 +138,8 @@ Latence p95/p99 : `histogram_quantile(0.95, sum by (le, route) (rate(http_reques
 
 - `event_type` vaut `notification.created`, `document.upload_requested`,
   `document.uploaded`, `report.export_requested` ou `other`. Un nouveau type s'ajoute à
-  `TYPES` (`exploitation.rs`), sinon il compte sous `other`.
+  `TYPES` (`exploitation.rs`), sinon il compte sous `other` : c'est le cas de la copie des
+  données d'une école, `school.data_export_requested`.
 - Une base en panne donne `db_up 0` au relevé suivant, donc en vingt secondes au plus. Les
   autres mesures lues en base disparaissent alors : un 0 ferait croire que tout va bien. Un
   relevé de plus d'une minute n'est plus montré.
@@ -146,13 +153,37 @@ Latence p95/p99 : `histogram_quantile(0.95, sum by (le, route) (rate(http_reques
 curl http://127.0.0.1:8081/metrics
 ```
 
+### 4.3 Tâches horaires du worker
+
+À son démarrage puis toutes les heures, chaque worker fait ce qui suit, dans cet ordre. Tout
+se rejoue sans effet : plusieurs workers ne se gênent pas. Une tâche en échec laisse passer
+les suivantes et reprend l'heure d'après. **Aucune mesure ne la signale : seul le journal le
+dit**, en `ERROR`.
+
+| Ce qui est fait | S'il y a eu quelque chose à faire | En cas d'échec |
+|---|---|---|
+| Effacer les événements de la file traités depuis plus de 30 jours | `outbox_purge` | `outbox_purge_impossible` |
+| Renouveler, facturer, relancer, suspendre ou clore les abonnements à échéance | `abonnements_echeances` (à chaque passage) | `abonnements_echeances_impossibles` |
+| Prévenir les familles d'une échéance proche ou dépassée | `factures_en_retard_signalees` | `factures_en_retard_impossibles` ; `retards_non_signales` pour une seule école |
+| Clore les affectations arrivées à leur fin, ouvrir celles dont le jour est venu | rien | `affectations_impossibles` ; `affectations_non_accordees` pour une seule école |
+| Signaler les contrats qui se terminent dans les 60 jours sans contrat suivant | `contrats_a_terme_signales` | `contrats_a_terme_impossibles` ; `contrats_non_signales` pour une seule école |
+| Retirer les téléphones dont la session est échue | `telephones_echus_retires` | `telephones_echus_impossibles` |
+| Compter les messages aux téléphones sur 24 heures, par plateforme | `telephones_sur_un_jour` | `telephones_mesures_impossibles` |
+| Effacer les demandes d'inscription d'école, 90 jours après la réponse de la plateforme | `demandes_ecole_effacees` | `demandes_ecole_impossibles` |
+| Effacer les fichiers des gros exports, après 7 jours | `exports_echus_effaces` | `exports_echus_impossibles` |
+| Effacer les fichiers des copies d'école, après 7 jours | `copies_echues_effacees` | `copies_echues_impossibles` |
+| Effacer les fichiers des documents supprimés depuis `DOCUMENTS_CONSERVATION_JOURS` et des envois jamais confirmés depuis 24 heures, 200 de chaque par école et par passage | `documents_effaces` | `documents_menage_impossible` |
+
+Les trois dernières attendent que le stockage (`S3_*`) soit réglé. Ce que chaque effacement
+laisse : [`donnees-d-une-ecole.md`](donnees-d-une-ecole.md) § 6.
+
 ## 5. Health checks
 
 | Endpoint | Rôle | Contenu | Statut |
 |---|---|---|---|
 | `GET /health/live` | processus vivant (liveness) | `{"status":"ok"}` | 200 toujours si le serveur répond |
 | `GET /health/ready` | prêt à recevoir du trafic | `status`, `checks: {database, migrations, redis, storage}`, `request_id`, `trace_id` | 200 si tous les contrôles configurés sont `ok` ou `not_configured` ; 503 si un contrôle échoue (`error`, `pending`) |
-| `GET /health/live/db` | sonde technique locale S1 | `status`, `database` | 200 / 503 |
+| `GET /health/live/db` | sonde technique locale | `status`, `database` | 200 / 503 |
 
 Contrôles de `/health/ready` (timeout 2 s chacun) :
 
@@ -211,7 +242,9 @@ curl http://127.0.0.1:8081/metrics
   encore d'exportateur OTel ni de spans internes.
 - **Redis / stockage** : contrôles légers (PING RESP et connexion TCP) — pas
   encore de requête S3 authentifiée ni de vérification de bucket.
-- **Logs** : sortie standard JSON ; collecte et rétention à configurer dans
-  l'infrastructure AWS staging (EN-01-03/EN-01-05).
+- **Logs** : sortie standard JSON. Terraform les envoie à CloudWatch, `/saas/<environnement>/<service>`,
+  gardés 30 jours en staging et 90 en production ; rien n'y est encore créé
+  ([`infrastructure.md`](infrastructure.md)).
+- **Tâches horaires** : leur échec n'a ni mesure ni alerte (§ 4.3).
 - **Alertes** : règles et tableau de bord prêts (`infra/alertes/`), pas encore chargés :
   il n'y a ni environnement ni outil de surveillance ([`alertes.md`](alertes.md), § 1).

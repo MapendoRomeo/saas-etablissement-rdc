@@ -161,7 +161,22 @@ direct pour
 `MODULES_EXPOSES`. Il en va de même de la file `outbox_events` (migration 0020) et
 de `worker_heartbeat` (migration 0058) : pour `/metrics`, l'API n'en lit que des
 totaux, toutes écoles réunies, sans école ni contenu, par `outbox_mesurer()` et
-`worker_dernier_battement()`. Le provisionnement d'un tenant (US-05-01, migration 0018)
+`worker_dernier_battement()`. Il en va encore de même de `school_applications`
+(migration 0065, FR-SAAS-001 à 003) : une demande d'inscription est déposée sans compte,
+avant qu'une école n'existe. Un visiteur n'en lit que l'état, par le hachage de son jeton
+de suivi (`saas_suivre_demande`), et n'y ajoute qu'une réponse à une mise en attente
+(`saas_repondre_demande`) ; la plateforme passe par `saas_demandes` et
+`saas_trancher_demande`, qui revérifient `saas.tenant.read` et `saas.tenant.approve`, et
+`saas_doublons_demandes` ne dit jamais qu'une adresse a un compte dans une école
+(`demandes_tests.rs`). Il en va enfin de même de `saas_settings`, `saas_expenses`,
+`saas_messages` et `saas_message_schools` (migration 0066, FR-SAAS-006, 007 et 010) : les
+réglages, les dépenses et les messages de l'éditeur. Chaque fonction qui les lit ou les
+écrit revérifie sa permission `saas.*` en base ; `saas_parametres()` seule se lit sans
+droit, et ne rend que l'identité de l'éditeur, son adresse et des délais. Le tableau de
+bord (`saas_vue_d_ensemble`) ne rend que des totaux et, d'une école, son nom et son
+abonnement ; le journal de la plateforme (`saas_journal`) ne lit que les actes de la
+plateforme, jamais ceux d'une école chez elle (`module-platform/tests/{pilotage,comptes}`).
+Le provisionnement d'un tenant (US-05-01, migration 0018)
 passe par `iam_creer_tenant_plateforme`, qui re-vérifie
 `saas.tenant.approve` et écrit `tenants` dans la même transaction que
 l'invitation initiale ; aucune donnée métier d'un autre établissement n'est
@@ -370,6 +385,7 @@ clés étrangères composites. Deux niveaux de preuve :
 | `academic.sections` | `sections` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
 | `academic.grade_sections` | `grade_sections` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
 | `academic.classes` | `classes` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
+| `academic.class_settings` | `class_settings` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
 | `academic.subjects` | `subjects` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
 | `academic.subject_offerings` | `subject_offerings` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
 | `academic.class_subjects` | `class_subjects` | `isolation_modules_tests.rs`, `module-academic/tests/api.rs` |
@@ -388,9 +404,11 @@ clés étrangères composites. Deux niveaux de preuve :
 | `staff.salary_revisions` | `salary_revisions` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
 | `staff.homeroom_assignments` | `homeroom_assignments` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
 | `staff.teaching_assignments` | `teaching_assignments` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
+| `staff.assignment_replacements` | `assignment_replacements` | `isolation_modules_tests.rs`, `module-staff/tests/api.rs` |
 | `timetable.rooms` | `rooms` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
 | `timetable.time_slots` | `time_slots` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
 | `timetable.timetables` | `timetables` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
+| `timetable.timetable_settings` | `timetable_settings` | `isolation_modules_tests.rs`, `module-timetable/tests/api/heures.rs` |
 | `timetable.timetable_entries` | `timetable_entries` | `isolation_modules_tests.rs`, `module-timetable/tests/api.rs` |
 | `attendance.attendance_sessions` | `attendance_sessions` | `isolation_modules_tests.rs`, `module-attendance/tests/api.rs` |
 | `attendance.attendance_records` | `attendance_records` | `isolation_modules_tests.rs`, `module-attendance/tests/api.rs` |
@@ -400,6 +418,7 @@ clés étrangères composites. Deux niveaux de preuve :
 | `assessment.category_weights` | `category_weights` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
 | `assessment.appreciation_scales` | `appreciation_scales` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
 | `assessment.decision_rules` | `decision_rules` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
+| `assessment.category_period_maxima` | `category_period_maxima` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
 | `assessment.evaluations` | `evaluations` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
 | `assessment.marks` | `marks` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
 | `assessment.mark_revisions` | `mark_revisions` | `isolation_modules_tests.rs`, `module-assessment/tests/api.rs` |
@@ -437,15 +456,25 @@ clés étrangères composites. Deux niveaux de preuve :
 | `notification.notifications` | `notifications` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `notification.notification_preferences` | `notification_preferences` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `reporting.export_jobs` | `export_jobs` | `isolation_modules_tests.rs`, `module-reporting/tests/api.rs` |
+| `reporting.school_exports` | `school_exports` | `isolation_modules_tests.rs`, `module-reporting/tests/ecole.rs` |
+| `reporting.school_export_files` | `school_export_files` | `isolation_modules_tests.rs`, `module-reporting/tests/ecole.rs` |
 | `finance.invoice_line_discounts` | `invoice_line_discounts` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
 | `finance.credit_notes` | `credit_notes` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
 | `finance.fee_versions` | `fee_versions` | `isolation_modules_tests.rs`, `module-finance/tests/api.rs` |
 | `finance.payment_plans` | `payment_plans` | `isolation_modules_tests.rs`, `module-finance/tests/api/echeanciers.rs` |
 | `finance.payment_plan_installments` | `payment_plan_installments` | `isolation_modules_tests.rs`, `module-finance/tests/api/echeanciers.rs` |
+| `finance.finance_settings` | `finance_settings` | `isolation_modules_tests.rs`, `module-finance/tests/api/reglages.rs` |
+| `finance.invoice_reminders` | `invoice_reminders` | `isolation_modules_tests.rs`, `module-finance/tests/api/relances.rs` |
+| `cash.refund_receipts` | `refund_receipts` | `isolation_modules_tests.rs`, `module-cash/tests/api/remboursements.rs` |
+| `people.student_imports` | `student_imports` | `isolation_modules_tests.rs`, `module-people/tests/api/import.rs` |
+| `people.student_import_rows` | `student_import_rows` | `isolation_modules_tests.rs`, `module-people/tests/api/import.rs` |
+| `people.student_duplicate_dismissals` | `student_duplicate_dismissals` | `isolation_modules_tests.rs`, `module-people/tests/api/doublons.rs` |
+| `people.student_photos` | `student_photos` | `isolation_modules_tests.rs`, `module-people/tests/api.rs` |
 | `tenant.school_images` | `school_images` | `isolation_modules_tests.rs`, `module-tenant/tests/api.rs` |
 | `payroll.payslip_payments` | `payslip_payments` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `payroll.employee_advance_repayments` | `employee_advance_repayments` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `payroll.payroll_variables` | `payroll_variables` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
+| `payroll.payroll_run_inclusions` | `payroll_run_inclusions` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `payroll.payroll_run_exclusions` | `payroll_run_exclusions` | `isolation_modules_tests.rs`, `module-payroll/tests/api.rs` |
 | `notification.announcements` | `announcements` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |
 | `notification.notification_deliveries` | `notification_deliveries` | `isolation_modules_tests.rs`, `module-notification/tests/api.rs` |

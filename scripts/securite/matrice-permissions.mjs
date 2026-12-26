@@ -68,6 +68,7 @@ function exigence(route) {
     const cas = codes([...route.exigees, ...route.ajoutees]);
     return cas.length > 0 ? `membre actif ; selon le cas ${cas.join(", ")}` : "membre actif";
   }
+  if (route.sortant) return "propriétaire d'une école fermée : ticket de sortie ou session";
   if (route.exigees.size === 0) return route.session ? "session" : "aucune session";
   const cas = codes(route.ajoutees);
   return codes(route.exigees).join(" ou ") + (cas.length > 0 ? ` ; selon le cas ${cas.join(", ")}` : "");

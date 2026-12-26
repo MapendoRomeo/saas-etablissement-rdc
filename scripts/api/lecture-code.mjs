@@ -93,6 +93,20 @@ export function lireMigrations() {
       if (!ecriture || !suivies.test(ecriture[2])) continue;
       const [, verbe, table] = ecriture;
       const inconnue = () => arreter(`${nom} : instruction non prise en charge sur ${table}.`);
+      // Un droit retiré à un rôle : `WHERE role_code = '…' AND permission_code IN ('…')`.
+      const retrait =
+        /^\s*delete\s+from\s+\w+\s+where\s+role_code\s*=\s*'(\w+)'\s+and\s+permission_code\s+in\s*\(([^)]*)\)\s*$/i.exec(
+          instruction,
+        );
+      if (retrait && /_role_permissions$/.test(table)) {
+        const role = (table === "system_role_permissions" ? roles : rolesPlateforme).get(retrait[1]);
+        for (const permission of chaines(retrait[2])) {
+          if (!role?.permissions.delete(permission)) {
+            arreter(`${nom} : ${retrait[1]} n'avait pas ${permission}.`);
+          }
+        }
+        continue;
+      }
       if (!/^insert/i.test(verbe)) inconnue();
       const valeurs = instruction.slice(instruction.search(/\bvalues\b/i) + 6);
       if (table === "permissions") {
@@ -188,6 +202,8 @@ function lireModule(chemin, base) {
       ligne: connue?.ligne ?? ligne,
       source: `${connue?.source ?? ""}${source.slice(accolade, fin)}`,
       os: `${connue?.os ?? ""}${os.slice(accolade, fin)}`,
+      acteur: /\b(?:Acteur|Sortant)\b/.test(os.slice(trouvee.index, parametres)),
+      sortant: /\bSortant\b/.test(os.slice(trouvee.index, parametres)),
     });
   }
   const constantes = new Map();
@@ -386,10 +402,12 @@ function analyser(crates, crate, module, reference, permissions) {
         codes(appel).forEach((code) => constat.ajoutees.add(code));
       }
       if (/\bouvrir_membre\s*\(/.test(corps.os)) rangMembre = Math.min(rangMembre, profondeur);
-      if (/\bvalider_bearer\s*\(/.test(corps.os)) constat.session = true;
-      if (/\b(exiger_confirmation|valider_jeton_step_up)\s*\(/.test(corps.os)) {
-        constat.confirmation = true;
-      }
+      // Les extracteurs `Acteur` et `Sortant` refusent toute requête anonyme, avant le gestionnaire.
+      if (/\bvalider_bearer\s*\(/.test(corps.os) || (profondeur === 0 && corps.acteur)) constat.session = true;
+    }
+    // Une invitation la demande trois appels plus bas, une fois ses rôles lus.
+    if (profondeur <= 3 && /\b(exiger_confirmation|valider_jeton_step_up)\s*\(/.test(corps.os)) {
+      constat.confirmation = true;
     }
     if (
       /\b(perimetre|couvre_eleve|couvre_classe|couvre_cours|Acces::charger|Droits::charger|acces::exiger|acces::dossiers)\s*\(/.test(
@@ -410,6 +428,7 @@ function analyser(crates, crate, module, reference, permissions) {
   constat.membre = rangMembre <= rang && rangMembre !== Number.POSITIVE_INFINITY;
   constat.exigees.forEach((code) => constat.ajoutees.delete(code));
   const [, lieu, fonction] = premiere;
+  constat.sortant = lieu.fonctions.get(fonction).sortant === true;
   constat.consultees = lues;
   constat.fichier = relative(RACINE, lieu.chemin).replaceAll("\\", "/");
   constat.ligne = lieu.fonctions.get(fonction).ligne;
