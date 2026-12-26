@@ -1,5 +1,6 @@
 //! Assiduité par classe, par mois et par élève (FR-RPT-003). Même règle que le
-//! module des présences : seuls les appels validés comptent.
+//! module des présences : seuls les appels validés comptent, et une journée ne se
+//! compte qu'une fois (`appels_comptes`).
 
 use std::collections::BTreeMap;
 
@@ -77,12 +78,11 @@ pub async fn construire(
                         count(*) FILTER (WHERE r.status = 'absent') AS absent,
                         count(*) FILTER (WHERE r.status = 'absent_justified') AS justifie,
                         count(*) FILTER (WHERE r.status = 'late') AS retard
-                 FROM attendance_sessions f
+                 FROM appels_comptes($1) f
                  JOIN attendance_records r ON r.tenant_id = f.tenant_id AND r.session_id = f.id
-                 WHERE f.tenant_id = $1 AND f.academic_year_id = $2
-                   AND f.status IN ('submitted', 'locked') AND f.session_date BETWEEN $3 AND $4
+                 WHERE f.academic_year_id = $2 AND f.session_date BETWEEN $3 AND $4
                    AND ($5 OR f.class_id = ANY($6))
-                 GROUP BY f.tenant_id, f.id
+                 GROUP BY f.id, f.class_id, f.session_date
              ) s
              GROUP BY s.class_id, s.mois
          ) x
@@ -183,12 +183,16 @@ pub async fn construire(
             (
                 "Appels",
                 "Feuilles d'appel validées dans l'intervalle ; un appel seulement commencé \
-                 n'est pas compté."
+                 n'est pas compté. Une journée ne se compte qu'une fois par classe : l'appel \
+                 de la journée, sinon ceux des demi-journées, sinon ceux des cours."
                     .into(),
             ),
             (
                 "Pointage",
-                "Un élève sur une feuille d'appel validée.".into(),
+                "Un élève sur une feuille d'appel validée. Dans une classe appelée à chaque \
+                 cours, un pointage est un cours : six cours manqués le même jour font six \
+                 absents, pas six jours."
+                    .into(),
             ),
             (
                 "Présence",
@@ -229,10 +233,9 @@ async fn par_eleve(
                     count(*) FILTER (WHERE r.status = 'absent_justified') AS justifie,
                     count(*) FILTER (WHERE r.status = 'late') AS retard,
                     coalesce(sum(r.minutes_late), 0) AS minutes
-             FROM attendance_sessions f
+             FROM appels_comptes($1) f
              JOIN attendance_records r ON r.tenant_id = f.tenant_id AND r.session_id = f.id
-             WHERE f.tenant_id = $1 AND f.academic_year_id = $2
-               AND f.status IN ('submitted', 'locked') AND f.session_date BETWEEN $3 AND $4
+             WHERE f.academic_year_id = $2 AND f.session_date BETWEEN $3 AND $4
                AND ($5 OR f.class_id = ANY($6))
              GROUP BY r.enrollment_id
          ) x

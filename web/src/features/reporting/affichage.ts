@@ -64,7 +64,10 @@ export function formatValeur(
     case "percent":
       return formatPercent(Number(valeur));
     case "decimal":
-      return formatDecimal(valeur);
+      return formatDecimal(valeur, 1);
+    // Sous un titre « Taux » : les francs d'un dollar.
+    case "rate":
+      return `${formatDecimal(valeur, 8)}\u00a0CDF`;
     case "date":
       return formatDate(String(valeur));
     case "month":
@@ -76,7 +79,7 @@ export function formatValeur(
 
 /** Texte à gauche ; nombres, montants et pourcentages à droite. */
 export function estNumerique(nature: NatureColonne): boolean {
-  return ["integer", "percent", "decimal", "money"].includes(nature);
+  return ["integer", "percent", "decimal", "money", "rate"].includes(nature);
 }
 
 const nombreDe = (valeur: ValeurRapport | undefined): number | null => {

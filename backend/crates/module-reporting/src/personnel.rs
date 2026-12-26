@@ -6,8 +6,8 @@ use rust_decimal::Decimal;
 use socle::{ErreurApi, Operation};
 use uuid::Uuid;
 
-use crate::contexte::{Contexte, Filtres, Portee, date_fr};
-use crate::rapport::{Cellule, Ligne, Nature, Rapport, Tableau, colonne};
+use crate::contexte::{Contexte, Portee, date_fr};
+use crate::rapport::{Cellule, Etendue, Ligne, Nature, Rapport, Tableau, colonne};
 
 /// Un contrat qui se termine dans ce délai demande une décision.
 const JOURS_ECHEANCE: u64 = 60;
@@ -24,11 +24,17 @@ type LigneEmploye = (
     Option<NaiveDate>,
 );
 
+/// Ce qu'on lit des deux listes qui ont une ligne par personne.
+pub struct Etendues {
+    pub charge: Etendue,
+    pub echeances: Etendue,
+}
+
 pub async fn construire(
     op: &mut Operation<'_>,
     contexte: &Contexte,
-    _filtres: &Filtres,
     listes: bool,
+    etendues: Etendues,
 ) -> Result<Rapport, ErreurApi> {
     let perimetre = op.perimetre("employee.read").await?;
     let contrats = op.peut("contract.read") && op.perimetre("contract.read").await?.complet;
@@ -42,7 +48,11 @@ pub async fn construire(
         tableaux.push(par_fonction(&employes));
         if contrats {
             tableaux.push(par_contrat(&employes));
-            tableaux.push(echeances(&employes, contexte.aujourdhui));
+            tableaux.push(echeances(
+                &employes,
+                contexte.aujourdhui,
+                etendues.echeances,
+            ));
         }
         if listes {
             tableaux.push(liste(&employes, contrats));
@@ -61,9 +71,9 @@ pub async fn construire(
             "assignment.manage"
         };
         let portee = Portee::classes_entieres(&op.perimetre(permission).await?);
-        tableaux.push(charge(op, contexte, &portee).await?);
+        tableaux.push(charge(op, contexte, &portee, etendues.charge).await?);
     }
-    tableaux.retain(|tableau| !tableau.lignes.is_empty());
+    tableaux.retain(Tableau::a_montrer);
     Ok(Rapport {
         code: "staff",
         titre: "Personnel",
@@ -215,13 +225,16 @@ fn par_contrat(employes: &[LigneEmploye]) -> Tableau {
     )
 }
 
-fn echeances(employes: &[LigneEmploye], aujourdhui: NaiveDate) -> Tableau {
+fn echeances(employes: &[LigneEmploye], aujourdhui: NaiveDate, etendue: Etendue) -> Tableau {
     let limite = aujourdhui + Days::new(JOURS_ECHEANCE);
     let mut proches: Vec<&LigneEmploye> = employes
         .iter()
         .filter(|employe| employe.8.is_some_and(|fin| fin <= limite))
         .collect();
     proches.sort_by_key(|employe| employe.8);
+    let total = proches.len();
+    let (limite, decalage) = etendue.bornes();
+    let borne = |nombre: i64| usize::try_from(nombre).unwrap_or(usize::MAX);
     Tableau::nouveau(
         "expiring",
         format!("Contrats se terminant dans les {JOURS_ECHEANCE} jours"),
@@ -233,6 +246,8 @@ fn echeances(employes: &[LigneEmploye], aujourdhui: NaiveDate) -> Tableau {
         ],
         proches
             .into_iter()
+            .skip(borne(decalage))
+            .take(borne(limite))
             .map(|(id, _, nom, _, fonction, _, _, contrat, fin)| {
                 Ligne::nouvelle(vec![
                     Cellule::texte(nom),
@@ -243,6 +258,11 @@ fn echeances(employes: &[LigneEmploye], aujourdhui: NaiveDate) -> Tableau {
                 .avec_lien(format!("/personnel/{id}"))
             })
             .collect(),
+    )
+    .avec_page(
+        "expiring_page",
+        etendue,
+        i64::try_from(total).unwrap_or(i64::MAX),
     )
 }
 
@@ -286,9 +306,11 @@ async fn charge(
     op: &mut Operation<'_>,
     contexte: &Contexte,
     portee: &Portee,
+    etendue: Etendue,
 ) -> Result<Tableau, ErreurApi> {
     /// Nom, classes, cours, heures par semaine, classes en titulariat.
     type Charge = (String, i64, i64, Option<Decimal>, Option<String>);
+    let (limite, decalage) = etendue.bornes();
     let enseignants: Vec<Charge> = sqlx::query_as(
         "SELECT concat_ws(' ', p.last_name, p.middle_name, p.first_name),
                 coalesce(a.classes, 0), coalesce(a.cours, 0), a.heures, h.titulariats
@@ -318,14 +340,41 @@ async fn charge(
          ) h ON h.teacher_id = t.id
          WHERE t.tenant_id = $1 AND t.status = 'active'
            AND ($3 OR a.teacher_id IS NOT NULL OR h.teacher_id IS NOT NULL)
-         ORDER BY p.search_name, t.id",
+         ORDER BY p.search_name, t.id LIMIT $5 OFFSET $6",
     )
     .bind(op.acteur.tenant_id())
     .bind(contexte.annee_id)
     .bind(portee.tout)
     .bind(&portee.classes)
+    .bind(limite)
+    .bind(decalage)
     .fetch_all(&mut **op)
     .await?;
+    let total: i64 = match etendue {
+        Etendue::Jusqua(_) => 0,
+        Etendue::Page(_) => {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM teachers t
+                 WHERE t.tenant_id = $1 AND t.status = 'active' AND ($3
+                    OR EXISTS (SELECT 1 FROM teaching_assignments ta
+                         JOIN class_subjects cs ON cs.tenant_id = ta.tenant_id
+                              AND cs.id = ta.class_subject_id AND cs.active
+                         WHERE ta.tenant_id = $1 AND ta.academic_year_id = $2
+                           AND ta.status = 'active' AND ta.teacher_id = t.id
+                           AND cs.class_id = ANY($4))
+                    OR EXISTS (SELECT 1 FROM homeroom_assignments ha
+                         WHERE ha.tenant_id = $1 AND ha.academic_year_id = $2
+                           AND ha.status = 'active' AND ha.teacher_id = t.id
+                           AND ha.class_id = ANY($4)))",
+            )
+            .bind(op.acteur.tenant_id())
+            .bind(contexte.annee_id)
+            .bind(portee.tout)
+            .bind(&portee.classes)
+            .fetch_one(&mut **op)
+            .await?
+        }
+    };
     let lignes = enseignants
         .into_iter()
         .map(|(nom, classes, cours, heures, titulariats)| {
@@ -349,5 +398,6 @@ async fn charge(
             colonne("homerooms", "Titulaire de", Nature::Texte),
         ],
         lignes,
-    ))
+    )
+    .avec_page("page", etendue, total))
 }

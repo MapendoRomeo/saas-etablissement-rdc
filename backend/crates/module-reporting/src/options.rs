@@ -1,5 +1,7 @@
 //! Choix proposés par les filtres d'un rapport, limités à ce que l'acteur voit.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use socle::{ErreurApi, Operation};
 use uuid::Uuid;
@@ -91,6 +93,29 @@ pub async fn charger(
                 .bind(contexte.annee_fin)
                 .fetch_all(&mut **op)
                 .await?,
+            ));
+            // Employés des paies de l'année, y compris ceux qui sont partis depuis.
+            let employes: Vec<(Uuid, String, String)> = sqlx::query_as(
+                "SELECT e.id, concat_ws(' ', p.last_name, p.middle_name, p.first_name),
+                        e.function_title
+                 FROM employees e
+                 JOIN persons p ON p.tenant_id = e.tenant_id AND p.id = e.person_id
+                 WHERE e.tenant_id = $1 AND EXISTS (
+                     SELECT 1 FROM payroll_items i
+                     JOIN payroll_runs r ON r.tenant_id = i.tenant_id AND r.id = i.payroll_run_id
+                     WHERE i.tenant_id = e.tenant_id AND i.employee_id = e.id
+                       AND r.period_end >= $2 AND r.period_start <= $3)
+                 ORDER BY p.search_name, e.id",
+            )
+            .bind(tenant_id)
+            .bind(contexte.annee_debut)
+            .bind(contexte.annee_fin)
+            .fetch_all(&mut **op)
+            .await?;
+            let fonctions: BTreeSet<&str> = employes.iter().map(|e| e.2.as_str()).collect();
+            options["functions"] = json!(fonctions);
+            options["employees"] = json!(choix(
+                employes.into_iter().map(|(id, nom, _)| (id, nom)).collect()
             ));
         }
         _ => {}

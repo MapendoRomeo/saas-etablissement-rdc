@@ -55,6 +55,7 @@ const PAR_CLASSE: TableauDeRapport = {
     },
   ],
   chart: null,
+  page: null,
 };
 
 const EFFECTIFS: Rapport = {
@@ -75,7 +76,10 @@ const EFFECTIFS: Rapport = {
   definitions: [{ term: "Effectif", text: "Inscriptions actives de l'année." }],
   notices: [],
   options: { classes: [{ id: "k-1", name: "1re A" }] },
-  export: { allowed: true, max_rows: { csv: 20_000, pdf: 2_000 } },
+  export: {
+    allowed: true,
+    max_rows: { csv: 20_000, xlsx: 20_000, pdf: 2_000 },
+  },
 };
 
 const FINANCES: Rapport = {
@@ -124,6 +128,7 @@ const FINANCES: Rapport = {
         },
       ],
       chart: null,
+      page: null,
     },
   ],
   lists: [{ code: "payments", title: "Journal des encaissements" }],
@@ -238,6 +243,99 @@ describe("rapports", () => {
     ).toBeInTheDocument();
   });
 
+  it("trie un tableau entier par une colonne, sans mêler deux devises", async () => {
+    const user = userEvent.setup();
+    const classe = (nom: string, amount_minor: number, currency: "USD" | "CDF") => ({
+      values: { class: nom, balance: { amount_minor, currency } },
+      href: null,
+    });
+    simulerApi({
+      "GET /reports/finance": {
+        corps: {
+          ...FINANCES,
+          tables: [
+            {
+              ...FINANCES.tables[0]!,
+              rows: [
+                classe("1re A", 8_000, "USD"),
+                classe("1re B", 5_000, "CDF"),
+                classe("2e A", 12_000, "USD"),
+                { values: { class: "3e A", balance: null }, href: null },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=finance",
+      session: { permissions: DIRECTION },
+    });
+    const tableau = await screen.findByRole("table", {
+      name: "Recouvrement par classe",
+    });
+    const classes = () =>
+      within(tableau)
+        .getAllByRole("row")
+        .map((ligne) => /^(1re|2e|3e) [AB]/.exec(ligne.textContent ?? "")?.[0])
+        .filter(Boolean);
+    expect(classes()).toEqual(["1re A", "1re B", "2e A", "3e A"]);
+    const reste = within(tableau).getByRole("button", { name: /Reste dû/ });
+    await user.click(reste);
+    // Les dollars, puis les francs ; une cellule vide reste à la fin.
+    expect(classes()).toEqual(["1re A", "2e A", "1re B", "3e A"]);
+    await user.click(reste);
+    expect(classes()).toEqual(["1re B", "2e A", "1re A", "3e A"]);
+    // Les totaux ne se trient pas avec les lignes.
+    expect(within(tableau).getByText("Total général USD")).toBeInTheDocument();
+  });
+
+  it("trie une longue liste seulement quand sa page la contient toute", async () => {
+    const user = userEvent.setup();
+    const charge = (code: string, total: number): TableauDeRapport => ({
+      code,
+      title: code,
+      columns: [
+        { key: "teacher", label: "Enseignant", type: "text" },
+        { key: "weekly_hours", label: "Heures", type: "decimal" },
+      ],
+      rows: [
+        ["Kalala", "12.00"],
+        ["Mbuyi", "4.50"],
+        ["Tshala", "20.00"],
+      ].map(([teacher, weekly_hours]) => ({
+        values: { teacher: teacher!, weekly_hours: weekly_hours! },
+        href: null,
+      })),
+      totals: [],
+      chart: null,
+      page: { parameter: code, page: 1, page_size: 100, total },
+    });
+    simulerApi({
+      "GET /reports/staff": {
+        corps: {
+          ...EFFECTIFS,
+          report: "staff",
+          title: "Personnel",
+          tables: [charge("Entière", 3), charge("Coupée", 103)],
+        },
+      },
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=staff",
+      session: { permissions: DIRECTION },
+    });
+    const entiere = await screen.findByRole("table", { name: "Entière" });
+    await user.click(within(entiere).getByRole("button", { name: "Heures" }));
+    const noms = within(entiere)
+      .getAllByRole("row")
+      .map((ligne) => /^[A-Z][a-z]+(?=[\d])/.exec(ligne.textContent ?? "")?.[0])
+      .filter(Boolean);
+    expect(noms).toEqual(["Mbuyi", "Kalala", "Tshala"]);
+    const coupee = screen.getByRole("table", { name: "Coupée" });
+    expect(within(coupee).queryByRole("button")).not.toBeInTheDocument();
+  });
+
   it("exporte avec les filtres affichés et montre un refus dans la page", async () => {
     const user = userEvent.setup();
     let refus = false;
@@ -277,18 +375,42 @@ describe("rapports", () => {
     });
     await user.click(await screen.findByRole("button", { name: "Exporter" }));
     expect(
-      screen.getByText(/Au-delà de 20\s000 lignes en CSV ou de 2\s000 en PDF/),
+      screen.getByText(
+        /Au-delà de 2\s000 lignes en PDF ou de 20\s000 en Excel et en CSV/,
+      ),
     ).toBeInTheDocument();
     await user.click(
       screen.getByRole("menuitem", { name: "Journal des encaissements" }),
     );
     await waitFor(() => expect(clic).toHaveBeenCalledOnce());
-    const { recherche } = appels.mock.calls.at(-1)![0];
-    expect(Object.fromEntries(recherche)).toMatchObject({
-      format: "csv",
+    const demande = () =>
+      Object.fromEntries(appels.mock.calls.at(-1)![0].recherche);
+    expect(demande()).toMatchObject({
+      format: "xlsx",
       table: "payments",
       currency: "CDF",
     });
+
+    // Tout le rapport dans un classeur : une feuille par tableau.
+    await user.click(screen.getByRole("button", { name: "Exporter" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: "Rapport complet (Excel)" }),
+    );
+    await waitFor(() => expect(clic).toHaveBeenCalledTimes(2));
+    expect(demande()).toMatchObject({ format: "xlsx", currency: "CDF" });
+    expect(demande()).not.toHaveProperty("table");
+
+    // Le format se choisit sans refermer le menu, puis reste choisi.
+    await user.click(screen.getByRole("button", { name: "Exporter" }));
+    expect(
+      screen.getByRole("menuitemradio", { name: "Excel" }),
+    ).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("menuitemradio", { name: "CSV" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: "Recouvrement par classe" }),
+    );
+    await waitFor(() => expect(clic).toHaveBeenCalledTimes(3));
+    expect(demande()).toMatchObject({ format: "csv", table: "by_class" });
 
     refus = true;
     await user.click(screen.getByRole("button", { name: "Exporter" }));
@@ -408,7 +530,7 @@ describe("rapports", () => {
       .map(([appel]) => appel)
       .find(({ methode }) => methode === "POST")!;
     expect(demande.corps).toEqual({
-      format: "csv",
+      format: "xlsx",
       table: "payments",
       filters: { currency: "CDF" },
     });
@@ -603,6 +725,7 @@ describe("rapports", () => {
           ],
           totals: [],
           chart: null,
+          page: null,
         },
       ],
     };
@@ -615,6 +738,230 @@ describe("rapports", () => {
     expect(within(tableau).getAllByText("Décembre 2026")).toHaveLength(2);
     expect(erreurs.mock.calls.flat().join(" ")).not.toContain("same key");
     erreurs.mockRestore();
+  });
+
+  it("lit page par page les employés d'un cycle, sans toucher à son total ni à l'export", async () => {
+    const user = userEvent.setup();
+    const PAIE = {
+      permissions: ["report.read", "report.export", "payroll.read", "salary.read"],
+    };
+    const usd = (amount_minor: number) => ({ amount_minor, currency: "USD" as const });
+    const cycle: TableauDeRapport = {
+      code: "runs",
+      title: "Cycles de paie",
+      columns: [
+        { key: "run", label: "Cycle", type: "text" },
+        { key: "net", label: "Net à payer", type: "money" },
+      ],
+      rows: [{ values: { run: "Novembre 2026", net: usd(3_600_000) }, href: null }],
+      totals: [{ values: { run: "Total versé USD", net: usd(3_600_000) }, href: null }],
+      chart: null,
+      page: null,
+    };
+    const employes = (page: number): TableauDeRapport => ({
+      code: "by_employee",
+      title: "Par employé",
+      columns: [
+        { key: "name", label: "Employé", type: "text" },
+        { key: "net", label: "Net à payer", type: "money" },
+      ],
+      rows: Array.from({ length: page === 1 ? 100 : 20 }, (_, rang) => ({
+        values: { name: `Employé ${(page - 1) * 100 + rang + 1}`, net: usd(30_000) },
+        href: null,
+      })),
+      totals: [],
+      chart: null,
+      page: { parameter: "page", page, page_size: 100, total: 120 },
+    });
+    const appels = simulerApi({
+      "GET /reports/payroll": ({ recherche }) => ({
+        corps: {
+          ...EFFECTIFS,
+          report: "payroll",
+          title: "Paie",
+          tables: [cycle, employes(Number(recherche.get("page") || 1))],
+          lists: [],
+          options: { runs: [{ id: "c-1", name: "Novembre 2026" }] },
+        },
+      }),
+      "GET /reports/payroll/export": () =>
+        new Response("Employé", { headers: { "Content-Type": "text/csv" } }),
+    });
+    URL.createObjectURL = () => "blob:csv";
+    URL.revokeObjectURL = () => {};
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=payroll&run_id=c-1",
+      session: PAIE,
+    });
+    const pages = await screen.findByRole("navigation", {
+      name: "Pagination : Par employé",
+    });
+    expect(pages).toHaveTextContent("Page 1 sur 2 · 120 lignes");
+    expect(within(pages).getByRole("button", { name: "Précédent" })).toBeDisabled();
+    expect(screen.queryByText("Employé 120")).not.toBeInTheDocument();
+
+    await user.click(within(pages).getByRole("button", { name: "Suivant" }));
+    expect((await screen.findAllByText("Employé 120")).length).toBeGreaterThan(0);
+    expect(pages).toHaveTextContent("Page 2 sur 2 · 120 lignes");
+    expect(within(pages).getByRole("button", { name: "Suivant" })).toBeDisabled();
+    expect(window.location.search).toContain("page=2");
+    const cycles = screen.getByRole("table", { name: "Cycles de paie" });
+    expect(within(cycles).getAllByText(/36.000,00.USD/).length).toBeGreaterThan(1);
+    // Un tableau entier n'a pas de pagination.
+    expect(screen.getAllByRole("navigation", { name: /^Pagination/ })).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Exporter" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Par employé" }));
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.some(([{ chemin }]) => chemin === "/reports/payroll/export"),
+      ).toBe(true),
+    );
+    const { recherche } = appels.mock.calls
+      .map(([appel]) => appel)
+      .find(({ chemin }) => chemin === "/reports/payroll/export")!;
+    expect(recherche.get("table")).toBe("by_employee");
+    expect(recherche.get("run_id")).toBe("c-1");
+    expect(recherche.has("page")).toBe(false);
+
+    // Un autre cycle, ou aucun, repart de la première page.
+    await user.click(screen.getByRole("button", { name: "Effacer" }));
+    await waitFor(() => expect(window.location.search).toBe("?rapport=payroll"));
+  });
+
+  it("tourne à part les pages des deux longues listes du personnel", async () => {
+    const user = userEvent.setup();
+    const liste = (
+      code: string,
+      title: string,
+      parameter: string,
+      page: number,
+    ): TableauDeRapport => ({
+      code,
+      title,
+      columns: [{ key: "name", label: "Employé", type: "text" }],
+      rows: [{ values: { name: `${title} ${page}` }, href: null }],
+      totals: [],
+      chart: null,
+      page: { parameter, page, page_size: 100, total: 250 },
+    });
+    simulerApi({
+      "GET /reports/staff": ({ recherche }) => ({
+        corps: {
+          ...EFFECTIFS,
+          report: "staff",
+          title: "Personnel",
+          tables: [
+            liste(
+              "expiring",
+              "Contrats qui se terminent",
+              "expiring_page",
+              Number(recherche.get("expiring_page") || 1),
+            ),
+            liste(
+              "teaching_load",
+              "Charge des enseignants",
+              "page",
+              Number(recherche.get("page") || 1),
+            ),
+          ],
+        },
+      }),
+    });
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=staff",
+      session: { permissions: DIRECTION },
+    });
+    const pages = (titre: string) =>
+      screen.findByRole("navigation", { name: `Pagination : ${titre}` });
+    await user.click(
+      within(await pages("Charge des enseignants")).getByRole("button", {
+        name: "Suivant",
+      }),
+    );
+    // Une ligne est écrite deux fois : pour le téléphone et pour l'ordinateur.
+    const lus = (texte: string) => screen.queryAllByText(texte).length;
+    await waitFor(() => expect(lus("Charge des enseignants 2")).toBeGreaterThan(0));
+    expect(lus("Contrats qui se terminent 1")).toBeGreaterThan(0);
+    await user.click(
+      within(await pages("Contrats qui se terminent")).getByRole("button", {
+        name: "Suivant",
+      }),
+    );
+    await waitFor(() =>
+      expect(lus("Contrats qui se terminent 2")).toBeGreaterThan(0),
+    );
+    expect(lus("Charge des enseignants 2")).toBeGreaterThan(0);
+    expect(window.location.search).toBe(
+      "?rapport=staff&page=2&expiring_page=2",
+    );
+  });
+
+  it("filtre la paie par état, par fonction et par employé cherché par son nom", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      "GET /reports/payroll": {
+        corps: {
+          ...EFFECTIFS,
+          report: "payroll",
+          title: "Paie",
+          options: {
+            runs: [{ id: "c-1", name: "Novembre 2026" }],
+            functions: ["Enseignant", "Surveillant"],
+            employees: [
+              { id: "e-1", name: "Kalala Grâce" },
+              { id: "e-2", name: "Mbuyi Jean" },
+            ],
+          },
+        },
+      },
+      "GET /reports/payroll/export": () => new Response("PK"),
+    });
+    URL.createObjectURL = () => "blob:paie";
+    URL.revokeObjectURL = () => {};
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+    rendreEcran(<EcranRapports />, {
+      url: "/rapports?rapport=payroll&page=3",
+      session: {
+        permissions: ["report.read", "report.export", "payroll.read", "salary.read"],
+      },
+    });
+    await screen.findByRole("table", { name: "Par classe" });
+    const choisir = async (menu: string, option: string) => {
+      await user.click(screen.getByRole("combobox", { name: menu }));
+      await user.click(await screen.findByRole("option", { name: option }));
+    };
+    await choisir("État", "Versement incomplet");
+    await choisir("Fonction", "Surveillant");
+    const employe = screen.getByRole("combobox", { name: "Employé" });
+    await user.type(employe, "grace");
+    await user.click(await screen.findByRole("option", { name: "Kalala Grâce" }));
+    await waitFor(() => expect(employe).toHaveValue("Kalala Grâce"));
+
+    const demandes = (chemin: string) =>
+      appels.mock.calls
+        .map(([appel]) => appel)
+        .filter((appel) => appel.chemin === chemin)
+        .map(({ recherche }) => Object.fromEntries(recherche));
+    const filtres = {
+      status: "partially_paid",
+      function: "Surveillant",
+      employee_id: "e-1",
+    };
+    await waitFor(() =>
+      expect(demandes("/reports/payroll").at(-1)).toEqual(filtres),
+    );
+    await user.click(screen.getByRole("button", { name: "Exporter" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: "Rapport complet (Excel)" }),
+    );
+    await waitFor(() =>
+      expect(demandes("/reports/payroll/export")).toEqual([
+        { ...filtres, format: "xlsx" },
+      ]),
+    );
   });
 
   it("cache l'export à qui ne peut que lire", async () => {
@@ -658,6 +1005,14 @@ describe("rapports", () => {
 });
 
 describe("mise en forme des rapports", () => {
+  it("écrit un taux de change avec ses décimales et une moyenne avec une seule", () => {
+    expect(formatValeur("2847.55", "rate")).toMatch(/^2\s847,55\sCDF$/);
+    expect(formatValeur("2800", "rate")).toMatch(/^2\s800\sCDF$/);
+    expect(formatValeur(null, "rate")).toBe("—");
+    expect(formatValeur("72.45", "decimal")).toBe("72,5");
+    expect(formatValeur("94.3459", "percent")).toMatch(/^94,3\s%$/);
+  });
+
   it("distingue une valeur absente de zéro", () => {
     expect(formatValeur(null, "percent")).toBe("—");
     expect(formatValeur(0, "integer")).toBe("0");
@@ -683,6 +1038,7 @@ describe("mise en forme des rapports", () => {
       rows: [mois("2026-10", "91.00"), mois("2026-11", "95.10")],
       totals: [],
       chart: { x: "month", y: "rate" },
+      page: null,
     };
     expect(dessinerTableau(tableau)?.titre).toBe(
       "95,1 % de présence en nov. 2026",
@@ -711,6 +1067,7 @@ describe("mise en forme des rapports", () => {
       ],
       totals: [],
       chart: { x: "range", y: "count" },
+      page: null,
     });
     expect(dessin?.points).toHaveLength(3);
     expect(dessin?.titre).toBe("9 bulletins sur 12 entre 70 et 80 %");

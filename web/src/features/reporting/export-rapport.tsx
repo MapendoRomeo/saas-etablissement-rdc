@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * Menu d'export : le PDF reprend tout le rapport, un CSV un seul tableau. Un
- * export trop long se prépare en arrière-plan et se suit dans la page.
+ * Menu d'export : tout le rapport en PDF ou dans un classeur Excel, ou un seul
+ * tableau. Un export trop long se prépare en arrière-plan et se suit dans la page.
  */
 
 import * as React from "react";
@@ -17,6 +17,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
@@ -44,6 +47,12 @@ export type DemandeExport = {
   filters: Record<string, string>;
 };
 
+const NOMS_FORMATS: Record<FormatExport, string> = {
+  pdf: "PDF",
+  xlsx: "Excel",
+  csv: "CSV",
+};
+
 /** Refus d'un export, avec ce qui était demandé. */
 export type ExportRefuse = { echec: EchecApi; demande: DemandeExport };
 
@@ -57,8 +66,10 @@ export function MenuExport({
   surRefus: (refus: ExportRefuse | null) => void;
 }) {
   const [enCours, setEnCours] = React.useState(false);
+  const [tableur, setTableur] = React.useState<FormatExport>("xlsx");
   if (!rapport.export.allowed) return null;
-  const tableaux = rapport.tables.filter((tableau) => tableau.rows.length > 0);
+  // Une page au-delà de la dernière est vide, pas la liste.
+  const tableaux = rapport.tables.filter(({ rows, page }) => rows.length || page);
   if (tableaux.length === 0) return null;
 
   async function exporter(format: FormatExport, table?: string) {
@@ -82,7 +93,7 @@ export function MenuExport({
     });
   }
 
-  const { csv, pdf } = rapport.export.max_rows;
+  const { xlsx, pdf } = rapport.export.max_rows;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -96,11 +107,33 @@ export function MenuExport({
           <FileText aria-hidden="true" strokeWidth={1.75} />
           Rapport complet (PDF)
         </DropdownMenuItem>
-        <DropdownMenuLabel>Pour un tableur (CSV)</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => void exporter("xlsx")}>
+          <Tableur aria-hidden="true" strokeWidth={1.75} />
+          Rapport complet (Excel)
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Un seul tableau, au format</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          aria-label="Format du tableau"
+          value={tableur}
+          onValueChange={(format) => setTableur(format as FormatExport)}
+          className="grid grid-cols-2 gap-1 px-1.5 pb-1"
+        >
+          {(["xlsx", "csv"] as const).map((format) => (
+            <DropdownMenuRadioItem
+              key={format}
+              value={format}
+              // Choisir le format ne ferme pas le menu : il reste à dire quoi.
+              onSelect={(evenement) => evenement.preventDefault()}
+            >
+              {NOMS_FORMATS[format]}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
         {[...tableaux, ...rapport.lists].map(({ code, title }) => (
           <DropdownMenuItem
             key={code}
-            onSelect={() => void exporter("csv", code)}
+            onSelect={() => void exporter(tableur, code)}
           >
             <Tableur aria-hidden="true" strokeWidth={1.75} />
             {title}
@@ -108,8 +141,9 @@ export function MenuExport({
         ))}
         <p className="max-w-72 px-3 pt-2 pb-1.5 text-caption text-texte-2">
           Un export reprend les filtres affichés et est inscrit au journal
-          d&apos;audit. Au-delà de {formatEntier(csv)} lignes en CSV ou de{" "}
-          {formatEntier(pdf)} en PDF, il se prépare en arrière-plan.
+          d&apos;audit. Au-delà de {formatEntier(pdf)} lignes en PDF ou de{" "}
+          {formatEntier(xlsx)} en Excel et en CSV, il se prépare en
+          arrière-plan.
         </p>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -196,7 +230,12 @@ const LISTES: Record<string, string> = {
   students: "Liste des élèves",
   by_student: "Par élève",
   payments: "Journal des encaissements",
+  invoices: "Factures",
+  credit_notes: "Avoirs",
+  refunds: "Remboursements",
+  expenses: "Dépenses",
   employees: "Liste du personnel",
+  teaching_load: "Charge des enseignants",
   by_employee: "Par employé",
 };
 
@@ -221,7 +260,7 @@ async function telechargerFichier(id: string): Promise<EchecApi | null> {
 }
 
 function detailDe(fichier: ExportRapport): string {
-  const nature = fichier.format.toUpperCase();
+  const nature = NOMS_FORMATS[fichier.format];
   const lignes = pluriel(fichier.row_count ?? 0, "ligne", "lignes");
   const jour = fichier.expires_at ? formatDate(fichier.expires_at) : "";
   switch (fichier.status) {

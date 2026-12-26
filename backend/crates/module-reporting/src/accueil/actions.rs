@@ -187,7 +187,8 @@ async fn approbations(
     if !droits.contains(&true) && !remboursables && !remises && !justificatifs {
         return Ok(());
     }
-    // CASE n'évalue pas une sous-requête interdite.
+    // CASE n'évalue pas une sous-requête interdite. Une paie dont l'annulation est
+    // demandée ne se verse plus : elle attend la décision, pas l'argent.
     let (
         paies,
         avances,
@@ -207,7 +208,8 @@ async fn approbations(
                CASE WHEN $3 THEN (SELECT count(*) FROM employee_advances a WHERE a.tenant_id = $1
                  AND a.status = 'requested' AND a.requested_by <> $2) END,
                CASE WHEN $5 THEN (SELECT count(*) FROM expenses d WHERE d.tenant_id = $1
-                 AND d.status = 'submitted' AND d.created_by <> $2) END,
+                 AND d.status = 'submitted' AND d.created_by <> $2
+                 AND d.first_approved_by IS DISTINCT FROM $2) END,
                CASE WHEN $6 THEN (SELECT count(*) FROM refunds r WHERE r.tenant_id = $1
                  AND r.status = 'requested' AND r.requested_by <> $2 AND ($14 OR EXISTS (
                    SELECT 1 FROM payments p
@@ -226,7 +228,9 @@ async fn approbations(
                  WHERE j.tenant_id = $1 AND j.status = 'pending'
                    AND ($12 OR e.class_id = ANY($13))) END,
                CASE WHEN $4 THEN (SELECT count(*) FROM payroll_runs r WHERE r.tenant_id = $1
-                 AND r.status = 'approved' AND r.approved_by <> $2 AND r.created_by <> $2) END,
+                 AND r.status = 'approved' AND r.approved_by <> $2 AND r.created_by <> $2
+                 AND NOT EXISTS (SELECT 1 FROM payroll_runs x WHERE x.tenant_id = r.tenant_id
+                       AND x.reverses_run_id = r.id AND x.status <> 'cancelled')) END,
                CASE WHEN $5 THEN (SELECT count(*) FROM expenses d WHERE d.tenant_id = $1
                  AND d.status = 'approved') END,
                CASE WHEN $6 THEN (SELECT count(*) FROM refunds r WHERE r.tenant_id = $1
@@ -237,7 +241,9 @@ async fn approbations(
                      AND e.status = 'active' AND e.class_id = ANY($15)))) END,
                CASE WHEN $4 THEN (SELECT count(*) FROM payslips_due p
                  JOIN payroll_runs r ON r.tenant_id = p.tenant_id AND r.id = p.payroll_run_id
-                 WHERE p.tenant_id = $1 AND r.approved_by <> $2 AND r.created_by <> $2) END",
+                 WHERE p.tenant_id = $1 AND r.approved_by <> $2 AND r.created_by <> $2
+                   AND NOT EXISTS (SELECT 1 FROM payroll_runs x WHERE x.tenant_id = r.tenant_id
+                         AND x.reverses_run_id = r.id AND x.status <> 'cancelled')) END",
     )
     .bind(op.acteur.tenant_id())
     .bind(op.acteur.user_id())
@@ -372,7 +378,7 @@ async fn notes_et_bulletins(
                     .map(|(nom, fin)| format!(" · {nom}, jusqu'au {}", date_fr(*fin)))
                     .unwrap_or_default(),
             )),
-            "/enseignement/evaluations",
+            "/enseignement/notes-manquantes",
         );
     }
     if portees.publication.est_vide() && portees.generation.est_vide() {
@@ -418,7 +424,8 @@ async fn notes_et_bulletins(
                 compter(nombre, "bulletin à contrôler", "bulletins à contrôler"),
             )
         };
-        let periode = periode.map_or("annual".to_string(), |id| id.to_string());
+        // L'écran des bulletins nomme ainsi l'année, qui n'a pas de période.
+        let periode = periode.map_or("annuel".to_string(), |id| id.to_string());
         liste.ajouter(
             code,
             Urgence::Decision,

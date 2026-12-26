@@ -117,7 +117,13 @@ function ChoixRapport({
   );
 }
 
-function CorpsRapport({ rapport }: { rapport: Rapport }) {
+function CorpsRapport({
+  rapport,
+  surPage,
+}: {
+  rapport: Rapport;
+  surPage: (parametre: string, page: number) => void;
+}) {
   const avis = rapport.notices.map((texte) => (
     <p key={texte} className="flex items-start gap-2 text-small text-texte-2">
       <Info
@@ -146,7 +152,11 @@ function CorpsRapport({ rapport }: { rapport: Rapport }) {
         <div className="flex flex-col gap-1.5">{avis}</div>
       ) : null}
       {rapport.tables.map((tableau) => (
-        <TableauRapport key={tableau.code} tableau={tableau} />
+        <TableauRapport
+          key={tableau.code}
+          tableau={tableau}
+          surPage={surPage}
+        />
       ))}
       <Definitions titre="Définitions" elements={rapport.definitions} />
     </div>
@@ -172,7 +182,12 @@ export function EcranRapports() {
       : {}),
   };
   const lecture = useLecture<Rapport>(courant ? `/reports/${courant}` : null, {
-    parametres,
+    // Les pages ne valent qu'à l'écran : l'export reprend `parametres`, sans elles.
+    parametres: {
+      ...parametres,
+      page: lire("page"),
+      expiring_page: lire("expiring_page"),
+    },
     garderPrecedent: true,
   });
   // Pendant un changement de rapport, `data` est encore l'ancien.
@@ -226,7 +241,7 @@ export function EcranRapports() {
         lire={lire}
         modifier={(changements) => {
           setRefus(null);
-          modifier(changements);
+          modifier({ page: null, expiring_page: null, ...changements });
         }}
       />
       {refus && refus.demande.report === courant ? (
@@ -246,7 +261,14 @@ export function EcranRapports() {
             <SkeletonTable rows={8} columns={6} label="Calcul du rapport…" />
           }
         >
-          {(donnees) => <CorpsRapport rapport={donnees} />}
+          {(donnees) => (
+            <CorpsRapport
+              rapport={donnees}
+              surPage={(parametre, page) =>
+                modifier({ [parametre]: page > 1 ? String(page) : null })
+              }
+            />
+          )}
         </EtatLecture>
       )}
     </CorpsPage>

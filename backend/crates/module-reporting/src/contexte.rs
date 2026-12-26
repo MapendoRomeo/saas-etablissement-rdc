@@ -114,7 +114,22 @@ pub struct Filtres {
     pub devise: Option<Devise>,
     pub mode_paiement: Option<Uuid>,
     pub cycle_paie: Option<Uuid>,
+    pub employe: Option<Uuid>,
+    pub fonction: Option<String>,
+    /// État d'un cycle de paie, parmi [`ETATS_PAIE`].
+    pub etat_paie: Option<&'static str>,
 }
+
+/// États d'un cycle de paie que l'on peut filtrer, avec leur nom à l'écran.
+pub const ETATS_PAIE: [(&str, &str); 7] = [
+    ("calculated", "À approuver"),
+    ("approved", "À verser"),
+    ("partially_paid", "Versement incomplet"),
+    ("paid", "Versé"),
+    ("closed", "Clôturé"),
+    ("cancelled", "Annulé"),
+    ("applied", "Annulation"),
+];
 
 impl Filtres {
     /// Lit la chaîne de requête et signale toutes les valeurs invalides.
@@ -138,6 +153,7 @@ impl Filtres {
         let classe = identifiant("class_id");
         let mode_paiement = identifiant("payment_method_id");
         let cycle_paie = identifiant("run_id");
+        let employe = identifiant("employee_id");
         let periode = match texte("period_id") {
             Some("annual") => Some(ChoixPeriode::Annuel),
             _ => identifiant("period_id").map(ChoixPeriode::Periode),
@@ -163,6 +179,13 @@ impl Filtres {
             }
             lue
         });
+        let etat_paie = texte("status").and_then(|code| {
+            let lu = ETATS_PAIE.iter().find(|(connu, _)| *connu == code);
+            if lu.is_none() {
+                erreurs.push("status : état de paie inconnu.".to_string());
+            }
+            lu.map(|(connu, _)| *connu)
+        });
         if !erreurs.is_empty() {
             return Err(ErreurApi::validation(erreurs));
         }
@@ -175,6 +198,9 @@ impl Filtres {
             devise,
             mode_paiement,
             cycle_paie,
+            employe,
+            fonction: texte("function").map(str::to_string),
+            etat_paie,
         })
     }
 
@@ -200,6 +226,9 @@ impl Filtres {
         poser("currency", self.devise.map(|devise| json!(devise)));
         poser("payment_method_id", self.mode_paiement.map(|id| json!(id)));
         poser("run_id", self.cycle_paie.map(|id| json!(id)));
+        poser("employee_id", self.employe.map(|id| json!(id)));
+        poser("function", self.fonction.as_ref().map(|nom| json!(nom)));
+        poser("status", self.etat_paie.map(|code| json!(code)));
         Value::Object(objet)
     }
 }

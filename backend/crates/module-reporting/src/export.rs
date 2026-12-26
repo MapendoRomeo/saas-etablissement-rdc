@@ -8,24 +8,24 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
-use chrono::NaiveDate;
-use edition::Image;
+use edition::{Image, TYPE_CLASSEUR};
 use kernel::texte::normaliser;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use socle::{Acteur, AppState, ErreurApi, Operation, Resultat};
+use socle::{Acteur, AppState, ErreurApi, Operation, Pagination, PaginationLarge, Resultat};
 use uuid::Uuid;
 
 use crate::contexte::{self, Contexte, Filtres};
-use crate::rapport::{Cellule, Ligne, Rapport, milliers};
-use crate::{assiduite, csv, effectifs, finances, options, paie, pdf, personnel, resultats};
+use crate::rapport::{Etendue, Rapport, milliers};
+use crate::{assiduite, csv, effectifs, excel, finances, options, paie, pdf, personnel, resultats};
 
-/// Plafonds d'un export remis aussitôt, annoncés à l'utilisateur.
-const LIGNES_MAX_CSV: usize = 20_000;
+/// Plafonds d'un export remis aussitôt, annoncés à l'utilisateur. Un tableur
+/// (Excel, CSV) ouvre sans peine ce qui ferait un PDF illisible.
+const LIGNES_MAX_TABLEUR: usize = 20_000;
 const LIGNES_MAX_PDF: usize = 2_000;
 /// Plafonds d'un export préparé par le worker : un CSV de quelques dizaines de
 /// mégaoctets, un PDF de quelques centaines de pages.
-const LIGNES_MAX_CSV_DIFFERE: usize = 200_000;
+const LIGNES_MAX_TABLEUR_DIFFERE: usize = 200_000;
 const LIGNES_MAX_PDF_DIFFERE: usize = 20_000;
 
 /// Les listes s'arrêtent à une ligne de plus en SQL, ce qui suffit à constater
@@ -101,69 +101,63 @@ impl TypeRapport {
         Ok(hex::encode(hachage.finalize()))
     }
 
+    /// `tableau` : celui que demande un export. À l'écran, `None` : les listes
+    /// nominatives ne sont pas calculées.
     async fn construire(
         self,
         op: &mut Operation<'_>,
         contexte: &Contexte,
         filtres: &Filtres,
-        listes: bool,
+        tableau: Option<&str>,
         plafond: usize,
+        ecran: Option<Ecran>,
     ) -> Result<Rapport, ErreurApi> {
         let limite = limite_sql(plafond);
+        let etendue = |page: fn(Ecran) -> Pagination| {
+            ecran.map_or(Etendue::Jusqua(limite), |ecran| Etendue::Page(page(ecran)))
+        };
+        let listes = tableau.is_some();
         match self {
             Self::Effectifs => effectifs::construire(op, contexte, filtres, listes, limite).await,
             Self::Assiduite => assiduite::construire(op, contexte, filtres, listes, limite).await,
             Self::Resultats => resultats::construire(op, contexte, filtres, listes, limite).await,
-            Self::Finances => {
-                let mut rapport = finances::construire(op, contexte, filtres, listes).await?;
-                completer_journal(op, contexte, filtres, &mut rapport, plafond).await?;
-                Ok(rapport)
+            Self::Finances => finances::construire(op, contexte, filtres, tableau, limite).await,
+            Self::Personnel => {
+                let etendues = personnel::Etendues {
+                    charge: etendue(|ecran| ecran.page),
+                    echeances: etendue(|ecran| ecran.echeances),
+                };
+                personnel::construire(op, contexte, listes, etendues).await
             }
-            Self::Personnel => personnel::construire(op, contexte, filtres, listes).await,
-            Self::Paie => paie::construire(op, contexte, filtres, listes, limite).await,
+            Self::Paie => {
+                let etendue = etendue(|ecran| ecran.page);
+                paie::construire(op, contexte, filtres, listes, etendue).await
+            }
         }
     }
 }
 
-/// Le journal des encaissements se lit du plus récent au plus ancien et chaque
-/// lecture s'arrête à [`LIGNES_MAX_CSV`] lignes. Au-delà, la lecture suivante
-/// repart du dernier jour lu, repris en entier parce qu'il a pu être coupé.
-async fn completer_journal(
-    op: &mut Operation<'_>,
-    contexte: &Contexte,
-    filtres: &Filtres,
-    rapport: &mut Rapport,
-    plafond: usize,
-) -> Result<(), ErreurApi> {
-    let Some(journal) = rapport.tableaux.iter_mut().find(|t| t.code == JOURNAL) else {
-        return Ok(());
-    };
-    let lignes = &mut journal.lignes;
-    let mut tranche = lignes.len();
-    let mut filtres = filtres.clone();
-    while tranche > LIGNES_MAX_CSV && lignes.len() <= plafond {
-        let coupure = lignes.last().and_then(jour_de);
-        if coupure.is_none() || coupure == filtres.au {
-            // Un seul jour remplit la lecture : aucune date ne la découpe.
-            return Err(trop_long(plafond));
-        }
-        lignes.retain(|ligne| jour_de(ligne) != coupure);
-        filtres.au = coupure;
-        let suite = finances::construire(op, contexte, &filtres, true).await?;
-        let suite = suite.tableaux.into_iter().find(|t| t.code == JOURNAL);
-        let suite = suite.map(|tableau| tableau.lignes).unwrap_or_default();
-        tranche = suite.len();
-        lignes.extend(suite);
-    }
-    Ok(())
+/// Pages lues à l'écran. Le rapport du personnel a deux longues listes ; chaque
+/// tableau dit dans `page.parameter` le paramètre qui tourne la sienne.
+#[derive(Debug, Clone, Copy)]
+struct Ecran {
+    page: Pagination,
+    echeances: Pagination,
 }
 
-const JOURNAL: &str = "payments";
-
-fn jour_de(ligne: &Ligne) -> Option<NaiveDate> {
-    match ligne.cellules.first() {
-        Some(Cellule::Jour(jour)) => Some(*jour),
-        _ => None,
+impl Ecran {
+    fn lire(pagination: PaginationLarge, parametres: &HashMap<String, String>) -> Self {
+        let page = Pagination::from(pagination);
+        let lue = parametres
+            .get("expiring_page")
+            .and_then(|page| page.parse().ok());
+        Self {
+            page,
+            echeances: Pagination {
+                page: lue.unwrap_or(1),
+                ..page
+            },
+        }
     }
 }
 
@@ -179,12 +173,15 @@ fn trop_long(plafond: usize) -> ErreurApi {
     .avec_donnees(json!({ "max_rows": plafond }))
 }
 
-/// `GET /reports/{report}`.
+/// `GET /reports/{report}`. `page` et `page_size` ne valent que pour un tableau
+/// qui annonce sa `page` : paies par employé, charge des enseignants, contrats
+/// qui se terminent.
 pub async fn lire(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(code): Path<String>,
     Query(parametres): Query<HashMap<String, String>>,
+    Query(pagination): Query<PaginationLarge>,
 ) -> Resultat {
     let filtres = Filtres::lire(&parametres)?;
     let mut op = acteur.ouvrir(&etat, "report.read").await?;
@@ -192,13 +189,22 @@ pub async fn lire(
     rapport.exiger(&op)?;
     let contexte = Contexte::charger(&mut op, filtres.annee).await?;
     let contenu = rapport
-        .construire(&mut op, &contexte, &filtres, false, LIGNES_MAX_CSV)
+        .construire(
+            &mut op,
+            &contexte,
+            &filtres,
+            None,
+            LIGNES_MAX_TABLEUR,
+            Some(Ecran::lire(pagination, &parametres)),
+        )
         .await?;
     let mut corps = contenu.en_json(&contexte);
     corps["options"] = options::charger(&mut op, &contexte, rapport).await?;
     corps["export"] = json!({
         "allowed": op.peut("report.export"),
-        "max_rows": { "csv": LIGNES_MAX_CSV, "pdf": LIGNES_MAX_PDF },
+        "max_rows": {
+            "csv": LIGNES_MAX_TABLEUR, "xlsx": LIGNES_MAX_TABLEUR, "pdf": LIGNES_MAX_PDF,
+        },
     });
     op.valider().await?;
     Ok(Json(corps).into_response())
@@ -207,6 +213,7 @@ pub async fn lire(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatExport {
     Csv,
+    Excel,
     Pdf,
 }
 
@@ -214,9 +221,10 @@ impl FormatExport {
     pub fn lire(code: &str) -> Result<Self, ErreurApi> {
         match code {
             "csv" => Ok(Self::Csv),
+            "xlsx" => Ok(Self::Excel),
             "pdf" => Ok(Self::Pdf),
             _ => Err(ErreurApi::validation(vec![
-                "format : choisissez csv ou pdf.".to_string(),
+                "format : choisissez pdf, xlsx ou csv.".to_string(),
             ])),
         }
     }
@@ -224,20 +232,21 @@ impl FormatExport {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Csv => "csv",
+            Self::Excel => "xlsx",
             Self::Pdf => "pdf",
         }
     }
 
     const fn plafond(self) -> usize {
         match self {
-            Self::Csv => LIGNES_MAX_CSV,
+            Self::Csv | Self::Excel => LIGNES_MAX_TABLEUR,
             Self::Pdf => LIGNES_MAX_PDF,
         }
     }
 
     pub const fn plafond_differe(self) -> usize {
         match self {
-            Self::Csv => LIGNES_MAX_CSV_DIFFERE,
+            Self::Csv | Self::Excel => LIGNES_MAX_TABLEUR_DIFFERE,
             Self::Pdf => LIGNES_MAX_PDF_DIFFERE,
         }
     }
@@ -245,13 +254,14 @@ impl FormatExport {
     pub const fn type_mime(self) -> &'static str {
         match self {
             Self::Csv => "text/csv; charset=utf-8",
+            Self::Excel => TYPE_CLASSEUR,
             Self::Pdf => "application/pdf",
         }
     }
 }
 
-/// Ce qui est demandé : un CSV contient un seul tableau ; un PDF, tout le
-/// rapport ou le tableau demandé.
+/// Ce qui est demandé : un CSV contient un seul tableau ; un PDF ou un classeur
+/// Excel, tout le rapport ou le tableau demandé.
 #[derive(Debug, Clone)]
 pub struct Commande {
     pub rapport: TypeRapport,
@@ -284,8 +294,9 @@ impl Commande {
                 op,
                 &contexte,
                 &self.filtres,
-                self.tableau.is_some(),
+                self.tableau.as_deref(),
                 plafond,
+                None,
             )
             .await?;
         match &self.tableau {
@@ -311,6 +322,10 @@ impl Commande {
             tableaux: contenu.tableaux.iter().map(|t| t.code).collect(),
             octets: match self.format {
                 FormatExport::Csv => csv::rendre(contenu.tableaux.swap_remove(0)).into_bytes(),
+                FormatExport::Excel => {
+                    let tableaux = std::mem::take(&mut contenu.tableaux);
+                    excel::rendre(&contenu, tableaux, &contexte)
+                }
                 FormatExport::Pdf => {
                     let logo = contexte::logo(op).await?;
                     let logo = logo.and_then(|fichier| Image::lire(&fichier).ok());
@@ -352,7 +367,7 @@ impl Commande {
     }
 }
 
-/// `GET /reports/{report}/export?format=csv|pdf&table=…`.
+/// `GET /reports/{report}/export?format=csv|xlsx|pdf&table=…`.
 pub async fn exporter(
     acteur: Acteur,
     State(etat): State<AppState>,

@@ -1,10 +1,12 @@
-//! Modèle commun des rapports. L'écran, le CSV et le PDF sont trois rendus du
-//! même contenu : un chiffre exporté est toujours celui qui est affiché.
+//! Modèle commun des rapports. L'écran, le PDF, le classeur Excel et le CSV sont
+//! quatre rendus du même contenu : un chiffre exporté est toujours celui qui est
+//! affiché.
 
 use chrono::{Datelike, NaiveDate};
 use kernel::Devise;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Map, Value, json};
+use socle::Pagination;
 
 use crate::contexte::Contexte;
 
@@ -16,6 +18,8 @@ pub enum Nature {
     Pourcentage,
     Decimal,
     Montant,
+    /// Francs congolais pour un dollar.
+    Taux,
     Date,
     /// Premier jour du mois représenté.
     Mois,
@@ -29,6 +33,7 @@ impl Nature {
             Self::Pourcentage => "percent",
             Self::Decimal => "decimal",
             Self::Montant => "money",
+            Self::Taux => "rate",
             Self::Date => "date",
             Self::Mois => "month",
         }
@@ -44,6 +49,17 @@ pub struct Colonne {
 
 pub const fn colonne(cle: &'static str, titre: &'static str, nature: Nature) -> Colonne {
     Colonne { cle, titre, nature }
+}
+
+impl Colonne {
+    /// Titre d'une colonne exportée, avec l'unité que l'écran écrit dans la cellule.
+    pub fn titre_exporte(&self) -> String {
+        match self.nature {
+            Nature::Pourcentage => format!("{} (%)", self.titre),
+            Nature::Taux => format!("{} (CDF pour 1 USD)", self.titre),
+            _ => self.titre.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +96,9 @@ impl Cellule {
             Self::Entier(nombre) => json!(nombre),
             Self::Decimal(nombre) if nature == Nature::Pourcentage => {
                 json!(pourcentage_transmis(*nombre))
+            }
+            Self::Decimal(nombre) if nature == Nature::Taux => {
+                json!(nombre.normalize().to_string())
             }
             Self::Decimal(nombre) => json!(fixer(*nombre, 2)),
             Self::Montant(mineur, devise) => {
@@ -120,7 +139,7 @@ pub fn pourcentage_transmis(nombre: Decimal) -> String {
 }
 
 /// Nombre fixe de décimales, arrondi au plus proche.
-fn fixer(nombre: Decimal, decimales: u32) -> String {
+pub fn fixer(nombre: Decimal, decimales: u32) -> String {
     let arrondi = nombre.round_dp_with_strategy(decimales, RoundingStrategy::MidpointAwayFromZero);
     format!("{arrondi:.precision$}", precision = decimales as usize)
 }
@@ -163,6 +182,37 @@ pub struct Tableau {
     /// Totaux, séparés des données : un par devise si nécessaire.
     pub totaux: Vec<Ligne>,
     pub graphique: Option<Graphique>,
+    /// Page lue à l'écran, pour une liste qui peut être longue ; absente, le
+    /// tableau est entier.
+    pub page: Option<Page>,
+}
+
+/// Ce qu'on lit d'une longue liste.
+#[derive(Debug, Clone, Copy)]
+pub enum Etendue {
+    /// À l'écran, une page à la fois ; les totaux restent entiers.
+    Page(Pagination),
+    /// Au plus ce nombre de lignes : tout, pour un export.
+    Jusqua(i64),
+}
+
+impl Etendue {
+    /// `LIMIT` et `OFFSET`.
+    pub fn bornes(self) -> (i64, i64) {
+        match self {
+            Self::Page(page) => (page.limite(), page.decalage()),
+            Self::Jusqua(limite) => (limite, 0),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Page {
+    /// Paramètre d'adresse qui tourne cette page : un rapport peut avoir deux
+    /// longues listes.
+    pub parametre: &'static str,
+    pub pagination: Pagination,
+    pub total: i64,
 }
 
 impl Tableau {
@@ -179,11 +229,30 @@ impl Tableau {
             lignes,
             totaux: Vec::new(),
             graphique: None,
+            page: None,
         }
     }
 
     pub fn avec_totaux(mut self, totaux: Vec<Ligne>) -> Self {
         self.totaux = totaux;
+        self
+    }
+
+    /// Un tableau sans ligne ne se montre pas, sauf une page demandée au-delà de
+    /// la dernière : elle est vide, pas la liste.
+    pub fn a_montrer(&self) -> bool {
+        !self.lignes.is_empty() || self.page.as_ref().is_some_and(|page| page.total > 0)
+    }
+
+    /// Annonce la page lue ; sans effet pour un export, toujours entier.
+    pub fn avec_page(mut self, parametre: &'static str, etendue: Etendue, total: i64) -> Self {
+        if let Etendue::Page(pagination) = etendue {
+            self.page = Some(Page {
+                parametre,
+                pagination,
+                total,
+            });
+        }
         self
     }
 
@@ -213,6 +282,10 @@ impl Tableau {
                 .map(|ligne| self.ligne_en_json(ligne)).collect::<Vec<_>>(),
             "chart": self.graphique.map(|graphique| json!({
                 "x": graphique.abscisse, "y": graphique.valeur,
+            })),
+            "page": self.page.as_ref().map(|page| json!({
+                "parameter": page.parametre, "page": page.pagination.page.max(1),
+                "page_size": page.pagination.limite(), "total": page.total,
             })),
         })
     }
@@ -290,10 +363,21 @@ pub fn milliers(nombre: u64) -> String {
     sortie
 }
 
-/// Décimal à la française, une décimale : « 72,4 ».
+/// Moyenne, pourcentage ou nombre d'heures, à une décimale : « 72,4 » (BR-NOT-10).
 pub fn decimal_fr(nombre: Decimal) -> String {
-    let arrondi = nombre.round_dp_with_strategy(1, RoundingStrategy::MidpointAwayFromZero);
-    format!("{arrondi:.1}").replace('.', ",")
+    fixer(nombre, 1).replace('.', ",")
+}
+
+/// Taux de change avec toutes ses décimales : « 2 847,55 ».
+pub fn taux_fr(taux: Decimal) -> String {
+    let texte = taux.normalize().to_string();
+    let (entier, decimales) = texte.split_once('.').unwrap_or((&texte, ""));
+    let entier = entier.parse().map_or(entier.to_string(), milliers);
+    if decimales.is_empty() {
+        entier
+    } else {
+        format!("{entier},{decimales}")
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +424,17 @@ mod tests {
             panic!("pourcentage attendu");
         };
         assert_eq!(decimal_fr(exact), "94,3", "dans le PDF");
+    }
+
+    #[test]
+    fn un_taux_de_change_garde_toutes_ses_decimales() {
+        let taux: Decimal = "2847.55000000".parse().expect("taux");
+        assert_eq!(taux_fr(taux), "2\u{a0}847,55");
+        assert_eq!(taux_fr(Decimal::from(2_800)), "2\u{a0}800");
+        assert_eq!(
+            Cellule::Decimal(taux).en_json(Nature::Taux),
+            json!("2847.55")
+        );
     }
 
     #[test]

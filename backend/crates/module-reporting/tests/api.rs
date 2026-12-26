@@ -9,6 +9,13 @@ use uuid::Uuid;
 
 const BASE: &str = "/api/v1/reports";
 
+#[path = "api/change.rs"]
+mod change;
+#[path = "api/classeur.rs"]
+mod classeur;
+#[path = "api/personnel_et_paie.rs"]
+mod personnel_et_paie;
+
 async fn banc() -> (Banc, Ecole) {
     let banc = Banc::nouveau(module_reporting::routes()).await;
     let ecole = banc.ecole().await;
@@ -424,6 +431,23 @@ async fn la_direction_voit_ce_qui_demande_une_action_avec_son_lien() {
         )
         .await;
     }
+    // De celle-ci il a déjà donné le premier des deux accords : le second n'est
+    // pas à lui.
+    sql(
+        &banc,
+        "INSERT INTO expenses (tenant_id, id, academic_year_id, number, category_id, description,
+                               amount_minor, currency, base_amount_minor, expense_date, status,
+                               created_by, approvals_required, first_approved_by, first_approved_at)
+         VALUES ($1, gen_random_uuid(), $2, 'DEP-TOIT', $3, 'Toiture', 900000, 'USD', 900000,
+                 current_date, 'submitted', $4, 2, $5, now())",
+        &[
+            ecole.annee,
+            rubrique,
+            comptable.user_id,
+            banc.directeur.user_id,
+        ],
+    )
+    .await;
     sql(
         &banc,
         "INSERT INTO absence_justifications
@@ -481,7 +505,7 @@ async fn la_direction_voit_ce_qui_demande_une_action_avec_son_lien() {
         1,
         "/scolarite/presences?onglet=justificatifs&status=pending",
     );
-    let notes = attendu("marks_missing", 1, "/enseignement/evaluations");
+    let notes = attendu("marks_missing", 1, "/enseignement/notes-manquantes");
     assert_eq!(
         notes["detail"],
         "1 évaluation dans 1 classe · Période 2, jusqu'au 30/01/2027"
@@ -524,6 +548,31 @@ async fn la_direction_voit_ce_qui_demande_une_action_avec_son_lien() {
         assert!(indicateur["href"].is_string(), "{indicateur}");
     }
     assert!(accueil["indicators"].as_array().expect("liste").len() <= 4);
+}
+
+/// L'écran des bulletins nomme l'année « annuel » : un autre mot ouvrait une page vide.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_bulletin_annuel_a_publier_ouvre_l_ecran_de_l_annee() {
+    let (banc, ecole) = banc().await;
+    let cible = (ecole.eleves_b[0].inscription, ecole.classe_b);
+    bulletin(&banc, &ecole, cible, "reviewed", "70", 1).await;
+    sql(
+        &banc,
+        "UPDATE report_cards SET period_id = NULL, report_card_type = 'annual'
+         WHERE tenant_id = $1",
+        &[],
+    )
+    .await;
+    let accueil = lire(&banc, "dashboard", &banc.directeur).await;
+    let action = action(&accueil, "report_cards_to_publish").expect("à publier");
+    assert_eq!(
+        action["href"],
+        format!(
+            "/enseignement/bulletins?class_id={}&period_id=annuel",
+            ecole.classe_b
+        )
+    );
 }
 
 #[tokio::test]
@@ -672,6 +721,21 @@ async fn la_journee_de_l_enseignant_suit_l_emploi_du_temps_publie() {
         format!("/enseignement/evaluations/{evaluation}")
     );
 
+    // Cette classe n'a que des appels de cours : rien n'y réclame celui de la journée,
+    // jusqu'au jour où l'école en fait un.
+    assert_eq!(journee["classes"][0]["attendance"], "done");
+    sql(
+        &banc,
+        "INSERT INTO attendance_sessions
+             (tenant_id, id, academic_year_id, class_id, session_date, status, taken_by)
+         VALUES ($1, gen_random_uuid(), $2, $3,
+                 (now() AT TIME ZONE 'Africa/Kinshasa')::date - 1, 'submitted', $4)",
+        &[ecole.annee, ecole.classe_a, ecole.enseignant.user_id],
+    )
+    .await;
+    let journee = lire(&banc, "dashboard", &ecole.enseignant).await["day"].clone();
+    assert_eq!(journee["classes"][0]["attendance"], "missing");
+
     let titulaire = lire(&banc, "dashboard", &ecole.enseignant_b).await["day"].clone();
     assert_eq!(
         titulaire["classes"][0]["is_homeroom"], true,
@@ -679,6 +743,29 @@ async fn la_journee_de_l_enseignant_suit_l_emploi_du_temps_publie() {
     );
     assert_eq!(titulaire["courses"][0]["subject"], "Informatique");
     assert_eq!(titulaire["evaluations"], json!([]));
+
+    // Remplacée aujourd'hui, Grâce n'a plus rien à faire ; son remplaçant a tout.
+    let (joel, joel_id) = banc.enseignant("Mwamba", "Joël", "ENS-C").await;
+    for cours in &ecole.cours_a[..2] {
+        banc.remplacer(
+            (ecole.classe_a, Some(*cours)),
+            ecole.enseignant_id,
+            joel_id,
+            (0, 0),
+        )
+        .await;
+    }
+    let journee = lire(&banc, "dashboard", &joel).await["day"].clone();
+    assert_eq!(journee["courses"][0]["subject"], "Mathématiques");
+    assert_eq!(journee["courses"][0]["replaces"], "Kalala Grâce");
+    assert_eq!(journee["evaluations_total"], 1);
+    assert_eq!(journee["classes"][0]["student_count"], 4);
+    let journee = lire(&banc, "dashboard", &ecole.enseignant).await["day"].clone();
+    assert_eq!(
+        (&journee["courses"], &journee["classes"]),
+        (&json!([]), &json!([])),
+        "{journee}"
+    );
 }
 
 #[tokio::test]
@@ -996,6 +1083,90 @@ async fn l_assiduite_ne_compte_que_les_appels_valides() {
     assert_eq!(tableau(&ailleurs, "by_class")["rows"], json!([]));
 }
 
+/// Deux appels de cours validés en classe A, avec les mêmes statuts que
+/// [`appels`] : un absent, un justifié, un retard sur quatre.
+async fn appels_de_cours(banc: &Banc, ecole: &Ecole, jour: NaiveDate) {
+    let inscriptions: Vec<Uuid> = ecole.eleves_a.iter().map(|e| e.inscription).collect();
+    for debut in ["07:30", "08:20"] {
+        sqlx::query(
+            "WITH creneau AS (
+                 INSERT INTO time_slots (id, tenant_id, day_of_week, start_time, end_time, label)
+                 VALUES (gen_random_uuid(), $1, extract(isodow FROM $4::date), $5::time,
+                         $5::time + interval '50 minutes', 'Cours')
+                 RETURNING id
+             ), seance AS (
+                 INSERT INTO attendance_sessions
+                     (id, tenant_id, academic_year_id, class_id, session_date, session_type,
+                      time_slot_id, status, taken_by)
+                 SELECT gen_random_uuid(), $1, $2, $3, $4, 'course', id, 'submitted', $6
+                 FROM creneau RETURNING id
+             )
+             INSERT INTO attendance_records
+                 (id, tenant_id, session_id, enrollment_id, status, recorded_by)
+             SELECT gen_random_uuid(), $1, s.id, x.inscription, x.statut, $6
+             FROM seance s, unnest($7::uuid[], ARRAY['absent', 'absent_justified', 'late',
+                                                     'present']) AS x(inscription, statut)",
+        )
+        .bind(banc.tenant)
+        .bind(ecole.annee)
+        .bind(ecole.classe_a)
+        .bind(jour)
+        .bind(debut)
+        .bind(banc.directeur.user_id)
+        .bind(&inscriptions)
+        .execute(&banc.admin)
+        .await
+        .expect("appel de cours");
+    }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_journee_appelee_aussi_par_cours_ne_se_compte_qu_une_fois() {
+    let (banc, ecole) = banc().await;
+    let jour = aujourdhui(&banc).await;
+    let surveillant = banc.compte("SURVEILLANT").await;
+    let classe_a = async || {
+        let rapport = lire(&banc, "attendance", &banc.directeur).await;
+        ligne(tableau(&rapport, "by_class"), "class", "1re Électronique A").clone()
+    };
+
+    // Une école qui ne fait que l'appel des cours : deux appels, huit pointages, mais
+    // toujours deux élèves absents et un en retard.
+    appels_de_cours(&banc, &ecole, jour).await;
+    let a = classe_a().await;
+    assert_eq!(
+        (&a["sessions"], &a["records"], &a["absent"], &a["rate"]),
+        (&json!(2), &json!(8), &json!(2), &json!("50.0000"))
+    );
+    let accueil = lire(&banc, "dashboard", &surveillant).await;
+    assert_eq!(chiffre(&accueil, "attendance")["value"], "50.0000");
+    assert_eq!(chiffre(&accueil, "absences")["value"], 2);
+    assert_eq!(chiffre(&accueil, "absences")["details"][0], "1 justifiée");
+    assert_eq!(chiffre(&accueil, "late")["value"], 1);
+
+    // L'appel de la journée fait ensuite foi : les cours ne s'y ajoutent pas.
+    appels(&banc, &ecole, jour).await;
+    let a = classe_a().await;
+    assert_eq!(
+        (&a["sessions"], &a["records"], &a["absent"], &a["rate"]),
+        (&json!(1), &json!(4), &json!(1), &json!("50.0000"))
+    );
+    let accueil = lire(&banc, "dashboard", &surveillant).await;
+    assert_eq!(chiffre(&accueil, "absences")["value"], 2);
+    assert_eq!(
+        chiffre(&accueil, "attendance")["details"],
+        json!(["2 absents", "1 appel validé"])
+    );
+    let detail = format!("attendance?class_id={}", ecole.classe_a);
+    let detail = lire(&banc, &detail, &banc.directeur).await;
+    let absent = ligne(tableau(&detail, "by_student"), "name", "Kabila Aline");
+    assert_eq!(
+        (&absent["records"], &absent["absent"]),
+        (&json!(1), &json!(1))
+    );
+}
+
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
 async fn les_resultats_sont_ceux_des_bulletins_publies() {
@@ -1162,6 +1333,113 @@ async fn paie(banc: &Banc, ecole: &Ecole) -> Uuid {
     cycle
 }
 
+/// Cycle de novembre à approuver : cent vingt employés, 300,00 USD chacun.
+async fn grande_paie(banc: &Banc) -> Uuid {
+    let cycle = Uuid::now_v7();
+    let auteur = banc.directeur.user_id;
+    sql(
+        banc,
+        "INSERT INTO payroll_runs (tenant_id, id, period_label, period_start, period_end,
+                                   base_currency, status, created_by)
+         VALUES ($1, $2, 'Novembre 2026', DATE '2026-11-01', DATE '2026-11-30', 'USD',
+                 'calculated', $3)",
+        &[cycle, auteur],
+    )
+    .await;
+    sql(
+        banc,
+        "WITH personnes AS (
+             INSERT INTO persons (id, tenant_id, last_name, first_name, search_name)
+             SELECT gen_random_uuid(), $1, 'Employé', to_char(n, 'FM000'),
+                    'employe ' || to_char(n, 'FM000')
+               FROM generate_series(1, 120) n
+             RETURNING id, first_name),
+         employes AS (
+             INSERT INTO employees (id, tenant_id, person_id, employee_number, function_title,
+                                    hire_date)
+             SELECT gen_random_uuid(), $1, id, 'EMP-' || first_name, 'Surveillant',
+                    DATE '2024-09-02'
+               FROM personnes
+             RETURNING id),
+         contrats AS (
+             INSERT INTO contracts (tenant_id, id, employee_id, contract_type_id, start_date,
+                                    base_salary_minor, currency, status, created_by)
+             SELECT $1, gen_random_uuid(), e.id, y.id, DATE '2026-09-01', 30000, 'USD', 'active',
+                    $3
+               FROM employes e, contract_types y WHERE y.tenant_id = $1
+             RETURNING id, employee_id)
+         INSERT INTO payroll_items (tenant_id, id, payroll_run_id, employee_id, contract_id,
+                                    currency, base_salary_minor, gross_minor, deductions_minor,
+                                    net_minor, base_net_minor)
+         SELECT $1, gen_random_uuid(), $2, employee_id, id, 'USD', 30000, 30000, 0, 30000, 30000
+           FROM contrats",
+        &[cycle, auteur],
+    )
+    .await;
+    cycle
+}
+
+/// US-25-01 : cent lignes au plus à l'écran, et rien de perdu au-delà.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn le_detail_d_un_cycle_se_lit_page_par_page_et_s_exporte_entier() {
+    let (banc, ecole) = banc().await;
+    paie(&banc, &ecole).await;
+    let cycle = grande_paie(&banc).await;
+    let comptable = banc.compte("COMPTABLE").await;
+    let ouvrir = async |page: &str| {
+        let chemin = format!("payroll?run_id={cycle}{page}");
+        let rapport = lire(&banc, &chemin, &comptable).await;
+        let detail = tableau(&rapport, "by_employee");
+        let noms: Vec<String> = detail["rows"]
+            .as_array()
+            .expect("lignes")
+            .iter()
+            .filter_map(|ligne| ligne["values"]["name"].as_str().map(str::to_string))
+            .collect();
+        // Le cycle et sa répartition restent entiers, quelle que soit la page.
+        let entier = ligne(tableau(&rapport, "runs"), "run", "Novembre 2026");
+        assert_eq!(entier["employees"], 120, "{chemin}");
+        assert_eq!(entier["net"], montant(3_600_000, "USD"), "{chemin}");
+        let fonction = tableau(&rapport, "by_function");
+        assert_eq!(
+            ligne(fonction, "function", "Surveillant")["net"],
+            montant(3_600_000, "USD"),
+            "{chemin}"
+        );
+        assert_eq!(fonction["page"], Value::Null);
+        (noms, detail["page"].clone())
+    };
+    let page = |page: i64, taille: i64| json!({ "parameter": "page", "page": page, "page_size": taille, "total": 120 });
+
+    let (premiers, annonce) = ouvrir("").await;
+    assert_eq!((premiers.len(), annonce), (100, page(1, 100)));
+    assert_eq!(ouvrir("&page_size=1000").await.0, premiers);
+    let mut tous = Vec::new();
+    for rang in 1..=3 {
+        let (noms, annonce) = ouvrir(&format!("&page={rang}&page_size=50")).await;
+        assert_eq!(annonce, page(rang, 50));
+        tous.extend(noms);
+    }
+    assert_eq!((tous.len(), &tous[..100]), (120, &premiers[..]));
+    assert!(tous.is_sorted(), "{tous:?}");
+    assert_eq!(ouvrir("&page=9").await, (Vec::new(), page(9, 100)));
+
+    // L'export ignore la page de l'écran.
+    let (statut, _, csv) = banc
+        .appeler_brut(
+            "GET",
+            &format!("{BASE}/payroll/export?table=by_employee&run_id={cycle}&page=2&page_size=5"),
+            Some(&banc.directeur),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK);
+    let csv = String::from_utf8(csv).expect("texte");
+    assert_eq!(csv.matches("EMP-").count(), 120);
+}
+
 /// US-14-05 : un virement refusé sort des totaux et reste signalé à qui verse.
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
@@ -1208,6 +1486,21 @@ async fn un_salaire_reste_du_sort_du_total_verse_et_se_signale_a_l_accueil() {
     assert_eq!(rappel["href"], "/personnel/paie?status=partially_paid");
     // Qui a préparé ce cycle ne peut pas le verser : l'accueil ne le lui demande pas.
     let accueil = lire(&banc, "dashboard", &banc.directeur).await;
+    assert!(action(&accueil, "payslips_to_pay").is_none());
+
+    // L'annulation du cycle est demandée : ce salaire n'est plus à verser.
+    sql(
+        &banc,
+        "INSERT INTO payroll_runs (tenant_id, id, period_label, period_start, period_end,
+                                   base_currency, status, created_by, reverses_run_id,
+                                   correction_reason)
+         SELECT tenant_id, gen_random_uuid(), 'Annulation', period_start, period_end,
+                base_currency, 'calculated', created_by, id, 'Primes erronées'
+           FROM payroll_runs WHERE tenant_id = $1 AND id = $2",
+        &[cycle],
+    )
+    .await;
+    let accueil = lire(&banc, "dashboard", &comptable).await;
     assert!(action(&accueil, "payslips_to_pay").is_none());
 }
 
@@ -1382,12 +1675,13 @@ async fn chaque_rapport_exige_ses_permissions() {
         interdit
     );
     // Lire un rapport ne donne pas le droit de l'exporter.
+    let droits = ["report.read", "enrollment.read"];
+    let lecteur = compte_limite(&banc, ecole.classe_a, &droits).await;
+    assert_eq!(refus(&banc, "enrollments/export", &lecteur).await, interdit);
+    lire(&banc, "enrollments", &lecteur).await;
+    // Le bibliothécaire ne lit pas le personnel (PRD § 9.2) : ni son rapport.
     let bibliothecaire = banc.compte("BIBLIOTHECAIRE").await;
-    assert_eq!(
-        refus(&banc, "staff/export", &bibliothecaire).await,
-        interdit
-    );
-    lire(&banc, "staff", &bibliothecaire).await;
+    assert_eq!(refus(&banc, "staff", &bibliothecaire).await, interdit);
 
     assert_eq!(
         refus(&banc, "salaires", &banc.directeur).await.0,
@@ -1836,7 +2130,7 @@ async fn un_export_trop_long_est_refuse_en_annoncant_son_plafond() {
     let rapport = lire(&banc, "finance", &banc.directeur).await;
     assert_eq!(
         rapport["export"]["max_rows"],
-        json!({ "csv": 20_000, "pdf": 2_000 })
+        json!({ "csv": 20_000, "xlsx": 20_000, "pdf": 2_000 })
     );
 }
 
@@ -1856,7 +2150,7 @@ async fn les_saisies_invalides_sont_toutes_signalees() {
     assert_eq!(corps["code"], "VALIDATION_ERROR");
     assert_eq!(corps["details"].as_array().expect("détails").len(), 3);
     assert_eq!(
-        refus(&banc, "finance/export?format=xlsx", &banc.directeur).await,
+        refus(&banc, "finance/export?format=ods", &banc.directeur).await,
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             "VALIDATION_ERROR".to_string()

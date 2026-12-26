@@ -17,7 +17,7 @@ use module_reporting::arriere_plan::{
 use module_reporting::routes_avec;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use socle::banc::{Banc, Compte, Ecole};
+use socle::banc::{Banc, Compte, Ecole, feuilles_du_classeur};
 use tenant_db::storage::StorageConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -395,6 +395,39 @@ async fn un_pdf_long_se_prepare_aussi() {
     let objet = atelier.s3.objet(&cle).expect("fichier");
     assert!(objet.contenu.starts_with(b"%PDF-"));
     assert_eq!(objet.mime, "application/pdf");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_classeur_excel_se_prepare_aussi_avec_toutes_ses_lignes() {
+    let atelier = Atelier::nouveau().await;
+    let directeur = &atelier.banc.directeur;
+    atelier.encaisser(420).await;
+    let demande = json!({ "format": "xlsx", "table": "payments" });
+    let id = atelier.demander(directeur, "finance", demande).await;
+    atelier.preparer(id).await;
+    let suivi = atelier.suivi(directeur, id).await;
+    assert_eq!(
+        (&suivi["status"], &suivi["format"], &suivi["row_count"]),
+        (&json!("completed"), &json!("xlsx"), &json!(2_100))
+    );
+    assert_eq!(
+        suivi["file_name"],
+        "rapport-finances-journal-des-encaissements-2026-2027.xlsx"
+    );
+    let cle = atelier.s3.cles().pop().expect("fichier");
+    let objet = atelier.s3.objet(&cle).expect("fichier");
+    assert_eq!(
+        objet.mime,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    let feuilles = feuilles_du_classeur(&objet.contenu);
+    let (nom, lignes) = &feuilles[0];
+    assert_eq!(nom, "Journal des encaissements");
+    // Titre, rappel des filtres et en-tête ; puis chaque paiement, et leur total.
+    assert_eq!(lignes.len(), 3 + 2_100 + 1);
+    let total = lignes.last().expect("total");
+    assert_eq!((&*total[0], &*total[7]), ("Total USD", "2100.00"));
 }
 
 #[tokio::test]

@@ -71,6 +71,8 @@ export type Journee = {
     class: RefClasse;
     subject: string;
     room: string | null;
+    /** Nom de la personne remplacée aujourd'hui. */
+    replaces?: string | null;
     attendance: EtatAppel;
   }[];
   classes: {
@@ -148,6 +150,7 @@ export type NatureColonne =
   | "percent"
   | "decimal"
   | "money"
+  | "rate"
   | "date"
   | "month";
 
@@ -172,6 +175,16 @@ export type TableauDeRapport = {
   totals: LigneRapport[];
   /** Colonnes à dessiner, quand un graphique éclaire le tableau. */
   chart: { x: string; y: string } | null;
+  /**
+   * Page lue d'une longue liste ; `null` quand le tableau est entier.
+   * `parameter` : le paramètre qui tourne sa page, propre à chaque tableau.
+   */
+  page: {
+    parameter: string;
+    page: number;
+    page_size: number;
+    total: number;
+  } | null;
 };
 
 type Choix = { id: string; name: string };
@@ -194,11 +207,13 @@ export type Rapport = {
     periods?: Choix[];
     payment_methods?: Choix[];
     runs?: Choix[];
+    employees?: Choix[];
+    functions?: string[];
   };
-  export: { allowed: boolean; max_rows: { csv: number; pdf: number } };
+  export: { allowed: boolean; max_rows: Record<FormatExport, number> };
 };
 
-export type FormatExport = "csv" | "pdf";
+export type FormatExport = "pdf" | "xlsx" | "csv";
 
 export type ExportRapport = {
   id: string;

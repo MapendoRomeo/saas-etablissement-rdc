@@ -7,17 +7,22 @@ import {
   type Colonne,
   type TotalTableau,
 } from "@/components/patterns/tableau";
+import { useTriLocal } from "@/components/patterns/tri-local";
+import { Button } from "@/components/ui/button";
 import {
   dessinerTableau,
   estNumerique,
   formatValeur,
+  pluriel,
 } from "@/features/reporting/affichage";
 import { GraphiqueRapport } from "@/features/reporting/graphique-rapport";
 import { lienSur } from "@/features/reporting/liens";
 import type {
   ColonneRapport,
   LigneRapport,
+  NatureColonne,
   TableauDeRapport,
+  ValeurRapport,
 } from "@/features/reporting/types";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +41,8 @@ const VALEURS_MOBILES = [
   "weekly_hours",
   "count",
   "end_date",
+  "difference",
+  "discounted",
 ];
 
 function colonneMobile(colonnes: readonly ColonneRapport[]): string | null {
@@ -60,12 +67,88 @@ function totauxDe(tableau: TableauDeRapport): TotalTableau[] {
   }));
 }
 
-export function TableauRapport({ tableau }: { tableau: TableauDeRapport }) {
+/** Au-delà de tout montant d'une école : un franc ne se range jamais entre deux dollars. */
+const RANG_DES_FRANCS = 1e13;
+
+/** Ce qui se compare dans une cellule ; deux devises se suivent sans se mêler. */
+function comparable(
+  valeur: ValeurRapport | undefined,
+  nature: NatureColonne,
+): string | number | null {
+  if (valeur === null || valeur === undefined) return null;
+  if (typeof valeur === "object") {
+    const { amount_minor, currency } = valeur;
+    return currency === "CDF" ? RANG_DES_FRANCS + amount_minor : amount_minor;
+  }
+  return estNumerique(nature) ? Number(valeur) : valeur;
+}
+
+/** Une longue liste se lit page par page ; son export, lui, reste entier. */
+function Pages({
+  de: { page, page_size, total },
+  titre,
+  surPage,
+}: {
+  de: NonNullable<TableauDeRapport["page"]>;
+  titre: string;
+  surPage: (page: number) => void;
+}) {
+  const pages = Math.ceil(total / page_size);
+  if (pages <= 1 && page <= pages) return null;
+  return (
+    <nav
+      aria-label={`Pagination : ${titre}`}
+      className="flex flex-wrap items-center justify-end gap-3 pt-3"
+    >
+      <span role="status" className="text-small text-texte-2 tabular">
+        Page {page} sur {pages} · {pluriel(total, "ligne", "lignes")}
+      </span>
+      <Button
+        variant="secondary"
+        disabled={page <= 1}
+        onClick={() => surPage(Math.min(page - 1, pages))}
+      >
+        Précédent
+      </Button>
+      <Button
+        variant="secondary"
+        disabled={page >= pages}
+        onClick={() => surPage(page + 1)}
+      >
+        Suivant
+      </Button>
+    </nav>
+  );
+}
+
+export function TableauRapport({
+  tableau,
+  surPage,
+}: {
+  tableau: TableauDeRapport;
+  surPage: (parametre: string, page: number) => void;
+}) {
+  const valeurs = React.useMemo(
+    () =>
+      Object.fromEntries(
+        tableau.columns.map(({ key, type }) => [
+          key,
+          (ligne: LigneRapport) => comparable(ligne.values[key], type),
+        ]),
+      ),
+    [tableau.columns],
+  );
+  const { lignes, tri, surTri } = useTriLocal(tableau.rows, valeurs);
+  // Trier une page seule ferait croire que toute la liste l'est ; une liste qui
+  // tient sur sa page est entière.
+  const entier = (tableau.page?.total ?? 0) <= tableau.rows.length;
+  const triable = entier && tableau.rows.length > 1;
   const valeurMobile = colonneMobile(tableau.columns);
   const colonnes: Colonne<LigneRapport>[] = tableau.columns.map(
     ({ key, label, type }, rang) => ({
       cle: key,
       titre: label,
+      triable,
       alignement: estNumerique(type) ? "droite" : "gauche",
       mobile:
         rang === 0 ? "titre" : key === valeurMobile ? "valeur" : "detail",
@@ -107,7 +190,9 @@ export function TableauRapport({ tableau }: { tableau: TableauDeRapport }) {
           <Tableau
             legende={tableau.title}
             dense
-            lignes={tableau.rows}
+            lignes={triable ? lignes : tableau.rows}
+            tri={triable ? tri : null}
+            surTri={surTri}
             // Toutes les colonnes : un même cycle de paie a une ligne par devise.
             cle={(ligne) =>
               `${ligne.href ?? ""}|${tableau.columns
@@ -120,6 +205,13 @@ export function TableauRapport({ tableau }: { tableau: TableauDeRapport }) {
           />
         </div>
       )}
+      {tableau.page ? (
+        <Pages
+          de={tableau.page}
+          titre={tableau.title}
+          surPage={surPage.bind(null, tableau.page.parameter)}
+        />
+      ) : null}
     </SectionPage>
   );
 }

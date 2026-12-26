@@ -32,7 +32,11 @@ pub struct Appels {
 struct JourDAppel {
     jour: NaiveDate,
     appels: i64,
+    /// Élèves pointés et présents, une fois par appel.
     pointages: i64,
+    presences: i64,
+    /// Élèves distincts : une école qui fait l'appel à chaque heure note le même
+    /// absent plusieurs fois.
     absents: i64,
     justifies: i64,
     retards: i64,
@@ -40,10 +44,7 @@ struct JourDAppel {
 
 impl JourDAppel {
     fn taux(&self) -> Option<Decimal> {
-        pourcentage(
-            self.pointages - self.absents - self.justifies,
-            self.pointages,
-        )
+        pourcentage(self.presences, self.pointages)
     }
 }
 
@@ -214,7 +215,6 @@ impl Mesures {
     /// « aujourd'hui » serait vide jusqu'à la fin de la matinée.
     fn chiffre_presence(&self, contexte: &Contexte) -> Option<Value> {
         let jour = self.jours.first()?;
-        let absents = jour.absents + jour.justifies;
         let quand = if jour.jour == contexte.aujourdhui {
             "Aujourd'hui".to_string()
         } else {
@@ -227,7 +227,7 @@ impl Mesures {
             "type": "percent",
             "value": jour.taux().map(pourcentage_transmis),
             "details": [
-                compter(absents, "absent", "absents"),
+                compter(jour.absents, "absent", "absents"),
                 compter(jour.appels, "appel validé", "appels validés"),
             ],
             "definition": "(présents + retards) ÷ élèves pointés sur les appels validés de la \
@@ -256,16 +256,18 @@ impl Mesures {
             chiffre(
                 "absences",
                 "Absences",
-                jour.absents + jour.justifies,
+                jour.absents,
                 vec![compter(jour.justifies, "justifiée", "justifiées")],
-                "Élèves notés absents, justifiés ou non, sur les appels validés de la journée.",
+                "Élèves notés absents, justifiés ou non, sur les appels validés de la journée. \
+                 Un élève compte une fois, même absent à plusieurs cours.",
             ),
             chiffre(
                 "late",
                 "Retards",
                 jour.retards,
                 Vec::new(),
-                "Élèves notés en retard sur les appels validés de la journée.",
+                "Élèves notés en retard sur les appels validés de la journée. Un élève compte \
+                 une fois.",
             ),
         ]
     }
@@ -623,13 +625,15 @@ async fn jours_de_classe(
 ) -> Result<Vec<JourDAppel>, ErreurApi> {
     Ok(sqlx::query_as(
         "SELECT f.session_date AS jour, count(DISTINCT f.id) AS appels, count(*) AS pointages,
-                count(*) FILTER (WHERE r.status = 'absent') AS absents,
-                count(*) FILTER (WHERE r.status = 'absent_justified') AS justifies,
-                count(*) FILTER (WHERE r.status = 'late') AS retards
-         FROM attendance_sessions f
+                count(*) FILTER (WHERE r.status IN ('present', 'late')) AS presences,
+                count(DISTINCT r.enrollment_id)
+                    FILTER (WHERE r.status IN ('absent', 'absent_justified')) AS absents,
+                count(DISTINCT r.enrollment_id)
+                    FILTER (WHERE r.status = 'absent_justified') AS justifies,
+                count(DISTINCT r.enrollment_id) FILTER (WHERE r.status = 'late') AS retards
+         FROM appels_comptes($1) f
          JOIN attendance_records r ON r.tenant_id = f.tenant_id AND r.session_id = f.id
-         WHERE f.tenant_id = $1 AND f.academic_year_id = $2
-           AND f.status IN ('submitted', 'locked') AND ($3 OR f.class_id = ANY($4))
+         WHERE f.academic_year_id = $2 AND ($3 OR f.class_id = ANY($4))
            AND f.session_date IN (
                SELECT DISTINCT d.session_date FROM attendance_sessions d
                WHERE d.tenant_id = $1 AND d.academic_year_id = $2
@@ -648,8 +652,9 @@ async fn jours_de_classe(
     .await?)
 }
 
-/// Une note est attendue pour chaque élève inscrit au plus tard le jour de
-/// l'évaluation (DM-INV-034) ; une absence saisie n'est pas une note manquante.
+/// Une note est attendue pour chaque élève entré dans la classe au plus tard le jour de
+/// l'évaluation (DM-INV-034) ; une absence saisie n'est pas une note manquante, et le
+/// repêchage n'attend personne. Même compte que l'écran « Notes manquantes ».
 async fn notes(
     op: &mut Operation<'_>,
     contexte: &Contexte,
@@ -663,27 +668,33 @@ async fn notes(
              FROM academic_periods p
              JOIN evaluations e ON e.tenant_id = p.tenant_id AND e.period_id = p.id
              JOIN class_subjects cs ON cs.tenant_id = e.tenant_id AND cs.id = e.class_subject_id
+             JOIN evaluation_categories k ON k.tenant_id = e.tenant_id AND k.id = e.category_id
+                  AND k.kind <> 'remedial'
              WHERE p.tenant_id = $1 AND p.academic_year_id = $2 AND p.status = 'open'
                AND e.status <> 'draft' AND e.evaluation_date <= $5
                AND ($3 OR cs.id = ANY($4))
+         ), inscrits AS (
+             SELECT i.id, i.class_id, coalesce(
+                        (SELECT max(h.start_date) FROM enrollment_class_history h
+                         WHERE h.tenant_id = i.tenant_id AND h.enrollment_id = i.id
+                           AND h.class_id = i.class_id), i.enrollment_date) AS entree
+             FROM enrollments i
+             WHERE i.tenant_id = $1 AND i.academic_year_id = $2 AND i.status = 'active'
          ), effectifs AS (
-             SELECT class_id, enrollment_date, count(*) AS nombre FROM enrollments
-             WHERE tenant_id = $1 AND academic_year_id = $2 AND status = 'active'
-             GROUP BY class_id, enrollment_date
+             SELECT class_id, entree, count(*) AS nombre FROM inscrits GROUP BY class_id, entree
          ), attendus AS (
              SELECT v.id, sum(x.nombre) AS nombre
              FROM evaluees v
              JOIN effectifs x ON x.class_id = v.class_id
-                  AND x.enrollment_date <= v.evaluation_date
+                  AND x.entree <= v.evaluation_date
              GROUP BY v.id
          ), saisies AS (
              SELECT v.id, count(*) AS nombre
              FROM evaluees v
              JOIN marks m ON m.tenant_id = $1 AND m.evaluation_id = v.id
                   AND (m.score IS NOT NULL OR m.is_absent)
-             JOIN enrollments i ON i.tenant_id = $1 AND i.id = m.enrollment_id
-                  AND i.class_id = v.class_id AND i.status = 'active'
-                  AND i.enrollment_date <= v.evaluation_date
+             JOIN inscrits i ON i.id = m.enrollment_id AND i.class_id = v.class_id
+                  AND i.entree <= v.evaluation_date
              GROUP BY v.id
          ), bilan AS (
              SELECT v.class_id, a.nombre AS attendu, a.nombre - coalesce(s.nombre, 0) AS manque,

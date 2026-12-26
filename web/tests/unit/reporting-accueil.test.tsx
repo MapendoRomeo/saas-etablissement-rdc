@@ -190,6 +190,10 @@ describe("accueil", () => {
     expect(cours).toHaveTextContent("07:30 – 08:20 · Mathématiques");
     expect(cours).toHaveTextContent("1re A · Salle 3");
     expect(cours).toHaveTextContent("Appel à faire");
+    expect(within(cours).getByRole("link")).toHaveAttribute(
+      "href",
+      "/scolarite/presences?moment=cours&class_id=k-1&slot_id=c-1",
+    );
     const classes = screen.getByRole("region", { name: "Mes classes" });
     expect(classes).toHaveTextContent("28 élèves · vous êtes titulaire");
     expect(classes).toHaveTextContent("Appel validé");

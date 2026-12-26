@@ -22,10 +22,13 @@ import { EmptyState } from "@/components/patterns/empty-state";
 import { LigneListe, ListeGroupee } from "@/components/patterns/liste-groupee";
 import { SectionPage } from "@/components/patterns/page";
 import { Statut, type StatusTone } from "@/components/patterns/status-badge";
+import { Button } from "@/components/ui/button";
+import { lienAppelDuCours } from "@/features/attendance/liens";
 import { pluriel } from "@/features/reporting/affichage";
 import { lienSur } from "@/features/reporting/liens";
 import type { EtatAppel, Journee } from "@/features/reporting/types";
 import { formatTime } from "@/lib/format";
+import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 const APPELS: Record<
@@ -87,7 +90,7 @@ function BlocCours({
   repere: string | null;
 }) {
   const aplat = aplatMatiere(seance.subject);
-  const lien = lienSur(`/scolarite/presences?class_id=${seance.class.id}`);
+  const lien = lienSur(lienAppelDuCours(seance.class.id, seance.slot_id));
   const { mot, icone: Icone } = APPELS[seance.attendance];
   const duree = minutes(seance.end_time) - minutes(seance.start_time);
   const cours = (
@@ -135,6 +138,9 @@ function BlocCours({
           </>
         ) : null}
       </p>
+      {seance.replaces ? (
+        <p className="text-small">Remplace {seance.replaces}</p>
+      ) : null}
       <span className="mt-auto inline-flex items-center gap-1.5 pt-2 text-caption font-semibold max-lg:absolute max-lg:top-4 max-lg:right-4 max-lg:pt-0">
         <Icone aria-hidden="true" strokeWidth={2} className="size-4 shrink-0" />
         {mot}
@@ -197,11 +203,20 @@ function CoursDuJour({ cours }: { cours: readonly Cours[] }) {
 
 export function JourneeEnseignant({ journee }: { journee: Journee }) {
   const { courses: cours, classes, evaluations } = journee;
+  const { profiles } = useSession();
   if (classes.length === 0) {
+    // Rien confié, ou tout assuré par un remplaçant : « Mon service » dit lequel des deux.
     return (
       <EmptyState
-        title="Aucune classe ne vous est confiée cette année."
-        description="Vos cours et vos appels apparaîtront ici dès que la direction aura enregistré vos affectations."
+        title="Aucune classe n'est à votre charge aujourd'hui."
+        description="Vos cours et vos appels apparaissent ici dès que la direction vous en confie, ou à la fin d'un remplacement."
+        action={
+          profiles.teacher_id ? (
+            <Button asChild variant="secondary">
+              <Link href="/compte/service">Voir mon service</Link>
+            </Button>
+          ) : undefined
+        }
       />
     );
   }

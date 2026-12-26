@@ -1,6 +1,7 @@
 //! Tableaux de bord, rapports et exports (E-17).
 //!
-//! Le module lit les tables des autres domaines et n'écrit que `export_jobs`.
+//! Le module lit les tables des autres domaines et n'écrit que `export_jobs`, ainsi que
+//! `school_exports` et ses fichiers pour la copie complète d'une école ([`ecole`]).
 //! Les fichiers préparés en arrière-plan sont rangés dans le stockage des
 //! documents.
 //! Les mêmes définitions servent au tableau de bord, aux rapports et aux
@@ -17,9 +18,13 @@ use socle::AppState;
 mod accueil;
 pub mod arriere_plan;
 mod assiduite;
+mod change;
 mod contexte;
 mod csv;
+pub mod ecole;
+mod ecritures;
 mod effectifs;
+mod excel;
 mod export;
 mod finances;
 mod options;
@@ -48,6 +53,30 @@ pub fn routes_avec(fichiers: Fichiers) -> Router<AppState> {
         .route(
             "/api/v1/reports/{report}/exports",
             post(arriere_plan::demander),
+        )
+        .route(
+            "/api/v1/school/data-exports",
+            get(ecole::demandes::lister).post(ecole::demandes::demander),
+        )
+        .route(
+            "/api/v1/school/data-exports/{id}/files/{sequence}/download",
+            get(ecole::demandes::telecharger),
+        )
+        .route(
+            "/api/v1/closed-schools",
+            get(ecole::demandes::ecoles_fermees),
+        )
+        .route(
+            "/api/v1/closed-schools/{tenant_id}/data-exports",
+            get(ecole::demandes::lister_fermee).post(ecole::demandes::demander_fermee),
+        )
+        .route(
+            "/api/v1/closed-schools/{tenant_id}/data-exports/{id}/files/{sequence}/download",
+            get(ecole::demandes::telecharger_fermee),
+        )
+        .route(
+            "/api/v1/platform/tenants/{tenant_id}/data-exports",
+            get(ecole::demandes::suivre_plateforme).post(ecole::demandes::lancer_plateforme),
         )
         .layer(Extension(fichiers))
 }

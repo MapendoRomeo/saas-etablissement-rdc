@@ -3,10 +3,10 @@
 
 use kernel::Devise;
 use kernel::texte::champ_csv;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 
 use crate::contexte::date_fr;
-use crate::rapport::{Cellule, Colonne, Nature, Tableau};
+use crate::rapport::{Cellule, Colonne, Nature, Tableau, decimal_fr, fixer};
 
 const SEPARATEUR: char = ';';
 
@@ -36,8 +36,7 @@ pub fn rendre(tableau: Tableau) -> String {
                 entete.push("Devise".to_string());
                 entete.push(colonne.titre.to_string());
             }
-            (Nature::Pourcentage, _) => entete.push(format!("{} (%)", colonne.titre)),
-            _ => entete.push(colonne.titre.to_string()),
+            _ => entete.push(colonne.titre_exporte()),
         }
     }
     pousser_ligne(
@@ -120,18 +119,17 @@ fn champ(colonne: &Colonne, cellule: &Cellule) -> String {
         // Un nombre produit ici ne peut pas être une formule : il reste un
         // nombre, même négatif.
         Cellule::Entier(nombre) => nombre.to_string(),
-        Cellule::Decimal(nombre) => decimal(*nombre, 2),
+        Cellule::Decimal(nombre) if colonne.nature == Nature::Taux => {
+            nombre.normalize().to_string().replace('.', ",")
+        }
+        Cellule::Decimal(nombre) => decimal_fr(*nombre),
         Cellule::Montant(mineur, devise) => {
-            decimal(Decimal::new(*mineur, devise.exposant()), devise.exposant())
+            let exposant = devise.exposant();
+            fixer(Decimal::new(*mineur, exposant), exposant).replace('.', ",")
         }
         Cellule::Jour(jour) if colonne.nature == Nature::Mois => jour.format("%m/%Y").to_string(),
         Cellule::Jour(jour) => date_fr(*jour),
     }
-}
-
-fn decimal(nombre: Decimal, decimales: u32) -> String {
-    let arrondi = nombre.round_dp_with_strategy(decimales, RoundingStrategy::MidpointAwayFromZero);
-    format!("{arrondi:.precision$}", precision = decimales as usize).replace('.', ",")
 }
 
 #[cfg(test)]
@@ -178,8 +176,8 @@ mod tests {
         assert_eq!(
             csv,
             "\u{FEFF}Mois;Devise;Facturé;Encaissé;Équivalent (USD);Recouvrement (%)\r\n\
-             12/2026;USD;1250,50;;1,00;33,33\r\n\
-             12/2026;CDF;1710000;;1,00;33,33\r\n"
+             12/2026;USD;1250,50;;1,00;33,3\r\n\
+             12/2026;CDF;1710000;;1,00;33,3\r\n"
         );
     }
 
@@ -198,12 +196,27 @@ mod tests {
         );
     }
 
+    /// BR-NOT-10 : une décimale, comme à l'écran et sur le bulletin.
     #[test]
-    fn un_pourcentage_est_arrondi_depuis_sa_valeur_exacte() {
+    fn un_pourcentage_a_une_decimale_arrondie_depuis_sa_valeur_exacte() {
         let mut ligne = vec![mois(), Cellule::Vide, Cellule::Vide, Cellule::Vide];
+        // 94,3459 % : arrondi en deux temps, il deviendrait 94,4.
         ligne.push(Cellule::part(3_988, 4_227));
         let csv = rendre(tableau(vec![ligne]));
-        assert!(csv.ends_with("12/2026;;;;94,35\r\n"), "{csv}");
+        assert!(csv.ends_with("12/2026;;;;94,3\r\n"), "{csv}");
+    }
+
+    #[test]
+    fn un_taux_de_change_garde_ses_decimales() {
+        let taux = Tableau::nouveau(
+            "essai",
+            "Essai",
+            vec![colonne("rate", "Taux", Nature::Taux)],
+            vec![Ligne::nouvelle(vec![Cellule::Decimal(
+                "2847.55000000".parse().expect("taux"),
+            )])],
+        );
+        assert_eq!(rendre(taux), "\u{FEFF}Taux (CDF pour 1 USD)\r\n2847,55\r\n");
     }
 
     #[test]

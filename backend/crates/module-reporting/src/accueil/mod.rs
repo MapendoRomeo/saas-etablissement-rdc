@@ -112,10 +112,10 @@ pub async fn lire(
     let filtres = Filtres::lire(&parametres)?;
     let mut op = acteur.ouvrir_membre(&etat).await?;
     let contexte = Contexte::charger(&mut op, filtres.annee).await?;
-    let (nom, enseignant, famille): (Option<String>, Option<Uuid>, bool) = sqlx::query_as(
+    let (nom, enseignant, famille): (Option<String>, bool, bool) = sqlx::query_as(
         "SELECT (SELECT concat_ws(' ', p.first_name, p.last_name) FROM persons p
                   WHERE p.tenant_id = $1 AND p.user_id = $2),
-                (SELECT t.id FROM persons p
+                EXISTS (SELECT 1 FROM persons p
                    JOIN teachers t ON t.tenant_id = p.tenant_id AND t.person_id = p.id
                   WHERE p.tenant_id = $1 AND p.user_id = $2 AND t.status = 'active'),
                 EXISTS (SELECT 1 FROM membership_role_assignments a
@@ -127,7 +127,7 @@ pub async fn lire(
     .bind(acteur.session.membership_id)
     .fetch_one(&mut *op)
     .await?;
-    let vue = Vue::choisir(&op, enseignant.is_some(), famille);
+    let vue = Vue::choisir(&op, enseignant, famille);
 
     let mut corps = json!({
         "view": vue.code(),
@@ -153,10 +153,8 @@ pub async fn lire(
         if vue == Vue::Finances && portees.paiements {
             corps["cash"] = mesures.caisse(&mut op, &contexte).await?;
         }
-        if let Some(enseignant) = enseignant
-            && contexte.annee_en_cours()
-        {
-            corps["day"] = journee::lire(&mut op, &contexte, enseignant).await?;
+        if enseignant && contexte.annee_en_cours() {
+            corps["day"] = journee::lire(&mut op, &contexte).await?;
         }
     }
     op.valider().await?;

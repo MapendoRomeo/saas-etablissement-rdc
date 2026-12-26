@@ -1,34 +1,37 @@
 //! Finances bi-devises (FR-RPT-005) : facturé, encaissé, reste dû, dépenses.
 //!
 //! Chaque montant reste dans sa devise. La seule addition entre devises porte
-//! sur les équivalents figés à l'opération (`base_amount_minor`) : aucun taux
-//! n'est appliqué ici (modèle de domaine § 9.1).
+//! sur les équivalents figés à l'opération (`base_amount_minor`), et le taux
+//! moyen qui en résulte est écrit à côté (modèle de domaine § 9.1).
 
 use std::collections::BTreeMap;
 
 use chrono::{Datelike, Days, NaiveDate};
+use rust_decimal::Decimal;
 use socle::{ErreurApi, Operation};
 use uuid::Uuid;
 
+use crate::change::{self, Conversion, Converti, Reference, taux_en_francs};
 use crate::contexte::{Contexte, Filtres, Portee, date_fr};
+use crate::ecritures;
 use crate::rapport::{Cellule, Ligne, Nature, Rapport, Tableau, colonne};
 
 /// Ce que l'acteur peut voir : l'encaissement se lit par élève donc par
 /// classe ; une dépense n'a pas de classe et demande un accès complet.
-struct Acces {
-    factures: Portee,
-    paiements: Portee,
-    depenses: bool,
+pub struct Acces {
+    pub factures: Portee,
+    pub paiements: Portee,
+    pub depenses: bool,
 }
 
 /// Paramètres communs aux requêtes, calculés une fois.
-struct Cadre<'a> {
-    tenant_id: Uuid,
-    contexte: &'a Contexte,
-    du: NaiveDate,
-    au: NaiveDate,
-    devise: Option<&'static str>,
-    mode: Option<Uuid>,
+pub struct Cadre<'a> {
+    pub tenant_id: Uuid,
+    pub contexte: &'a Contexte,
+    pub du: NaiveDate,
+    pub au: NaiveDate,
+    pub devise: Option<&'static str>,
+    pub mode: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -64,15 +67,31 @@ impl Flux {
     fn net_base(self) -> i64 {
         self.encaisse_base - self.rembourse_base - self.depense_base
     }
+
+    /// Ce que ces opérations ont converti, tous sens confondus.
+    fn conversion(self, devise: &str, base: &str) -> Conversion {
+        Conversion::nouvelle(
+            self.encaisse + self.rembourse + self.depense,
+            devise,
+            self.encaisse_base + self.rembourse_base + self.depense_base,
+            base,
+        )
+    }
 }
 
-type LigneFlux = (NaiveDate, String, String, i64, i64, i64, i64, i64);
+/// Par (mois, devise, devise de référence figée).
+type FluxMensuels = BTreeMap<(NaiveDate, String, String), Flux>;
+/// Encaissé, remboursé, dépensé dans l'autre devise, par devise de référence.
+type Convertis = BTreeMap<String, [Converti; 3]>;
 
+/// `liste` : code du tableau demandé à l'export ; une liste ligne à ligne n'est
+/// calculée que si c'est elle, avec `limite` lignes au plus.
 pub async fn construire(
     op: &mut Operation<'_>,
     contexte: &Contexte,
     filtres: &Filtres,
-    listes: bool,
+    liste: Option<&str>,
+    limite: i64,
 ) -> Result<Rapport, ErreurApi> {
     let factures = Portee::classes_entieres(&op.perimetre("invoice.read").await?);
     let paiements = Portee::classes_entieres(&op.perimetre("payment.read").await?);
@@ -96,7 +115,7 @@ pub async fn construire(
         depenses: depenses_permises && filtres.classe.is_none() && filtres.mode_paiement.is_none(),
     };
 
-    let flux = flux_mensuels(op, &cadre, &acces).await?;
+    let (flux, convertis) = flux_mensuels(op, &cadre, &acces).await?;
     let mut par_devise: BTreeMap<String, Flux> = BTreeMap::new();
     let mut par_base: BTreeMap<String, Flux> = BTreeMap::new();
     for ((_, devise, base), flux) in &flux {
@@ -110,19 +129,38 @@ pub async fn construire(
         synthese(&par_devise, acces.depenses),
         par_mois(&flux, acces.depenses),
         equivalents(&flux, &par_base, acces.depenses),
-        par_mode(op, &cadre, &acces).await?,
     ];
+    let mut avis = Vec::new();
+    if !convertis.is_empty() {
+        let reference = Reference::charger(op, contexte, au).await?;
+        for (base, natures) in convertis {
+            let Ok(base) = base.parse() else { continue };
+            let [encaisse, rembourse, depense] = natures;
+            let natures = [
+                ("Encaissé", encaisse),
+                ("Remboursé", rembourse),
+                ("Dépensé", depense),
+            ];
+            if let Some((tableau, phrase)) = change::ecarts(natures, base, reference.as_ref()) {
+                tableaux.push(tableau);
+                avis.extend(phrase);
+            }
+        }
+    }
+    tableaux.push(par_mode(op, &cadre, &acces).await?);
     if filtres.mode_paiement.is_none() {
+        tableaux.push(remises(op, &cadre, &acces).await?);
+        tableaux.push(situation(op, &cadre, &acces).await?);
         tableaux.push(par_classe(op, &cadre, &acces).await?);
     }
     tableaux.retain(|tableau| !tableau.lignes.is_empty());
     let annules = paiements_annules(op, &cadre, &acces).await?;
-    if listes {
-        tableaux.push(journal(op, &cadre, &acces).await?);
+    if let Some(code) = liste {
+        tableaux.extend(ecritures::lister(op, &cadre, &acces, code, limite).await?);
     }
 
     let mut lisibles = vec![match (filtres.du, filtres.au) {
-        (None, None) => format!("Année {}, à ce jour", contexte.annee_nom),
+        (None, None) => "À ce jour".to_string(),
         (Some(du), None) => format!("Depuis le {}", date_fr(du)),
         (None, Some(au)) => format!("Jusqu'au {}", date_fr(au)),
         (Some(du), Some(au)) => format!("Du {} au {}", date_fr(du), date_fr(au)),
@@ -130,7 +168,6 @@ pub async fn construire(
     lisibles.extend(nom_classe.map(|nom| format!("Classe : {nom}")));
     lisibles.extend(nom_mode.map(|nom| format!("Mode : {nom}")));
     lisibles.extend(cadre.devise.map(|code| format!("Devise : {code}")));
-    let mut avis = Vec::new();
     if tableaux.is_empty() {
         avis.push("Aucune opération dans cet intervalle.".to_string());
     }
@@ -154,7 +191,7 @@ pub async fn construire(
         titre: "Finances",
         filtres: lisibles,
         tableaux,
-        listes: vec![("payments", "Journal des encaissements")],
+        listes: ecritures::proposees(&acces, filtres.mode_paiement.is_some()),
         definitions: definitions(&contexte.devise_base),
         avis,
     })
@@ -172,7 +209,7 @@ fn intervalle(contexte: &Contexte, filtres: &Filtres) -> (NaiveDate, NaiveDate) 
 }
 
 fn definitions(base: &str) -> Vec<(&'static str, String)> {
-    vec![
+    let mut definitions = vec![
         (
             "Facturé",
             "Total des factures émises dans l'intervalle, remises déduites, factures annulées \
@@ -212,7 +249,28 @@ fn definitions(base: &str) -> Vec<(&'static str, String)> {
                  jamais recalculée."
             ),
         ),
-    ]
+    ];
+    definitions.extend(change::definitions());
+    definitions.extend([
+        (
+            "Paiement partiel",
+            "La facture qu'il règle garde un reste dû à ce jour.".to_string(),
+        ),
+        (
+            "Avance",
+            "Argent déjà versé par une famille et pas encore affecté à une facture. Il n'est \
+             pas déduit du reste dû."
+                .to_string(),
+        ),
+        (
+            "Arriérés",
+            "Échéances passées et non réglées à ce jour, pour l'année affichée ; tout le reste \
+             dû, pour les années précédentes. Une facture payée en partie et en retard figure \
+             aux deux lignes."
+                .to_string(),
+        ),
+    ]);
+    definitions
 }
 
 async fn nom_du_mode(
@@ -231,19 +289,33 @@ async fn nom_du_mode(
         .ok_or_else(|| ErreurApi::introuvable("Mode de paiement introuvable."))
 }
 
-/// Flux par (mois, devise, devise de référence figée). Une facture n'a pas
-/// d'équivalent : sa devise de référence est vide.
+/// Flux mensuels, et ce qu'ils ont converti. Une facture n'a pas d'équivalent :
+/// sa devise de référence est vide.
 async fn flux_mensuels(
     op: &mut Operation<'_>,
     cadre: &Cadre<'_>,
     acces: &Acces,
-) -> Result<BTreeMap<(NaiveDate, String, String), Flux>, ErreurApi> {
-    let mut flux: BTreeMap<(NaiveDate, String, String), Flux> = BTreeMap::new();
-    // Colonnes : mois, devise, référence, montant, équivalent, reste dû, avoirs, nature.
-    let lignes: Vec<LigneFlux> = sqlx::query_as(
+) -> Result<(FluxMensuels, Convertis), ErreurApi> {
+    /// Mois, devise, référence, montant, équivalent, reste dû, avoirs, nature,
+    /// taux le plus bas et le plus haut.
+    type LigneFlux = (
+        NaiveDate,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<Decimal>,
+        Option<Decimal>,
+    );
+    let mut flux = FluxMensuels::new();
+    let mut convertis = Convertis::new();
+    let lignes: Vec<LigneFlux> = sqlx::query_as(concat!(
         "SELECT date_trunc('month', i.issue_date)::date, i.currency, '',
                 sum(i.total_minor)::bigint, 0::bigint, sum(i.balance_minor)::bigint,
-                sum(i.credited_minor)::bigint, 1::bigint
+                sum(i.credited_minor)::bigint, 1::bigint, NULL::numeric, NULL::numeric
          FROM invoices i
          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
          WHERE i.tenant_id = $1 AND i.academic_year_id = $2
@@ -254,8 +326,13 @@ async fn flux_mensuels(
          UNION ALL
          SELECT date_trunc('month', p.paid_at AT TIME ZONE $12)::date, p.currency, p.base_currency,
                 sum(p.amount_minor)::bigint, sum(p.base_amount_minor)::bigint, 0::bigint,
-                0::bigint, 2::bigint
+                0::bigint, 2::bigint, min(",
+        taux_en_francs!("x"),
+        "), max(",
+        taux_en_francs!("x"),
+        ")
          FROM payments p
+         LEFT JOIN exchange_rates x ON x.tenant_id = p.tenant_id AND x.id = p.exchange_rate_id
          WHERE p.tenant_id = $1 AND p.academic_year_id = $2 AND p.status = 'validated'
            AND p.paid_at >= ($3::date::timestamp AT TIME ZONE $12)
            AND p.paid_at < (($4::date + 1)::timestamp AT TIME ZONE $12)
@@ -269,9 +346,14 @@ async fn flux_mensuels(
          UNION ALL
          SELECT date_trunc('month', r.paid_at AT TIME ZONE $12)::date, r.currency, p.base_currency,
                 sum(r.amount_minor)::bigint, sum(r.base_amount_minor)::bigint, 0::bigint,
-                0::bigint, 3::bigint
+                0::bigint, 3::bigint, min(",
+        taux_en_francs!("x"),
+        "), max(",
+        taux_en_francs!("x"),
+        ")
          FROM refunds r
          JOIN payments p ON p.tenant_id = r.tenant_id AND p.id = r.payment_id
+         LEFT JOIN exchange_rates x ON x.tenant_id = r.tenant_id AND x.id = r.exchange_rate_id
          WHERE r.tenant_id = $1 AND p.academic_year_id = $2 AND r.status = 'paid'
            AND r.paid_at >= ($3::date::timestamp AT TIME ZONE $12)
            AND r.paid_at < (($4::date + 1)::timestamp AT TIME ZONE $12)
@@ -285,14 +367,19 @@ async fn flux_mensuels(
          UNION ALL
          SELECT date_trunc('month', d.paid_at AT TIME ZONE $12)::date, d.currency, $13,
                 sum(d.amount_minor)::bigint, sum(d.base_amount_minor)::bigint, 0::bigint,
-                0::bigint, 4::bigint
+                0::bigint, 4::bigint, min(",
+        taux_en_francs!("x"),
+        "), max(",
+        taux_en_francs!("x"),
+        ")
          FROM expenses d
+         LEFT JOIN exchange_rates x ON x.tenant_id = d.tenant_id AND x.id = d.exchange_rate_id
          WHERE $11 AND d.tenant_id = $1 AND d.academic_year_id = $2 AND d.status = 'paid'
            AND d.paid_at >= ($3::date::timestamp AT TIME ZONE $12)
            AND d.paid_at < (($4::date + 1)::timestamp AT TIME ZONE $12)
            AND ($9::text IS NULL OR d.currency = $9)
-         GROUP BY 1, 2",
-    )
+         GROUP BY 1, 2"
+    ))
     .bind(cadre.tenant_id)
     .bind(cadre.contexte.annee_id)
     .bind(cadre.du)
@@ -308,7 +395,21 @@ async fn flux_mensuels(
     .bind(&cadre.contexte.devise_base)
     .fetch_all(&mut **op)
     .await?;
-    for (mois, devise, base, montant, equivalent, reste_du, avoir, nature) in lignes {
+    for (mois, devise, base, montant, equivalent, reste_du, avoir, nature, bas, haut) in lignes {
+        // Un remboursement ou une dépense sort de la caisse : il se compte en moins.
+        let (rang, signe) = match nature {
+            2 => (0, 1),
+            3 => (1, -1),
+            _ => (2, -1),
+        };
+        if nature > 1 && devise != base {
+            convertis.entry(base.clone()).or_default()[rang].cumuler(Converti {
+                montant: signe * montant,
+                equivalent: signe * equivalent,
+                bas,
+                haut,
+            });
+        }
         let ajout = match nature {
             1 => Flux {
                 facture: montant,
@@ -334,7 +435,7 @@ async fn flux_mensuels(
         };
         flux.entry((mois, devise, base)).or_default().cumuler(ajout);
     }
-    Ok(flux)
+    Ok((flux, convertis))
 }
 
 fn synthese(par_devise: &BTreeMap<String, Flux>, depenses: bool) -> Tableau {
@@ -373,7 +474,7 @@ fn synthese(par_devise: &BTreeMap<String, Flux>, depenses: bool) -> Tableau {
     Tableau::nouveau("summary", "Synthèse par devise", colonnes, lignes)
 }
 
-fn par_mois(flux: &BTreeMap<(NaiveDate, String, String), Flux>, depenses: bool) -> Tableau {
+fn par_mois(flux: &FluxMensuels, depenses: bool) -> Tableau {
     let mut mois: BTreeMap<(NaiveDate, String), Flux> = BTreeMap::new();
     for ((jour, devise, _), valeurs) in flux {
         mois.entry((*jour, devise.clone()))
@@ -409,17 +510,19 @@ fn par_mois(flux: &BTreeMap<(NaiveDate, String, String), Flux>, depenses: bool) 
 
 /// Vue consolidée : seulement des équivalents déjà figés, par devise de
 /// référence (elle a pu changer au cours de la vie de l'établissement).
-fn equivalents(
-    flux: &BTreeMap<(NaiveDate, String, String), Flux>,
-    par_base: &BTreeMap<String, Flux>,
-    depenses: bool,
-) -> Tableau {
-    let mut mois: BTreeMap<(NaiveDate, String), Flux> = BTreeMap::new();
-    for ((jour, _, base), valeurs) in flux {
+fn equivalents(flux: &FluxMensuels, par_base: &BTreeMap<String, Flux>, depenses: bool) -> Tableau {
+    let mut mois: BTreeMap<(NaiveDate, String), (Flux, Conversion)> = BTreeMap::new();
+    let mut conversions: BTreeMap<String, Conversion> = BTreeMap::new();
+    for ((jour, devise, base), valeurs) in flux {
         if !base.is_empty() {
-            mois.entry((*jour, base.clone()))
+            let conversion = valeurs.conversion(devise, base);
+            let (cumul, converti) = mois.entry((*jour, base.clone())).or_default();
+            cumul.cumuler(*valeurs);
+            converti.cumuler(conversion);
+            conversions
+                .entry(base.clone())
                 .or_default()
-                .cumuler(*valeurs);
+                .cumuler(conversion);
         }
     }
     let mut colonnes = vec![
@@ -431,7 +534,8 @@ fn equivalents(
         colonnes.push(colonne("expenses", "Dépenses", Nature::Montant));
         colonnes.push(colonne("net", "Solde", Nature::Montant));
     }
-    let cellules = |premiere: Cellule, flux: &Flux, base: &str| {
+    colonnes.push(colonne("average_rate", "Taux moyen", Nature::Taux));
+    let cellules = |premiere: Cellule, flux: &Flux, conversion: Conversion, base: &str| {
         let mut cellules = vec![
             premiere,
             Cellule::montant(flux.encaisse_base, base),
@@ -441,15 +545,21 @@ fn equivalents(
             cellules.push(Cellule::montant(flux.depense_base, base));
             cellules.push(Cellule::montant(flux.net_base(), base));
         }
+        cellules.push(conversion.taux_moyen().into());
         Ligne::nouvelle(cellules)
     };
     let lignes = mois
         .iter()
-        .map(|((jour, base), flux)| cellules(Cellule::Jour(*jour), flux, base))
+        .map(|((jour, base), (flux, conversion))| {
+            cellules(Cellule::Jour(*jour), flux, *conversion, base)
+        })
         .collect();
     let totaux = par_base
         .iter()
-        .map(|(base, flux)| cellules(Cellule::texte("Total général"), flux, base))
+        .map(|(base, flux)| {
+            let conversion = conversions.get(base).copied().unwrap_or_default();
+            cellules(Cellule::texte("Total général"), flux, conversion, base)
+        })
         .collect();
     let tableau = Tableau::nouveau(
         "equivalents",
@@ -506,10 +616,12 @@ async fn par_mode(
     let lignes = modes
         .into_iter()
         .map(|(mode, devise, base, nombre, montant, equivalent)| {
+            let conversion = Conversion::nouvelle(montant, &devise, equivalent, &base);
             Ligne::nouvelle(vec![
                 Cellule::Texte(mode),
                 Cellule::Entier(nombre),
                 Cellule::montant(montant, &devise),
+                conversion.taux_moyen().into(),
                 Cellule::montant(equivalent, &base),
             ])
         })
@@ -521,7 +633,197 @@ async fn par_mode(
             colonne("method", "Mode", Nature::Texte),
             colonne("count", "Paiements", Nature::Entier),
             colonne("collected", "Encaissé", Nature::Montant),
+            colonne("average_rate", "Taux moyen", Nature::Taux),
             colonne("equivalent", "Équivalent", Nature::Montant),
+        ],
+        lignes,
+    ))
+}
+
+/// Remises des factures émises dans l'intervalle, par nature : ce que l'école
+/// accorde, et à quel titre.
+async fn remises(
+    op: &mut Operation<'_>,
+    cadre: &Cadre<'_>,
+    acces: &Acces,
+) -> Result<Tableau, ErreurApi> {
+    let remises: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT d.nature, i.currency, count(DISTINCT i.student_id), count(DISTINCT i.id),
+                sum(r.amount_minor)::bigint
+         FROM invoice_line_discounts r
+         JOIN discounts d ON d.tenant_id = r.tenant_id AND d.id = r.discount_id
+         JOIN invoices i ON i.tenant_id = r.tenant_id AND i.id = r.invoice_id
+         JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+         WHERE r.tenant_id = $1 AND i.academic_year_id = $2
+           AND i.status IN ('issued', 'partially_paid', 'paid')
+           AND i.issue_date BETWEEN $3 AND $4 AND ($5 OR e.class_id = ANY($6))
+           AND ($7::text IS NULL OR i.currency = $7)
+         GROUP BY d.nature, i.currency
+         ORDER BY array_position(ARRAY['reduction', 'exemption', 'scholarship'], d.nature),
+                  i.currency DESC",
+    )
+    .bind(cadre.tenant_id)
+    .bind(cadre.contexte.annee_id)
+    .bind(cadre.du)
+    .bind(cadre.au)
+    .bind(acces.factures.tout)
+    .bind(&acces.factures.classes)
+    .bind(cadre.devise)
+    .fetch_all(&mut **op)
+    .await?;
+    let lignes = remises
+        .into_iter()
+        .map(|(nature, devise, eleves, factures, montant)| {
+            Ligne::nouvelle(vec![
+                Cellule::texte(match nature.as_str() {
+                    "exemption" => "Exonérations",
+                    "scholarship" => "Bourses",
+                    _ => "Réductions",
+                }),
+                Cellule::Entier(eleves),
+                Cellule::Entier(factures),
+                Cellule::montant(montant, &devise),
+            ])
+        })
+        .collect();
+    Ok(Tableau::nouveau(
+        "discounts",
+        "Remises par nature",
+        vec![
+            colonne("nature", "Nature", Nature::Texte),
+            colonne("students", "Élèves", Nature::Entier),
+            colonne("invoices", "Factures", Nature::Entier),
+            colonne("discounted", "Déjà déduit du facturé", Nature::Montant),
+        ],
+        lignes,
+    ))
+}
+
+/// Ce que les familles doivent ou ont payé d'avance (FR-FIN-022). Les deux
+/// premières lignes suivent l'intervalle, comme le recouvrement par classe ; une
+/// dette d'une année passée et une avance se lisent à ce jour.
+async fn situation(
+    op: &mut Operation<'_>,
+    cadre: &Cadre<'_>,
+    acces: &Acces,
+) -> Result<Tableau, ErreurApi> {
+    /// Nature, devise, élèves, factures, réglé, reste dû, avance.
+    type Situation = (i64, String, i64, i64, i64, i64, i64);
+    let situations: Vec<Situation> = sqlx::query_as(
+        "WITH factures AS (
+             SELECT i.id, i.student_id, i.currency, i.status, i.paid_minor, i.balance_minor
+             FROM invoices i
+             JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+             WHERE i.tenant_id = $1 AND i.academic_year_id = $2
+               AND i.status IN ('issued', 'partially_paid')
+               AND i.issue_date BETWEEN $3 AND $4 AND ($5 OR e.class_id = ANY($6))
+               AND ($7::text IS NULL OR i.currency = $7)
+         )
+         SELECT 1::bigint, f.currency, count(DISTINCT f.student_id), count(*),
+                sum(f.paid_minor)::bigint, sum(f.balance_minor)::bigint, 0::bigint
+         FROM factures f WHERE f.status = 'partially_paid'
+         GROUP BY f.currency
+         UNION ALL
+         SELECT 2::bigint, f.currency, count(DISTINCT f.student_id), count(*),
+                sum(f.paid_minor)::bigint, sum(t.retard)::bigint, 0::bigint
+         FROM factures f
+         JOIN (
+             SELECT invoice_id, sum(amount_minor - paid_minor) AS retard
+             FROM echeances_en_vigueur
+             WHERE tenant_id = $1 AND due_date < $8 AND paid_minor < amount_minor
+             GROUP BY invoice_id
+         ) t ON t.invoice_id = f.id
+         GROUP BY f.currency
+         UNION ALL
+         SELECT 3::bigint, i.currency, count(DISTINCT i.student_id), count(*),
+                sum(i.paid_minor)::bigint, sum(i.balance_minor)::bigint, 0::bigint
+         FROM invoices i
+         JOIN academic_years y ON y.tenant_id = i.tenant_id AND y.id = i.academic_year_id
+              AND y.start_date < $9
+         WHERE i.tenant_id = $1 AND i.status IN ('issued', 'partially_paid') AND i.balance_minor > 0
+           AND ($5 OR EXISTS (
+               SELECT 1 FROM enrollments e WHERE e.tenant_id = i.tenant_id
+                 AND e.student_id = i.student_id AND e.academic_year_id = $2
+                 AND e.class_id = ANY($6)))
+           AND ($7::text IS NULL OR i.currency = $7)
+         GROUP BY i.currency
+         UNION ALL
+         SELECT 4::bigint, k.currency, count(DISTINCT k.student_id), 0::bigint, 0::bigint, 0::bigint,
+                sum(k.remaining_minor)::bigint
+         FROM student_credits k
+         WHERE k.tenant_id = $1 AND k.status = 'available' AND k.remaining_minor > 0
+           AND ($10 OR EXISTS (
+               SELECT 1 FROM enrollments e WHERE e.tenant_id = k.tenant_id
+                 AND e.student_id = k.student_id AND e.academic_year_id = $2
+                 AND e.class_id = ANY($11)))
+           AND ($7::text IS NULL OR k.currency = $7)
+         GROUP BY k.currency
+         ORDER BY 1, 2 DESC",
+    )
+    .bind(cadre.tenant_id)
+    .bind(cadre.contexte.annee_id)
+    .bind(cadre.du)
+    .bind(cadre.au)
+    .bind(acces.factures.tout)
+    .bind(&acces.factures.classes)
+    .bind(cadre.devise)
+    .bind(cadre.contexte.aujourdhui)
+    .bind(cadre.contexte.annee_debut)
+    .bind(acces.paiements.tout)
+    .bind(&acces.paiements.classes)
+    .fetch_all(&mut **op)
+    .await?;
+    let lignes = situations
+        .into_iter()
+        .map(|(nature, devise, eleves, factures, regle, reste, avance)| {
+            let montant = |mineur| Cellule::montant(mineur, &devise);
+            let (titre, lien) = match nature {
+                1 => (
+                    "Factures payées en partie".to_string(),
+                    Some("/finances/factures?status=partially_paid"),
+                ),
+                2 => (
+                    format!("Arriérés de {}", cadre.contexte.annee_nom),
+                    Some("/finances/factures?overdue=true"),
+                ),
+                3 => ("Arriérés des années précédentes".to_string(), None),
+                _ => ("Avances des familles".to_string(), None),
+            };
+            let ligne = Ligne::nouvelle(if nature == 4 {
+                vec![
+                    Cellule::Texte(titre),
+                    Cellule::Entier(eleves),
+                    Cellule::Vide,
+                    Cellule::Vide,
+                    Cellule::Vide,
+                    montant(avance),
+                ]
+            } else {
+                vec![
+                    Cellule::Texte(titre),
+                    Cellule::Entier(eleves),
+                    Cellule::Entier(factures),
+                    montant(regle),
+                    montant(reste),
+                    Cellule::Vide,
+                ]
+            });
+            match lien {
+                Some(lien) => ligne.avec_lien(cadre.contexte.lien_web(lien)),
+                None => ligne,
+            }
+        })
+        .collect();
+    Ok(Tableau::nouveau(
+        "standing",
+        "Paiements partiels, arriérés et avances",
+        vec![
+            colonne("kind", "Situation", Nature::Texte),
+            colonne("students", "Élèves", Nature::Entier),
+            colonne("invoices", "Factures", Nature::Entier),
+            colonne("paid", "Déjà réglé", Nature::Montant),
+            colonne("balance", "Reste dû", Nature::Montant),
+            colonne("advance", "Avance disponible", Nature::Montant),
         ],
         lignes,
     ))
@@ -658,97 +960,6 @@ async fn paiements_annules(
     .bind(&cadre.contexte.fuseau)
     .fetch_one(&mut **op)
     .await?)
-}
-
-type LigneJournal = (
-    Uuid,
-    NaiveDate,
-    String,
-    String,
-    Option<String>,
-    String,
-    Option<String>,
-    i64,
-    String,
-    i64,
-    String,
-);
-
-async fn journal(
-    op: &mut Operation<'_>,
-    cadre: &Cadre<'_>,
-    acces: &Acces,
-) -> Result<Tableau, ErreurApi> {
-    let paiements: Vec<LigneJournal> = sqlx::query_as(
-        "SELECT p.id, (p.paid_at AT TIME ZONE $9)::date, p.number,
-                concat_ws(' ', pe.last_name, pe.middle_name, pe.first_name), c.display_name,
-                m.name, p.reference, p.amount_minor, p.currency, p.base_amount_minor,
-                p.base_currency
-         FROM payments p
-         JOIN payment_methods m ON m.tenant_id = p.tenant_id AND m.id = p.payment_method_id
-         JOIN students s ON s.tenant_id = p.tenant_id AND s.id = p.student_id
-         JOIN persons pe ON pe.tenant_id = s.tenant_id AND pe.id = s.person_id
-         LEFT JOIN (
-             SELECT DISTINCT ON (student_id) student_id, class_id FROM enrollments
-             WHERE tenant_id = $1 AND academic_year_id = $2
-             ORDER BY student_id, (status = 'active') DESC, enrollment_date DESC
-         ) e ON e.student_id = p.student_id
-         LEFT JOIN classes c ON c.tenant_id = p.tenant_id AND c.id = e.class_id
-         WHERE p.tenant_id = $1 AND p.academic_year_id = $2 AND p.status = 'validated'
-           AND p.paid_at >= ($3::date::timestamp AT TIME ZONE $9)
-           AND p.paid_at < (($4::date + 1)::timestamp AT TIME ZONE $9)
-           AND ($5 OR EXISTS (
-               SELECT 1 FROM enrollments v WHERE v.tenant_id = p.tenant_id
-                 AND v.student_id = p.student_id AND v.academic_year_id = p.academic_year_id
-                 AND v.class_id = ANY($6)))
-           AND ($7::text IS NULL OR p.currency = $7)
-           AND ($8::uuid IS NULL OR p.payment_method_id = $8)
-         ORDER BY p.paid_at DESC, p.number LIMIT 20001",
-    )
-    .bind(cadre.tenant_id)
-    .bind(cadre.contexte.annee_id)
-    .bind(cadre.du)
-    .bind(cadre.au)
-    .bind(acces.paiements.tout)
-    .bind(&acces.paiements.classes)
-    .bind(cadre.devise)
-    .bind(cadre.mode)
-    .bind(&cadre.contexte.fuseau)
-    .fetch_all(&mut **op)
-    .await?;
-    let lignes = paiements
-        .into_iter()
-        .map(
-            |(id, jour, numero, eleve, classe, mode, reference, montant, devise, eq, base)| {
-                Ligne::nouvelle(vec![
-                    Cellule::Jour(jour),
-                    Cellule::Texte(numero),
-                    Cellule::Texte(eleve),
-                    classe.into(),
-                    Cellule::Texte(mode),
-                    reference.into(),
-                    Cellule::montant(montant, &devise),
-                    Cellule::montant(eq, &base),
-                ])
-                .avec_lien(format!("/finances/paiements/{id}"))
-            },
-        )
-        .collect();
-    Ok(Tableau::nouveau(
-        "payments",
-        "Journal des encaissements",
-        vec![
-            colonne("date", "Date", Nature::Date),
-            colonne("number", "Paiement", Nature::Texte),
-            colonne("student", "Élève", Nature::Texte),
-            colonne("class", "Classe", Nature::Texte),
-            colonne("method", "Mode", Nature::Texte),
-            colonne("reference", "Référence", Nature::Texte),
-            colonne("collected", "Encaissé", Nature::Montant),
-            colonne("equivalent", "Équivalent", Nature::Montant),
-        ],
-        lignes,
-    ))
 }
 
 /// Premier jour du mois d'une date.

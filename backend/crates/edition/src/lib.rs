@@ -1,5 +1,5 @@
 //! Mise en page PDF partagée : bulletins, reçus, factures, fiches de paie,
-//! rapports.
+//! rapports. Classeurs Excel des mêmes tableaux : [`Classeur`].
 //!
 //! Un [`Document`] s'écrit de haut en bas, en millimètres. Une page s'ajoute
 //! quand la place manque ; un [`Tableau`] répète son en-tête et ne coupe
@@ -48,12 +48,16 @@
 //! aux connexions lentes. Tous les caractères français sont couverts ; un
 //! caractère hors de Windows-1252 est ramené à sa lettre de base.
 
+mod archive;
+mod classeur;
 mod document;
 mod image;
 mod police;
 mod style;
 mod tableau;
 
+pub use archive::{Archive, Contenu};
+pub use classeur::{Classeur, Entete, TYPE_CLASSEUR, Valeur};
 pub use document::{Bloc, Cadre, Document, IdImage};
 pub use image::{ErreurImage, Image};
 pub use style::{Alignement, Format, Marges, Style};
