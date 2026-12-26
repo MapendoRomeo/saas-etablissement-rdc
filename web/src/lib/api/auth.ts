@@ -10,6 +10,8 @@
  * brut du serveur n'est jamais affiché.
  */
 
+import { identiteProuvee } from "@/lib/session/inactivite";
+
 /** Route BFF same-origin de connexion (relais `route.ts`). */
 export const ROUTE_BFF_CONNEXION = "/api/auth/login";
 
@@ -48,6 +50,15 @@ export const ROUTE_BFF_MFA_CONFIRMATION = "/api/auth/mfa/confirm";
 /** Route BFF same-origin de vérification du second facteur (US-02-08). */
 export const ROUTE_BFF_MFA_VERIFICATION = "/api/auth/mfa/verify";
 
+/** Route BFF same-origin de renouvellement des codes de secours (US-02-08). */
+export const ROUTE_BFF_MFA_CODES = "/api/auth/mfa/recovery-codes";
+
+/** Route BFF same-origin du lien de remplacement envoyé par le support. */
+export const ROUTE_BFF_MFA_REMPLACEMENT = "/api/auth/mfa/replacement";
+
+/** Route BFF same-origin du changement de mot de passe depuis une session. */
+export const ROUTE_BFF_CHANGEMENT_MOT_DE_PASSE = "/api/auth/change-password";
+
 /** Route BFF same-origin de réauthentification (step-up) (US-02-08). */
 export const ROUTE_BFF_STEP_UP = "/api/auth/step-up";
 
@@ -56,6 +67,11 @@ export type AppartenanceActive = {
   membership_id: string;
   tenant_id: string;
   tenant_name: string;
+  /** Noms des rôles tenus dans cette école. */
+  roles?: string[];
+  is_owner?: boolean;
+  /** Dernière ouverture de cette école, sur n'importe quel appareil. */
+  last_opened_at?: string;
 };
 
 /** Connexion réussie exigeant le choix d'un établissement (plusieurs
@@ -170,6 +186,13 @@ function normaliserAppartenance(
     membership_id: valeur.membership_id,
     tenant_id: valeur.tenant_id,
     tenant_name: valeur.tenant_name,
+    ...(Array.isArray(valeur.roles)
+      ? { roles: valeur.roles.filter((nom) => typeof nom === "string") }
+      : {}),
+    ...(valeur.is_owner === true ? { is_owner: true } : {}),
+    ...(typeof valeur.last_opened_at === "string"
+      ? { last_opened_at: valeur.last_opened_at }
+      : {}),
   };
 }
 
@@ -272,6 +295,18 @@ function normaliserConnexion(corps: unknown): ConnexionReussie | null {
   return null;
 }
 
+/**
+ * Réponse à une preuve d'identité (mot de passe, second facteur) : l'écran de cette
+ * personne peut s'ouvrir. Une bascule d'école n'en est pas une.
+ */
+function connexionProuvee(corps: unknown): ConnexionReussie | null {
+  const connexion = normaliserConnexion(corps);
+  if (connexion && "selection_required" in connexion) {
+    identiteProuvee(connexion.user_id);
+  }
+  return connexion;
+}
+
 function normaliserSessionCourante(
   corps: unknown,
 ): SessionCourante | null {
@@ -358,7 +393,7 @@ export async function connecter(
   const corps = await lireCorpsJson(reponse);
 
   if (reponse.ok) {
-    const connexion = normaliserConnexion(corps);
+    const connexion = connexionProuvee(corps);
     if (connexion) {
       return { ok: true, donnees: connexion };
     }
@@ -662,6 +697,36 @@ export async function reinitialiserMotDePasse(
   return resultatEchecSimple(reponse, corps);
 }
 
+export type ResultatChangementMotDePasse =
+  | { ok: true; sessionsRevoked: number }
+  | EchecAppel;
+
+/**
+ * Change le mot de passe du compte connecté (FR-AUTH-005). Ses autres sessions se
+ * ferment, celle-ci continue. `401 STEP_UP_REQUIRED` si le compte a un second
+ * facteur et qu'aucun code ne vient d'être donné.
+ */
+export async function changerMotDePasse(
+  actuel: string,
+  nouveau: string,
+): Promise<ResultatChangementMotDePasse> {
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_CHANGEMENT_MOT_DE_PASSE, {
+      current_password: actuel,
+      new_password: nouveau,
+    });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+  const corps = await lireCorpsJson(reponse);
+  if (!reponse.ok) return resultatEchec(reponse, corps);
+  const { changed, sessions_revoked: fermees } = objetJson(corps);
+  return changed === true && typeof fermees === "number"
+    ? { ok: true, sessionsRevoked: fermees }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
+}
+
 // ---------------------------------------------------------------------------
 // Authentification multifacteur TOTP et step-up (US-02-08, UX-AUTH-03/04/09)
 // ---------------------------------------------------------------------------
@@ -703,6 +768,12 @@ export type ResultatConfirmationMfa =
 /** Fruit de la vérification du second facteur : session ouverte ou choix
  * d'établissement (le cas échéant). */
 export type SessionVerifiee = ConnexionMultiEtablissements | SessionOuverte;
+
+export type ResultatCodesSecours = { ok: true; codes: string[] } | EchecAppel;
+
+export type ResultatLienRemplacement =
+  | { ok: true; donnees: ConnexionEnrolementMfaRequis }
+  | EchecAppel;
 
 export type ResultatVerificationMfa =
   | { ok: true; donnees: SessionVerifiee }
@@ -791,13 +862,18 @@ export async function chargerEtatMfa(): Promise<ResultatEtatMfa> {
  * Démarre l'enrôlement MFA : renvoie la clé manuelle Base32 et l'URI
  * `otpauth://` à scanner. L'identité provient du cookie de session (compte
  * connecté) ou, à la connexion d'un rôle sensible, du ticket d'enrôlement.
+ * `remplacer` : le compte a déjà un second facteur, qui sert jusqu'à la
+ * confirmation du nouveau. Un ticket dit lui-même s'il remplace.
  */
 export async function demarrerEnrolementMfa(
   enrollmentTicket?: string,
+  remplacer = false,
 ): Promise<ResultatEnrolementMfa> {
-  const corpsRequete: Record<string, string> = {};
+  const corpsRequete: Record<string, string | boolean> = {};
   if (enrollmentTicket) {
     corpsRequete.enrollment_ticket = enrollmentTicket;
+  } else if (remplacer) {
+    corpsRequete.replace = true;
   }
 
   let reponse: Response;
@@ -842,10 +918,13 @@ export async function demarrerEnrolementMfa(
 export async function confirmerEnrolementMfa(
   code: string,
   enrollmentTicket?: string,
+  remplacer = false,
 ): Promise<ResultatConfirmationMfa> {
-  const corpsRequete: Record<string, string> = { code };
+  const corpsRequete: Record<string, string | boolean> = { code };
   if (enrollmentTicket) {
     corpsRequete.enrollment_ticket = enrollmentTicket;
+  } else if (remplacer) {
+    corpsRequete.replace = true;
   }
 
   let reponse: Response;
@@ -870,7 +949,7 @@ export async function confirmerEnrolementMfa(
       return { ok: false, code: "INTERNAL_ERROR", details: [] };
     }
     if (typeof donnees.selection_required === "boolean") {
-      const connexion = normaliserConnexion(corps);
+      const connexion = connexionProuvee(corps);
       if (!connexion || !estSessionVerifiee(connexion)) {
         return { ok: false, code: "INTERNAL_ERROR", details: [] };
       }
@@ -888,6 +967,55 @@ export async function confirmerEnrolementMfa(
     };
   }
   return resultatEchec(reponse, corps);
+}
+
+function estListeCodes(valeur: unknown): valeur is string[] {
+  return (
+    Array.isArray(valeur) &&
+    valeur.length > 0 &&
+    valeur.every((code) => typeof code === "string" && code.trim() !== "")
+  );
+}
+
+/**
+ * Crée dix nouveaux codes de secours, montrés une seule fois ; les anciens ne
+ * servent plus. `401 STEP_UP_REQUIRED` sans identité confirmée par un code.
+ */
+export async function renouvelerCodesSecours(): Promise<ResultatCodesSecours> {
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_MFA_CODES, {});
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+  const corps = await lireCorpsJson(reponse);
+  if (!reponse.ok) return resultatEchec(reponse, corps);
+  const codes = objetJson(corps).recovery_codes;
+  return estListeCodes(codes)
+    ? { ok: true, codes }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
+}
+
+/**
+ * Ouvre, avec le mot de passe, le lien envoyé par le support : rend le ticket court
+ * qui permet d'activer un nouveau second facteur, sans ouvrir de session.
+ */
+export async function ouvrirLienRemplacement(
+  token: string,
+  password: string,
+): Promise<ResultatLienRemplacement> {
+  let reponse: Response;
+  try {
+    reponse = await posterJson(ROUTE_BFF_MFA_REMPLACEMENT, { token, password });
+  } catch {
+    return { ok: false, code: "NETWORK_ERROR", details: [] };
+  }
+  const corps = await lireCorpsJson(reponse);
+  if (!reponse.ok) return resultatEchec(reponse, corps);
+  const connexion = connexionProuvee(corps);
+  return connexion && "mfa_enrollment_ticket" in connexion
+    ? { ok: true, donnees: connexion }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
 }
 
 /**
@@ -912,7 +1040,7 @@ export async function verifierMfa(
 
   const corps = await lireCorpsJson(reponse);
   if (reponse.ok) {
-    const connexion = normaliserConnexion(corps);
+    const connexion = connexionProuvee(corps);
     if (connexion && estSessionVerifiee(connexion)) {
       return { ok: true, donnees: connexion };
     }

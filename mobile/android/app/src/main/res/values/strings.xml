@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SaaS Établissement</string>
-    <string name="accueil_titre">SaaS de gestion d\'établissements scolaires</string>
-    <string name="accueil_description">Le socle Android est en place (sprint S1 — EN-01-01). Les parcours mobiles seront livrés au fil des sprints.</string>
+    <string name="canal_synchro">Envoi des saisies</string>
+    <string name="canal_synchro_description">Signale les saisies que le serveur a refusées.</string>
 </resources>

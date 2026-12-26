@@ -212,6 +212,16 @@ impl RedisConfig {
     }
 }
 
+/// Vérifie que Redis répond, authentifié comme le reste de l'API.
+pub async fn verifier(url: &str) -> Result<(), RedisError> {
+    match RedisConfig::depuis_url(url)?.executer(&[b"PING"]).await? {
+        Reponse::Simple(reponse) if reponse == "PONG" => Ok(()),
+        autre => Err(RedisError::Protocole(format!(
+            "réponse Redis inattendue : {autre:?}"
+        ))),
+    }
+}
+
 /// Encode et envoie une commande RESP2 sous forme de tableau de chaînes binaires.
 async fn envoyer(ecriture: &mut OwnedWriteHalf, args: &[&[u8]]) -> Result<(), RedisError> {
     let mut tampon = Vec::with_capacity(64);

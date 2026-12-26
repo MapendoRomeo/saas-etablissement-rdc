@@ -24,7 +24,7 @@
 | `before_data` | `jsonb` nullable | Valeurs avant modification (objet JSON), `NULL` sans changement d'état |
 | `after_data` | `jsonb` nullable | Valeurs après modification (objet JSON), `NULL` sans changement d'état |
 | `metadata` | `jsonb NOT NULL` | Métadonnées complémentaires (cible, rôle, portée, compteurs…) |
-| `ip_address` | `inet` nullable | Adresse IP cliente validée (en-têtes de proxy de confiance, à défaut pair TCP) |
+| `ip_address` | `inet` nullable | Adresse du visiteur : celle qu'atteste le dernier mandataire de confiance, à défaut pair TCP |
 | `device` | `text` nullable | Libellé d'appareil dérivé de l'agent utilisateur (ex. « Chrome · Windows », « Appareil inconnu »), borné à 128 caractères |
 | `request_id` | `text` nullable | Identifiant de corrélation de la requête (`req_<uuidv7>` ou en-tête `x-request-id` sûr) |
 | `created_at` | `timestamptz NOT NULL` | Horodatage posé par la base (`now()`) |
@@ -36,13 +36,13 @@ type (`jsonb_typeof(...) = 'object'` ou `NULL`) et une bornage de `device`
 
 ## 2. Écriture centralisée et contexte de requête
 
-- Le middleware `observe` (`backend/crates/api/src/observability.rs`) enrichit
-  `RequestContext` avec l'adresse IP cliente validée (`appareil_depuis_entetes` :
-  `x-forwarded-for`, puis `x-real-ip`, puis `ConnectInfo` du pair TCP) et le
+- Le middleware `observe` (`backend/crates/socle/src/observability.rs`) enrichit
+  `RequestContext` avec l'adresse IP cliente (`adresse_du_visiteur`,
+  [`garde-fous-reseau.md`](../runbooks/garde-fous-reseau.md) § 2.5) et le
   libellé d'appareil dérivé de l'agent utilisateur (`iam::libelle_appareil`).
   Les logs techniques JSON **ne** reprennent ni l'IP ni l'appareil.
 - Toute écriture d'audit passe par `journal_audit::ecrire_evenement`
-  (`backend/crates/api/src/journal_audit.rs`) : `ContexteAudit::depuis_requete`
+  (`backend/crates/socle/src/journal_audit.rs`) : `ContexteAudit::depuis_requete`
   construit le bornage `tenant_id`, `actor_user_id`, `request_id`, `ip` et
   `appareil` depuis le `RequestContext` ; `EntreeAudit` décrit l'action, la
   ressource, les valeurs avant/après et les métadonnées. Depuis US-18-02,
@@ -80,6 +80,14 @@ Les événements sans changement d'état (connexion, échec d'authentification,
 session, MFA, mot de passe, `iam.privilege_escalation_refused`,
 `iam.user_sessions_revoked`, `audit.exported`) portent `before_data` et
 `after_data` à `NULL` ; leurs détails restent dans `metadata`.
+
+Métadonnées propres aux comptes :
+
+| Action | `metadata`, en plus de l'utilisateur visé |
+|---|---|
+| `iam.invitation_accepted` | `password_set` (le mot de passe saisi est devenu celui du compte), `sessions_revoked`, `mfa_removed` |
+| `iam.email_verified` | `method` = `token` (lien de vérification) ou `invitation` ; avec `invitation`, aussi `sessions_revoked` et `mfa_removed` |
+| `iam.privilege_escalation_refused` | sur le rôle d'un membre, `operation` = `assign` ou `remove` |
 
 ## 3. Masquage des données sensibles
 
@@ -179,7 +187,7 @@ L'export reste plafonné à 5 000 entrées, soumis à `audit.read` et audité
   téléphones, jetons dans les chaînes, récursivité et borne de profondeur,
   conservation des champs utiles (`email_masked`, `role_code`, compteurs),
   construction du contexte et nettoyage/bornage de l'appareil.
-- PostgreSQL (`backend/crates/api/src/audit_tests.rs`,
+- PostgreSQL (`backend/crates/socle/src/audit_tests.rs`,
   `journal_d_audit_complet_masque_indexe_et_append_only_renforce`,
   `#[ignore]` exécuté en CI) : requête HTTP réelle avec `x-forwarded-for`,
   `User-Agent` et `x-request-id` → entrée exposée avec acteur, ressource,
@@ -204,9 +212,9 @@ L'export reste plafonné à 5 000 entrées, soumis à `audit.read` et audité
   indexée par tenant et date.
 - Les événements sans changement d'état conservent `before_data`/`after_data`
   à `NULL` (information dans `metadata`).
-- L'IP provient des en-têtes de proxy (`x-forwarded-for`/`x-real-ip`) ou du
-  pair TCP : elle suppose que le proxy de bord est le seul point d'entrée et
-  qu'il réécrit ces en-têtes.
+- L'adresse vaut ce que valent `API_TRUSTED_PROXY_HOPS` et le réseau devant
+  l'API (conditions au § 2.5 de
+  [`garde-fous-reseau.md`](../runbooks/garde-fous-reseau.md)).
 - La matrice des actions sensibles est livrée par US-18-02
   ([`docs/security/matrice-audit-actions-sensibles.md`](matrice-audit-actions-sensibles.md)) :
   les actions V0 disponibles sont instrumentées et couvertes par un test, les

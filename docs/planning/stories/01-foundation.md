@@ -319,7 +319,7 @@
   normalisation d'e-mail, validation du `role_code`, jeton
   `{tenant_id}.{64 hex}` avec ~244 bits d'entropie et hachage SHA-256 seul
   stocké, 9 tests unitaires) ; endpoints API dans
-  `backend/crates/api/src/iam.rs` montés dans `build_app` :
+  `backend/crates/socle/src/iam.rs` montés dans `build_app` :
   `POST /api/v1/invitations` (contexte appelant intermédiaire
   `x-tenant-id`/`x-user-id` vérifié en base — appartenance `active` et tenant
   `active` —, validation, révocation de l'invitation `pending` antérieure,
@@ -334,7 +334,7 @@
   `iam.invitation_accepted`, `404 INVITATION_INVALID` générique sans fuite pour
   jeton invalide/expiré/utilisé/altéré/d'un autre tenant, non-énumération à la
   création) ; test d'intégration PostgreSQL
-  `backend/crates/api/src/iam_tests.rs` (scénarios : en-têtes absents `401`,
+  `backend/crates/socle/src/iam_tests.rs` (scénarios : en-têtes absents `401`,
   appelant non membre `403`, tenant suspendu `403 TENANT_INACTIVE`, validation
   `422`, création `201` + hachage du jeton + audit sans jeton, mot de passe
   faible `422` sans création de compte, acceptation `200` + hash Argon2id
@@ -377,7 +377,7 @@
   `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
   `backend` exécute les tests PostgreSQL avec `--include-ignored`
   (`iam_tests` et `isolation_tests` sérialisés par
-  `backend/crates/api/src/test_support.rs` pour éviter `XX000 "tuple
+  `backend/crates/socle/src/test_support.rs` pour éviter `XX000 "tuple
   concurrently updated"` lors du provisionnement concurrent).
   **Limites** : contexte appelant par en-têtes `x-tenant-id`/`x-user-id` non
   signés (vérifiés en base : appartenance active et tenant actif) avant la
@@ -419,7 +419,7 @@
   (`backend/crates/iam/src/login.rs` : `login_throttle_key` + préfixe ;
   `password.rs` : `verify_password_or_dummy` avec hachage factice `LazyLock`
   pour égaliser le temps de réponse d'une adresse inconnue) ; handler
-  `backend/crates/api/src/auth.rs` monté dans `build_app` :
+  `backend/crates/socle/src/auth.rs` monté dans `build_app` :
   `POST /api/v1/auth/login` (validation `422` avec `details` `email : …` /
   `password : …`, verrou préalable → `429 TOO_MANY_ATTEMPTS` + `Retry-After`
   audité `rate_limited` sans incrément, vérification Argon2id ou hachage
@@ -433,7 +433,7 @@
   `last_login_at` mis à jour, audit `iam.login_succeeded` par tenant actif,
   compteur supprimé ; tentative sur adresse inconnue sans tenant cible →
   journal structuré `iam_login_failed_sans_tenant` sans PII) ; tests
-  d'intégration PostgreSQL `backend/crates/api/src/auth_tests.rs` (deux
+  d'intégration PostgreSQL `backend/crates/socle/src/auth_tests.rs` (deux
   scénarios `#[ignore]` : vérification des identifiants, non-énumération,
   comptes désactivés, tenants suspendus, multi-établissements, audit, absence
   de privilège direct `app_rw` sur `login_throttles` ; limitation progressive
@@ -475,7 +475,7 @@
   `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
   `backend` exécute les tests PostgreSQL avec `--include-ignored` (`auth_tests`
   sérialisé avec `iam_tests`/`isolation_tests` par
-  `backend/crates/api/src/test_support.rs` via `verrouiller_provisionnement`).
+  `backend/crates/socle/src/test_support.rs` via `verrouiller_provisionnement`).
   **Limites** : la réponse `200` de connexion n'émet pas encore de session ni
   de jeton (cookie, jetons et choix de l'établissement actif : US-02-04/
   US-02-05) ; pas de lien « Mot de passe oublié ? » (US-02-07) ; limitation des
@@ -517,10 +517,10 @@
   (`backend/crates/iam/src/email_verification.rs` :
   `generate_email_verification_token`, secret opaque 64 hex, hash SHA-256,
   `EMAIL_VERIFICATION_EXPIRATION_HOURS = 24`) ; port d'e-mail
-  `backend/crates/api/src/mail.rs` (`TransportEmail` dans `AppState.mailer` :
+  `backend/crates/socle/src/mail.rs` (`TransportEmail` dans `AppState.mailer` :
   `TransportJournal` par défaut sans envoi réel, `TransportFichier` si
   `MAIL_OUTBOX_DIR` est défini, capture en mémoire pour les tests, destinataire
-  masqué dans les journaux) ; handler `backend/crates/api/src/email_verification.rs`
+  masqué dans les journaux) ; handler `backend/crates/socle/src/email_verification.rs`
   monté dans `build_app` : `POST /api/v1/auth/verify-email` (`422` jeton
   absent, `200 {verified: true}` + audit `iam.email_verified` par tenant actif,
   `410 EMAIL_VERIFICATION_TOKEN_EXPIRED`, `404 EMAIL_VERIFICATION_TOKEN_INVALID`,
@@ -529,12 +529,12 @@
   `active` → nouveau jeton 24 h, invalidation du précédent, envoi, audit
   `iam.email_verification_sent` avec `reason: "resend"` ; réponse `202`
   identique dans tous les cas — non-énumération) ; accroche dans
-  `backend/crates/api/src/iam.rs` : après le commit de l'acceptation, émission
+  `backend/crates/socle/src/iam.rs` : après le commit de l'acceptation, émission
   et envoi d'un jeton `reason: "activation"` si `account_created: true`, champ
   additif `verification_email_sent` dans la réponse `200` (un échec d'envoi
   est journalisé sans annuler l'activation) ; tests unitaires du transport
   (fichier, journal, masquage) ; tests d'intégration PostgreSQL
-  `backend/crates/api/src/email_verification_tests.rs` (deux scénarios
+  `backend/crates/socle/src/email_verification_tests.rs` (deux scénarios
   `#[ignore]` : émission à l'activation, stockage du seul hash, expiration
   24 h, audit d'émission et de vérification, jeton inconnu `404`, rejeu `404`,
   jeton échu `410`, `app_rw` sans accès direct `42501` ; renvoi normalisé sans
@@ -574,7 +574,7 @@
   `backend`, `web`, `android`, `ios`, `images (api)`, `images (web)`,
   `images (worker)`, `secrets`, `dependencies`, `backup-restore`) ; le job
   `backend` exécute les deux scénarios PostgreSQL `email_verification_tests`
-  (`activation_envoie_un_email_de_verification_a_usage_unique_hashe_et_expirant`,
+  (`le_lien_de_verification_est_a_usage_unique_hashe_et_expirant`,
   `renvoi_sans_enumeration_et_invalidation_du_jeton_precedent` — 28 tests api
   passés avec `--include-ignored`, dont le refus `permission denied` pour
   `app_rw` sur `email_verifications`, et 13 tests crate `iam`).
@@ -621,7 +621,7 @@
   `typ: "access"` `sub`/`sid`/`tenant_id`/`ver`/`jti`/`iat`/`exp`, ticket de
   sélection HS256 5 min `typ: "tenant_selection"` non interchangeable avec le
   jeton d'accès, jeton de rafraîchissement opaque 64 hex + hash SHA-256) ;
-  API (`backend/crates/api/src/session.rs`, `auth.rs`, `AuthConfig` depuis
+  API (`backend/crates/socle/src/session.rs`, `auth.rs`, `AuthConfig` depuis
   `AUTH_JWT_SECRET` ≥ 32 caractères, `.env.example` valeur factice) :
   connexion `POST /api/v1/auth/login` (plusieurs appartenances → ticket de
   sélection, `selection_required: true`, aucun jeton de session ; une seule →
@@ -650,8 +650,8 @@
   (`web/src/features/auth/espace-tenant.tsx` : établissement courant,
   « Changer d'établissement », « Se déconnecter »), formulaire de connexion
   mis à jour (mono → purge + `/espace` ; multi → purge + ticket +
-  `/connexion/etablissement`) ; tests backend `backend/crates/api/src/session_tests.rs`
-  (3 unitaires) et `backend/crates/api/src/auth_session_tests.rs` (3 scénarios
+  `/connexion/etablissement`) ; tests backend `backend/crates/socle/src/session_tests.rs`
+  (3 unitaires) et `backend/crates/socle/src/auth_session_tests.rs` (3 scénarios
   PostgreSQL `#[ignore]`), `auth_tests.rs` adapté (connexion mono → session
   ouverte, multi → ticket sans session), garde-fous
   `backend/crates/worker/tests/migrations_integration.rs` (`sessions` dans la
@@ -729,7 +729,7 @@
   aucune écriture pour un jeton inconnu ou une session/activité inactive) ;
   crate `iam` — `est_format_jeton_de_rafraichissement_valide` (64 hex
   minuscules) ; API — `POST /api/v1/auth/refresh` (`session::rafraichir_session`
-  dans `backend/crates/api/src/session.rs`, route ajoutée dans `main.rs`) :
+  dans `backend/crates/socle/src/session.rs`, route ajoutée dans `main.rs`) :
   validation du corps (`422 VALIDATION_ERROR`), format avant base (`401
   SESSION_INVALID` générique), rotation et nouvel accès JWT 15 min (`ver`
   inchangée), journal `iam_session_refreshed`, audit `iam.session_revoked`
@@ -738,8 +738,8 @@
   ni e-mail ; refus immédiat `401` pour session révoquée, compte désactivé,
   appartenance ou établissement inactif ; tests — unitaires
   `backend/crates/iam/src/session.rs` (format du jeton) et
-  `backend/crates/api/src/session_tests.rs` (validation du corps/format avant
-  toute base), intégration PostgreSQL `backend/crates/api/src/auth_refresh_tests.rs`
+  `backend/crates/socle/src/session_tests.rs` (validation du corps/format avant
+  toute base), intégration PostgreSQL `backend/crates/socle/src/auth_refresh_tests.rs`
   (rotation et historique, réutilisation et révocation de famille isolée,
   audit unique, refus immédiat) ; garde-fous migrations
   `backend/crates/worker/tests/migrations_integration.rs` (`session_refresh_history`
@@ -812,7 +812,7 @@
   `DELETE /api/v1/auth/sessions/{session_id}` et
   `POST /api/v1/auth/sessions/revoke-others` (`session::lister_sessions`,
   `revoquer_session_utilisateur`, `revoquer_autres_sessions` dans
-  `backend/crates/api/src/session.rs`, routes dans `main.rs`), capture
+  `backend/crates/socle/src/session.rs`, routes dans `main.rs`), capture
   d'appareil branchée sur `connecter`, `selectionner_etablissement` et
   `basculer_etablissement` ; révocation immédiate (jetons refusés dès la
   requête suivante via `iam_session_valide`), audit `iam.session_revoked`
@@ -820,8 +820,8 @@
   "account_sessions"` et `current_session_id`, audit `iam.session_created`
   enrichi de `ip_address`/`device` ; tests — unitaires
   `backend/crates/iam/src/appareil.rs` et
-  `backend/crates/api/src/session_tests.rs` (401 sans session valide),
-  intégration PostgreSQL `backend/crates/api/src/auth_sessions_tests.rs`
+  `backend/crates/socle/src/session_tests.rs` (401 sans session valide),
+  intégration PostgreSQL `backend/crates/socle/src/auth_sessions_tests.rs`
   (3 scénarios `#[ignore]` : liste limitée à l'utilisateur, révocation ciblée
   refusée sur la session d'un tiers et auditée, révocation de toutes les
   autres sessions sans toucher la session courante) ; garde-fous migrations
@@ -951,6 +951,12 @@
   `password_reset_tokens` non purgés (rétention à définir avec US-18-01) ; la
   demande ne crée de jeton que pour un compte actif (compte inconnu ou
   désactivé : même réponse 202 sans jeton émis).
+- **Complément** (2026-12-25, migration 0054) : toute adresse reçoit la même
+  réponse dans le même délai et le message part après elle ; dans les deux
+  minutes qui suivent un envoi, une nouvelle demande n'envoie rien et le premier
+  lien reste valable ; un ticket de connexion (choix d'établissement, second
+  facteur, enrôlement) ne vaut plus rien dès que le mot de passe a changé
+  (`docs/runbooks/iam-auth.md` § 4.14, § 5.3, § 5.5).
 
 ### US-02-08 — Configurer et utiliser le MFA TOTP
 
@@ -1019,14 +1025,18 @@
   PostgreSQL (migrations, isolation, clés intra-tenant), job `web`
   35 fichiers / 292 tests Vitest, `secrets`, `dependencies`, `images` (api,
   worker, web), `android`, `ios`, `backup-restore` verts.
-- **Limites** : `StepUpDialog` et le garde `valider_jeton_step_up` sont livrés
-  mais aucun écran métier de production n'exige encore de step-up (à brancher
-  sur les actions sensibles des stories suivantes) ; pas d'endpoint de
+- **Complément** (2026-12-25, migration 0054) : le second facteur est aussi
+  obligatoire pour le comptable et le promoteur d'un établissement actif, à leur
+  prochaine connexion ; l'ajouter depuis une session ouverte demande de confirmer
+  son identité ; un code ne confirme une identité qu'après une connexion qui l'a
+  demandé, avant c'est le mot de passe (`docs/runbooks/iam-auth.md` § 2.8,
+  § 4.18, § 4.21). Les actions qui exigent une identité confirmée sont listées
+  dans `docs/architecture/contrats-modules.md` § 2.
+- **Limites** : pas d'endpoint de
   désactivation du MFA ni de régénération des codes de secours ; pas de
   parcours administrateur de récupération (compte bloqué sans code de secours
   → support manuel) ; `global_role_assignments` n'a pas d'API d'attribution à
-  ce stade (le propriétaire actif d'un établissement et les rôles globaux
-  insérés manuellement en base déclenchent `mfa_requis`) ; `mfa_requis` est
+  ce stade (rôles globaux insérés manuellement en base) ; `mfa_requis` est
   imposé à la connexion (ticket d'enrôlement) et non aux sessions déjà
   ouvertes ; fenêtre TOTP ±1 pas (30 s) ; `AUTH_MFA_ENCRYPTION_KEY` requise
   pour les endpoints MFA (`503 MFA_UNAVAILABLE` sinon) et rotation de clé non
@@ -1455,7 +1465,7 @@
   `iam_revoquer_sessions_membre(p_tenant_id, p_user_id, p_membership_id,
   p_raison text)` (révoque en une requête les sessions actives du membre dans
   ce tenant, `version + 1`, et renvoie les `session_id` révoqués). API
-  `backend/crates/api/src/utilisateurs.rs` : permissions `user.read`,
+  `backend/crates/socle/src/utilisateurs.rs` : permissions `user.read`,
   `user.create`, `user.disable`, `user.session.revoke` vérifiées par
   `acteur_detient` (droits résolus par `charger_droits_acteur` — propriétaire =
   toutes les permissions de tenant, autre membre = aucune jusqu'à US-03-06) ;
@@ -1569,7 +1579,7 @@
   (`iam.niveaux_education`, `iam.attributions_roles`,
   `iam.portees_attributions_roles`) et scénarios RLS/clés/payload forgé
   ajoutés à `cross_tenant_isolation.rs`. API
-  `backend/crates/api/src/attributions_roles.rs` : `charger_droits_acteur`
+  `backend/crates/socle/src/attributions_roles.rs` : `charger_droits_acteur`
   (propriétaire = 91 permissions de tenant en portée Établissement ; membre =
   union de ses rôles système applicables — `secondary_only` ignoré sans niveau
   secondaire activé — et de ses rôles personnalisés actifs, restreinte à la
@@ -1585,7 +1595,7 @@
   (rôle, portée, auteur, `self`, e-mail masqué). La suppression d'une
   attribution libère immédiatement les permissions : le jeton d'accès émis
   avant le retrait est refusé dès la requête suivante. API
-  `backend/crates/api/src/etablissement.rs` : `GET/PUT
+  `backend/crates/socle/src/etablissement.rs` : `GET/PUT
   /api/v1/tenant/education-levels` (`tenant.settings.read`/
   `tenant.settings.update`, validation avant permis, idempotence sans audit,
   `409 EDUCATION_LEVEL_IN_USE` si un rôle secondaire-only est attribué, audit
@@ -1664,7 +1674,7 @@
   - [x] Les entrées ne peuvent pas être modifiées ou supprimées.
   - [x] L'export respecte les permissions.
 - **Références** : FR-AUD-001..004 ; UX-IAM-07.
-- **Progression** : API `backend/crates/api/src/audit.rs` :
+- **Progression** : API `backend/crates/socle/src/audit.rs` :
   `GET /api/v1/audit/events` (session Bearer + permission `audit.read`,
   `403 FORBIDDEN` sinon ; transaction `TenantDb` sous RLS + filtre explicite
   `tenant_id = $1` ; filtres facultatifs `action`, `actor_user_id`,
@@ -1684,7 +1694,7 @@
   `journal-audit.csv` `Cache-Control: no-store` ; chaque export réussi écrit
   `audit.exported` dans la même transaction, ressource `audit_journal`,
   métadonnées `format`, `rows`, `filters`). Tests :
-  `backend/crates/api/src/audit_tests.rs` (1 test HTTP non ignoré —
+  `backend/crates/socle/src/audit_tests.rs` (1 test HTTP non ignoré —
   session exigée et routes en lecture seule, `405`/`404` — et 2 scénarios
   PostgreSQL `#[ignore]` → CI : permission `audit.read` refusée `403`/accordée
   au propriétaire et au rôle `DIRECTEUR`, événements d'attribution/retrait
@@ -1880,7 +1890,7 @@
   → erreur PostgreSQL ; `role_db` : `verify_application_role` accepte `app_rw`
   et refuse le rôle admin ; `cache`, `stockage`, `job` : doubles en mémoire sur
   les primitives `scope`) ; tests HTTP
-  `backend/crates/api/src/isolation_tests.rs` (module de test représentatif
+  `backend/crates/socle/src/isolation_tests.rs` (module de test représentatif
   `/isolation-test/memberships`, compilé sous `#[cfg(test)]` uniquement, adossé
   à `tenant_memberships` et `TenantDb`) : accès par identifiant d'un autre
   tenant → `404` `{"error":"not_found"}` sans données, chemins forgés
@@ -2048,7 +2058,7 @@
     au faux serveur RESP2), `tests/rate_limit_integration.rs` (`#[ignore]` →
     CI avec Redis 7 réel : incréments, refus avec `Retry-After` dans la
     fenêtre, isolation par clé).
-  - `backend/crates/api/src/garde_fous.rs` : `ConfigGardeFous` et
+  - `backend/crates/socle/src/garde_fous.rs` : `ConfigGardeFous` et
     `LimitesDebit` lus depuis l'environnement
     (`API_RATE_LIMIT_AUTH_PER_MINUTE`, `API_RATE_LIMIT_EXPORT_PER_MINUTE`,
     `API_RATE_LIMIT_API_PER_MINUTE`, `API_REQUEST_TIMEOUT_SECONDS`,
@@ -2078,10 +2088,10 @@
     tests (`GardeFous::pour_tests()`, limites très élevées, limiteur mémoire) ;
     `main.rs` : `routes()` + `build_app` (couches corps → garde-fous →
     observabilité) et service avec `into_make_service_with_connect_info`.
-  - `backend/crates/api/src/metrics.rs` : compteurs Prometheus
+  - `backend/crates/socle/src/metrics.rs` : compteurs Prometheus
     `rate_limit_exceeded_total`, `rate_limit_unavailable_total` et
     `request_timeouts_total` (test unitaire d'exposition).
-  - `backend/crates/api/src/garde_fous_tests.rs` : 8 tests HTTP hors ligne
+  - `backend/crates/socle/src/garde_fous_tests.rs` : 8 tests HTTP hors ligne
     (en-têtes de sécurité et HSTS conditionnel, `429` + `Retry-After` +
     métrique + isolation par IP, dimensions utilisateur et tenant avec jeton
     signé, exemption des sondes sur `build_app`, taille maximale `413`,
@@ -2143,12 +2153,12 @@
   ligne) et `audit_events_append_only_truncate` (`BEFORE TRUNCATE` par
   instruction) élevant `insufficient_privilege` `42501`) ; contexte de requête
   `RequestContext { request_id, trace_id, ip, appareil }`
-  (`backend/crates/api/src/observability.rs`, middleware `observe` :
+  (`backend/crates/socle/src/observability.rs`, middleware `observe` :
   `appareil_depuis_entetes` — `x-forwarded-for`, `x-real-ip`, repli
   `ConnectInfo` du pair TCP — et `iam::libelle_appareil`, jamais journalisés
   dans les logs techniques JSON ; littéraux de test mis à jour dans
   `garde_fous.rs`, `health.rs`, `main.rs`, `mfa_tests.rs`) ; writer central
-  `backend/crates/api/src/journal_audit.rs` (`ContexteAudit::depuis_requete`,
+  `backend/crates/socle/src/journal_audit.rs` (`ContexteAudit::depuis_requete`,
   `EntreeAudit`, `ecrire_evenement` : validation/normalisation IP, nettoyage et
   bornage de l'appareil, `assainir_json` récursif borné à 32 niveaux masquant
   clés secrètes — `password`, `token`, `secret`, `authorization`, `cookie`,
@@ -2168,14 +2178,14 @@
   d'escalade), `utilisateurs.rs` (désactivation/archivage avant/après
   `{status}`, révocation de sessions sans avant/après), `etablissement.rs`
   (niveaux avant/après `{levels}`), `audit.rs` (`audit.exported`) ; lecture
-  élargie dans `backend/crates/api/src/audit.rs` (`LigneEvenement` à 12
+  élargie dans `backend/crates/socle/src/audit.rs` (`LigneEvenement` à 12
   colonnes, `REQUETE_LISTE`/`REQUETE_EXPORT` lisent `before_data::text`,
   `after_data::text`, `host(ip_address)`, `device` ; `evenement_en_json`
   expose `ip_address`, `device`, `before_data`, `after_data` de façon
   additive — en-tête CSV et relais BFF inchangés). Tests :
-  `backend/crates/api/src/journal_audit.rs` (4 tests unitaires de masquage et
+  `backend/crates/socle/src/journal_audit.rs` (4 tests unitaires de masquage et
   de contexte) et
-  `backend/crates/api/src/audit_tests.rs::journal_d_audit_complet_masque_indexe_et_append_only_renforce`
+  `backend/crates/socle/src/audit_tests.rs::journal_d_audit_complet_masque_indexe_et_append_only_renforce`
   (`#[ignore]` exécuté en CI : requête HTTP réelle avec `x-forwarded-for`,
   `User-Agent` Chrome/Windows et `x-request-id` → événement exposé complet
   avec acteur, ressource, avant/après `active`→`suspended`, horodatage, IP
@@ -2232,7 +2242,7 @@
   encore est imposée par la CI et complétée au fil des vagues, preuve
   transverse finale à la porte G5.
   - **US-18-02.a — Matrice actions sensibles → événements d'audit** :
-    `backend/crates/api/src/audit_matrice.rs` pose la source de vérité :
+    `backend/crates/socle/src/audit_matrice.rs` pose la source de vérité :
     `CATEGORIES_SENSIBLES` (11 catégories `CategorieAudit` : 6 `Instrumentee`
     en V0 — `authentification`, `invitations`, `roles_permissions`,
     `suppression_archivage`, `configuration_sensible`, `journal_audit` — et 5
@@ -2310,7 +2320,7 @@
 - **Références** : FR-AUD-004 ; UX-IAM-07.
 - **Progression** :
   - **US-18-03.a — Filtres complets, résultat et pagination tenant** :
-    `backend/crates/api/src/audit.rs` expose `result` (`success`, `failure`
+    `backend/crates/socle/src/audit.rs` expose `result` (`success`, `failure`
     ou `refused`) dérivé du code d'action par une règle déterministe unique
     (suffixe `_refused` → `refused`, suffixe `_failed` → `failure`, sinon
     `success`) dans chaque événement JSON ; le filtre `result` valide

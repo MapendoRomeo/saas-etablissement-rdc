@@ -1,0 +1,4 @@
+# Projet généré par XcodeGen et produits de compilation du paquet
+*.xcodeproj/
+SaasKit/.build/
+SaasKit/.swiftpm/

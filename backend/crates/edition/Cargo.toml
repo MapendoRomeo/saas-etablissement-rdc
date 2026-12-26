@@ -1,0 +1,17 @@
+[package]
+name = "edition"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+# Somme de contrôle d'une archive ZIP (classeurs Excel), déjà tirée par `png`.
+crc32fast = "1.5.6"
+# pdf-writer (Typst) : écrit les objets PDF et rien d'autre. Compression et
+# lecture des PNG passent par les mêmes bibliothèques, toutes en Rust pur.
+miniz_oxide = "0.8.9"
+pdf-writer = "0.16.0"
+png = "0.18.1"
+rust_decimal.workspace = true

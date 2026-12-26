@@ -1,13 +1,8 @@
 "use client";
 
 import * as React from "react";
-import {
-  CircleAlert,
-  CircleCheck,
-  Power,
-  Shield,
-  Trash2,
-} from "lucide-react";
+import { CircleAlert, CircleSlash, Power, Search, Trash2 } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { ErrorState } from "@/components/patterns/error-state";
 import {
@@ -15,7 +10,9 @@ import {
   type FormErrorSummaryItem,
 } from "@/components/patterns/form-error-summary";
 import { FormField } from "@/components/patterns/form-field";
-import { StatusBadge } from "@/components/patterns/status-badge";
+import { EntetePage } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -30,12 +27,26 @@ import {
   type PermissionTenant,
   type RolePersonnalise,
 } from "@/lib/api/roles";
+import { SessionExpiree } from "@/features/compte/etats-acces";
+import {
+  ChoixCible,
+  LIBELLES_CIBLE,
+  PorteeNommee,
+  PucesCibles,
+} from "@/features/roles/cibles";
+import { useConfirmationRole } from "@/features/roles/confirmation";
+import { Droit, PuceDomaine } from "@/features/roles/droits-lisibles";
+import {
+  aUnEffet,
+  grouperPermissions,
+  libellePermission,
+} from "@/features/roles/permissions-lisibles";
+import { AvisSecondFacteur } from "@/features/roles/second-facteur-impose";
 import { naviguerVers } from "@/lib/navigation";
 import {
   LIBELLES_TYPE_PORTEE,
   TYPES_PORTEE,
-  decrirePortee,
-  estIdentifiantUuid,
+  trierPortees,
   type PorteeRole,
   type TypePortee,
 } from "@/lib/roles/portee";
@@ -45,15 +56,15 @@ import {
  * FR-IAM-006, FR-IAM-008, FR-IAM-014, UX-IAM-05).
  *
  * Sans `roleId`, compose un nouveau rôle ; avec `roleId`, modifie un rôle
- * existant (le code reste immuable). La matrice ne propose que des
- * permissions de tenant (`saas.*` exclues) regroupées par domaine. Seules les
+ * existant (le code reste immuable). La liste ne propose que des permissions
+ * de tenant (`saas.*` exclues), en français, regroupées par domaine. Seules les
  * permissions que l'acteur détient (`attribuable`, US-03-04) sont
  * sélectionnables ; les autres sont désactivées et signalées. La portée du
  * rôle est « Établissement » par défaut ; l'éditeur permet de la restreindre à
- * une ou plusieurs cibles parmi école, campus, niveau, grade, section et
- * classe, avec un identifiant facultatif par type (vide = tout le type) — sans
- * jamais dépasser la portée détenue par l'acteur (contrôle serveur
- * `403 PRIVILEGE_ESCALATION`). Le récapitulatif affiche à tout moment les
+ * des campus, niveaux, grades, sections et classes, autant qu'il en faut, choisis
+ * par leur nom (sans choix = tout le type) — sans jamais dépasser la portée détenue par l'acteur (contrôle serveur
+ * `403 PRIVILEGE_ESCALATION`). Modifier ou réactiver un rôle sensible demande de
+ * confirmer son identité. Le récapitulatif affiche à tout moment les
  * permissions sélectionnées et la portée courante. Un rôle utilisé peut être
  * désactivé mais sa suppression exige la saisie exacte de son code. Création,
  * modification de portée, bascule et suppression sont auditées côté API.
@@ -72,44 +83,12 @@ type Erreurs = {
   general?: string;
 };
 
-/** Portée en cours d'édition : `id` vide = tout le type est couvert. */
-type PorteeSaisie = {
-  type: TypePortee;
-  id: string;
-};
-
-function porteesDepuisRole(scopes: PorteeRole[]): PorteeSaisie[] {
-  return [...scopes]
-    .sort(
-      (a, b) =>
-        TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
-    )
-    .map((portee) => ({ type: portee.type, id: portee.id ?? "" }));
-}
-
-function porteesVersApi(portees: PorteeSaisie[]): PorteeRole[] {
-  return [...portees]
-    .sort(
-      (a, b) =>
-        TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
-    )
-    .map((portee) => {
-      const id = portee.id.trim();
-      return { type: portee.type, id: id === "" ? null : id };
-    });
-}
-
 type Etat =
   | { phase: "chargement" }
   | { phase: "pret" }
   | { phase: "expiree" }
   | { phase: "introuvable" }
   | { phase: "panne"; requestId?: string };
-
-type GroupeDomaine = {
-  domaine: string;
-  permissions: PermissionTenant[];
-};
 
 function normaliserTexte(texte: string): string {
   return texte
@@ -195,7 +174,7 @@ export function EditeurRolePersonnalise({
   const [code, setCode] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [selection, setSelection] = React.useState<string[]>([]);
-  const [portees, setPortees] = React.useState<PorteeSaisie[]>([]);
+  const [portees, setPortees] = React.useState<PorteeRole[]>([]);
   const [recherche, setRecherche] = React.useState("");
 
   const [erreurs, setErreurs] = React.useState<Erreurs>({});
@@ -216,6 +195,7 @@ export function EditeurRolePersonnalise({
   >(undefined);
 
   const lanceRef = React.useRef(false);
+  const { confirmer, dialogue } = useConfirmationRole("role.update");
 
   const charger = React.useCallback(async () => {
     setEtat({ phase: "chargement" });
@@ -249,7 +229,7 @@ export function EditeurRolePersonnalise({
       setCode(roleCharge.code);
       setDescription(roleCharge.description);
       setSelection([...roleCharge.permissions].sort((a, b) => a.localeCompare(b)));
-      setPortees(porteesDepuisRole(roleCharge.scopes));
+      setPortees(trierPortees(roleCharge.scopes));
     } else {
       setRole(null);
       setNom("");
@@ -283,45 +263,20 @@ export function EditeurRolePersonnalise({
     }
   }, [resumeErreurs]);
 
-  const domaines = React.useMemo<GroupeDomaine[]>(() => {
-    const groupes = new Map<string, PermissionTenant[]>();
-    for (const permission of catalogue) {
-      const existant = groupes.get(permission.domain);
-      if (existant) existant.push(permission);
-      else groupes.set(permission.domain, [permission]);
-    }
-    return Array.from(groupes.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([domaine, permissions]) => ({
-        domaine,
-        permissions: [...permissions].sort((a, b) =>
-          a.code.localeCompare(b.code),
-        ),
-      }));
-  }, [catalogue]);
-
-  const domainesFiltres = React.useMemo<GroupeDomaine[]>(() => {
+  const domaines = React.useMemo(() => {
     const requete = normaliserTexte(recherche.trim());
-    if (requete === "") return domaines;
-    return domaines
-      .map((groupe) => ({
-        domaine: groupe.domaine,
-        permissions: groupe.permissions.filter((permission) =>
+    return grouperPermissions(catalogue, (permission) => permission.code)
+      .map((domaine) => ({
+        ...domaine,
+        total: domaine.elements.length,
+        elements: domaine.elements.filter((permission) =>
           normaliserTexte(
-            `${permission.code} ${permission.description} ${groupe.domaine}`,
+            `${permission.code} ${permission.description} ${permission.domain} ${domaine.libelle}`,
           ).includes(requete),
         ),
       }))
-      .filter((groupe) => groupe.permissions.length > 0);
-  }, [domaines, recherche]);
-
-  const descriptionsParCode = React.useMemo(() => {
-    const table = new Map<string, string>();
-    for (const permission of catalogue) {
-      table.set(permission.code, permission.description);
-    }
-    return table;
-  }, [catalogue]);
+      .filter((domaine) => domaine.elements.length > 0);
+  }, [catalogue, recherche]);
 
   const selectionTriee = React.useMemo(
     () => [...selection].sort((a, b) => a.localeCompare(b)),
@@ -375,19 +330,6 @@ export function EditeurRolePersonnalise({
 
     if (selection.length === 0) {
       prochaines.permissions = "Sélectionnez au moins une permission de tenant.";
-    } else if (
-      selection.some((codePermission) => !codesAttribuables.has(codePermission))
-    ) {
-      prochaines.permissions =
-        "Vous ne pouvez sélectionner que des permissions que vous détenez. Retirez les permissions non détenues.";
-    }
-
-    for (const portee of portees) {
-      const id = portee.id.trim();
-      if (id !== "" && !estIdentifiantUuid(id)) {
-        prochaines.scopes = `L'identifiant de la portée « ${LIBELLES_TYPE_PORTEE[portee.type]} » n'est pas un identifiant valide (UUID attendu).`;
-        break;
-      }
     }
     return prochaines;
   }
@@ -403,6 +345,20 @@ export function EditeurRolePersonnalise({
     }
     if (codeErreur === "ROLE_NOT_FOUND") {
       setEtat({ phase: "introuvable" });
+      return;
+    }
+    if (codeErreur === "STEP_UP_REQUIRED") {
+      signalerErreurs({
+        general:
+          "Votre identité n'a pas été confirmée : rien n'a été enregistré.",
+      });
+      return;
+    }
+    if (codeErreur === "VERSION_CONFLICT") {
+      signalerErreurs({
+        general:
+          "Quelqu'un d'autre vient de modifier ce rôle : rien n'a été enregistré. Rechargez la page pour voir sa version, puis refaites votre changement.",
+      });
       return;
     }
     if (codeErreur === "ROLE_CODE_TAKEN") {
@@ -489,24 +445,22 @@ export function EditeurRolePersonnalise({
 
   function basculerPortee(type: TypePortee, coche: boolean) {
     setPortees((precedentes) => {
-      const suivantes = coche
-        ? precedentes.some((portee) => portee.type === type)
-          ? precedentes
-          : [...precedentes, { type, id: "" }]
-        : precedentes.filter((portee) => portee.type !== type);
-      return [...suivantes].sort(
-        (a, b) => TYPES_PORTEE.indexOf(a.type) - TYPES_PORTEE.indexOf(b.type),
-      );
+      const autres = precedentes.filter((portee) => portee.type !== type);
+      return trierPortees(coche ? [...autres, { type, id: null }] : autres);
     });
     effacerErreur("scopes");
     setSucces(null);
   }
 
-  function definirIdentifiantPortee(type: TypePortee, id: string) {
+  /** Remplace les entités visées d'un type ; sans entité, tout le type est couvert. */
+  function viserEntites(type: TypePortee, ids: string[]) {
     setPortees((precedentes) =>
-      precedentes.map((portee) =>
-        portee.type === type ? { ...portee, id } : portee,
-      ),
+      trierPortees([
+        ...precedentes.filter((portee) => portee.type !== type),
+        ...(ids.length > 0
+          ? ids.map((id) => ({ type, id }))
+          : [{ type, id: null }]),
+      ]),
     );
     effacerErreur("scopes");
     setSucces(null);
@@ -532,12 +486,13 @@ export function EditeurRolePersonnalise({
       name: nom.trim(),
       description: description.trim(),
       permissions: [...selection].sort((a, b) => a.localeCompare(b)),
-      scopes: porteesVersApi(portees),
+      scopes: portees,
     };
-    const resultat =
+    const resultat = await confirmer(() =>
       roleId !== undefined
-        ? await modifierRolePersonnalise(roleId, saisie)
-        : await creerRolePersonnalise({ ...saisie, code: code.trim() });
+        ? modifierRolePersonnalise(roleId, { ...saisie, version: role?.version })
+        : creerRolePersonnalise({ ...saisie, code: code.trim() }),
+    );
     setEnregistrement(false);
 
     if (!resultat.ok) {
@@ -561,7 +516,7 @@ export function EditeurRolePersonnalise({
     setSelection(
       [...roleEnregistre.permissions].sort((a, b) => a.localeCompare(b)),
     );
-    setPortees(porteesDepuisRole(roleEnregistre.scopes));
+    setPortees(trierPortees(roleEnregistre.scopes));
     setSucces("Le rôle personnalisé a été enregistré.");
   }
 
@@ -569,9 +524,8 @@ export function EditeurRolePersonnalise({
     if (!role || enBascule) return;
     setSucces(null);
     setEnBascule(true);
-    const resultat = await basculerActivationRolePersonnalise(
-      role.id,
-      !role.active,
+    const resultat = await confirmer(() =>
+      basculerActivationRolePersonnalise(role.id, !role.active),
     );
     setEnBascule(false);
     if (!resultat.ok) {
@@ -610,6 +564,12 @@ export function EditeurRolePersonnalise({
         setEtat({ phase: "expiree" });
         return;
       }
+      if (resultat.code === "PRIVILEGE_ESCALATION") {
+        setErreurSuppression(
+          "Ce rôle donne des droits au-delà des vôtres : vous ne pouvez pas le supprimer.",
+        );
+        return;
+      }
       if (resultat.code === "ROLE_IN_USE") {
         setErreurSuppression(
           "Ce rôle est utilisé : désactivez-le ou confirmez sa suppression avec son code.",
@@ -626,9 +586,11 @@ export function EditeurRolePersonnalise({
 
   if (etat.phase === "chargement") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement du rôle personnalisé…
-      </p>
+      <SkeletonTable
+        rows={6}
+        columns={2}
+        label="Chargement du rôle personnalisé…"
+      />
     );
   }
 
@@ -646,7 +608,7 @@ export function EditeurRolePersonnalise({
 
   if (etat.phase === "introuvable") {
     return (
-      <div className="flex flex-col gap-4">
+      <div className="flex max-w-texte flex-col items-start gap-4">
         <ErrorState
           title="Rôle personnalisé introuvable"
           description="Ce rôle personnalisé n'existe pas ou a été supprimé. Revenez à la liste pour choisir un autre rôle."
@@ -654,7 +616,6 @@ export function EditeurRolePersonnalise({
         <Button
           type="button"
           variant="secondary"
-          className="w-full"
           onClick={() => naviguerVers("/roles/personnalises")}
         >
           Retour aux rôles personnalisés
@@ -665,83 +626,60 @@ export function EditeurRolePersonnalise({
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour composer les rôles de votre
-              établissement.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <SessionExpiree>
+        Connectez-vous à nouveau pour composer les rôles de votre établissement.
+      </SessionExpiree>
     );
   }
 
   const roleExistant = enCreation ? null : role;
-  const porteesApi = porteesVersApi(portees);
-  const resumePortee = decrirePortee(porteesApi);
+  // Changer un rôle, même pour le réduire, demande de pouvoir l'accorder.
+  const horsDroits =
+    roleExistant?.permissions.some((code) => !codesAttribuables.has(code)) ??
+    false;
+  const choisies = new Set(selection);
 
   return (
-    <div className="flex flex-col gap-5">
-      {roleExistant ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {roleExistant.active ? (
-            <StatusBadge tone="success" icon={CircleCheck}>
-              Actif
-            </StatusBadge>
+    <>
+      <EntetePage
+        titre={roleExistant?.name ?? "Nouveau rôle personnalisé"}
+        contexte={
+          roleExistant ? (
+            <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {roleExistant.active ? (
+                <Statut>Actif</Statut>
+              ) : (
+                <Statut ton="neutral" icone={CircleSlash}>
+                  Désactivé
+                </Statut>
+              )}
+              <Statut>
+                {roleExistant.used
+                  ? `Utilisé (${roleExistant.used_count})`
+                  : "Non utilisé"}
+              </Statut>
+            </span>
           ) : (
-            <StatusBadge tone="neutral" icon={CircleAlert}>
-              Désactivé
-            </StatusBadge>
-          )}
-          <StatusBadge tone="info" icon={Shield}>
-            {roleExistant.scope === "tenant"
-              ? "Établissement"
-              : decrirePortee(roleExistant.scopes)}
-          </StatusBadge>
-          {roleExistant.used ? (
-            <StatusBadge tone="warning" icon={Shield}>
-              Utilisé ({roleExistant.used_count})
-            </StatusBadge>
-          ) : (
-            <StatusBadge tone="neutral" icon={Shield}>
-              Non utilisé
-            </StatusBadge>
-          )}
-        </div>
-      ) : null}
+            "Nommez le rôle, choisissez ce qu'il permet, puis où il vaut."
+          )
+        }
+        actions={
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => naviguerVers("/roles/personnalises")}
+          >
+            Retour aux rôles personnalisés
+          </Button>
+        }
+      />
 
-      {succes ? (
-        <p
-          role="status"
-          data-slot="succes-role"
-          className="flex items-start gap-2 rounded-md border border-success-600 bg-success-bg px-4 py-3 text-small text-neutral-950"
-        >
-          <CircleCheck
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-success-600"
-          />
-          <span>{succes}</span>
-        </p>
+      {succes ? <Alerte ton="succes" titre={succes} /> : null}
+      {horsDroits ? (
+        <Alerte ton="attention" titre="Vous pouvez lire ce rôle, pas le changer">
+          Il donne des droits que vous ne détenez pas. Adressez-vous à une
+          personne qui les détient.
+        </Alerte>
       ) : null}
 
       <form
@@ -749,395 +687,418 @@ export function EditeurRolePersonnalise({
         onSubmit={(evenement) => {
           void enregistrer(evenement);
         }}
-        className="flex flex-col gap-5"
+        className="grid gap-x-14 gap-y-10 lg:grid-cols-[minmax(0,1fr)_19rem]"
       >
-        <FormErrorSummary ref={resumeRef} errors={resumeErreurs} />
-
-        {erreurs.general ? (
-          <p
-            id="role-formulaire"
-            role="alert"
-            tabIndex={-1}
-            className="flex items-start gap-2 rounded-md bg-danger-bg px-3 py-2 text-small text-danger-600"
-          >
-            <CircleAlert
-              aria-hidden="true"
-              className="mt-0.5 size-4 shrink-0"
-            />
-            <span>{erreurs.general}</span>
-          </p>
-        ) : null}
-
-        <FormField
-          id="role-name"
-          label="Nom du rôle"
-          required
-          error={erreurs.name}
-          counter={`${nom.length}/${LONGUEUR_MAX_NOM}`}
+        <fieldset
+          disabled={horsDroits}
+          className="flex min-w-0 flex-col gap-10"
         >
-          <Input
-            value={nom}
-            onChange={(evenement) => {
-              setNom(evenement.target.value);
-              effacerErreur("name");
-              setSucces(null);
-            }}
-            maxLength={LONGUEUR_MAX_NOM}
-            autoComplete="off"
-            placeholder="Ex. Surveillant adjoint"
-          />
-        </FormField>
+          <FormErrorSummary ref={resumeRef} errors={resumeErreurs} />
 
-        <FormField
-          id="role-code"
-          label="Code du rôle"
-          required
-          error={erreurs.code}
-          help={
-            enCreation
-              ? "Majuscules, chiffres et underscore, 2 à 64 caractères. Le code n'est plus modifiable après la création."
-              : "Le code d'un rôle personnalisé n'est pas modifiable."
-          }
-        >
-          <Input
-            value={code}
-            onChange={(evenement) => {
-              setCode(evenement.target.value.toUpperCase());
-              effacerErreur("code");
-              setSucces(null);
-            }}
-            readOnly={!enCreation}
-            autoComplete="off"
-            placeholder="Ex. SURVEILLANT_ADJOINT"
-          />
-        </FormField>
-
-        <FormField
-          id="role-description"
-          label="Description"
-          required
-          error={erreurs.description}
-          counter={`${description.length}/${LONGUEUR_MAX_DESCRIPTION}`}
-        >
-          <Textarea
-            value={description}
-            onChange={(evenement) => {
-              setDescription(evenement.target.value);
-              effacerErreur("description");
-              setSucces(null);
-            }}
-            maxLength={LONGUEUR_MAX_DESCRIPTION}
-            rows={4}
-            placeholder="Décrivez les responsabilités couvertes par ce rôle."
-          />
-        </FormField>
-
-        <section
-          aria-labelledby="role-portee-titre"
-          className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="role-portee-titre"
-              className="text-body font-semibold text-neutral-950"
+          {erreurs.general ? (
+            <p
+              id="role-formulaire"
+              role="alert"
+              tabIndex={-1}
+              className="flex items-start gap-2 rounded-md bg-danger-fond px-4 py-3 text-small text-danger"
             >
-              Portée du rôle
-            </h2>
-            <StatusBadge tone="info" icon={Shield}>
-              Portée : {resumePortee}
-            </StatusBadge>
-          </div>
-          <p className="text-small text-neutral-700">
-            Par défaut, le rôle couvre tout l&apos;établissement. Cochez un ou
-            plusieurs types de cible et, si besoin, précisez l&apos;identifiant
-            de l&apos;entité visée ; sans identifiant, tout le type est couvert.
-            La portée attribuée ne peut pas dépasser la portée qui vous est
-            attribuée : une portée restreinte ne peut pas accorder la portée
-            Établissement. Les données hors portée sont refusées côté serveur
-            même lorsque la permission est accordée.
-          </p>
+              <CircleAlert
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
+              <span>{erreurs.general}</span>
+            </p>
+          ) : null}
 
-          <fieldset
-            id="role-scopes"
-            tabIndex={-1}
-            aria-describedby={erreurs.scopes ? "role-scopes-erreur" : undefined}
-            className="flex flex-col gap-3"
+          <div className="flex max-w-formulaire flex-col gap-5">
+            <FormField
+              id="role-name"
+              label="Nom du rôle"
+              required
+              error={erreurs.name}
+              counter={`${nom.length}/${LONGUEUR_MAX_NOM}`}
+            >
+              <Input
+                value={nom}
+                onChange={(evenement) => {
+                  setNom(evenement.target.value);
+                  effacerErreur("name");
+                  setSucces(null);
+                }}
+                maxLength={LONGUEUR_MAX_NOM}
+                autoComplete="off"
+                placeholder="Ex. Surveillant adjoint"
+              />
+            </FormField>
+
+            <FormField
+              id="role-code"
+              label="Code du rôle"
+              required
+              error={erreurs.code}
+              help={
+                enCreation
+                  ? "Majuscules, chiffres et underscore, 2 à 64 caractères. Le code n'est plus modifiable après la création."
+                  : "Le code d'un rôle personnalisé n'est pas modifiable."
+              }
+            >
+              <Input
+                value={code}
+                onChange={(evenement) => {
+                  setCode(evenement.target.value.toUpperCase());
+                  effacerErreur("code");
+                  setSucces(null);
+                }}
+                readOnly={!enCreation}
+                autoComplete="off"
+                placeholder="Ex. SURVEILLANT_ADJOINT"
+              />
+            </FormField>
+
+            <FormField
+              id="role-description"
+              label="Description"
+              required
+              error={erreurs.description}
+              counter={`${description.length}/${LONGUEUR_MAX_DESCRIPTION}`}
+            >
+              <Textarea
+                value={description}
+                onChange={(evenement) => {
+                  setDescription(evenement.target.value);
+                  effacerErreur("description");
+                  setSucces(null);
+                }}
+                maxLength={LONGUEUR_MAX_DESCRIPTION}
+                rows={3}
+                placeholder="Décrivez les responsabilités couvertes par ce rôle."
+              />
+            </FormField>
+          </div>
+
+          <section
+            aria-labelledby="role-permissions-titre"
+            className="flex flex-col gap-5"
           >
-            <legend className="text-small font-medium text-neutral-700">
-              Types de portée (aucune sélection = Établissement)
-            </legend>
-            <ul className="flex flex-col gap-3">
-              {TYPES_PORTEE.map((type) => {
-                const portee = portees.find((element) => element.type === type);
-                const libelle = LIBELLES_TYPE_PORTEE[type];
-                return (
-                  <li key={type} className="flex flex-col gap-2">
-                    <div className="flex items-start gap-3">
-                      <Checkbox
-                        id={`portee-${type}`}
-                        checked={portee !== undefined}
-                        onCheckedChange={(valeur) =>
-                          basculerPortee(type, valeur === true)
-                        }
-                      />
-                      <label
-                        htmlFor={`portee-${type}`}
-                        className="text-small font-medium text-neutral-950"
-                      >
-                        {libelle}
-                      </label>
-                    </div>
-                    {portee ? (
-                      <div className="pl-7">
-                        <FormField
-                          id={`portee-${type}-id`}
-                          label={`Identifiant ${libelle} (facultatif)`}
-                          help="Laisser vide pour couvrir tout le type."
+            <div className="flex max-w-texte flex-col gap-1">
+              <h2
+                id="role-permissions-titre"
+                className="text-title font-semibold"
+              >
+                Permissions de l&apos;établissement
+              </h2>
+              <p className="text-small text-texte-2">
+                Seules les permissions de tenant sont proposées : un rôle
+                personnalisé ne combine jamais de permissions globales de la
+                plateforme SaaS. Vous ne pouvez sélectionner que les permissions
+                que vous détenez : les autres sont désactivées.
+              </p>
+            </div>
+
+            <div className="relative max-w-formulaire">
+              <FormField
+                id="role-permissions-recherche"
+                label="Rechercher une permission"
+              >
+                <Input
+                  value={recherche}
+                  onChange={(evenement) => setRecherche(evenement.target.value)}
+                  onKeyDown={(evenement) => {
+                    // Entrée cherche ; elle n'envoie pas un rôle à moitié composé.
+                    if (evenement.key === "Enter") evenement.preventDefault();
+                  }}
+                  autoComplete="off"
+                  placeholder="Ex. élève, notes, paiement…"
+                  className="pr-11"
+                />
+              </FormField>
+              <Search
+                aria-hidden="true"
+                strokeWidth={1.75}
+                className="pointer-events-none absolute right-3.5 bottom-3.5 size-4.5 text-texte-3"
+              />
+            </div>
+
+            <fieldset
+              id="role-permissions"
+              tabIndex={-1}
+              aria-describedby={
+                erreurs.permissions ? "role-permissions-erreur" : undefined
+              }
+              className="flex min-w-0 flex-col gap-8"
+            >
+              <legend className="mb-5 text-small font-semibold">
+                Sélectionnez au moins une permission
+              </legend>
+              {domaines.length === 0 ? (
+                <p className="text-small text-texte-2">
+                  Aucune permission ne correspond à « {recherche.trim()} ».
+                </p>
+              ) : (
+                domaines.map((domaine) => (
+                  <div key={domaine.cle} className="flex flex-col gap-3">
+                    <PuceDomaine
+                      domaine={domaine}
+                      nombre={domaine.total}
+                    />
+                    <ul className="grid gap-x-8 md:grid-cols-2">
+                      {domaine.elements.map((permission) => {
+                        const cochee = choisies.has(permission.code);
+                        const attribuable = codesAttribuables.has(
+                          permission.code,
+                        );
+                        const verrouillee = !attribuable && !cochee;
+                        return (
+                          <li key={permission.code} className="flex flex-col">
+                            <div className="flex items-start gap-3 py-2">
+                              <Checkbox
+                                id={`permission-${permission.code}`}
+                                checked={cochee}
+                                disabled={verrouillee}
+                                aria-describedby={
+                                  !attribuable
+                                    ? `permission-${permission.code}-indice`
+                                    : undefined
+                                }
+                                onCheckedChange={(valeur) =>
+                                  basculerPermission(
+                                    permission.code,
+                                    valeur === true,
+                                  )
+                                }
+                              />
+                              <label
+                                htmlFor={`permission-${permission.code}`}
+                                className="min-w-0 flex-1 cursor-pointer has-disabled:cursor-default"
+                              >
+                                <Droit
+                                  code={permission.code}
+                                  phrase={permission.description.replace(
+                                    /\.$/,
+                                    "",
+                                  )}
+                                />
+                              </label>
+                            </div>
+                            {!attribuable ? (
+                              <p
+                                id={`permission-${permission.code}-indice`}
+                                className={`pb-2 pl-8 text-caption ${
+                                  cochee ? "text-danger" : "text-texte-2"
+                                }`}
+                              >
+                                {cochee
+                                  ? "Le rôle la donne, mais vous ne la détenez pas."
+                                  : "Vous ne détenez pas cette permission : elle ne peut pas être sélectionnée."}
+                              </p>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))
+              )}
+            </fieldset>
+
+            {erreurs.permissions ? (
+              <p
+                id="role-permissions-erreur"
+                role="alert"
+                className="flex items-start gap-1.5 text-small text-danger"
+              >
+                <CircleAlert
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0"
+                />
+                <span>{erreurs.permissions}</span>
+              </p>
+            ) : null}
+          </section>
+
+          <section
+            aria-labelledby="role-portee-titre"
+            className="flex flex-col gap-5"
+          >
+            <div className="flex max-w-texte flex-col gap-1">
+              <h2 id="role-portee-titre" className="text-title font-semibold">
+                Portée du rôle
+              </h2>
+              <p className="text-small text-texte-2">
+                Par défaut, le rôle vaut dans tout l&apos;établissement. Pour le
+                limiter, cochez un type de cible, puis choisissez une ou
+                plusieurs entités ; sans choix, il vaut pour toutes. Vous ne pouvez pas
+                accorder une portée plus large que la vôtre.
+              </p>
+            </div>
+
+            <fieldset
+              id="role-scopes"
+              tabIndex={-1}
+              aria-describedby={
+                erreurs.scopes ? "role-scopes-erreur" : undefined
+              }
+              className="min-w-0"
+            >
+              <legend className="mb-3 text-small font-semibold">
+                Types de portée (aucune sélection = Établissement)
+              </legend>
+              <ul className="grid items-start gap-x-8 gap-y-3 md:grid-cols-3">
+                {TYPES_PORTEE.map((type) => {
+                  const visees = portees.filter(
+                    (element) => element.type === type,
+                  );
+                  const ids = visees.flatMap(({ id }) => id ?? []);
+                  const libelle = LIBELLES_TYPE_PORTEE[type];
+                  return (
+                    <li key={type} className="flex flex-col gap-3">
+                      <div className="flex min-h-8 items-center gap-3">
+                        <Checkbox
+                          id={`portee-${type}`}
+                          checked={visees.length > 0}
+                          onCheckedChange={(valeur) =>
+                            basculerPortee(type, valeur === true)
+                          }
+                        />
+                        <label
+                          htmlFor={`portee-${type}`}
+                          className="cursor-pointer text-small font-medium"
                         >
-                          <Input
-                            value={portee.id}
-                            onChange={(evenement) =>
-                              definirIdentifiantPortee(
+                          {libelle}
+                        </label>
+                      </div>
+                      {/* Un compte ne gère qu'un établissement : rien à choisir. */}
+                      {visees.length > 0 && type !== "school" ? (
+                        <>
+                          <PucesCibles
+                            cibles={visees.filter(({ id }) => id !== null)}
+                            surRetrait={(retiree) =>
+                              viserEntites(
                                 type,
-                                evenement.target.value,
+                                ids.filter((id) => id !== retiree.id),
                               )
                             }
-                            autoComplete="off"
-                            placeholder="UUID de l'entité ciblée"
                           />
-                        </FormField>
-                      </div>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          </fieldset>
+                          <FormField
+                            id={`portee-${type}-cible`}
+                            label={LIBELLES_CIBLE[type]}
+                          >
+                            {(controlProps) => (
+                              <ChoixCible
+                                {...controlProps}
+                                type={type}
+                                valeur={null}
+                                invite={ids.length > 0 ? "En ajouter…" : undefined}
+                                exclues={visees}
+                                surChangement={(id) => {
+                                  if (id) viserEntites(type, [...ids, id]);
+                                }}
+                              />
+                            )}
+                          </FormField>
+                        </>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </fieldset>
 
-          {erreurs.scopes ? (
-            <p
-              id="role-scopes-erreur"
-              role="alert"
-              className="flex items-start gap-1 text-caption text-danger-600"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="size-4 shrink-0"
-              />
-              <span>{erreurs.scopes}</span>
-            </p>
-          ) : null}
-        </section>
-
-        <section
-          aria-labelledby="role-permissions-titre"
-          className="flex flex-col gap-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="role-permissions-titre"
-              className="text-body font-semibold text-neutral-950"
-            >
-              Permissions de l&apos;établissement
-            </h2>
-            <StatusBadge tone="info" icon={Shield}>
-              Portée : {resumePortee}
-            </StatusBadge>
-          </div>
-          <p className="text-small text-neutral-700">
-            Seules les permissions de tenant sont proposées : un rôle
-            personnalisé ne combine jamais de permissions globales de la
-            plateforme SaaS. Vous ne pouvez sélectionner que les permissions que
-            vous détenez : les autres sont désactivées.
-          </p>
-
-          <FormField
-            id="role-permissions-recherche"
-            label="Rechercher une permission"
-          >
-            <Input
-              value={recherche}
-              onChange={(evenement) => setRecherche(evenement.target.value)}
-              autoComplete="off"
-              placeholder="Ex. élève, notes, paiement…"
-            />
-          </FormField>
-
-          <fieldset
-            id="role-permissions"
-            tabIndex={-1}
-            aria-describedby={
-              erreurs.permissions ? "role-permissions-erreur" : undefined
-            }
-            className="flex flex-col gap-4"
-          >
-            <legend className="text-small font-medium text-neutral-700">
-              Sélectionnez au moins une permission
-            </legend>
-            {domainesFiltres.length === 0 ? (
-              <p className="text-small text-neutral-700">
-                Aucune permission ne correspond à « {recherche.trim()} ».
+            {erreurs.scopes ? (
+              <p
+                id="role-scopes-erreur"
+                role="alert"
+                className="flex items-start gap-1.5 text-small text-danger"
+              >
+                <CircleAlert
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0"
+                />
+                <span>{erreurs.scopes}</span>
               </p>
-            ) : (
-              domainesFiltres.map((groupe) => (
-                <div
-                  key={groupe.domaine}
-                  className="flex flex-col gap-2 rounded-md border border-neutral-200 p-3"
-                >
-                  <p className="text-small font-semibold text-neutral-950">
-                    Domaine : <code>{groupe.domaine}</code>
-                  </p>
-                  <ul className="flex flex-col gap-2">
-                    {groupe.permissions.map((permission) => {
-                      const cochee = selection.includes(permission.code);
-                      const attribuable = codesAttribuables.has(
-                        permission.code,
-                      );
-                      const verrouillee = !attribuable && !cochee;
-                      return (
-                        <li
-                          key={permission.code}
-                          className="flex flex-col gap-1"
-                        >
-                          <div className="flex items-start gap-3">
-                            <Checkbox
-                              id={`permission-${permission.code}`}
-                              checked={cochee}
-                              disabled={verrouillee}
-                              aria-describedby={
-                                !attribuable
-                                  ? `permission-${permission.code}-indice`
-                                  : undefined
-                              }
-                              onCheckedChange={(valeur) =>
-                                basculerPermission(
-                                  permission.code,
-                                  valeur === true,
-                                )
-                              }
-                            />
-                            <label
-                              htmlFor={`permission-${permission.code}`}
-                              className="flex flex-col gap-0.5 text-small"
-                            >
-                              <code className="font-medium text-neutral-950">
-                                {permission.code}
-                              </code>
-                              <span className="text-neutral-700">
-                                {permission.description}
-                              </span>
-                            </label>
-                          </div>
-                          {!attribuable ? (
-                            <p
-                              id={`permission-${permission.code}-indice`}
-                              className={`pl-7 text-caption ${
-                                cochee ? "text-danger-600" : "text-neutral-700"
-                              }`}
-                            >
-                              {cochee
-                                ? "Cette permission figure dans le rôle mais vous ne la détenez pas : retirez-la pour pouvoir enregistrer."
-                                : "Vous ne détenez pas cette permission : elle ne peut pas être sélectionnée."}
-                            </p>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ))
-            )}
-          </fieldset>
+            ) : null}
+          </section>
+        </fieldset>
 
-          {erreurs.permissions ? (
-            <p
-              id="role-permissions-erreur"
-              role="alert"
-              className="flex items-start gap-1 text-caption text-danger-600"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="size-4 shrink-0"
-              />
-              <span>{erreurs.permissions}</span>
-            </p>
-          ) : null}
-        </section>
-
+        {/* Le rôle qu'on compose, toujours sous les yeux avec son bouton. */}
         <section
           aria-labelledby="role-selection-titre"
           data-slot="permissions-selectionnees"
-          className="flex flex-col gap-2 rounded-md border border-brand-700 bg-brand-50 p-4"
+          className="flex max-h-[calc(100dvh-7rem)] flex-col gap-4 self-start rounded-xl bg-structure p-5 lg:sticky lg:top-20"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="role-selection-titre"
-              className="text-body font-semibold text-neutral-950"
-            >
-              Permissions sélectionnées ({selectionTriee.length})
+          <div className="flex flex-col gap-0.5">
+            <h2 id="role-selection-titre" className="text-headline font-semibold">
+              Permissions sélectionnées (
+              {selectionTriee.filter(aUnEffet).length})
             </h2>
-            <StatusBadge tone="info" icon={Shield}>
-              Portée : {resumePortee}
-            </StatusBadge>
+            <p className="text-small break-words text-texte-2">
+              Portée : <PorteeNommee scopes={portees} />
+            </p>
           </div>
+          {catalogue.some(
+            (permission) =>
+              permission.mfa_required && choisies.has(permission.code),
+          ) ? (
+            <AvisSecondFacteur />
+          ) : null}
           {selectionTriee.length === 0 ? (
-            <p className="text-small text-neutral-700">
+            <p className="text-small text-texte-2">
               Aucune permission sélectionnée pour l&apos;instant.
             </p>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {selectionTriee.map((codePermission) => (
-                <li
-                  key={codePermission}
-                  className="flex flex-wrap items-baseline gap-2 text-small text-neutral-950"
-                >
-                  <code className="font-medium">{codePermission}</code>
-                  <span className="text-caption text-neutral-700">
-                    {descriptionsParCode.get(codePermission) ??
-                      "Permission sélectionnée"}
-                  </span>
-                  <span className="text-caption text-neutral-700">
-                    — Portée : {resumePortee}
-                  </span>
-                </li>
-              ))}
+            <ul className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+              {grouperPermissions(selectionTriee, (element) => element).map(
+                (domaine) => (
+                  <li key={domaine.cle} className="flex flex-col items-start gap-2">
+                    <PuceDomaine domaine={domaine} />
+                    <ul className="flex flex-col gap-1.5">
+                      {domaine.elements.map((codePermission) => (
+                        <li key={codePermission}>
+                          <Droit
+                            code={codePermission}
+                            phrase={
+                              libellePermission(codePermission) ??
+                              "Permission sélectionnée"
+                            }
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ),
+              )}
             </ul>
           )}
+          {horsDroits ? null : (
+            <Button
+              type="submit"
+              size="lg"
+              loading={enregistrement}
+              loadingText="Enregistrement…"
+            >
+              {enCreation ? "Créer le rôle" : "Enregistrer les modifications"}
+            </Button>
+          )}
         </section>
-
-        <div className="flex flex-col gap-2">
-          <Button
-            type="submit"
-            className="w-full"
-            loading={enregistrement}
-            loadingText="Enregistrement…"
-          >
-            {enCreation ? "Créer le rôle" : "Enregistrer les modifications"}
-          </Button>
-        </div>
       </form>
 
-      {roleExistant ? (
+      {roleExistant && !horsDroits ? (
         <section
           aria-labelledby="role-cycle-titre"
-          className="flex flex-col gap-3 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+          className="flex max-w-texte flex-col gap-3 border-t border-separateur pt-8"
         >
-          <h2
-            id="role-cycle-titre"
-            className="text-body font-semibold text-neutral-950"
-          >
+          <h2 id="role-cycle-titre" className="text-title font-semibold">
             Cycle de vie du rôle
           </h2>
-          <p className="text-small text-neutral-700">
+          <p className="text-small text-texte-2">
             {roleExistant.used
               ? `Ce rôle est utilisé (${roleExistant.used_count}). Vous pouvez le désactiver ou le réactiver à tout moment ; sa suppression exige la saisie exacte de son code.`
               : "Ce rôle n'est utilisé par aucun utilisateur. La désactivation suspend ses accès sans le supprimer ; la suppression est irréversible."}
           </p>
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="secondary"
-              className="w-full"
               loading={enBascule}
               loadingText={
                 roleExistant.active ? "Désactivation…" : "Activation…"
@@ -1146,32 +1107,18 @@ export function EditeurRolePersonnalise({
                 void basculerActivation();
               }}
             >
-              <Power aria-hidden="true" className="size-4" />
-              {roleExistant.active
-                ? "Désactiver le rôle"
-                : "Activer le rôle"}
+              <Power aria-hidden="true" className="size-4.5" />
+              {roleExistant.active ? "Désactiver le rôle" : "Activer le rôle"}
             </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="w-full"
-              onClick={ouvrirSuppression}
-            >
-              <Trash2 aria-hidden="true" className="size-4" />
+            <Button type="button" variant="danger" onClick={ouvrirSuppression}>
+              <Trash2 aria-hidden="true" className="size-4.5" />
               Supprimer le rôle
             </Button>
           </div>
         </section>
       ) : null}
 
-      <Button
-        type="button"
-        variant="secondary"
-        className="w-full"
-        onClick={() => naviguerVers("/roles/personnalises")}
-      >
-        Retour aux rôles personnalisés
-      </Button>
+      {dialogue}
 
       {roleExistant ? (
         <ConfirmDialog
@@ -1213,6 +1160,6 @@ export function EditeurRolePersonnalise({
           }}
         />
       ) : null}
-    </div>
+    </>
   );
 }

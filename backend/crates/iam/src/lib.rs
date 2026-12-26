@@ -29,7 +29,7 @@ pub use email_verification::{
     EMAIL_VERIFICATION_EXPIRATION_HOURS, generate_email_verification_token,
 };
 pub use escalade::{
-    DroitsActeur, EcartEscalade, portee_acteur_couvre_cible, portee_couvre_attribution,
+    DroitsActeur, EcartEscalade, RoleDetenu, portee_acteur_couvre_cible, portee_couvre_attribution,
     verifier_attribution,
 };
 pub use invitation::{
@@ -45,8 +45,8 @@ pub use mfa::{
     verifier_code_totp,
 };
 pub use password::{
-    MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordViolation, hash_password, validate_password,
-    verify_password, verify_password_or_dummy,
+    MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordViolation, empreinte_mot_de_passe,
+    hash_password, validate_password, verify_password, verify_password_or_dummy,
 };
 pub use password_reset::{PASSWORD_RESET_EXPIRATION_MINUTES, generate_password_reset_token};
 pub use portee::{
@@ -54,14 +54,17 @@ pub use portee::{
 };
 pub use rbac::{
     PERMISSIONS_PRD, PREFIXE_DOMAINE_SAAS, ROLES_SAAS, ROLES_SYSTEME, est_permission_saas,
-    est_permission_valide, est_role_saas_reserve, est_role_systeme,
+    est_permission_valide, est_role_saas_reserve, est_role_systeme, niveaux_proposes,
+    octroi_sensible, role_demande_portee,
 };
 pub use session::{
-    ACCESS_TOKEN_TTL_SECONDS, AccessClaims, MFA_CHALLENGE_TTL_SECONDS, MFA_ENROLLMENT_TTL_SECONDS,
-    MfaTicketClaims, REFRESH_TOKEN_TTL_SECONDS, SELECTION_TICKET_TTL_SECONDS, STEP_UP_TTL_SECONDS,
-    SelectionClaims, StepUpClaims, TokenError, est_format_jeton_de_rafraichissement_valide,
-    generate_refresh_token, sign_access_token, sign_mfa_challenge_ticket,
-    sign_mfa_enrollment_ticket, sign_selection_ticket, sign_step_up_token, verify_access_token,
-    verify_mfa_challenge_ticket, verify_mfa_enrollment_ticket, verify_selection_ticket,
-    verify_step_up_token,
+    ACCESS_TOKEN_TTL_SECONDS, AccessClaims, DOWNLOAD_LINK_TTL_SECONDS, DownloadClaims,
+    MFA_CHALLENGE_TTL_SECONDS, MFA_ENROLLMENT_TTL_SECONDS, MfaTicketClaims,
+    REFRESH_TOKEN_TTL_SECONDS, SCHOOL_EXIT_TTL_SECONDS, SELECTION_TICKET_TTL_SECONDS,
+    STEP_UP_TTL_SECONDS, SchoolExitClaims, SelectionClaims, StepUpClaims, TokenError,
+    est_format_jeton_de_rafraichissement_valide, generate_refresh_token, hmac_sha256,
+    sign_access_token, sign_download_token, sign_mfa_challenge_ticket, sign_mfa_enrollment_ticket,
+    sign_school_exit_ticket, sign_selection_ticket, sign_step_up_token, verify_access_token,
+    verify_download_token, verify_mfa_challenge_ticket, verify_mfa_enrollment_ticket,
+    verify_school_exit_ticket, verify_selection_ticket, verify_step_up_token,
 };

@@ -13,15 +13,15 @@
  * SaaS, tout code attribuable hors catalogue ou toute portée incohérente dans
  * une réponse amont est rejeté (`502`) par défense en profondeur. Une réponse
  * `401` de l'API devient `401 SESSION_INVALID` avec purge des cookies
- * `HttpOnly` ; une panne amont devient `503` générique ; les erreurs métier
+ * `HttpOnly`, sauf `STEP_UP_REQUIRED` (identité à confirmer), relayé tel quel ;
+ * une panne amont devient `503` générique ; les erreurs métier
  * (`404 ROLE_NOT_FOUND`, `409 ROLE_IN_USE`, `422 VALIDATION_ERROR`,
  * `403 PRIVILEGE_ESCALATION`) sont relayées telles quelles.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
-  baseApi,
+  COOKIE_STEP_UP,
   lireCookie,
   reponseErreurBff,
   reponseIndisponible,
@@ -29,6 +29,7 @@ import {
   reponseSessionInvalideAvecPurge,
   relayerErreurApi,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 import {
   estIdentifiantUuid,
   estTypePortee,
@@ -36,12 +37,21 @@ import {
   type PorteeRole,
 } from "@/lib/roles/portee";
 
-const DELAI_IMPLICITE_MS = 10_000;
+/**
+ * Preuve d'une identité confirmée à l'instant, pour les rôles sensibles
+ * (architecture § 7.4). Elle vit dans un cookie `HttpOnly` : seul le serveur
+ * peut la présenter à l'API.
+ */
+export function entetesConfirmation(request: Request): Record<string, string> {
+  const jeton = lireCookie(request, COOKIE_STEP_UP);
+  return jeton ? { "X-Step-Up-Token": jeton } : {};
+}
 
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
+/** L'API attend une confirmation d'identité : la session, elle, reste bonne. */
+export function exigeConfirmation(texteApi: string, statusApi: number): boolean {
+  return (
+    statusApi === 401 && lireObjetJson(texteApi)?.code === "STEP_UP_REQUIRED"
+  );
 }
 
 /**
@@ -56,50 +66,49 @@ export async function relayerVersApi(
   init: { method: string; body?: string },
   traiter: (texteApi: string, statusApi: number) => Response,
 ): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
-  if (!accessToken) {
-    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
-  }
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-    Authorization: `Bearer ${accessToken}`,
-  };
-  if (init.body !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
-  let reponseApi: Response;
-  try {
-    reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
-      method: init.method,
-      headers,
-      body: init.body,
-      cache: "no-store",
-      signal: signalDelai(),
-    });
-  } catch {
-    return reponseErreurBff(
-      503,
-      "SERVICE_UNAVAILABLE",
-      MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
-    );
-  }
-  if (reponseApi.status === 204) {
-    return new Response(null, {
-      status: 204,
-      headers: { "Cache-Control": "no-store" },
-    });
-  }
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(
-      502,
-      "INTERNAL_ERROR",
-      MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
-    );
-  }
-  return traiter(texte, reponseApi.status);
+  return avecSession(request, MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE, async (accessToken) => {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+      ...entetesConfirmation(request),
+    };
+    if (init.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    let reponseApi: Response;
+    try {
+      reponseApi = await appelerApi(request, cheminApi, {
+        method: init.method,
+        headers,
+        body: init.body,
+      });
+    } catch {
+      return reponseErreurBff(
+        503,
+        "SERVICE_UNAVAILABLE",
+        MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
+      );
+    }
+    if (reponseApi.status === 204) {
+      return new Response(null, {
+        status: 204,
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
+    let texte: string;
+    try {
+      texte = await reponseApi.text();
+    } catch {
+      return reponseErreurBff(
+        502,
+        "INTERNAL_ERROR",
+        MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE,
+      );
+    }
+    return exigeConfirmation(texte, reponseApi.status)
+      ? relayerErreurApi(reponseApi.status, texte)
+      : traiter(texte, reponseApi.status);
+  });
 }
 
 export const MESSAGE_ROLES_PERSONNALISES_INDISPONIBLE =
@@ -115,6 +124,7 @@ export type PermissionTenantBff = {
   code: string;
   domain: string;
   description: string;
+  mfa_required?: true;
 };
 
 export type RolePersonnaliseBff = {
@@ -126,10 +136,13 @@ export type RolePersonnaliseBff = {
   scope: "tenant" | "restricted";
   scopes: PorteeRole[];
   permissions: string[];
+  mfa_required?: true;
   used: boolean;
   used_count: number;
   created_at: string;
   updated_at: string;
+  /** À renvoyer pour modifier le rôle : deux personnes ne s'écrasent pas. */
+  version?: number;
 };
 
 const FORMAT_UUID =
@@ -192,10 +205,14 @@ export function assainirRolePersonnalise(
     scope: objet.scope,
     scopes,
     permissions,
+    ...(objet.mfa_required === true ? { mfa_required: true } : {}),
     used: objet.used,
     used_count: objet.used_count,
     created_at: objet.created_at,
     updated_at: objet.updated_at,
+    ...(Number.isInteger(objet.version)
+      ? { version: objet.version as number }
+      : {}),
   };
 }
 
@@ -214,6 +231,7 @@ function assainirPermissionTenant(valeur: unknown): PermissionTenantBff | null {
     code: objet.code,
     domain: objet.domain,
     description: objet.description,
+    ...(objet.mfa_required === true ? { mfa_required: true } : {}),
   };
 }
 
@@ -351,8 +369,9 @@ export function traiterReponseRolePersonnalise(
 
 /**
  * Extrait et normalise la saisie d'un rôle transmise par l'écran : seuls
- * `code` (facultatif en modification), `name`, `description`, `permissions`
- * et `scopes` (cibles de portée, vide = Établissement) sont relayés à l'API.
+ * `code` (facultatif en modification), `version` (en modification), `name`,
+ * `description`, `permissions` et `scopes` (cibles de portée, vide =
+ * Établissement) sont relayés à l'API.
  * Toute autre clé est ignorée. `scopes` est toujours relayé (liste vide par
  * défaut) pour que la modification remplace intégralement la portée.
  */
@@ -414,6 +433,10 @@ export function extraireSaisieRole(
   if (source.code !== undefined) {
     if (typeof source.code !== "string") return invalide();
     saisie.code = source.code;
+  }
+  if (source.version !== undefined) {
+    if (!Number.isInteger(source.version)) return invalide();
+    saisie.version = source.version;
   }
   if (source.scopes !== undefined) {
     if (!Array.isArray(source.scopes)) return invalide();

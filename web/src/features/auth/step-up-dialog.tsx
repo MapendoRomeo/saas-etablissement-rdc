@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { AideCodesPerdus } from "@/features/auth/aide-codes-perdus";
 import { demanderStepUp, type MoyenStepUp } from "@/lib/api/auth";
 
 /**
@@ -30,8 +31,7 @@ import { demanderStepUp, type MoyenStepUp } from "@/lib/api/auth";
  * défaut) ou, si le MFA est actif, par un code à 6 chiffres ou un code de
  * secours. Un échec affiche un message générique ; la limitation progressive
  * (429) affiche le délai `Retry-After` ; aucune saisie n'est journalisée ni
- * conservée après la fermeture. Aucune action de production n'utilise encore
- * ce dialogue : il est prêt pour les épopées métier suivantes.
+ * conservée après la fermeture.
  */
 
 type Mode = "password" | "totp" | "recovery";
@@ -45,6 +45,10 @@ export type StepUpDialogProps = {
   description?: string;
   /** Identifiant d'action transmis à l'audit (ex. « factures.annuler »). */
   action?: string;
+  /** Le compte n'a pas encore de second facteur : aucun code n'est proposé. */
+  motDePasseSeul?: boolean;
+  /** Ce geste touche au second facteur : le mot de passe ne suffit pas. */
+  codeSeul?: boolean;
   /** Appelé après une réauthentification acceptée (le dialogue est fermé). */
   onVerified: () => void;
 };
@@ -64,6 +68,8 @@ export function StepUpDialog({
   titre = TITRE_DEFAUT,
   description = DESCRIPTION_DEFAUT,
   action,
+  motDePasseSeul = false,
+  codeSeul = false,
   onVerified,
 }: StepUpDialogProps) {
   const enEnvoiRef = React.useRef(false);
@@ -83,6 +89,8 @@ export function StepUpDialog({
         </DialogHeader>
         <FormulaireStepUp
           action={action}
+          motDePasseSeul={motDePasseSeul}
+          codeSeul={codeSeul}
           enEnvoiRef={enEnvoiRef}
           onFermer={() => onOpenChange(false)}
           onReussi={() => {
@@ -97,16 +105,20 @@ export function StepUpDialog({
 
 function FormulaireStepUp({
   action,
+  motDePasseSeul,
+  codeSeul,
   enEnvoiRef,
   onFermer,
   onReussi,
 }: {
   action?: string;
+  motDePasseSeul: boolean;
+  codeSeul: boolean;
   enEnvoiRef: { current: boolean };
   onFermer: () => void;
   onReussi: () => void;
 }) {
-  const [mode, setMode] = React.useState<Mode>("password");
+  const [mode, setMode] = React.useState<Mode>(codeSeul ? "totp" : "password");
   const [saisie, setSaisie] = React.useState("");
   const [erreurChamp, setErreurChamp] = React.useState<string | null>(null);
   const [banniere, setBanniere] = React.useState<Banniere | null>(null);
@@ -175,11 +187,30 @@ function FormulaireStepUp({
       return;
     }
 
+    if (codeSeul && resultat.code === "MFA_FIRST_LOGIN_REQUIRED") {
+      setBanniere({
+        titre: "Votre second facteur n'a pas encore servi à vous connecter.",
+        description:
+          "Déconnectez-vous, reconnectez-vous avec lui, puis recommencez.",
+      });
+      return;
+    }
+
     if (resultat.code === "MFA_NOT_ENABLED") {
       changerMode("password");
       setBanniere({
         titre:
           "L'authentification multifacteur n'est pas active sur ce compte.",
+        description: "Confirmez avec votre mot de passe.",
+      });
+      return;
+    }
+
+    if (resultat.code === "MFA_FIRST_LOGIN_REQUIRED") {
+      changerMode("password");
+      setBanniere({
+        titre:
+          "Le code d'authentification servira ici après votre prochaine connexion.",
         description: "Confirmez avec votre mot de passe.",
       });
       return;
@@ -239,26 +270,9 @@ function FormulaireStepUp({
           ) : null}
 
           {banniere ? (
-            <div
-              role="alert"
-              data-slot="erreur-step-up"
-              className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="mt-0.5 size-5 shrink-0 text-danger-600"
-              />
-              <div className="flex flex-1 flex-col gap-1">
-                <p className="text-small font-semibold text-neutral-950">
-                  {banniere.titre}
-                </p>
-                {banniere.description ? (
-                  <p className="text-small text-neutral-700">
-                    {banniere.description}
-                  </p>
-                ) : null}
-              </div>
-            </div>
+            <Alerte ton="danger" titre={banniere.titre}>
+              {banniere.description}
+            </Alerte>
           ) : null}
 
           <FormField
@@ -296,7 +310,7 @@ function FormulaireStepUp({
             )}
           </FormField>
 
-          {mode === "password" ? (
+          {motDePasseSeul ? null : mode === "password" ? (
             <Button
               variant="ghost"
               size="sm"
@@ -309,15 +323,28 @@ function FormulaireStepUp({
             </Button>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                onClick={() => changerMode("password")}
-                disabled={enEnvoi}
-              >
-                Utiliser mon mot de passe
-              </Button>
+              {codeSeul ? null : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={() => changerMode("password")}
+                  disabled={enEnvoi}
+                >
+                  Utiliser mon mot de passe
+                </Button>
+              )}
+              {codeSeul && mode === "recovery" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={() => changerMode("totp")}
+                  disabled={enEnvoi}
+                >
+                  Utiliser un code à 6 chiffres
+                </Button>
+              ) : null}
               {mode === "totp" ? (
                 <Button
                   variant="ghost"
@@ -331,6 +358,8 @@ function FormulaireStepUp({
               ) : null}
             </div>
           )}
+
+          {codeSeul ? <AideCodesPerdus /> : null}
 
           <DialogFooter>
             <Button

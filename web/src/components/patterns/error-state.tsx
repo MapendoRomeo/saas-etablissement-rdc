@@ -45,26 +45,28 @@ export function ErrorState({
       role="alert"
       data-slot="error-state"
       className={cn(
-        "flex flex-col gap-3 rounded-lg border border-danger-600 bg-danger-bg px-4 py-4 text-neutral-950",
+        "flex flex-wrap items-center gap-x-6 gap-y-4 rounded-lg bg-danger-fond p-4 text-texte-1 md:p-5",
         className,
       )}
     >
-      <div className="flex items-start gap-3">
-        <CircleAlert
+      <div className="flex min-w-0 flex-1 basis-72 items-start gap-4">
+        <span
           aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">{title}</p>
-          <p className="text-small text-neutral-700">{description}</p>
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-fond text-danger"
+        >
+          <CircleAlert strokeWidth={1.9} className="size-5" />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="text-small font-semibold text-texte-1">{title}</p>
+          <p className="text-small text-texte-2">{description}</p>
           {requestId ? (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="text-caption text-neutral-700">Référence :</span>
-              <code className="rounded-sm bg-surface px-2 py-1 font-mono text-caption text-neutral-950">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-caption text-texte-2">Référence :</span>
+              <code className="font-mono text-caption break-all text-texte-1">
                 {requestId}
               </code>
               <Button
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 onClick={copyRequestId}
                 aria-live="polite"
@@ -81,12 +83,14 @@ export function ErrorState({
         </div>
       </div>
       {onRetry ? (
-        <div className="flex justify-end">
-          <Button variant="secondary" size="sm" onClick={onRetry}>
-            <RotateCcw aria-hidden="true" className="size-4" />
-            {retryLabel}
-          </Button>
-        </div>
+        <Button
+          variant="secondary"
+          className="bg-fond hover:bg-survol"
+          onClick={onRetry}
+        >
+          <RotateCcw aria-hidden="true" className="size-4" />
+          {retryLabel}
+        </Button>
       ) : null}
     </div>
   );

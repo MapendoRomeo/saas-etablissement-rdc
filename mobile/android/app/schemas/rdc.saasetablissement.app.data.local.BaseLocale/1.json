@@ -1,0 +1,184 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "5054bb0f2fad96b41c5b1e1fcbffab40",
+    "entities": [
+      {
+        "tableName": "documents",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`etablissement_id` TEXT NOT NULL, `utilisateur_id` TEXT NOT NULL, `cle` TEXT NOT NULL, `contenu` BLOB NOT NULL, `recu_a` INTEGER NOT NULL, `empreinte` TEXT, PRIMARY KEY(`etablissement_id`, `utilisateur_id`, `cle`))",
+        "fields": [
+          {
+            "fieldPath": "etablissementId",
+            "columnName": "etablissement_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "utilisateurId",
+            "columnName": "utilisateur_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cle",
+            "columnName": "cle",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contenu",
+            "columnName": "contenu",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recuA",
+            "columnName": "recu_a",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "empreinte",
+            "columnName": "empreinte",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "etablissement_id",
+            "utilisateur_id",
+            "cle"
+          ]
+        }
+      },
+      {
+        "tableName": "mutations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `cle_idempotence` TEXT NOT NULL, `etablissement_id` TEXT NOT NULL, `utilisateur_id` TEXT NOT NULL, `type` TEXT NOT NULL, `cible` TEXT NOT NULL, `charge` BLOB NOT NULL, `cree_a` INTEGER NOT NULL, `statut` TEXT NOT NULL, `tentatives` INTEGER NOT NULL, `prochain_essai_a` INTEGER NOT NULL, `derniere_erreur` TEXT, `reponse` BLOB, `version_serveur` INTEGER, `synchronise_a` INTEGER, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cleIdempotence",
+            "columnName": "cle_idempotence",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "etablissementId",
+            "columnName": "etablissement_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "utilisateurId",
+            "columnName": "utilisateur_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cible",
+            "columnName": "cible",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "charge",
+            "columnName": "charge",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "creeA",
+            "columnName": "cree_a",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "statut",
+            "columnName": "statut",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tentatives",
+            "columnName": "tentatives",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "prochainEssaiA",
+            "columnName": "prochain_essai_a",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "derniereErreur",
+            "columnName": "derniere_erreur",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reponse",
+            "columnName": "reponse",
+            "affinity": "BLOB"
+          },
+          {
+            "fieldPath": "versionServeur",
+            "columnName": "version_serveur",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "synchroniseA",
+            "columnName": "synchronise_a",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_mutations_etablissement_id_utilisateur_id_statut",
+            "unique": false,
+            "columnNames": [
+              "etablissement_id",
+              "utilisateur_id",
+              "statut"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_mutations_etablissement_id_utilisateur_id_statut` ON `${TABLE_NAME}` (`etablissement_id`, `utilisateur_id`, `statut`)"
+          },
+          {
+            "name": "index_mutations_etablissement_id_utilisateur_id_cible",
+            "unique": false,
+            "columnNames": [
+              "etablissement_id",
+              "utilisateur_id",
+              "cible"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_mutations_etablissement_id_utilisateur_id_cible` ON `${TABLE_NAME}` (`etablissement_id`, `utilisateur_id`, `cible`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5054bb0f2fad96b41c5b1e1fcbffab40')"
+    ]
+  }
+}

@@ -19,20 +19,19 @@
  * (`403 FORBIDDEN`, `422 VALIDATION_ERROR`, `422 EXPORT_TOO_LARGE`) sont
  * relayées telles quelles. L'export CSV n'est relayé que s'il porte l'en-tête
  * attendu (BOM UTF-8 + colonnes du journal), avec `Content-Type: text/csv`,
- * `Content-Disposition: attachment` et `Cache-Control: no-store`.
+ * `Content-Disposition: attachment` et `Cache-Control: no-store`. Un classeur
+ * Excel se reconnaît à son type et passe en octets, sans être décodé.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
-  baseApi,
-  lireCookie,
   reponseErreurBff,
   reponseIndisponible,
   reponseJson,
   reponseSessionInvalideAvecPurge,
   relayerErreurApi,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 
 export const MESSAGE_AUDIT_INDISPONIBLE =
   "Le journal d'audit est momentanément indisponible.";
@@ -43,6 +42,9 @@ export const MESSAGE_EXPORT_AUDIT_INDISPONIBLE =
 export const ENTETE_CSV_AUDIT =
   "﻿date,acteur,action,resultat,type_ressource,ressource_id,cible,role,portee,ip_address,appareil,avant,apres,request_id,metadonnees";
 export const NOM_FICHIER_EXPORT_AUDIT = "journal-audit.csv";
+export const NOM_CLASSEUR_AUDIT = "journal-audit.xlsx";
+export const TYPE_CLASSEUR =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const PARAMS_AUDIT_AUTORISES = new Set([
   "action",
@@ -53,12 +55,12 @@ const PARAMS_AUDIT_AUTORISES = new Set([
   "target_user_id",
   "from",
   "to",
+  "format",
   "page",
   "page_size",
 ]);
 
 const TAILLE_VALEUR_FILTRE_MAX = 128;
-const DELAI_IMPLICITE_MS = 10_000;
 
 export type ResultatAuditBff = "success" | "failure" | "refused";
 
@@ -216,12 +218,6 @@ function traiterErreurAmont(
   return relayerErreurApi(statusApi, texteApi);
 }
 
-function signalDelai(): AbortSignal | undefined {
-  return typeof AbortSignal.timeout === "function"
-    ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-    : undefined;
-}
-
 /**
  * Relais serveur vers l'API : lit le cookie `HttpOnly` `saas_access`, appelle
  * `cheminApi` en `GET` avec `Authorization: Bearer`, puis confie la réponse au
@@ -234,31 +230,36 @@ export async function relayerVersApiAudit(
   messageIndisponible: string,
   traiter: (texteApi: string, statusApi: number) => Response,
 ): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
-  if (!accessToken) {
-    return reponseErreurBff(401, "SESSION_INVALID", MESSAGE_SESSION_INVALIDE);
-  }
-  let reponseApi: Response;
-  try {
-    reponseApi = await fetch(`${baseApi()}${cheminApi}`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      cache: "no-store",
-      signal: signalDelai(),
-    });
-  } catch {
-    return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
-  }
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
-  }
-  return traiter(texte, reponseApi.status);
+  return avecSession(request, messageIndisponible, async (accessToken) => {
+    let reponseApi: Response;
+    try {
+      reponseApi = await appelerApi(request, cheminApi, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+    } catch {
+      return reponseErreurBff(503, "SERVICE_UNAVAILABLE", messageIndisponible);
+    }
+    if (
+      reponseApi.status === 200 &&
+      reponseApi.headers.get("content-type") === TYPE_CLASSEUR
+    ) {
+      return new Response(reponseApi.body, {
+        status: 200,
+        headers: {
+          "Content-Type": TYPE_CLASSEUR,
+          "Content-Disposition": `attachment; filename="${NOM_CLASSEUR_AUDIT}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    let texte: string;
+    try {
+      texte = await reponseApi.text();
+    } catch {
+      return reponseErreurBff(502, "INTERNAL_ERROR", messageIndisponible);
+    }
+    return traiter(texte, reponseApi.status);
+  });
 }
 
 /**

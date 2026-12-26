@@ -1,12 +1,18 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, Download, ShieldCheck } from "lucide-react";
+import Link from "next/link";
 import qrcode from "qrcode-generator";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
-import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { BoutonEtape, CLASSES_BOUTON } from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { ChampCode } from "@/features/auth/champ-code";
+import { CodesSecours } from "@/features/auth/codes-secours";
+import { EnCours } from "@/features/auth/en-cours";
+import { Issue } from "@/features/auth/issue";
+import { StepUpDialog } from "@/features/auth/step-up-dialog";
 import {
   chargerEtatMfa,
   confirmerEnrolementMfa,
@@ -28,11 +34,17 @@ import { naviguerVers } from "@/lib/navigation";
  *
  * Deux points d'entrée :
  * - compte connecté (cookie de session, depuis l'espace) : l'état MFA est lu
- *   côté serveur, puis l'enrôlement démarre par la session ;
+ *   côté serveur, puis l'enrôlement démarre par la session, une fois l'identité
+ *   confirmée par le mot de passe ;
  * - rôle sensible à la connexion : un ticket d'enrôlement court (10 minutes)
  *   est lu depuis `sessionStorage` et remplace la session jusqu'à la
  *   confirmation, qui ouvre alors la session scopée (cookies `HttpOnly`) ou le
  *   choix d'établissement.
+ *
+ * Avec `remplacement`, le même parcours remplace un second facteur déjà actif :
+ * depuis une session, l'identité se confirme par un code, jamais par le mot de
+ * passe seul ; avec `enrolement`, par le ticket qu'un lien du support vient de
+ * donner. L'ancien second facteur sert jusqu'à la confirmation du nouveau.
  *
  * L'activation propose un code QR et la clé manuelle Base32, puis vérifie un
  * code à 6 chiffres. Les codes de secours sont générés et affichés une seule
@@ -40,6 +52,12 @@ import { naviguerVers } from "@/lib/navigation";
  * jamais conservés en clair côté serveur. Quitter l'écran avant la fin
  * n'active pas le MFA.
  */
+
+/** Ticket court remis après le mot de passe. */
+export type TicketEnrolement = {
+  mfa_enrollment_ticket: string;
+  email: string;
+};
 
 type Confirmation = {
   recovery_codes: string[];
@@ -51,7 +69,9 @@ type Etat =
   | { phase: "intro" }
   | { phase: "enrolement"; cle: EnrolementMfa }
   | { phase: "codes"; confirmation: Confirmation }
+  | { phase: "codes_perdus" }
   | { phase: "deja_active" }
+  | { phase: "rien_a_remplacer" }
   | { phase: "expiree"; titre: string; description: string }
   | { phase: "panne"; requestId?: string };
 
@@ -74,26 +94,21 @@ type Banniere = {
   description?: string;
 };
 
-function BanniereErreur({ titre, description }: Banniere) {
-  return (
-    <div
-      role="alert"
-      data-slot="erreur-configuration-mfa"
-      className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-danger-600"
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className="text-small font-semibold text-neutral-950">{titre}</p>
-        {description ? (
-          <p className="text-small text-neutral-700">{description}</p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
+const TITRE = "Authentification multifacteur";
+const TITRE_REMPLACEMENT = "Remplacer votre second facteur";
+
+const ENTETE = (
+  <EnteteEtape titre={TITRE}>
+    Renforcez la sécurité de votre compte avec une application
+    d&apos;authentification.
+  </EnteteEtape>
+);
+
+const ENTETE_REMPLACEMENT = (
+  <EnteteEtape titre={TITRE_REMPLACEMENT}>
+    Nouveau téléphone, ou téléphone perdu : préparez celui qui le remplace.
+  </EnteteEtape>
+);
 
 function genererSvgQr(uri: string): string {
   const qr = qrcode(0, "M");
@@ -102,31 +117,14 @@ function genererSvgQr(uri: string): string {
   return qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true });
 }
 
-function telechargerCodes(codes: string[], compte: string) {
-  try {
-    const contenu = [
-      `Codes de secours — ${compte}`,
-      "Chaque code ne peut être utilisé qu'une seule fois.",
-      "",
-      ...codes,
-      "",
-    ].join("\n");
-    if (typeof URL.createObjectURL !== "function") return;
-    const blob = new Blob([contenu], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const lien = document.createElement("a");
-    lien.href = url;
-    lien.download = "codes-secours.txt";
-    document.body.appendChild(lien);
-    lien.click();
-    lien.remove();
-    URL.revokeObjectURL(url);
-  } catch {
-    // Téléchargement indisponible : les codes restent affichés à l'écran.
-  }
-}
-
-export function ConfigurationMfa() {
+export function ConfigurationMfa({
+  remplacement = false,
+  enrolement,
+}: {
+  remplacement?: boolean;
+  enrolement?: TicketEnrolement;
+}) {
+  const entete = remplacement ? ENTETE_REMPLACEMENT : ENTETE;
   const [etat, setEtat] = React.useState<Etat>({ phase: "initialisation" });
   const [ticket, setTicket] = React.useState<string | null>(null);
   const [email, setEmail] = React.useState<string | null>(null);
@@ -137,25 +135,34 @@ export function ConfigurationMfa() {
     requestId?: string;
   } | null>(null);
   const [enEnvoi, setEnEnvoi] = React.useState(false);
+  const [identiteAConfirmer, setIdentiteAConfirmer] = React.useState(false);
   const enCoursRef = React.useRef(false);
   const lanceRef = React.useRef(false);
+  // Une confirmation est restée sans réponse : le serveur l'a peut-être faite.
+  const sansReponseRef = React.useRef(false);
 
   const initialiser = React.useCallback(async () => {
     setEtat({ phase: "initialisation" });
-    const enrolement = lireEnrolementMfa();
-    if (enrolement) {
-      setTicket(enrolement.mfa_enrollment_ticket);
-      setEmail(enrolement.email);
+    // Un ticket laissé par une connexion active un second facteur, il n'en
+    // remplace aucun.
+    const remis = remplacement ? enrolement : lireEnrolementMfa();
+    if (remis) {
+      setTicket(remis.mfa_enrollment_ticket);
+      setEmail(remis.email);
       setEtat({ phase: "intro" });
       return;
     }
     const resultat = await chargerEtatMfa();
     if (resultat.ok) {
-      if (resultat.donnees.mfa_enabled) {
-        setEtat({ phase: "deja_active" });
-        return;
-      }
-      setEtat({ phase: "intro" });
+      const actif = resultat.donnees.mfa_enabled;
+      setEtat({
+        phase:
+          actif === remplacement
+            ? "intro"
+            : actif
+              ? "deja_active"
+              : "rien_a_remplacer",
+      });
       return;
     }
     if (resultat.code === "SESSION_INVALID") {
@@ -163,7 +170,7 @@ export function ConfigurationMfa() {
       return;
     }
     setEtat({ phase: "panne", requestId: resultat.requestId });
-  }, []);
+  }, [remplacement, enrolement]);
 
   React.useEffect(() => {
     if (lanceRef.current) return;
@@ -184,14 +191,22 @@ export function ConfigurationMfa() {
     setBanniere(null);
     setPanneAction(null);
 
-    const resultat = await demarrerEnrolementMfa(ticket ?? undefined);
+    const resultat = await demarrerEnrolementMfa(
+      ticket ?? undefined,
+      remplacement,
+    );
     enCoursRef.current = false;
     setEnEnvoi(false);
 
     if (resultat.ok) {
+      sansReponseRef.current = false;
       setCode("");
       setErreurCode(null);
       setEtat({ phase: "enrolement", cle: resultat.donnees });
+      return;
+    }
+    if (resultat.code === "STEP_UP_REQUIRED") {
+      setIdentiteAConfirmer(true);
       return;
     }
     if (resultat.code === "MFA_ALREADY_ENABLED") {
@@ -226,7 +241,11 @@ export function ConfigurationMfa() {
 
     enCoursRef.current = true;
     setEnEnvoi(true);
-    const resultat = await confirmerEnrolementMfa(valeur, ticket ?? undefined);
+    const resultat = await confirmerEnrolementMfa(
+      valeur,
+      ticket ?? undefined,
+      remplacement,
+    );
     enCoursRef.current = false;
     setEnEnvoi(false);
 
@@ -240,6 +259,30 @@ export function ConfigurationMfa() {
       setErreurCode("Code de vérification invalide ou expiré.");
       return;
     }
+    // Ce refus dit alors que la première demande avait abouti : l'ancien second
+    // facteur ne sert plus, et personne n'a vu les nouveaux codes de secours.
+    if (
+      sansReponseRef.current &&
+      resultat.code ===
+        (remplacement ? "MFA_ENROLLMENT_NOT_FOUND" : "MFA_ALREADY_ENABLED")
+    ) {
+      effacerEnrolementMfa();
+      setEtat({ phase: "codes_perdus" });
+      return;
+    }
+    if (remplacement && resultat.code === "MFA_ENROLLMENT_NOT_FOUND") {
+      setCode("");
+      setBanniere({
+        titre: "Trop de temps est passé : recommencez.",
+        description: "Votre second facteur actuel sert toujours.",
+      });
+      setEtat({ phase: "intro" });
+      return;
+    }
+    if (resultat.code === "STEP_UP_REQUIRED") {
+      setIdentiteAConfirmer(true);
+      return;
+    }
     if (resultat.code === "MFA_ALREADY_ENABLED") {
       setEtat({ phase: "deja_active" });
       return;
@@ -251,7 +294,10 @@ export function ConfigurationMfa() {
       expirer(ENROLEMENT_EXPIRE);
       return;
     }
-    if (resultat.code === "TOO_MANY_ATTEMPTS") {
+    if (
+      resultat.code === "TOO_MANY_ATTEMPTS" ||
+      resultat.code === "TOO_MANY_REQUESTS"
+    ) {
       const secondes = resultat.retryAfterSeconds;
       setBanniere({
         titre:
@@ -273,6 +319,7 @@ export function ConfigurationMfa() {
       );
       return;
     }
+    sansReponseRef.current = resultat.code !== "MFA_ENROLLMENT_FAILED";
     setPanneAction({ requestId: resultat.requestId });
   }
 
@@ -300,101 +347,151 @@ export function ConfigurationMfa() {
       naviguerVers("/espace");
       return;
     }
-    naviguerVers("/espace");
+    if (ticket) {
+      // Une connexion, ou un lien du support, qui n'ouvre pas de session : l'école est
+      // fermée. Se reconnecter mène son propriétaire aux données de l'école.
+      naviguerVers("/connexion");
+      return;
+    }
+    naviguerVers(remplacement ? "/compte" : "/espace");
   }
+
+  // L'étape interrompue reprend seule ; un code déjà saisi est conservé.
+  const dialogueIdentite = (
+    <StepUpDialog
+      open={identiteAConfirmer}
+      onOpenChange={setIdentiteAConfirmer}
+      action={remplacement ? "mfa.replace" : "mfa.enroll"}
+      description="Pour protéger votre compte, confirmez que c'est bien vous."
+      {...(remplacement ? { codeSeul: true } : { motDePasseSeul: true })}
+      onVerified={() => {
+        void (etat.phase === "intro" ? demarrer() : confirmer());
+      }}
+    />
+  );
 
   if (etat.phase === "initialisation") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement de la configuration…
-      </p>
+      <div className="flex flex-col gap-8">
+        {entete}
+        <EnCours>Chargement de la configuration…</EnCours>
+      </div>
     );
   }
 
   if (etat.phase === "panne") {
     return (
-      <ErrorState
-        description="Le chargement de la configuration MFA n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
-        requestId={etat.requestId}
-        onRetry={() => {
-          void initialiser();
-        }}
-      />
+      <div className="flex flex-col gap-8">
+        {entete}
+        <ErrorState
+          description="Le chargement de la configuration MFA n'a pas pu aboutir. Réessayez ; si le problème persiste, communiquez la référence suivante à votre support."
+          requestId={etat.requestId}
+          onRetry={() => {
+            void initialiser();
+          }}
+        />
+      </div>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="configuration-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              {etat.titre}
-            </p>
-            <p className="text-small text-neutral-700">{etat.description}</p>
-          </div>
-        </div>
+      <Issue
+        slot="configuration-expiree"
+        issue={{
+          ton: "erreur",
+          titre: etat.titre,
+          description: etat.description,
+        }}
+      >
         <Button
-          type="button"
-          className="w-full"
+          className={CLASSES_BOUTON}
           onClick={() => naviguerVers("/connexion")}
         >
           Se reconnecter
         </Button>
-      </div>
+      </Issue>
     );
   }
 
   if (etat.phase === "deja_active") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="status"
-          data-slot="mfa-deja-active"
-          className="flex items-start gap-3 rounded-md border border-success-600 bg-success-bg px-4 py-4"
-        >
-          <ShieldCheck
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-success-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              L&apos;authentification multifacteur est déjà active sur ce
-              compte.
-            </p>
-            <p className="text-small text-neutral-700">
-              Votre compte est protégé par un code de vérification à chaque
-              connexion.
-            </p>
-          </div>
-        </div>
+      <Issue
+        slot="mfa-deja-active"
+        issue={{
+          ton: "succes",
+          titre:
+            "L'authentification multifacteur est déjà active sur ce compte.",
+          description:
+            "Votre compte est protégé par un code de vérification à chaque connexion.",
+        }}
+      >
         <Button
-          type="button"
-          className="w-full"
+          className={CLASSES_BOUTON}
           onClick={() => naviguerVers("/espace")}
         >
           Retour à l&apos;espace
         </Button>
-      </div>
+        <Button asChild variant="secondary" className={CLASSES_BOUTON}>
+          <Link href="/mfa/remplacement">Remplacer mon second facteur</Link>
+        </Button>
+      </Issue>
+    );
+  }
+
+  if (etat.phase === "codes_perdus") {
+    return (
+      <Issue
+        slot="codes-secours-perdus"
+        issue={{
+          ton: "info",
+          titre: remplacement
+            ? "Votre nouveau second facteur sert sans doute déjà."
+            : "Votre second facteur est actif.",
+          description: remplacement
+            ? "La réponse s'est perdue en route. Gardez l'ancien et le nouveau dans votre application. Reconnectez-vous avec le nouveau, puis créez dix nouveaux codes de secours dans « Mon compte »."
+            : "Ses codes de secours se sont perdus en route. Reconnectez-vous avec votre application, puis créez dix nouveaux codes de secours dans « Mon compte ».",
+        }}
+      >
+        <Button
+          className={CLASSES_BOUTON}
+          onClick={() => naviguerVers("/connexion")}
+        >
+          Se reconnecter
+        </Button>
+      </Issue>
+    );
+  }
+
+  if (etat.phase === "rien_a_remplacer") {
+    return (
+      <Issue
+        slot="mfa-rien-a-remplacer"
+        issue={{
+          ton: "info",
+          titre: "Aucun second facteur n'est actif sur ce compte.",
+          description: "Il n'y a rien à remplacer : vous pouvez en activer un.",
+        }}
+      >
+        <Button asChild className={CLASSES_BOUTON}>
+          <Link href="/mfa/configuration">Activer un second facteur</Link>
+        </Button>
+        <Button asChild variant="secondary" className={CLASSES_BOUTON}>
+          <Link href="/compte">Retour à mon compte</Link>
+        </Button>
+      </Issue>
     );
   }
 
   if (etat.phase === "intro") {
     return (
-      <div className="flex flex-col gap-4">
-        {email ? (
-          <p className="text-small text-neutral-700">
-            Compte :{" "}
-            <span className="font-medium text-neutral-950">{email}</span>
-          </p>
+      <div className="flex flex-col gap-8">
+        {entete}
+
+        {banniere ? (
+          <Alerte ton="attention" titre={banniere.titre}>
+            {banniere.description}
+          </Alerte>
         ) : null}
 
         {panneAction ? (
@@ -408,26 +505,47 @@ export function ConfigurationMfa() {
           />
         ) : null}
 
-        <p className="text-small text-neutral-700">
-          Vous allez activer l&apos;authentification multifacteur : à chaque
-          connexion, un code à 6 chiffres généré par une application
-          d&apos;authentification sera demandé en plus de votre mot de passe.
-        </p>
-        <p className="text-small text-neutral-700">
-          Préparez une application compatible TOTP (par exemple Google
-          Authenticator ou Authy) avant de continuer.
-        </p>
-        <Button
-          type="button"
-          className="w-full"
+        <div className="flex flex-col gap-4 text-body text-texte-1">
+          {email ? (
+            <p className="text-small break-words text-texte-2">
+              Compte :{" "}
+              <span className="font-semibold text-texte-1">{email}</span>
+            </p>
+          ) : null}
+          {remplacement ? (
+            <p>
+              Votre second facteur actuel sert tant que le nouveau n&apos;est
+              pas confirmé. Ensuite, ses codes de secours ne vaudront plus rien,
+              vous en recevrez dix nouveaux, et vos autres appareils seront
+              déconnectés.
+            </p>
+          ) : (
+            <p>
+              Vous allez activer l&apos;authentification multifacteur : à chaque
+              connexion, un code à 6 chiffres généré par une application
+              d&apos;authentification sera demandé en plus de votre mot de
+              passe.
+            </p>
+          )}
+          <p>
+            Préparez une application compatible TOTP (par exemple Google
+            Authenticator ou Authy) avant de continuer.
+          </p>
+        </div>
+
+        <BoutonEtape
+          className="h-auto min-h-13 py-3 whitespace-normal md:h-auto md:min-h-13 pointer-coarse:h-auto pointer-coarse:min-h-13"
           loading={enEnvoi}
           loadingText="Préparation de l'enrôlement…"
           onClick={() => {
             void demarrer();
           }}
         >
-          Configurer l&apos;authentification multifacteur
-        </Button>
+          {remplacement
+            ? "Préparer le nouveau second facteur"
+            : "Configurer l'authentification multifacteur"}
+        </BoutonEtape>
+        {dialogueIdentite}
       </div>
     );
   }
@@ -437,43 +555,50 @@ export function ConfigurationMfa() {
     const svgQr = genererSvgQr(cle.otpauth_uri);
 
     return (
-      <div className="flex flex-col gap-5">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-body font-semibold text-neutral-950">
-            1. Scannez le code QR
-          </h2>
-          <p className="text-small text-neutral-700">
-            Dans votre application d&apos;authentification, ajoutez un compte
-            en scannant ce code QR pour « {cle.issuer} ».
-          </p>
-        </div>
+      <div className="flex flex-col gap-8">
+        <EnteteEtape titre={remplacement ? TITRE_REMPLACEMENT : TITRE} />
 
-        <div
-          role="img"
-          aria-label={`Code QR d'enrôlement pour ${cle.account_name}`}
-          data-slot="qr-mfa"
-          className="mx-auto aspect-square w-full max-w-64 rounded-md border border-neutral-200 bg-surface p-2 [&_svg]:size-full"
-          dangerouslySetInnerHTML={{ __html: svgQr }}
-        />
+        <section className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-title font-semibold text-texte-1">
+              1. Scannez le code QR
+            </h2>
+            <p className="text-small text-texte-2">
+              Dans votre application d&apos;authentification, ajoutez un compte
+              en scannant ce code QR pour « {cle.issuer} ».
+            </p>
+          </div>
 
-        <div className="flex flex-col gap-1">
-          <h2 className="text-body font-semibold text-neutral-950">
-            Ou saisissez la clé manuelle
-          </h2>
-          <p className="text-small text-neutral-700">
-            Si vous ne pouvez pas scanner le code QR, saisissez cette clé dans
-            votre application (compte {cle.account_name}).
-          </p>
-          <code
-            data-slot="cle-manuelle"
-            className="mt-1 block rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-center font-mono text-mono tracking-wider text-neutral-950 [overflow-wrap:anywhere]"
-          >
-            {cle.manual_key}
-          </code>
-        </div>
+          {/* Fond blanc dans les deux thèmes : un code QR inversé ne se lit pas. */}
+          <div className="flex justify-center rounded-xl bg-sarcelle p-6">
+            <div
+              role="img"
+              aria-label={`Code QR d'enrôlement pour ${cle.account_name}`}
+              data-slot="qr-mfa"
+              className="aspect-square w-full max-w-52 rounded-lg bg-papier p-2 [&_svg]:size-full"
+              dangerouslySetInnerHTML={{ __html: svgQr }}
+            />
+          </div>
 
-        <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-          <h2 className="text-body font-semibold text-neutral-950">
+          <div className="flex flex-col gap-1">
+            <h3 className="text-small font-semibold text-texte-1">
+              Ou saisissez la clé manuelle
+            </h3>
+            <p className="text-small text-texte-2">
+              Si vous ne pouvez pas scanner le code QR, saisissez cette clé dans
+              votre application (compte {cle.account_name}).
+            </p>
+            <code
+              data-slot="cle-manuelle"
+              className="mt-2 block rounded-md bg-structure px-4 py-3 font-mono text-mono tracking-wider [overflow-wrap:anywhere] text-texte-1"
+            >
+              {cle.manual_key}
+            </code>
+          </div>
+        </section>
+
+        <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+          <h2 className="text-title font-semibold text-texte-1">
             2. Confirmez avec un code à 6 chiffres
           </h2>
 
@@ -489,48 +614,37 @@ export function ConfigurationMfa() {
           ) : null}
 
           {banniere ? (
-            <BanniereErreur
-              titre={banniere.titre}
-              description={banniere.description}
-            />
+            <Alerte ton="danger" titre={banniere.titre}>
+              {banniere.description}
+            </Alerte>
           ) : null}
 
-          <FormField
+          <ChampCode
             id="code-confirmation-mfa"
-            label="Code à 6 chiffres"
-            required
-            error={erreurCode ?? undefined}
-          >
-            {(controlProps) => (
-              <Input
-                {...controlProps}
-                type="text"
-                name="code-confirmation-mfa"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                autoCapitalize="none"
-                spellCheck={false}
-                maxLength={6}
-                value={code}
-                onChange={(event) => {
-                  setCode(event.target.value);
-                  if (erreurCode) setErreurCode(null);
-                  if (banniere) setBanniere(null);
-                }}
-                disabled={enEnvoi}
-              />
-            )}
-          </FormField>
+            valeur={code}
+            erreur={erreurCode ?? undefined}
+            disabled={enEnvoi}
+            onChange={(valeur) => {
+              setCode(valeur);
+              if (erreurCode) setErreurCode(null);
+              if (banniere) setBanniere(null);
+            }}
+          />
 
-          <Button
+          <BoutonEtape
             type="submit"
             loading={enEnvoi}
-            loadingText="Activation en cours…"
-            className="w-full"
+            loadingText={
+              remplacement ? "Remplacement en cours…" : "Activation en cours…"
+            }
+            className="mt-2 h-auto min-h-13 py-3 whitespace-normal md:h-auto md:min-h-13 pointer-coarse:h-auto pointer-coarse:min-h-13"
           >
-            Activer l&apos;authentification multifacteur
-          </Button>
+            {remplacement
+              ? "Remplacer mon second facteur"
+              : "Activer l'authentification multifacteur"}
+          </BoutonEtape>
         </form>
+        {dialogueIdentite}
       </div>
     );
   }
@@ -540,67 +654,25 @@ export function ConfigurationMfa() {
   const compte = email ?? confirmation.session?.email ?? "votre compte";
 
   return (
-    <div className="flex flex-col gap-4">
-      <div
-        role="status"
-        data-slot="codes-secours-affiches"
-        className="flex items-start gap-3 rounded-md border border-success-600 bg-success-bg px-4 py-4"
-      >
-        <ShieldCheck
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-success-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Authentification multifacteur activée.
-          </p>
-          <p className="text-small text-neutral-700">
-            Conservez ces codes de secours hors ligne : ils permettent de vous
-            connecter si vous perdez votre application.
-          </p>
-        </div>
-      </div>
-
-      <div
-        data-slot="avertissement-codes-secours"
-        className="flex items-start gap-3 rounded-md border border-warning-600 bg-warning-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-warning-600"
-        />
-        <p className="text-small text-neutral-950">
-          Ces codes ne seront plus affichés après avoir quitté cet écran.
-          Chaque code ne peut être utilisé qu&apos;une seule fois.
-        </p>
-      </div>
-
-      <ul
-        aria-label="Codes de secours"
-        className="grid grid-cols-1 gap-2 rounded-md border border-neutral-200 bg-neutral-50 p-4 sm:grid-cols-2"
-      >
-        {confirmation.recovery_codes.map((valeur) => (
-          <li key={valeur}>
-            <code className="font-mono text-mono tracking-wider text-neutral-950">
-              {valeur}
-            </code>
-          </li>
-        ))}
-      </ul>
-
-      <Button
-        type="button"
-        variant="secondary"
-        className="w-full"
-        onClick={() => telechargerCodes(confirmation.recovery_codes, compte)}
-      >
-        <Download aria-hidden="true" className="size-4" />
-        Télécharger les codes de secours
-      </Button>
-
-      <Button type="button" className="w-full" onClick={continuer}>
-        J&apos;ai enregistré mes codes — continuer
-      </Button>
+    <div className="flex flex-col gap-6">
+      <Issue
+        slot="codes-secours-affiches"
+        issue={{
+          ton: "succes",
+          titre: remplacement
+            ? "Votre second facteur est remplacé."
+            : "Authentification multifacteur activée.",
+          description: remplacement
+            ? "L'ancien ne sert plus et vos autres appareils sont déconnectés. Conservez ces nouveaux codes de secours hors ligne."
+            : "Conservez ces codes de secours hors ligne : ils permettent de vous connecter si vous perdez votre application.",
+        }}
+      />
+      <CodesSecours
+        codes={confirmation.recovery_codes}
+        compte={compte}
+        libelleSuite="J'ai enregistré mes codes — continuer"
+        surSuite={continuer}
+      />
     </div>
   );
 }

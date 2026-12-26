@@ -1,10 +1,12 @@
 # Runbook — Sauvegarde et restauration
 
-> Story : **EN-01-06** — Sauvegarde et restauration initiales (sprint S1,
-> architecture § 8.6, § 16.6).
+> Stories : **EN-01-06** — Sauvegarde et restauration initiales (sprint S1,
+> architecture § 8.6, § 16.6) ; **US-25-03** — Valider sauvegarde, restauration et
+> reprise. Ce qui est prouvé et ce qui ne l'est pas : § 12.
 > Workflow : [`.github/workflows/backup.yml`](../../.github/workflows/backup.yml).
-> Scripts : [`scripts/backup/`](../../scripts/backup/).
-> Dernière vérification locale : 2026-12-18.
+> Scripts : [`scripts/backup/`](../../scripts/backup/) ; essai complet et droits :
+> [`scripts/db/`](../../scripts/db/).
+> Dernière vérification locale : 2026-12-25.
 
 ## 1. Objectifs et cibles
 
@@ -36,8 +38,9 @@ Principes :
   environnement ; les dumps logiques sont chiffrés côté client avant sortie.
 - **Sauvegardes testées** : un exercice de restauration complète est réalisé
   trimestriellement ; les scripts sont exercés à chaque CI par le job
-  `backup-restore` (PostgreSQL 17 + MinIO éphémères : sauvegarde, altération
-  détectée, restauration, comparaison des données et des empreintes).
+  `backup-restore` (PostgreSQL 17 + MinIO éphémères : schéma actuel et deux
+  écoles remplies, altération détectée, restauration, comparaison de tout le
+  contenu, des droits et du cloisonnement, § 11).
 - **Sans destruction** : la restauration a lieu vers des ressources isolées
   avant bascule ; aucune sauvegarde n'est écrasée pendant un incident.
 
@@ -52,7 +55,9 @@ Principes :
     `s3://<STAGING_BACKUP_BUCKET>/daily/<horodatage>/objects` et dépôt du
     manifeste `storage-manifest.json` dans le même préfixe ;
   - job `notify-failure` : si `backup` n'est pas vert, publie une **alerte
-    SNS** (`STAGING_BACKUP_ALERT_TOPIC_ARN`, § 6).
+    SNS** (`STAGING_BACKUP_ALERT_TOPIC_ARN`, § 6) ;
+  - job `notify-issue` : dans le même cas, ouvre ou complète une **issue
+    GitHub**, sans passer par AWS (§ 6).
 - **Plan AWS Backup natif** (recommandé en complément pour déclencher même si
   GitHub Actions est indisponible) : règle quotidienne sur l'instance RDS,
   copie éventuelle inter-région (`eu-west-1` pour la reprise, architecture
@@ -121,6 +126,8 @@ les mots de passe et produisent des manifestes JSON d'intégrité.
 | `backup-storage.sh` | `aws s3 sync` source → compartiment de sauvegarde + manifeste (`object_count`) |
 | `restore-storage.sh` | Vérifie le manifeste (`object_count`), synchronise sauvegarde → destination (`RESTORE_DELETE_EXTRA=1` pour une restauration stricte) |
 | `notify-failure.sh` | Publie l'alerte sur le topic SNS ; échoue si le topic n'est pas configuré |
+| `scripts/db/retablir-droits.sh` | Rend ses droits à une base restaurée depuis une sauvegarde d'avant le 25 décembre 2026 (§ 7.2) |
+| `scripts/db/essai-restauration.sh` | Essai complet sur des bases jetables `r_…` : migrations, écoles, sauvegarde, restauration, comparaison (§ 11) |
 
 Exemples :
 
@@ -150,18 +157,27 @@ bash scripts/backup/restore-storage.sh \
 
 Prérequis : clients PostgreSQL (`pg_dump`/`pg_restore` de la **même version
 majeure** que le serveur, 17), `openssl`, AWS CLI v2 (`aws`) et, pour les tests
-locaux MinIO, `S3_ENDPOINT_URL=http://localhost:9000`.
+locaux MinIO, `S3_ENDPOINT_URL=http://localhost:9000`. Le rôle qui sauvegarde
+passe outre la RLS (superutilisateur ou `BYPASSRLS`) : avec un autre rôle,
+`pg_dump` s'arrête à la première table cloisonnée au lieu d'écrire une sauvegarde
+incomplète.
 
 ## 6. Alerting en cas d'échec de sauvegarde
 
-Deux niveaux complémentaires :
+Trois voies complémentaires. Les deux premières partent si `backup` échoue :
+snapshot AWS Backup `FAILED`/`ABORTED`/`EXPIRED`, délai dépassé, copie S3 en
+erreur, variable ou identifiant manquant.
 
-1. **Workflow GitHub** : le job `notify-failure` s'exécute si `backup` échoue
-   (snapshot AWS Backup `FAILED`/`ABORTED`/`EXPIRED`, délai dépassé, copie S3
-   en erreur, variable manquante) et publie sur SNS via
-   `scripts/backup/notify-failure.sh` (message avec résultat et URL du run).
-   GitHub notifie aussi les responsables du dépôt de l'échec du workflow.
-2. **Côté AWS (recommandé, indépendant de GitHub)** : règle EventBridge sur
+1. **Issue GitHub** (job `notify-issue`) : ouvre « Sauvegarde staging en échec »,
+   ou complète celle qui est déjà ouverte. Elle n'utilise ni AWS ni
+   l'environnement `staging`. Du 19 au 25 décembre 2026, sept sauvegardes sur sept
+   ont échoué faute d'identifiants AWS ; l'alerte SNS, qui en a besoin aussi, n'est
+   jamais partie. L'issue est publique : elle ne contient que le résultat et le lien
+   de l'exécution. L'astreinte s'y abonne par *Watch → Custom → Issues* ; sans cela,
+   GitHub ne prévient que la dernière personne à avoir modifié l'horaire du workflow.
+2. **SNS** (job `notify-failure`) : publie le résultat et l'URL du run via
+   `scripts/backup/notify-failure.sh`.
+3. **Côté AWS (recommandé, indépendant de GitHub)** : règle EventBridge sur
    les changements d'état des jobs AWS Backup et alarme sur échec :
 
 ```bash
@@ -179,6 +195,11 @@ aws sns subscribe \
   --notification-endpoint <adresse-astreinte>
 ```
 
+Aucune de ces voies ne voit une sauvegarde qui n'a **pas démarré** : workflow
+désactivé ou exécution sautée par GitHub. C'est le rôle de l'alerte
+`SauvegardeAbsente` ([`alertes.md`](alertes.md), § 3.6), à créer avec
+l'infrastructure.
+
 Conduite à tenir sur alerte :
 
 1. ouvrir le run en échec (ou le tableau de bord AWS Backup) et identifier la
@@ -188,7 +209,8 @@ Conduite à tenir sur alerte :
 3. si l'échec se répète ou dépasse la fenêtre RPO, déclencher une sauvegarde
    manuelle (`backup-postgres.sh` depuis un accès autorisé ou snapshot RDS
    manuel) et vérifier l'intégrité du dernier snapshot disponible ;
-4. consigner l'incident et le suivi dans le journal d'exploitation.
+4. consigner l'incident et le suivi dans le journal d'exploitation, puis fermer
+   l'issue après une sauvegarde réussie.
 
 ## 7. Restauration PostgreSQL
 
@@ -227,7 +249,8 @@ psql "$RESTORE_DATABASE_URL" -c "SELECT max(created_at) FROM tenants;"
 
    Comparer les compteurs avec les journaux/métriques applicatifs et vérifier
    les migrations attendues.
-4. **Basculer la configuration** : mettre à jour le secret `DATABASE_URL`
+4. **Basculer la configuration** : mettre à jour les secrets `APP_DATABASE_URL`
+   (lu par `api` et `worker`) et `DATABASE_URL` (lu par `operations`)
    dans AWS Secrets Manager vers la nouvelle instance (ou promouvoir
    l'instance restaurée), puis redémarrer les services ECS `api` et `worker`
    (`aws ecs update-service --cluster ... --service ... --force-new-deployment`).
@@ -240,18 +263,47 @@ psql "$RESTORE_DATABASE_URL" -c "SELECT max(created_at) FROM tenants;"
 ### 7.2 Restauration logique (export/restauration ponctuelle, exercice)
 
 ```bash
-# Base cible vierge
+# 1. Base cible vierge ; le rôle app_rw existe déjà ou se crée ici
 psql "postgres://.../postgres" -c 'CREATE DATABASE saas_restore_drill;'
+psql "postgres://.../postgres" -f scripts/db/init-app-role.sql
+
+# 2. Données, structure et droits
 DATABASE_URL="postgres://.../saas_restore_drill" \
 BACKUP_ENCRYPTION_KEY="..." \
 bash scripts/backup/restore-postgres.sh ./backups/postgres-<horodatage>.dump.enc
+
+# 3. Sauvegarde d'avant le 25 décembre 2026 seulement : elle n'a pas ses droits
+psql "postgres://.../postgres" -c 'CREATE DATABASE saas_reference;'
+DATABASE_URL="postgres://.../saas_reference" migrate
+DATABASE_URL="postgres://.../saas_restore_drill" \
+REFERENCE_URL="postgres://.../saas_reference" \
+bash scripts/db/retablir-droits.sh
+psql "postgres://.../postgres" -c 'DROP DATABASE saas_reference;'
+
+# 4. Plus aucune migration à appliquer, puis comparaison si l'origine existe encore
+DATABASE_URL="postgres://.../saas_restore_drill" migrate
+for base in saas_etablissement saas_restore_drill; do
+  psql "postgres://.../$base" -f scripts/db/inventaire-base.sql | LC_ALL=C sort > "$base.txt"
+done
+diff saas_etablissement.txt saas_restore_drill.txt
 ```
+
+**Quand faire l'étape 3.** Seulement pour une sauvegarde faite avant le 25 décembre
+2026. Ces sauvegardes étaient prises sans droits : la base restaurée avait perdu
+les 454 droits de `app_rw`, l'API n'y lisait plus rien, et 127 fonctions réservées
+y étaient exécutables par n'importe quel rôle. Le contenu était intact : seul un
+contrôle avec le rôle de l'API le montrait. Les sauvegardes suivantes emportent les
+droits, et `scripts/db/essai-restauration.sh` vérifie qu'ils reviennent tous. Une
+restauration RDS (§ 7.1) copie l'instance entière, droits compris.
+
+L'inventaire de l'étape 4 donne une ligne par objet : nombre de lignes et
+empreinte de chaque table, colonnes, contraintes, index, déclencheurs, fonctions,
+politiques RLS et droits. `diff` ne doit rien afficher. Si l'origine est perdue,
+comparer les compteurs aux dernières mesures connues.
 
 La restauration logique ne remplace pas le PITR (elle ne contient que l'état
 au moment du dump) ; elle sert aux exercices, aux copies isolées et aux
-exports. Après restauration, comparer le nombre de lignes des tables clés
-(`tenants`, `users`, `tenant_memberships`, puis les tables métier) avec le
-manifeste/la source.
+exports.
 
 ## 8. Restauration du stockage objet
 
@@ -306,20 +358,99 @@ actives.
    - `GET /health/ready` → `status: ok` sur une instance de validation ;
    - comparaison d'un échantillon de fichiers et des primes/empreintes.
 5. **Mesure** : noter l'heure de fin de validation (`T1`) ; calculer
-   `RTO = T1 − T0` et `RPO = horodatage du dernier événement présent dans la
-   restauration − horodatage du dernier événement écrit avant incident/drill`
-   (ou âge de la dernière sauvegarde disponible). Consigner dans le tableau
-   § 10.
+   `RTO = T1 − T0` et `RPO = horodatage du dernier événement écrit avant
+   l'incident ou l'exercice − horodatage du dernier événement présent dans la
+   restauration` (ou âge de la dernière sauvegarde disponible). Consigner dans le
+   tableau § 10.
 6. **Nettoyage** : supprimer les ressources temporaires (`-restore`) après
    consignation ; vérifier qu'aucune ressource active n'a été modifiée.
 7. **Écarts** : mettre à jour ce runbook si une étape manque, échoue ou dépasse
    le RTO ; ouvrir une story corrective si nécessaire.
 
+### 9.1 Calendrier proposé
+
+À valider par le Product Owner. Aucun exercice n'a encore eu lieu.
+
+| Exercice | Date | Pourquoi cette date |
+|---|---|---|
+| 1 | **mercredi 24 mars 2027 au plus tard** ; plus tôt si staging existe : dans les dix jours ouvrés après sa première sauvegarde réussie | la porte G0 exige une restauration démontrée, et aucune ne peut l'être sans staging |
+| 2 | mercredi 23 juin 2027 | avant le pilote du 19 juillet, qui porte sur des données réelles |
+| 3 | mercredi 22 septembre 2027 | deux semaines après l'ouverture générale du 6 septembre |
+| 4 | mercredi 8 décembre 2027 | avant la version `1.1.0` du 17 décembre |
+
+Commencer à 10 h, heure de Kinshasa (09:00 UTC) : la sauvegarde du jour est finie, et
+les quatre heures du RTO tiennent dans la journée. Si staging n'existe pas le 24 mars,
+noter le report au § 10 et le signaler au Product Owner : G0 reste fermée.
+
+Trois rôles à nommer avant chaque exercice : l'**opérateur**, qui restaure avec ce seul
+document ; l'**observateur**, qui tient le relevé et l'heure ; le **valideur**, qui
+contrôle les données. L'opérateur change à chaque fois.
+
+### 9.2 Relevé à remplir
+
+À copier dans le journal d'exploitation, qui n'est pas public. Seul le résumé va au
+§ 10 : ni nom, ni ARN, ni numéro de compte, ni adresse dans ce dépôt.
+
+Pendant l'heure qui précède `T0`, faire travailler staging (connexions, appels,
+paiements d'essai). Sans écritures récentes, le RPO mesuré ne veut rien dire.
+
+```text
+EXERCICE DE RESTAURATION N° ___          Date : ____-__-__
+Opérateur (rôle) : ____________  Observateur (rôle) : ____________  Valideur (rôle) : ____________
+Scénario : [ ] base perdue  [ ] stockage perdu  [ ] les deux  [ ] retour à un instant choisi
+
+POINT DE DÉPART
+Version déployée (GET /version) ............................. __________
+Dernière sauvegarde réussie (exécution GitHub, heure UTC) .... __________
+Dernier instant restaurable à T0 (LatestRestorableTime) ...... __________
+A. Dernier événement écrit avant T0 (requête 1) .............. __________
+Objets annoncés par le manifeste du stockage ................. __________
+
+DÉROULEMENT (heures UTC)                                Début    Fin      Écart au runbook
+T0  Incident déclaré ................................. ______
+1.  Restauration de la base demandée ................. ______   ______   ______________
+2.  Instance disponible, contrôles SQL (§ 7.1, 3) .... ______   ______   ______________
+3.  Stockage restauré, manifeste vérifié (§ 8) ....... ______   ______   ______________
+4.  Configuration basculée, services relancés ........ ______   ______   ______________
+5.  Contrôles applicatifs ............................ ______   ______   ______________
+T1  Service rendu, déclaré par le valideur ........... ______
+
+CONTRÔLES                                               Oui  Non
+Toutes les migrations sont là ; migrate ne trouve rien . [ ]  [ ]
+GET /health/ready répond ok ............................ [ ]  [ ]
+Une école ne voit que ses données, avec app_rw ......... [ ]  [ ]
+Un reçu, un bulletin et un document s'ouvrent .......... [ ]  [ ]
+Objets restaurés = manifeste ........................... [ ]  [ ]
+Aucune ressource en service n'a été touchée ............ [ ]  [ ]
+Ressources « -restore » supprimées ..................... [ ]  [ ]
+
+MESURES
+B. Dernier événement présent après restauration (requête 1) .. __________
+RPO = A − B = ______ min   (cible : 15 min au plus)   [ ] tenu  [ ] dépassé
+RTO = T1 − T0 = ______ h   (cible : 4 h au plus)      [ ] tenu  [ ] dépassé
+Taille de la base : ______ Gio      Objets : ______      Taille : ______ Gio
+
+ÉCARTS ET SUITES          Ce qui a manqué, échoué ou pris du retard | Action | Qui (rôle) | Échéance
+1. ____________________________________________________________________________________________
+2. ____________________________________________________________________________________________
+Décision du valideur : [ ] exercice réussi  [ ] à refaire avant le ____-__-__
+```
+
+Requête 1, avec un rôle qui passe outre la RLS (§ 5) :
+`SELECT max(created_at) FROM audit_events;`
+
 ## 10. Journal des exercices et incidents (RPO/RTO mesurés)
 
 | Date | Type (exercice/incident) | Point de restauration | Dernier événement restauré | Durée restauration (RTO) | RPO constaté | Opérateur | Écarts / actions |
 |---|---|---|---|---|---|---|---|
-| _À compléter lors du premier exercice staging (infra AWS à provisionner)_ | | | | | | | |
+| _Premier exercice proposé : 24 mars 2027 au plus tard (§ 9.1), si staging existe_ | | | | | | | |
+
+Essais hors staging : ils prouvent la procédure logique, pas le RPO ni le RTO.
+
+| Date | Où | Base | Sauvegarde | Restauration | Droits | Résultat |
+|---|---|---|---|---|---|---|
+| 2026-12-25, trois passes | Poste de développement, PostgreSQL 18, machine très chargée | 2 écoles, jusqu'à 126 tables, 26 223 lignes et 50 migrations | 10,5 à 14,4 s (2 Mio) | 13,4 à 28,1 s | 3,8 à 12,4 s | Contenu, structure, RLS et droits identiques ; cloisonnement tenu |
+| À chaque CI | Runner GitHub, PostgreSQL 17 | 2 écoles, schéma actuel | dans le résumé de l'exécution | idem | idem | idem |
 
 Cibles à respecter : **RPO ≤ 15 min**, **RTO ≤ 4 h**. Tout dépassement déclenche
 une analyse et une action corrective avant la mise en production.
@@ -327,35 +458,58 @@ une analyse et une action corrective avant la mise en production.
 ## 11. Vérifications locales et CI
 
 ```bash
-# Syntaxe des scripts
-bash -n scripts/backup/*.sh
+# Syntaxe des scripts, un par un (`bash -n a b` ne lit que le premier)
+for script in scripts/backup/*.sh scripts/db/*.sh; do bash -n "$script"; done
 
-# Travail local (Docker démarré) : voir les exemples § 5 contre les services
-# PostgreSQL 5433 et MinIO 9000 (docker compose up -d, S3_ENDPOINT_URL=http://localhost:9000).
+# Essai complet de restauration (Docker démarré, PostgreSQL 5433), sur trois bases
+# jetables qu'il supprime. RESTAURATION_ECOLES=20 mesure un volume plus grand.
+(cd backend && cargo build -p worker)
+bash scripts/db/essai-restauration.sh
+
+# Stockage objet : voir les exemples § 5 contre MinIO 9000
+# (docker compose up -d, S3_ENDPOINT_URL=http://localhost:9000).
 
 # Workflows YAML
 python -c "import yaml; [yaml.safe_load(open(p, encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/backup.yml']]; print('YAML valide')"
 ```
 
-Job CI **`backup-restore`** (`.github/workflows/ci.yml`) : sur des services
-éphémères PostgreSQL 17 et MinIO, il applique la migration initiale et insère
-des données de test, exécute la sauvegarde PostgreSQL chiffrée, vérifie que les
-données n'apparaissent pas en clair, refuse une sauvegarde altérée (SHA-256),
-restaure dans une base vierge et compare les compteurs, sauvegarde puis restaure
-un prefixe de stockage objet avec comparaison d'empreintes SHA-256, et vérifie
-la publication de l'alerte SNS avec un client AWS simulé.
+Job CI **`backup-restore`** (`.github/workflows/ci.yml`), sur des services éphémères
+PostgreSQL 17 et MinIO :
 
-## 12. Limites connues
+1. `essai-restauration.sh` applique toutes les migrations avec l'outil `migrate`,
+   remplit deux écoles de démonstration, sauvegarde, restaure dans une base neuve
+   et rétablit les droits. Il échoue si la sauvegarde se lit sans la clé, si une
+   sauvegarde altérée est acceptée, si une seule table n'a pas les mêmes lignes et
+   la même empreinte, si une contrainte, un index, un déclencheur, une fonction,
+   une politique RLS ou un droit diffère, si `migrate` trouve encore du travail, si
+   une école ne voit pas exactement ses lignes avec le rôle `app_rw`, ou si elle
+   peut écrire chez l'autre. Les durées s'affichent dans le résumé de l'exécution.
+2. Il sauvegarde puis restaure 1 001 objets avec le vrai client AWS, et compare leurs
+   empreintes SHA-256. Il en faut plus de 1 000 : le stockage répond par pages de 1 000, et
+   jusqu'au 25 décembre 2026 le manifeste d'une sauvegarde plus grosse était faux, donc sa
+   restauration refusée.
+3. Il vérifie la publication de l'alerte SNS avec un client AWS simulé. L'alerte par
+   issue GitHub, elle, n'a été essayée qu'une fois, sur un poste, avec un client simulé :
+   sa première vraie exécution viendra après la fusion sur `main`.
+
+## 12. Ce qui est prouvé, ce qui ne l'est pas
+
+| Exigence (US-25-03) | État | Preuve ou manque |
+|---|---|---|
+| Restauration complète sur un environnement isolé | **Prouvée** en base jetable | § 11, à chaque CI ; jamais faite sur staging |
+| Données cohérentes et isolées par école | **Prouvée** | même contenu dans chaque table ; chaque école ne lit que ses lignes et n'écrit pas chez l'autre, avec le rôle de l'API |
+| RPO ≤ 15 min | **Non prouvé** | dépend du PITR de RDS, non provisionné ; une sauvegarde logique perd tout ce qui la suit |
+| RTO ≤ 4 h | **Non prouvé** | la durée de restauration est mesurée sur deux écoles seulement ; restent le vrai volume, la création de l'instance, le stockage et la bascule |
+| Procédure documentée | Faite | § 7 à § 9 |
+| Responsables | **À désigner** | trois rôles décrits au § 9.1, personne n'est nommé ; astreinte : [`incidents.md`](incidents.md), § 1 |
+| Exercice planifié et tracé | **Proposé**, pas encore validé ni fait | dates au § 9.1, relevé au § 9.2, journal au § 10 |
+
+Autres limites :
 
 - **Infrastructure AWS staging non provisionnée** : PITR RDS, plan AWS Backup,
   versioning/Object Lock S3, topic SNS, règle EventBridge et rôles IAM restent
   à créer au provisionnement (checklist § 4) ; le workflow `Backup staging` ne
   peut pas encore s'exécuter contre AWS.
-- **Exercice de restauration staging réel** : la restauration complète est
-  validée à ce stade en CI sur PostgreSQL 17 + MinIO éphémères (et
-  reproductible localement avec Docker) ; l'exercice sur l'infrastructure
-  staging AWS est à planifier dès son provisionnement et à consigner § 10.
-  Le RPO/RTO réels ne sont donc pas encore mesurés sur l'infrastructure.
 - **RPO ≤ 15 min** repose sur le PITR RDS une fois activé ; la copie
   quotidienne seule (workflow) ne suffit pas pour ce RPO.
 - **Rétention** (35 jours quotidien / 12 mois mensuel) et coût associé à
@@ -366,5 +520,5 @@ la publication de l'alerte SNS avec un client AWS simulé.
   disponible pour les exercices/exports et testée en CI, mais pas encore
   planifiée en ECS (accès réseau privé RDS) — à ajouter si un export logique
   quotidien est requis.
-- L'export autonome des données d'un tenant (NFR-020) relève des stories
-  d'export/fonctionnalités métier ultérieures.
+- La copie des données d'une seule école (NFR-020), remise à son propriétaire, n'est pas
+  une sauvegarde : voir [les données d'une école](donnees-d-une-ecole.md).

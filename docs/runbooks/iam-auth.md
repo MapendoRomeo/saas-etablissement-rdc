@@ -93,8 +93,8 @@
   (64 hex, 30 jours, hachés SHA-256 au repos) et validation du format d'un
   jeton de rafraîchissement (`est_format_jeton_de_rafraichissement_valide`),
   ainsi que la capture de l'appareil (`backend/crates/iam/src/appareil.rs` :
-  normalisation bornée de l'agent `User-Agent` à 512 caractères, extraction
-  d'une adresse IP valide depuis `X-Forwarded-For`/`X-Real-IP` et libellé
+  normalisation bornée de l'agent `User-Agent` à 512 caractères, lecture de
+  l'adresse attestée par le dernier mandataire de confiance et libellé
   lisible `Navigateur · Système`) ; MFA TOTP (`backend/crates/iam/src/mfa.rs` :
   secret TOTP 160 bits encodé base32, code à 6 chiffres / période 30 s
   (RFC 6238) avec fenêtre ±1 pas, 10 codes de secours à usage unique (6 octets
@@ -103,7 +103,9 @@
   de `AUTH_MFA_ENCRYPTION_KEY`, URI `otpauth://totp/…`) et types de jetons
   courts dans `backend/crates/iam/src/session.rs` (ticket de défi MFA `typ:
   mfa_challenge`, ticket d'enrôlement `typ: mfa_enrollment`, jeton de step-up
-  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min) ; catalogue RBAC
+  `typ: step_up` lié à `sub`/`sid`/`tenant_id`, 5 min, lien de téléchargement
+  `typ: download`, 5 min, lié à `sub`/`sid`/`tenant_id` et à un seul PDF, qui
+  n'ouvre aucune session) ; catalogue RBAC
   (`backend/crates/iam/src/rbac.rs` : les 106 permissions du PRD § 9.1
   (`PERMISSIONS_PRD`), préfixe `saas.` réservé aux permissions globales,
   rôles SaaS réservés (`SUPER_ADMIN`, `SUPER_COMPTABLE`), rôles système de
@@ -116,11 +118,11 @@
   anti-escalade (`backend/crates/iam/src/escalade.rs`, US-03-04 :
   `verifier_attribution`, couverture d'une attribution par la portée de
   l'acteur, `EcartEscalade`).
-- **API** (`backend/crates/api/src/iam.rs`, `auth.rs`,
+- **API** (`backend/crates/socle/src/iam.rs`, `auth.rs`,
   `email_verification.rs`, `password_reset.rs`, `mfa.rs`, `session.rs` et
   `roles.rs`) : `POST /api/v1/invitations` (créer
-  une invitation), `POST /api/v1/invitations/accept` (activer l'invitation et
-  émettre l'e-mail de vérification), `POST /api/v1/auth/login` (connexion
+  une invitation), `POST /api/v1/invitations/accept` (activer l'invitation, ce
+  qui vérifie aussi l'adresse), `POST /api/v1/auth/login` (connexion
   e-mail + mot de passe), `POST /api/v1/auth/verify-email` (consommer le jeton
   de vérification), `POST /api/v1/auth/resend-verification` (renvoyer l'e-mail
   de vérification, réponse générique), `POST /api/v1/auth/select-tenant`
@@ -143,36 +145,36 @@
   `GET /api/v1/roles` (rôles système de tenant avec leurs permissions,
   lecture seule), `GET /api/v1/permissions` (catalogue des permissions de
   tenant, lecture seule) et les rôles personnalisés
-  (`backend/crates/api/src/roles_personnalises.rs` : `GET/POST
+  (`backend/crates/socle/src/roles_personnalises.rs` : `GET/POST
   /api/v1/roles/custom` avec filtre `?scope_type=&scope_id=`, `GET/PUT/DELETE
   /api/v1/roles/custom/{role_id}`, `POST
   /api/v1/roles/custom/{role_id}/activate` et `/deactivate`, portées
   `scope`/`scopes` en lecture et écriture), le cycle de vie des membres
-  (`backend/crates/api/src/utilisateurs.rs`, US-03-05 : `GET /api/v1/users`,
+  (`backend/crates/socle/src/utilisateurs.rs`, US-03-05 : `GET /api/v1/users`,
   `GET /api/v1/users/{user_id}`, `POST /api/v1/users/{user_id}/deactivate`,
   `POST /api/v1/users/{user_id}/archive`,
   `GET /api/v1/users/{user_id}/sessions` et
   `POST /api/v1/users/{user_id}/sessions/revoke`, permissions `user.read`,
   `user.create`, `user.disable`, `user.session.revoke`), les attributions de
-  rôles (`backend/crates/api/src/attributions_roles.rs`, US-03-06 : `GET/POST
+  rôles (`backend/crates/socle/src/attributions_roles.rs`, US-03-06 : `GET/POST
   /api/v1/users/{user_id}/roles`, `DELETE
   /api/v1/users/{user_id}/roles/{assignment_id}`, permissions `user.read` et
   `role.assign`, résolution des droits effectifs par `charger_droits_acteur`,
   anti-escalade à l'attribution) et les niveaux d'enseignement activés
-  (`backend/crates/api/src/etablissement.rs`, US-03-06 : `GET/PUT
+  (`backend/crates/socle/src/etablissement.rs`, US-03-06 : `GET/PUT
   /api/v1/tenant/education-levels`, permissions `tenant.settings.read` et
   `tenant.settings.update`, refus `409 EDUCATION_LEVEL_IN_USE` de retirer
   `secondaire` lorsqu'un rôle secondaire-only est attribué) et la consultation
-  du journal d'audit (`backend/crates/api/src/audit.rs`, US-03-07 : `GET
+  du journal d'audit (`backend/crates/socle/src/audit.rs`, US-03-07 : `GET
   /api/v1/audit/events` et `GET /api/v1/audit/events/export`, permission
   `audit.read`, lecture seule, isolation par tenant, export CSV plafonné à
   5 000 entrées et audité `audit.exported`) et le provisionnement
-  (`backend/crates/api/src/plateforme.rs`, US-05-01 :
+  (`backend/crates/socle/src/plateforme.rs`, US-05-01 :
   `POST /api/v1/platform/tenants`, session `Bearer` portant la permission
   globale `saas.tenant.approve`, tenant créé en `configuration`, invitation
   initiale `PROMOTEUR` expirante, audit `tenant.provisioned` et
   `iam.invitation_created`) et le cycle de vie d'un établissement
-  (`backend/crates/api/src/plateforme.rs`, US-05-02 : `GET
+  (`backend/crates/socle/src/plateforme.rs`, US-05-02 : `GET
   /api/v1/platform/tenants` et `POST
   /api/v1/platform/tenants/{id}/activate|suspend|reactivate|archive`, motif
   obligatoire, révocation des sessions actives et audit `tenant.activated`,
@@ -187,11 +189,11 @@
   (`mfa_enrollment_required`) pour les rôles sensibles, et la création
   d'invitation refuse les codes de rôle réservés à la plateforme SaaS. Secret de
   signature `AUTH_JWT_SECRET` dans `AppState.auth`
-  (`backend/crates/api/src/state.rs`, fourni uniquement par l'environnement ;
+  (`backend/crates/socle/src/state.rs`, fourni uniquement par l'environnement ;
   `.env.example` ne porte qu'une valeur factice de développement) ; clé
   facultative `AUTH_MFA_ENCRYPTION_KEY` (≥ 32 caractères, dérivée en clé
   AES-256-GCM, absente → `503 MFA_UNAVAILABLE` sur les endpoints MFA). **Port
-  d'e-mail** : `backend/crates/api/src/mail.rs` (`TransportEmail` dans
+  d'e-mail** : `backend/crates/socle/src/mail.rs` (`TransportEmail` dans
   `AppState.mailer` — journal par défaut sans envoi réel, transport fichier
   local via `MAIL_OUTBOX_DIR`, capture en tests).
 - **Web** (`web/`) : page `/activation` (UX-AUTH-07) et relais BFF
@@ -244,7 +246,7 @@
   `POST /api/users/{id}/archive`, `GET /api/users/{id}/sessions`,
   `POST /api/users/{id}/sessions/revoke`, `GET/POST /api/users/{id}/roles`,
   `DELETE /api/users/{id}/roles/{assignmentId}` et `POST /api/invitations` (le
-  jeton brut `invitation_token` n'est jamais relayé au navigateur) (US-03-05,
+  lien d'activation ne part que par e-mail) (US-03-05,
   US-03-06) ; page `/administration/audit` (journal d'audit de
   l'établissement en lecture seule, accessible aussi depuis l'onglet Audit de
   la fiche utilisateur via `/administration/audit?cible=<user_id>`) avec les
@@ -345,7 +347,8 @@ Table de plateforme : aucune donnée de tenant, `REVOKE ALL … FROM PUBLIC` et
 `iam_preparer_verification_email` et `iam_consommer_verification_email`.
 **Un seul jeton actif par utilisateur** : l'émission d'un nouveau jeton pose
 `consumed_at = now()` sur les jetons non consommés précédents (le lien ancien
-devient immédiatement inutilisable).
+devient immédiatement inutilisable). Un jeton émis depuis moins de deux minutes
+reste le bon : une nouvelle demande n'en prépare pas d'autre (migration 0054).
 
 ### 2.5 `sessions` (table de plateforme, migrations 0007 et 0009, US-02-04, US-02-06)
 
@@ -359,7 +362,7 @@ devient immédiatement inutilisable).
 | `expires_at`, `refresh_expires_at` | échéances (`refresh_expires_at > created_at` et `expires_at >= refresh_expires_at`) ; l'API pose les deux à `now() + 30 jours` (TTL de rafraîchissement) |
 | `status` | `active` ou `revoked` (cohérence avec `revoked_at`) |
 | `revoked_at`, `revoked_reason` | révocation (`logout`, `tenant_switch`, `user_revoked`, `user_revoked_others`, `refresh_token_reuse`…) — format `^[a-z][a-z0-9_]{1,63}$` |
-| `ip_address` | adresse IP de l'appareil à l'ouverture (`inet`, migration 0009), extraite des en-têtes de proxy par l'API et validée en base ; `NULL` si absente ou invalide |
+| `ip_address` | adresse IP de l'appareil à l'ouverture (`inet`, migration 0009), celle du visiteur selon [`garde-fous-reseau.md`](garde-fous-reseau.md) § 2.5 ; `NULL` si inconnue |
 | `user_agent` | agent `User-Agent` normalisé à 512 caractères maximum (`CHECK sessions_user_agent_longueur_check`, migration 0009) ; `NULL` si absent |
 | `created_at`, `last_activity_at` | traçabilité (`last_activity_at` est mis à jour à chaque rafraîchissement réussi ; pas à chaque requête) |
 | `version` | version de session (défaut 1, incrémentée à la révocation) confrontée au claim `ver` du JWT d'accès |
@@ -408,7 +411,9 @@ Table de plateforme : aucune donnée de tenant, `REVOKE ALL … FROM PUBLIC` et
 `iam_consommer_reinitialisation_mot_de_passe`. **Un seul jeton actif par
 utilisateur** : l'émission d'un nouveau jeton pose `consumed_at = now()` sur
 les jetons non consommés précédents, et une réinitialisation réussie invalide
-les autres jetons non consommés du compte.
+les autres jetons non consommés du compte. Un jeton émis depuis moins de deux
+minutes reste le bon : une nouvelle demande n'en prépare pas d'autre
+(migration 0054).
 
 ### 2.8 MFA TOTP (tables de plateforme, migration 0011, US-02-08)
 
@@ -426,12 +431,17 @@ atteintes que par les fonctions `iam_*` de la migration 0011.
 Index : `mfa_challenges_user_idx (user_id, created_at DESC)`.
 
 **MFA requis** (`mfa_requis`) : l'utilisateur détient un rôle global
-`SUPER_ADMIN` ou `SUPER_COMPTABLE` (`global_role_assignments`) **ou** est
-propriétaire actif d'au moins un établissement actif (`tenant_memberships`
-`is_owner = true`, `status = 'active'` et `tenants.status = 'active'`). Un
-utilisateur à rôle sensible sans MFA actif reçoit à la connexion un ticket
-d'enrôlement **obligatoire** au lieu d'une session (§ 4.3, § 4.20) ; les
-endpoints métier futurs appliqueront ce contrôle par rôle (US-03-01).
+`SUPER_ADMIN` ou `SUPER_COMPTABLE` (`global_role_assignments`) **ou** est membre
+actif d'au moins un établissement actif, comme propriétaire
+(`tenant_memberships.is_owner`) ou avec le rôle `COMPTABLE` ou `PROMOTEUR`
+(`membership_role_assignments`, migration 0054). Un utilisateur à rôle sensible
+sans MFA actif reçoit à la connexion un ticket d'enrôlement **obligatoire** au
+lieu d'une session (§ 4.3, § 4.18). Les sessions déjà ouvertes ne sont pas
+coupées : la règle vaut à la connexion suivante.
+
+**MFA éprouvé** (`mfa_eprouve`, migration 0054) : une connexion s'est faite avec
+le second facteur depuis son activation. C'est à partir de là qu'un code peut, à
+lui seul, confirmer une identité (§ 4.21) ; avant, c'est le mot de passe.
 
 ### 2.9 Catalogue des permissions et rôles système (tables de plateforme, migration 0012, US-03-01)
 
@@ -551,7 +561,7 @@ et deux fonctions créées par la migration 0006 pour la vérification d'e-mail 
 
 | Fonction | Rôle |
 |---|---|
-| `iam_preparer_verification_email(p_user_id uuid, p_token_hash text, p_expiration_heures integer)` | si le compte est `active` et `email_verified_at IS NULL` (et `p_expiration_heures >= 1`) : invalide les jetons non consommés précédents, insère le nouveau jeton avec `expires_at = now() + p_expiration_heures` et renvoie `true` ; sinon `false` sans rien écrire |
+| `iam_preparer_verification_email(p_user_id uuid, p_token_hash text, p_expiration_heures integer)` | si le compte est `active`, que `email_verified_at IS NULL`, que `p_expiration_heures >= 1` et qu'aucun jeton non consommé n'a moins de deux minutes (migration 0054) : invalide les jetons non consommés précédents, insère le nouveau jeton avec `expires_at = now() + p_expiration_heures` et renvoie `true` ; sinon `false` sans rien écrire |
 | `iam_consommer_verification_email(p_token_hash text)` | verrouille la ligne du jeton (`FOR UPDATE OF ev`), renvoie `(statut, user_id, email)` : `invalide` si inconnu, déjà consommé ou compte non `active` (aucun état modifié) ; sinon marque le jeton consommé puis renvoie `expire` s'il était échu, ou met à jour `users.email_verified_at` (idempotent via `COALESCE`), `updated_at` et `version` puis renvoie `verifie` |
 
 et quatre fonctions créées par la migration 0007 pour les sessions (US-02-04) :
@@ -581,14 +591,14 @@ de passe (US-02-07) :
 
 | Fonction | Rôle |
 |---|---|
-| `iam_preparer_reinitialisation_mot_de_passe(p_user_id uuid, p_token_hash text, p_expiration_minutes integer)` | si le compte est `active` et `p_expiration_minutes >= 1` : invalide les jetons non consommés précédents (`consumed_at = now()`), insère le nouveau jeton avec `expires_at = now() + p_expiration_minutes` et renvoie `true` ; sinon `false` sans rien écrire |
+| `iam_preparer_reinitialisation_mot_de_passe(p_user_id uuid, p_token_hash text, p_expiration_minutes integer)` | si le compte est `active`, que `p_expiration_minutes >= 1` et qu'aucun jeton non consommé n'a moins de deux minutes (migration 0054) : invalide les jetons non consommés précédents (`consumed_at = now()`), insère le nouveau jeton avec `expires_at = now() + p_expiration_minutes` et renvoie `true` ; sinon `false` sans rien écrire |
 | `iam_consommer_reinitialisation_mot_de_passe(p_token_hash text, p_password_hash text)` | verrouille la ligne du jeton (`FOR UPDATE OF prt`), renvoie `(statut, user_id, email, sessions_revoquees)` : `invalide` si jeton inconnu, déjà consommé, hash vide ou compte non `active` (aucune écriture) ; sinon marque le jeton consommé puis renvoie `expire` s'il était échu (mot de passe inchangé), ou remplace `users.password_hash` (`updated_at`, `version + 1`), invalide les autres jetons non consommés du compte et révoque **toutes les sessions actives de l'utilisateur** (`status = 'revoked'`, `revoked_at = now()`, `revoked_reason = 'password_reset'`, `version + 1`) ; `sessions_revoquees` est un tableau JSON `{ session_id, tenant_id, membership_id }` trié par identifiant et renvoie `reinitialise` |
 
 et neuf fonctions créées par la migration 0011 pour le MFA TOTP (US-02-08) :
 
 | Fonction | Rôle |
 |---|---|
-| `iam_etat_mfa_utilisateur(p_user_id uuid)` | pour un compte `active` : `(email, mfa_active, mfa_requis, codes_secours_restants)` — `mfa_active` = `users.mfa_enabled` et `enabled_at` renseigné ; `mfa_requis` = rôle global `SUPER_ADMIN`/`SUPER_COMPTABLE` ou propriétaire actif d'un établissement actif ; aucun ligne pour un compte inconnu ou non actif |
+| `iam_etat_mfa_utilisateur(p_user_id uuid)` | pour un compte `active` : `(email, mfa_active, mfa_requis, mfa_eprouve, codes_secours_restants)` — `mfa_active` = `users.mfa_enabled` et `enabled_at` renseigné ; `mfa_requis` et `mfa_eprouve` : § 2.8 (fonction recréée par la migration 0054) ; aucune ligne pour un compte inconnu ou non actif |
 | `iam_preparer_enrolement_mfa(p_user_id uuid, p_secret_chiffre text)` | si le compte est `active` et `mfa_enabled = false` : enregistre ou réécrit le secret TOTP chiffré (`mfa_credentials`, `enabled_at IS NULL`, un seul enrôlement en attente par compte) et renvoie `true` ; sinon `false` sans écriture |
 | `iam_confirmer_enrolement_mfa(p_user_id uuid, p_step bigint, p_codes_secours text[])` | valide 1 à 20 hashes SHA-256 distincts, verrouille le compte (`active`, `mfa_enabled = false`), passe `enabled_at = now()`, `last_used_step = p_step`, remplace les codes de secours du compte par `p_codes_secours`, passe `users.mfa_enabled = true` (`version + 1`) et renvoie `true` ; sinon `false` |
 | `iam_charger_mfa_utilisateur(p_user_id uuid)` | pour la vérification : `(secret_chiffre, actif, dernier_step, codes_restants)` d'un compte `active` ; aucune ligne si aucun enrôlement |
@@ -632,9 +642,17 @@ et deux fonctions créées par la migration 0019 pour le cycle de vie d'un
 | `iam_lister_tenants_plateforme(p_actor_user_id uuid)` | renvoie `(tenant_id, code, name, status, establishment_type, country, domain, activated_at, suspended_at, archived_at, created_at, updated_at)` des tenants, triés par création décroissante, uniquement si `p_actor_user_id` est un compte `active` portant `saas.tenant.read` (sinon aucune ligne) |
 | `iam_transitionner_tenant_plateforme(p_tenant_id uuid, p_transition text, p_motif text, p_actor_user_id uuid)` | verrouille le tenant (`FOR UPDATE`), vérifie en base la permission globale requise (`saas.tenant.approve` pour `activate`, `saas.tenant.suspend` pour `suspend`/`reactivate`, `saas.tenant.archive` pour `archive`) et un motif de 5 à 500 caractères, applique la matrice de transitions (`configuration|pending → active`, `active|past_due → suspended`, `suspended → active`, tout état non archivé `→ archived` terminal), renseigne les dates correspondantes, révoque dans la même transaction les sessions actives (`tenant_suspended` ou `tenant_archived`) et renvoie `(resultat, tenant_id, tenant_code, tenant_name, establishment_type, country, domain, statut_avant, statut_apres, sessions_revoquees, motif, activated_at, suspended_at, archived_at, created_at, updated_at)` — `resultat ∈ {ok, permission_refusee, motif_invalide, introuvable, transition_refusee, transition_invalide}` |
 
+et deux fonctions créées par les migrations 0054 et 0055 pour les comptes
+(US-02-01, US-02-07, US-02-08) :
+
+| Fonction | Rôle |
+|---|---|
+| `iam_empreinte_mot_de_passe(p_user_id uuid)` | empreinte courte (16 caractères hexadécimaux) du mot de passe haché, comparée à celle que portent les tickets de connexion (§ 5.3) ; ne rend jamais le haché |
+| `iam_prouver_adresse_par_invitation(p_token_hash text, p_password_hash text)` | tire le compte d'une invitation encore valable de l'établissement courant (aucune ligne sinon) et renvoie `(premiere_preuve, sessions_fermees, second_facteur_retire)` ; à la première preuve de l'adresse, renseigne `email_verified_at`, pose le mot de passe choisi, retire le second facteur, consomme les liens en cours et révoque les sessions (`revoked_reason = 'address_verified'`) ; un compte déjà vérifié ne change en rien |
+
 Le garde-fou CI `verifier_fonctions_iam`
 (`backend/crates/worker/tests/migrations_integration.rs`) vérifie au catalogue
-que ces quarante fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
+que ces fonctions sont `SECURITY DEFINER`, exécutables par `app_rw` et
 **non** exécutables par `PUBLIC`, et que `app_rw` n'a aucun privilège direct
 (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) sur `login_throttles`,
 `email_verifications`, `password_reset_tokens`, `sessions`,
@@ -674,13 +692,12 @@ catalogue) et être justifiée dans ce runbook.
   `role_name`, `permissions_not_held`, `scope_exceeded`).
 - **Réponses** :
   - `201 Created` :
-    `{ "invitation": { "id", "tenant_id", "email", "role_code", "expires_at", "status": "pending" }, "invitation_token": "<jeton brut>", "invitation_email_sent": true | false }`.
-    Le jeton brut n'est renvoyé **qu'une fois** ; il n'est ni journalisé ni
-    stocké en clair, et le BFF web ne le relaie jamais au navigateur. Depuis
-    US-03-05, l'e-mail d'activation (lien
-    `{WEB_PUBLIC_URL}/activation?token=…`) est envoyé après le commit via le
-    port `TransportEmail` ; `invitation_email_sent` vaut `false` si l'envoi a
-    échoué (avertissement journalisé sans jeton, invitation conservée).
+    `{ "invitation": { "id", "tenant_id", "email", "role_code", "expires_at", "status": "pending" }, "invitation_email_sent": true | false }`.
+    La réponse ne porte pas le lien : il ne part que par e-mail
+    (`{WEB_PUBLIC_URL}/activation?token=…`), après le commit, via le port
+    `TransportEmail`. Le jeton brut n'est ni journalisé ni stocké en clair ;
+    `invitation_email_sent` vaut `false` si l'envoi a échoué (avertissement
+    journalisé sans jeton, invitation conservée).
   - `401 SESSION_INVALID` : session absente, invalide ou expirée.
   - `403 FORBIDDEN` : permission `user.create` non détenue (réponse identique
     quel que soit l'e-mail ciblé — aucune énumération).
@@ -712,8 +729,9 @@ catalogue) et être justifiée dans ce runbook.
   4. mot de passe validé (§ 6) puis haché en Argon2id ;
   5. établissement non actif → `403 TENANT_INACTIVE` ;
   6. compte existant :
-     - `active` → l'appartenance est créée/réactivée **sans modifier le mot de
-       passe** (`account_created: false`) ;
+     - `active` → l'appartenance est créée/réactivée (`account_created:
+       false`) ; le mot de passe ne change pas si l'adresse était déjà vérifiée
+       (étape 11) ;
      - `invited` → activé avec le nouveau hash (`account_created: true`) ;
      - `disabled`/`locked` → `403 ACCOUNT_DISABLED` ;
      - absent → compte créé actif avec le hash Argon2id (`account_created: true`) ;
@@ -735,18 +753,20 @@ catalogue) et être justifiée dans ce runbook.
   9. invitation marquée `accepted` (`accepted_at`, `accepted_by`) ;
   10. audit `iam.invitation_accepted` (acteur = utilisateur activé, métadonnées
       `user_id`, `membership_id`, `role_code`, `account_created`,
-      `role_assigned`, `role_assignment_id`) ;
-  11. après `commit` de la transaction (aucun appel externe dans une
-      transaction, architecture § 4.3 — US-02-03) : si un **compte vient**
-      d'être créé (`account_created: true`), émission d'un jeton de
-      vérification d'e-mail (24 h) par
-      `iam_preparer_verification_email`, envoi via le port
-      `TransportEmail` puis audit `iam.email_verification_sent` ; le résultat
-      est renvoyé dans `verification_email_sent`. Un échec d'envoi ou d'audit
-      est journalisé (`iam_email_verification_send_failed`,
-      `iam_email_verification_audit_failed`) sans annuler l'activation.
+      `password_set`, `sessions_revoked`, `mfa_removed`, `role_assigned`,
+      `role_assignment_id`, `is_initial_admin`) ;
+  11. **adresse vérifiée** (US-02-03) : le lien ne part que par e-mail, l'ouvrir
+      vaut donc vérification, sans second message
+      (`iam_prouver_adresse_par_invitation`, migration 0055, dans la même
+      transaction). À la première preuve, le compte repart sur le mot de passe
+      choisi ici, sans second facteur, session ni lien antérieurs
+      (`password_set: true`) ; un compte déjà vérifié ne change en rien
+      (`password_set: false`). Après le `commit`, chaque établissement actif du
+      compte reçoit `iam.email_verified` (`method: "invitation"`) ; un échec de
+      cette écriture va au journal technique
+      (`iam_invitation_email_verified_audit_failed`) sans annuler l'activation.
 - **Réponses** :
-  - `200 OK` : `{ "user_id", "tenant_id", "membership_id", "role_code", "role_assigned", "account_created", "verification_email_sent" }`
+  - `200 OK` : `{ "user_id", "tenant_id", "membership_id", "role_code", "role_assigned", "account_created", "password_set" }`
   - `404 INVITATION_INVALID` : même message générique que l'invitation
     n'existe pas, soit expirée, soit déjà utilisée, soit révoquée, soit d'un
     autre tenant (aucune distinction).
@@ -761,7 +781,7 @@ catalogue) et être justifiée dans ce runbook.
 - **Corps** : `{ "email": "…", "password": "…" }`. Adresse normalisée
   (minuscules, sans espaces) puis validée par `normalize_email` ; mot de passe
   non vide, borné à 1 024 caractères (garde-fou de coût de hachage).
-- **Traitement** (`backend/crates/api/src/auth.rs`) :
+- **Traitement** (`backend/crates/socle/src/auth.rs`) :
   1. validation → `422 VALIDATION_ERROR` avec `details` `"email : …"`,
      `"password : …"` (aucun hachage n'est effectué sur une saisie invalide) ;
   2. clé de limitation = `login_throttle_key(email normalisé)` (SHA-256, jamais
@@ -818,11 +838,15 @@ catalogue) et être justifiée dans ce runbook.
   8. **une seule appartenance active** → ouverture directe du tenant
      (`creer_session`, § 5.3) : jeton de rafraîchissement opaque (hash SHA-256
      stocké par `iam_creer_session`) et jeton d'accès JWT HS256 (`ver: 1`) ;
-     l'appareil (`User-Agent`, IP de proxy) est capturé depuis les en-têtes de
-     la requête (§ 5.4) et enregistré sur la ligne `sessions` ; audit
+     l'appareil (`User-Agent`, adresse du visiteur, § 5.4) est enregistré sur
+     la ligne `sessions` ; audit
      `iam.session_created` (`method: "password"`, `ip_address`, `device`,
      `mfa` si applicable), réponse `selection_required: false` avec les
      jetons.
+
+  Les trois tickets (second facteur, enrôlement, sélection) ne valent que pour
+  le mot de passe qui les a obtenus : dès que le compte en a un autre, ils sont
+  refusés comme un ticket échu (§ 5.3).
 - **Réponses** :
   - `200 OK` (plusieurs appartenances) :
     `{ "selection_required": true, "selection_ticket", "selection_expires_in": 300, "user_id", "email", "memberships": [ { "membership_id", "tenant_id", "tenant_name" } ] }`
@@ -859,7 +883,7 @@ catalogue) et être justifiée dans ce runbook.
 
 - **Corps** : `{ "token": "<jeton brut>" }` (64 caractères hexadécimaux ;
   le jeton n'est jamais journalisé).
-- **Traitement** (`backend/crates/api/src/email_verification.rs`) :
+- **Traitement** (`backend/crates/socle/src/email_verification.rs`) :
   1. jeton absent ou vide → `422 VALIDATION_ERROR` ;
   2. `token_hash = SHA-256(token)` puis
      `iam_consommer_verification_email(token_hash)` : la ligne est verrouillée,
@@ -891,14 +915,17 @@ catalogue) et être justifiée dans ce runbook.
      même réponse générique, **sans** émission ;
   3. compte `active` : nouveau jeton (24 h) par
      `iam_preparer_verification_email` — les jetons non consommés précédents
-     sont invalidés, aucun e-mail n'est réémis si `email_verified_at` est déjà
-     renseigné (`false`) — envoi via `TransportEmail`, audit
+     sont invalidés ; rien n'est réémis si `email_verified_at` est déjà
+     renseigné, ni dans les deux minutes qui suivent un envoi (le premier lien
+     reste alors valable) — envoi via `TransportEmail`, audit
      `iam.email_verification_sent` avec `reason: "resend"`.
+
+  Le message part après la réponse, comme pour § 4.14.
 - **Réponses** :
   - `202 ACCEPTED` :
     `{ "message": "Si un compte non vérifié correspond à cette adresse, un e-mail de vérification a été envoyé." }`
-    — **identique** pour un compte inconnu, déjà vérifié, désactivé ou
-    éligible (aucune énumération).
+    — **identique**, et rendue après le même délai (400 ms), pour un compte
+    inconnu, déjà vérifié, désactivé ou éligible (aucune énumération).
   - `422 VALIDATION_ERROR` : adresse e-mail invalide.
 - **Note transport** : sans transport réel configuré (`MAIL_OUTBOX_DIR`
   absent), le jeton est créé puis l'envoi échoue côté port (journal
@@ -908,13 +935,14 @@ catalogue) et être justifiée dans ce runbook.
 ### 4.6 `POST /api/v1/auth/select-tenant` — choisir un établissement (US-02-04)
 
 - **Corps** : `{ "selection_ticket": "<ticket>", "tenant_id": "<uuid>" }`.
-- **Traitement** (`backend/crates/api/src/session.rs`) :
+- **Traitement** (`backend/crates/socle/src/session.rs`) :
   1. validation : `selection_ticket` non vide et `tenant_id` UUID valide → sinon
      `422 VALIDATION_ERROR` (`details` `selection_ticket : …`, `tenant_id : …`) ;
   2. vérification du ticket : signature HS256, type `tenant_selection`,
      expiration (5 min) → sinon `401 SELECTION_TICKET_INVALID` (« Votre sélection
      a expiré. Reconnectez-vous. ») ; un jeton d'accès n'est pas accepté comme
-     ticket et réciproquement ;
+     ticket et réciproquement ; même refus si le compte n'a plus le mot de passe
+     qui a obtenu le ticket (§ 5.3) ;
   3. **re-vérification d'appartenance côté serveur** par
      `iam_autoriser_acces_tenant(sub, tenant_id)` : compte `active`, appartenance
      `active` dans ce tenant et établissement `active` — sinon
@@ -999,7 +1027,7 @@ catalogue) et être justifiée dans ce runbook.
 ### 4.10 `POST /api/v1/auth/refresh` — rafraîchir la session (US-02-05)
 
 - **Corps** : `{ "refresh_token": "<jeton opaque>" }`.
-- **Traitement** (`backend/crates/api/src/session.rs`, `rafraichir_session`) :
+- **Traitement** (`backend/crates/socle/src/session.rs`, `rafraichir_session`) :
   1. jeton manquant ou vide → `422 VALIDATION_ERROR` (« Le jeton de
      rafraîchissement est obligatoire. ») ;
   2. format invalide (≠ 64 caractères hexadécimaux minuscules, vérifié par
@@ -1042,7 +1070,7 @@ catalogue) et être justifiée dans ce runbook.
 ### 4.11 `GET /api/v1/auth/sessions` — lister ses sessions et appareils (US-02-06)
 
 - **Authentification** : `Authorization: Bearer <jeton d'accès>`.
-- **Traitement** (`backend/crates/api/src/session.rs`, `lister_sessions`) :
+- **Traitement** (`backend/crates/socle/src/session.rs`, `lister_sessions`) :
   `valider_bearer` vérifie le jeton puis appelle
   `iam_lister_sessions(sub, sid)` : seules les sessions actives non expirées de
   l'utilisateur **authentifié** dont l'établissement, l'appartenance et le
@@ -1061,7 +1089,7 @@ catalogue) et être justifiée dans ce runbook.
 ### 4.12 `DELETE /api/v1/auth/sessions/{session_id}` — révoquer une session (US-02-06)
 
 - **Authentification** : `Authorization: Bearer <jeton d'accès>`.
-- **Traitement** (`backend/crates/api/src/session.rs`,
+- **Traitement** (`backend/crates/socle/src/session.rs`,
   `revoquer_session_utilisateur`) : `valider_bearer` puis
   `iam_revoquer_session(session_id, sub, 'user_revoked')` — l'utilisateur
   passé à la fonction est toujours le `sub` du jeton vérifié, jamais un
@@ -1088,7 +1116,7 @@ catalogue) et être justifiée dans ce runbook.
 ### 4.13 `POST /api/v1/auth/sessions/revoke-others` — révoquer toutes les autres sessions (US-02-06)
 
 - **Authentification** : `Authorization: Bearer <jeton d'accès>`.
-- **Traitement** (`backend/crates/api/src/session.rs`,
+- **Traitement** (`backend/crates/socle/src/session.rs`,
   `revoquer_autres_sessions`) : `valider_bearer` puis
   `iam_revoquer_autres_sessions(sub, sid, 'user_revoked_others')` : toutes les
   sessions actives non expirées de l'utilisateur **sauf la session courante**
@@ -1106,7 +1134,7 @@ catalogue) et être justifiée dans ce runbook.
 ### 4.14 `POST /api/v1/auth/request-password-reset` — demander un lien de réinitialisation (US-02-07)
 
 - **Corps** : `{ "email": "…" }`.
-- **Traitement** (`backend/crates/api/src/password_reset.rs`,
+- **Traitement** (`backend/crates/socle/src/password_reset.rs`,
   `demander_reinitialisation`) :
   1. corps manquant, non JSON, e-mail non chaîne ou format invalide →
      `422 VALIDATION_ERROR` ;
@@ -1117,7 +1145,9 @@ catalogue) et être justifiée dans ce runbook.
      `generate_password_reset_token`, crate `iam`), seul `SHA-256(jeton)` est
      transmis à `iam_preparer_reinitialisation_mot_de_passe(user_id, hash, 60)`
      (invalide les jetons antérieurs non consommés, insère le nouveau avec
-     expiration à 60 min), envoi de l'e-mail (`construire_message_reinitialisation`,
+     expiration à 60 min ; dans les deux minutes qui suivent un envoi, ne prépare
+     rien et laisse valable le lien déjà parti), envoi de l'e-mail
+     (`construire_message_reinitialisation`,
      lien `${WEB_PUBLIC_URL}/reinitialiser-mot-de-passe?token=<jeton>`, sujet
      « Réinitialisez votre mot de passe »), puis audit
      `iam.password_reset_requested` dans chaque établissement actif de
@@ -1125,17 +1155,26 @@ catalogue) et être justifiée dans ce runbook.
      Un échec d'émission ou d'audit est journalisé
      (`iam_password_reset_emission_failed`, `iam_password_reset_audit_failed`,
      sans jeton) sans modifier la réponse.
+
+  L'émission se fait **après la réponse**, dans une tâche de l'API (`ENVOIS`,
+  `backend/crates/socle/src/mail.rs`) : 32 à la fois au plus. À l'arrêt, sur
+  `SIGTERM` comme au clavier, l'API attend la fin des envois, vingt secondes au
+  plus. Elle ne passe pas par la file en base, car le lien porte un jeton que
+  rien ne garde en clair.
 - **Réponse** : `202 Accepted`
   `{ "message": "Si un compte correspond à cette adresse, un e-mail de réinitialisation a été envoyé." }`
-  — **identique** pour un compte existant, désactivé ou inconnu (aucune
-  énumération). `422 VALIDATION_ERROR` pour une saisie invalide.
+  — **identique**, et rendue après le même délai (400 ms, `DELAI_REPONSE`), pour
+  un compte existant, désactivé ou inconnu (aucune énumération).
+  `422 VALIDATION_ERROR` pour une saisie invalide.
 - **Effet de bord** : l'émission d'un nouveau lien rend inutilisable tout lien
-  antérieur non consommé. Aucun jeton brut n'est journalisé ni audité.
+  antérieur non consommé. Si la messagerie refuse un message, une nouvelle
+  demande n'en envoie un autre qu'après deux minutes. Aucun jeton brut n'est
+  journalisé ni audité.
 
 ### 4.15 `POST /api/v1/auth/reset-password` — définir un nouveau mot de passe (US-02-07)
 
 - **Corps** : `{ "token": "<jeton brut>", "password": "<nouveau mot de passe>" }`.
-- **Traitement** (`backend/crates/api/src/password_reset.rs`, `reinitialiser`) :
+- **Traitement** (`backend/crates/socle/src/password_reset.rs`, `reinitialiser`) :
   1. `token` ou `password` absent, vide ou non chaîne → `422 VALIDATION_ERROR` ;
   2. politique de mot de passe (`validate_password`) →
      `422 PASSWORD_POLICY_VIOLATION` avec toutes les violations en `details` ;
@@ -1167,7 +1206,8 @@ catalogue) et être justifiée dans ce runbook.
   `422 PASSWORD_POLICY_VIOLATION`.
 - **Effet de bord** : les jetons d'accès et de rafraîchissement de toutes les
   sessions révoquées sont refusés dès la requête suivante
-  (`iam_session_valide`/`iam_rafraichir_session`) ; l'utilisateur doit se
+  (`iam_session_valide`/`iam_rafraichir_session`), comme les tickets d'une
+  connexion commencée avec l'ancien mot de passe (§ 5.3) ; l'utilisateur doit se
   reconnecter avec son nouveau mot de passe.
 
 ### 4.16 Format des erreurs
@@ -1181,23 +1221,28 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
 
 - **En-tête** : `Authorization: Bearer <jeton d'accès>` (session vérifiée par
   `iam_session_valide`), sinon `401 SESSION_INVALID`.
-- **Traitement** (`backend/crates/api/src/mfa.rs`, `etat_mfa`) :
+- **Traitement** (`backend/crates/socle/src/mfa.rs`, `etat_mfa`) :
   `iam_etat_mfa_utilisateur(user_id)` → `(email, mfa_active, mfa_requis,
-  codes_secours_restants)` ; compte inconnu ou non actif → `401
+  mfa_eprouve, codes_secours_restants)` ; compte inconnu ou non actif → `401
   SESSION_INVALID`.
 - **Réponse** : `200 OK`
   `{ "mfa_enabled": false, "mfa_required": false, "recovery_codes_remaining": 0 }`
   — `mfa_required` est vrai pour un rôle global `SUPER_ADMIN`/`SUPER_COMPTABLE`
-  ou un propriétaire actif d'établissement actif (§ 2.8).
+  et pour le propriétaire, le promoteur ou le comptable d'un établissement actif
+  (§ 2.8).
 
 ### 4.18 `POST /api/v1/auth/mfa/enroll` — démarrer l'enrôlement TOTP (US-02-08)
 
 - **Identité** (`resoudre_identite_enrolement`) : soit `Authorization: Bearer`
-  (session authentifiée, origine `session`, depuis `/mfa/configuration`), soit
+  (session authentifiée, origine `session`, depuis `/mfa/configuration`) **avec**
+  `X-Step-Up-Token` (§ 4.21) — un second facteur engage le compte bien après
+  cette session, l'ajouter demande donc de confirmer son identité, sinon
+  `401 STEP_UP_REQUIRED` —, soit
   `{ "enrollment_ticket": "<ticket>" }` (ticket d'enrôlement délivré par la
   connexion à un rôle sensible, origine `login`) — aucun des deux → `422
   VALIDATION_ERROR` (`details` « enrollment_ticket : Une session authentifiée
-  ou un ticket d'enrôlement est obligatoire. ») ; ticket invalide ou échu →
+  ou un ticket d'enrôlement est obligatoire. ») ; ticket invalide, échu ou
+  obtenu avec un mot de passe que le compte n'a plus (§ 5.3) →
   `401 MFA_ENROLLMENT_TICKET_INVALID`.
 - **Traitement** : `MFA_ALREADY_ENABLED` (`409`) si le MFA est déjà actif ;
   clé `AUTH_MFA_ENCRYPTION_KEY` absente → `503 MFA_UNAVAILABLE` (journal
@@ -1210,13 +1255,14 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   `{ "manual_key": "<clé base32>", "otpauth_uri": "otpauth://totp/…", "issuer": "Saas Etablissement RDC", "account_name": "<email>" }`
   — le secret n'est jamais journalisé ; le QR code est produit côté client à
   partir de `otpauth_uri`.
-- **Erreurs** : `401 SESSION_INVALID` / `MFA_ENROLLMENT_TICKET_INVALID`,
-  `409 MFA_ALREADY_ENABLED`, `422 VALIDATION_ERROR`, `503 MFA_UNAVAILABLE`.
+- **Erreurs** : `401 SESSION_INVALID` / `STEP_UP_REQUIRED` /
+  `MFA_ENROLLMENT_TICKET_INVALID`, `409 MFA_ALREADY_ENABLED`,
+  `422 VALIDATION_ERROR`, `503 MFA_UNAVAILABLE`.
 
 ### 4.19 `POST /api/v1/auth/mfa/confirm` — confirmer l'enrôlement et obtenir les codes de secours (US-02-08)
 
-- **Identité** : même résolution que § 4.18 (session `Bearer` ou
-  `enrollment_ticket`).
+- **Identité** : même résolution que § 4.18 (session `Bearer` avec
+  `X-Step-Up-Token`, ou `enrollment_ticket`).
 - **Corps** : `{ "code": "<6 chiffres>" }` (obligatoire, sinon `422
   VALIDATION_ERROR` « code : Le code à 6 chiffres est obligatoire. »).
 - **Traitement** :
@@ -1250,7 +1296,7 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   qu'une fois** : aucun endpoint ne permet de les relire (seul leur nombre
   restant est exposé par § 4.17).
 - **Erreurs** : `401 MFA_CODE_INVALID` / `MFA_ENROLLMENT_TICKET_INVALID` /
-  `SESSION_INVALID`, `404 MFA_ENROLLMENT_NOT_FOUND`, `409 MFA_ALREADY_ENABLED`
+  `SESSION_INVALID` / `STEP_UP_REQUIRED`, `404 MFA_ENROLLMENT_NOT_FOUND`, `409 MFA_ALREADY_ENABLED`
   / `MFA_ENROLLMENT_FAILED`, `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`,
   `503 MFA_UNAVAILABLE`.
 
@@ -1267,7 +1313,8 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
      5 min) puis `iam_defi_mfa_valide(SHA-256(ticket), user_id)` : ticket
      invalide, expiré, déjà consommé ou inconnu → `401 MFA_TICKET_INVALID`
      (« Votre vérification a expiré. Recommencez la connexion. ») ; état MFA
-     inactif → même refus ;
+     inactif, ou mot de passe changé depuis l'émission du ticket (§ 5.3) → même
+     refus, sans consommer de code ;
   2. verrou de `cle_throttle_mfa(user_id)` → audit `iam.mfa_failed`
      (`reason: "rate_limited"`) → `429 TOO_MANY_ATTEMPTS` + `Retry-After` ;
   3. **code de secours** : normalisation (sans tirets ni casse), SHA-256,
@@ -1309,7 +1356,9 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
      TOO_MANY_ATTEMPTS` + `Retry-After` ;
   2. `code` ou `recovery_code` alors que le MFA n'est pas actif sur le
      compte → `409 MFA_NOT_ENABLED` (« L'authentification multifacteur n'est
-     pas active sur ce compte. Confirmez avec votre mot de passe. ») ;
+     pas active sur ce compte. Confirmez avec votre mot de passe. ») ; MFA actif
+     mais qu'aucune connexion n'a encore demandé (§ 2.8) → `409
+     MFA_FIRST_LOGIN_REQUIRED` : c'est le mot de passe qui confirme ;
   3. `password` : `iam_credentials_utilisateur(email de la session)` +
      `verify_password_or_dummy` (hachage factice pour une adresse absente),
      vérification que l'`user_id` et le statut `active` correspondent à la
@@ -1330,14 +1379,17 @@ erreurs de validation ou la politique de mot de passe) et n'affiche jamais
   — le BFF place le jeton dans le cookie `HttpOnly` `saas_stepup` (§ 8.11) ;
   jamais exposé au JavaScript.
 - **Validation côté endpoint sensible** : le garde partagé
-  `valider_jeton_step_up` (`mfa.rs`, `pub(crate)`, prêt pour les épopées
-  métier) lit l'en-tête `X-Step-Up-Token`, vérifie signature, type `step_up`,
+  `valider_jeton_step_up` (`mfa.rs`, appelé par les modules métier à travers
+  `exiger_confirmation`) lit l'en-tête `X-Step-Up-Token`, vérifie signature,
+  type `step_up`,
   expiration et liaison exacte `sub`/`sid`/`tenant_id` avec la session de la
   requête ; absent, invalide ou d'une autre session/établissement → `401
   STEP_UP_REQUIRED` (« Cette action nécessite une confirmation de votre
-  identité. »). Aucun endpoint de production n'exige encore ce jeton (§ 10).
+  identité. »). Les actions qui l'exigent sont listées dans
+  [`contrats-modules.md`](../architecture/contrats-modules.md) § 2,
+  « Identité confirmée ».
 - **Erreurs** : `401 STEP_UP_FAILED` / `SESSION_INVALID`, `409
-  MFA_NOT_ENABLED`, `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`, `503
+  MFA_NOT_ENABLED` / `MFA_FIRST_LOGIN_REQUIRED`, `422 VALIDATION_ERROR`, `429 TOO_MANY_ATTEMPTS`, `503
   MFA_UNAVAILABLE`.
 
 ### 4.22 `GET /api/v1/roles` — rôles système de tenant (US-03-01, US-03-06)
@@ -1564,13 +1616,15 @@ portée (US-03-03), mais son application aux routes de ressources métier
 et les ressources concernées (US-06+) ; `scope_id` n'est pas encore vérifié
 contre une entité existante (aucune table de structure scolaire à ce stade).
 
-### 4.30 `GET /api/v1/users` — membres et invitations en attente (US-03-05)
+### 4.30 `GET /api/v1/users` et `GET /api/v1/invitations` — membres et invitations en attente (US-03-05)
 
 - **Contexte** : session Bearer + permission `user.read` (droits résolus par
   `charger_droits_acteur` : propriétaire = les 91 permissions de tenant ;
   membre non propriétaire = union de ses rôles attribués — US-03-06.)
 - **Réponse `200`** :
-  `{ "users": [{ "id", "membership_id", "email", "status", "is_owner", "last_login_at", "joined_at", "invited_by", "created_at", "updated_at" }], "invitations": [{ "id", "email", "role_code", "expires_at", "created_at" }] }`.
+  `{ "items": [{ "id", "membership_id", "email", "display_name", "status", "is_owner", "last_login_at", "joined_at", "invited_by", "created_at", "updated_at" }], "page", "page_size", "total" }`.
+  Les invitations en attente se lisent par `GET /api/v1/invitations`, même
+  enveloppe : `{ "id", "email", "role_code", "expires_at", "created_at" }`.
   `status` vaut `invited`, `active`, `suspended` ou `archived` (l'appartenance
   `revoked` est présentée `archived`) ; les invitations sont `pending` et non
   échues, sans aucun jeton ni hachage.
@@ -1871,10 +1925,8 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   `{ "tenant": { "id", "code", "name", "status": "configuration",
   "establishment_type", "country", "domain" }, "invitation": { "id",
   "tenant_id", "email", "role_code": "PROMOTEUR", "expires_at", "status":
-  "pending", "is_initial_admin": true }, "invitation_token": "<jeton brut>",
-  "invitation_email_sent": true | false }`. Le jeton brut n'est destiné qu'à
-  l'e-mail d'activation ; le BFF web le retire avant toute réponse au
-  navigateur.
+  "pending", "is_initial_admin": true }, "invitation_email_sent": true |
+  false }`. La réponse ne porte pas le lien : il ne part que par e-mail.
 - **Audit et e-mail** : dans la même transaction, `tenant.provisioned`
   (`ConfigurationSensible`, ressource `tenant`, `resource_id` = tenant,
   `after_data` `{ code, name, status: "configuration", establishment_type,
@@ -1900,10 +1952,11 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   sans permission `403 FORBIDDEN` (la liste renvoie `403` via
   `iam_permissions_globales_utilisateur` ; la fonction de liste ne renvoie
   aucune ligne sans permission).
-- **Liste** : `GET /api/v1/platform/tenants` renvoie `200 { "tenants": [ {
+- **Liste** : `GET /api/v1/platform/tenants` renvoie `200 { "items": [ {
   "id", "code", "name", "status", "establishment_type", "country", "domain",
   "activated_at", "suspended_at", "archived_at", "created_at",
-  "updated_at" } ] }`, dates ISO 8601 UTC, triés par création décroissante.
+  "updated_at" } ], "page", "page_size", "total" }`, dates ISO 8601 UTC, triés
+  par création décroissante.
 - **Corps d'une transition** : `{ "reason": "…" }` ; le motif est obligatoire,
   espaces de bord retirés, 5 à 500 caractères (`422 VALIDATION_ERROR` sinon).
   Un identifiant non UUID ou inconnu renvoie `404 TENANT_NOT_FOUND`.
@@ -1968,13 +2021,17 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   ou invalide ; toute relecture renvoie `404` générique.
 - **Expiration** : 24 h (`EMAIL_VERIFICATION_EXPIRATION_HOURS`) → `410` sans
   modification de `email_verified_at`.
-- **Invalidation** : un renvoi remplace tout jeton non consommé antérieur ;
+- **Invalidation** : un renvoi remplace tout jeton non consommé antérieur, sauf
+  dans les deux minutes qui suivent un envoi, où le premier lien reste le bon ;
   un compte non `active` ne peut ni recevoir ni consommer de jeton
   (`iam_preparer_verification_email` renvoie `false`,
   `iam_consommer_verification_email` renvoie `invalide`).
 - **Non-énumération** : la demande de renvoi renvoie toujours `202` avec le
-  même message, que le compte existe, soit vérifié, désactivé ou inconnu ; les
-  métadonnées d'audit masquent l'e-mail (`a***@domaine`).
+  même message, après le même délai, que le compte existe, soit vérifié,
+  désactivé ou inconnu ; les métadonnées d'audit masquent l'e-mail
+  (`a***@domaine`).
+- **Invitation** : ouvrir le lien d'une invitation vérifie aussi l'adresse
+  (§ 4.2) ; les liens de vérification en cours sont alors consommés.
 
 ### 5.2 Limitation des tentatives de connexion (US-02-02)
 
@@ -2024,13 +2081,21 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   désactivation est opposée immédiatement (FR-AUTH-008). Toute anomalie renvoie
   `401 SESSION_INVALID` sans détail.
 - **Ticket de sélection** : JWT HS256 même secret, `typ: "tenant_selection"`,
-  `sub`, `jti`, `iat`, `exp`, durée **5 min**
+  `sub`, `cred`, `jti`, `iat`, `exp`, durée **5 min**
   (`SELECTION_TICKET_TTL_SECONDS = 300`). Émis seulement à la connexion quand
   l'utilisateur a plusieurs appartenances actives ; il ne donne accès à aucune
   ressource et n'est échangé que par `POST /api/v1/auth/select-tenant`, avec
   **re-vérification d'appartenance** en base. Les deux types de jetons ne sont
   pas interchangeables. Non stocké en base ; **réutilisable pendant sa durée
   de vie** (limitation, § 10).
+- **Tickets et mot de passe** : le ticket de sélection et les deux tickets du
+  second facteur (§ 5.6) portent dans `cred` une empreinte courte du mot de
+  passe haché qui les a obtenus (`iam::empreinte_mot_de_passe`, SHA-256 tronqué
+  à 16 caractères ; le haché n'y figure jamais). À l'usage, l'API la compare à
+  celle du compte (`iam_empreinte_mot_de_passe`, migration 0054) : un ticket ne
+  vaut plus rien dès que le mot de passe a changé, par réinitialisation ou à la
+  première preuve de l'adresse, et reçoit la réponse d'un ticket échu. Choisir de
+  nouveau le même mot de passe compte comme un changement.
 - **Jeton de rafraîchissement** : opaque, 64 caractères hexadécimaux aléatoires
   (256 bits, `generate_refresh_token`), seule l'empreinte `SHA-256` est stockée
   (`sessions.refresh_token_hash`, contrainte `UNIQUE` et format hex 64),
@@ -2056,12 +2121,11 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
 
 ### 5.4 Appareils et agents (US-02-06)
 
-- **Capture** (`appareil_depuis_entetes`, `backend/crates/api/src/session.rs`,
-  et `backend/crates/iam/src/appareil.rs`) : à la création d'une session
-  (connexion mono-appartenance, `select-tenant`, `switch-tenant`), l'API lit
-  `X-Forwarded-For` (première adresse IP valide de la liste), `X-Real-IP` en
-  repli (adresse IP valide uniquement, normalisée) et `User-Agent`. Les
-  valeurs invalides ou absentes sont ignorées (`NULL`).
+- **Capture** : à la création d'une session (connexion mono-appartenance,
+  `select-tenant`, `switch-tenant`), l'API enregistre l'adresse du visiteur
+  (`RequestContext::ip`, [`garde-fous-reseau.md`](garde-fous-reseau.md) § 2.5) et
+  l'agent (`agent_depuis_entetes`, `backend/crates/socle/src/session.rs`). Une
+  valeur invalide ou absente est ignorée (`NULL`).
 - **Normalisation de l'agent** (`normaliser_agent`) : caractères de contrôle
   remplacés par un espace, espaces compactés, borné à 512 caractères
   (`LONGUEUR_MAX_AGENT`, même borne que la contrainte
@@ -2090,14 +2154,17 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
 - **Expiration** : 60 minutes (`PASSWORD_RESET_EXPIRATION_MINUTES`) → `410`
   sans modification du mot de passe.
 - **Invalidation** : une nouvelle demande remplace tout jeton non consommé
-  antérieur ; une réinitialisation réussie invalide les autres jetons du
+  antérieur, sauf dans les deux minutes qui suivent un envoi, où le premier lien
+  reste le bon ; une réinitialisation réussie invalide les autres jetons du
   compte ; un compte non `active` ne peut ni recevoir ni consommer de jeton.
 - **Non-énumération** : la demande renvoie toujours `202` avec le même message,
-  que le compte existe, soit désactivé ou inconnu ; les métadonnées d'audit
-  masquent l'e-mail (`a***@domaine`).
+  après le même délai, que le compte existe, soit désactivé ou inconnu ; les
+  métadonnées d'audit masquent l'e-mail (`a***@domaine`).
 - **Révocation des sessions** : toutes les sessions actives de l'utilisateur
   (tous établissements confondus) sont révoquées avec
   `revoked_reason = 'password_reset'` et auditées dans leur tenant respectif.
+  Les tickets d'une connexion commencée avec l'ancien mot de passe ne valent plus
+  rien (§ 5.3).
 
 ### 5.6 MFA TOTP, codes de secours et step-up (US-02-08)
 
@@ -2132,24 +2199,28 @@ contre une entité existante (aucune table de structure scolaire à ce stade).
   fois** à la confirmation de l'enrôlement (§ 4.19) ; seul leur nombre restant
   est consultable (§ 4.17).
 - **Tickets MFA et défis** : `mfa_ticket` = JWT HS256 `typ: mfa_challenge`
-  (`sub`, `jti`, `iat`, `exp`, 5 min — `MFA_CHALLENGE_TTL_SECONDS`) ; un défi
+  (`sub`, `cred`, `jti`, `iat`, `exp`, 5 min — `MFA_CHALLENGE_TTL_SECONDS`) ; un défi
   `mfa_challenges` (hash SHA-256 du ticket complet, `expires_at`, usage
   unique) est créé par `iam_creer_defi_mfa` à la connexion et consommé par
   `iam_consommer_defi_mfa` à la vérification ; `iam_defi_mfa_valide` exige
-  ticket non consommé, non échu et compte `active`. Un ticket rejoué ou d'un
-  autre utilisateur → `401 MFA_TICKET_INVALID`.
-- **Ticket d'enrôlement** : JWT HS256 `typ: mfa_enrollment` (`sub`, `jti`,
+  ticket non consommé, non échu et compte `active`. Un ticket rejoué, d'un
+  autre utilisateur ou obtenu avec un mot de passe changé depuis (§ 5.3) →
+  `401 MFA_TICKET_INVALID`.
+- **Ticket d'enrôlement** : JWT HS256 `typ: mfa_enrollment` (`sub`, `cred`, `jti`,
   `iat`, `exp`, 10 min — `MFA_ENROLLMENT_TTL_SECONDS`), **sans** ligne en
   base, délivré à la connexion d'un rôle sensible sans MFA actif ; il
   n'ouvre que `enroll`/`confirm` (§ 4.18–4.19) et ne peut pas être utilisé
-  comme ticket de sélection ni comme jeton d'accès (types distincts).
+  comme ticket de sélection ni comme jeton d'accès (types distincts). Même règle
+  du mot de passe (§ 5.3).
 - **Jeton de step-up** : JWT HS256 `typ: step_up` (`sub`, `sid`, `tenant_id`,
   `jti`, `iat`, `exp`, 5 min — `STEP_UP_TTL_SECONDS`) émis par § 4.21 et
   validé par `valider_jeton_step_up` (en-tête `X-Step-Up-Token`) avec liaison
   exacte à l'utilisateur, la session et l'établissement de la requête ; toute
   autre combinaison ou expiration → `401 STEP_UP_REQUIRED`. Le jeton ne
   survit pas à la révocation de la session : l'endpoint sensible vérifie la
-  session (`iam_session_valide`) avant le jeton de step-up.
+  session (`iam_session_valide`) avant le jeton de step-up. Un code (à six
+  chiffres ou de secours) ne l'obtient qu'après une connexion qui l'a demandé
+  (§ 2.8) ; le mot de passe, toujours.
 - **Limitation** : clé `hash_token("mfa:{user_id}")` (SHA-256, sans e-mail ni
   code), partagée entre `confirm`, `verify` et `step-up`, même barème
   progressif que la connexion (§ 5.2) ; un échec MFA ou step-up alimente le
@@ -2187,7 +2258,7 @@ personnalisé, transition de membre, invitation, niveaux d'enseignement),
 `ip_address` et `device` issus du `RequestContext`, et un masquage récursif
 des données sensibles avant insertion. Depuis **US-18-02**, chaque code
 d'action est déclaré dans la matrice `audit_matrice::ACTIONS_AUDIT`
-(`backend/crates/api/src/audit_matrice.rs`) et référencé par une constante
+(`backend/crates/socle/src/audit_matrice.rs`) et référencé par une constante
 `ACTION_*` dans le code d'écriture ; `ecrire_evenement` refuse toute action
 non répertoriée, et les tests `audit_matrice::tests` échouent en CI si une
 action du code n'est pas déclarée, documentée ou couverte par un test. Voir
@@ -2199,11 +2270,11 @@ pour la matrice des actions sensibles, les catégories futures et les limites.
 | Action | Acteur | Ressource | Métadonnées |
 |---|---|---|---|
 | `iam.invitation_created` | appelant (inviteur) | `tenant_invitation` (id) | `email_masked`, `role_code`, `expires_at` (+ `request_id` de la requête) |
-| `iam.invitation_accepted` | utilisateur activé | `tenant_invitation` (id) | `user_id`, `membership_id`, `role_code`, `account_created`, `role_assigned`, `role_assignment_id` (US-03-06) (+ `request_id`) |
+| `iam.invitation_accepted` | utilisateur activé | `tenant_invitation` (id) | `user_id`, `membership_id`, `role_code`, `account_created`, `password_set`, `sessions_revoked`, `mfa_removed`, `role_assigned`, `role_assignment_id` (US-03-06), `is_initial_admin` (+ `request_id`) |
 | `iam.login_succeeded` (US-02-02, US-02-08) | utilisateur connecté | `user` (user_id) | `user_id`, `membership_id`, `email_masked`, `method: "password"`, `mfa` = `totp` \| `recovery_code` si la connexion a conclu un MFA (absent sinon) (+ `request_id`) — une ligne par **établissement actif** accessible ; écrite par `finaliser_connexion` après la vérification MFA ou la confirmation d'enrôlement |
 | `iam.login_failed` (US-02-02) | utilisateur visé (si compte existant) | `user` (user_id) | `user_id`, `email_masked`, `reason` = `invalid_credentials`, `account_disabled`, `tenant_inactive`, `no_active_membership` ou `rate_limited` (+ `request_id`) |
-| `iam.email_verification_sent` (US-02-03) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason` = `activation` ou `resend` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
-| `iam.email_verified` (US-02-03) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method: "token"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
+| `iam.email_verification_sent` (US-02-03) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason: "resend"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
+| `iam.email_verified` (US-02-03) | utilisateur vérifié | `user` (user_id) | `user_id`, `email_masked`, `method` = `token` \| `invitation` (avec, pour une invitation, `sessions_revoked` et `mfa_removed`) (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.password_reset_requested` (US-02-07) | utilisateur visé | `user` (user_id) | `user_id`, `email_masked`, `reason: "forgot_password"` (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.password_reset_completed` (US-02-07) | utilisateur | `user` (user_id) | `user_id`, `email_masked`, `method: "token"`, `sessions_revoked` (nombre de sessions révoquées) (+ `request_id`) — une ligne par **établissement actif** de l'utilisateur |
 | `iam.session_created` (US-02-04, US-02-06, US-02-08) | utilisateur authentifié | `user` (user_id) | `user_id`, `membership_id`, `session_id`, `method` = `password` \| `tenant_selection` \| `tenant_switch`, `selection_ticket_jti` (sélection) ou `previous_tenant_id` + `previous_session_id` (bascule), `mfa` = `totp` \| `recovery_code` si la connexion a passé un MFA (absent sinon), `ip_address`, `device` (libellé lisible) (+ `request_id`) — écrite dans le **tenant nouvellement ouvert** |
@@ -2284,7 +2355,7 @@ que l'action, dans le tenant de la session, ressource `tenant_membership`,
 |---|---|---|
 | `iam.role_assigned` | utilisateur de la session | `assignment_id`, `user_id`, `email_masked`, `role_kind`, `role_code`, `role_name`, `custom_role_id`, `scope`, `scopes`, `assigned_by`, `self` |
 | `iam.role_removed` | utilisateur de la session | `assignment_id`, `user_id`, `email_masked`, `role_kind`, `role_code`, `role_name`, `custom_role_id`, `permissions`, `scope`, `scopes`, `assigned_by`, `assigned_at`, `removed_by`, `self` |
-| `iam.privilege_escalation_refused` (attribution) | utilisateur de la session | `user_id`, `email_masked`, `role_kind`, `role_code`, `role_name`, `custom_role_id`, `permissions`, `permissions_not_held`, `scopes`, `scope_exceeded` — écrit et commité même si l'attribution est refusée (`403 PRIVILEGE_ESCALATION`) |
+| `iam.privilege_escalation_refused` (attribution) | utilisateur de la session | `user_id`, `email_masked`, `role_kind`, `role_code`, `role_name`, `custom_role_id`, `permissions`, `permissions_not_held`, `scopes`, `scope_exceeded`, `operation` = `assign` \| `remove` — écrit et commité alors que l'attribution ou le retrait est refusé (`403 PRIVILEGE_ESCALATION`) |
 
 Les niveaux d'enseignement activés (`PUT /api/v1/tenant/education-levels`)
 émettent `tenant.education_levels_updated` (ressource `tenant`, `resource_id` =
@@ -2336,8 +2407,8 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
 
 | Situation | Message affiché |
 |---|---|
-| `account_created: true` | « Votre compte est activé. » — si `verification_email_sent: true`, mentionne l'e-mail de vérification envoyé à ouvrir ; peut se connecter avec son e-mail et le mot de passe défini |
-| `account_created: false` | « Votre accès à cet établissement est activé. » — compte existant conservé, mot de passe inchangé |
+| `password_set: true` | « Votre compte est activé. » — peut se connecter avec son e-mail et le mot de passe défini |
+| `password_set: false` | « Votre accès à cet établissement est activé. » — compte existant conservé, mot de passe inchangé : celui qui vient d'être saisi n'est pas retenu |
 | `INVITATION_INVALID` (404) | « Cette invitation n'est pas valide. » — demander une nouvelle invitation |
 | `PASSWORD_POLICY_VIOLATION` (422) | violations listées dans le résumé et sous le champ ; formulaire conservé |
 | `VALIDATION_ERROR` (422) | erreur de saisie sur le champ mot de passe |
@@ -2571,12 +2642,10 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
 
 ### 8.7 Sessions et appareils (UX-AUTH-08 — `/compte/sessions`, US-02-06)
 
-- **Capture d'appareil par le BFF** : `entetesAppareil`
-  (`web/src/lib/auth/bff-session.ts`) relaie `User-Agent`, `X-Forwarded-For`
-  et `X-Real-IP` de la requête navigateur vers l'API sur
-  `POST /api/auth/login` et `POST /api/auth/select-tenant` (sélection et
-  bascule) pour que la session ouverte soit associée à l'appareil. Aucune
-  autre donnée n'est transmise.
+- **Capture d'appareil par le BFF** : `appelerApi`
+  (`web/src/lib/auth/appel-api.ts`), seul appel du site vers l'API, joint
+  `User-Agent` et `X-Forwarded-For` de la requête du navigateur à chaque appel.
+  Aucune autre donnée du visiteur n'est transmise.
 - **Routes BFF** (toutes same-origin, `Cache-Control: no-store`, jeton lu dans
   le cookie `HttpOnly` `saas_access`, sans journalisation) :
   - `GET /api/auth/sessions` (`web/src/app/api/auth/sessions/route.ts`) →
@@ -2747,7 +2816,9 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
      bouton « Configurer l'authentification multifacteur » (état de chargement
      « Préparation de l'enrôlement… ») → `POST /api/auth/mfa/enroll`
      (`demarrerEnrolementMfa` : `{}` avec cookie de session, ou
-     `{ enrollment_ticket }`) ;
+     `{ enrollment_ticket }`). Depuis une session, `STEP_UP_REQUIRED` ouvre la
+     confirmation d'identité par le mot de passe (§ 8.11), puis l'étape reprend ;
+     de même à l'étape 3 si la confirmation a expiré entre-temps ;
   3. **enrôlement** : « 1. Scannez le code QR » — QR code SVG généré côté
      client avec `qrcode-generator` à partir de `otpauth_uri` (`role="img"`,
      `aria-label` « Code QR d'enrôlement pour {email} ») — et clé manuelle
@@ -2778,11 +2849,11 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   (`web/src/app/api/auth/mfa/route.ts`, cookie `saas_access` → `Bearer`, corps
   assaini `{ mfa_enabled, mfa_required, recovery_codes_remaining }`),
   `POST /api/auth/mfa/enroll`
-  (`web/src/app/api/auth/mfa/enroll/route.ts`, cookie → `Bearer` + `{}`, sinon
-  `{ enrollment_ticket }`, réponse assainie `{ manual_key, otpauth_uri,
+  (`web/src/app/api/auth/mfa/enroll/route.ts`, `{ enrollment_ticket }` d'abord,
+  sinon cookie → `Bearer` + `X-Step-Up-Token` + `{}`, réponse assainie `{ manual_key, otpauth_uri,
   issuer, account_name }`), `POST /api/auth/mfa/confirm`
-  (`web/src/app/api/auth/mfa/confirm/route.ts`, cookie → `Bearer` + `{ code }`,
-  sinon `{ enrollment_ticket, code }`, réponse `{ enabled, recovery_codes }`
+  (`web/src/app/api/auth/mfa/confirm/route.ts`, `{ enrollment_ticket, code }`
+  d'abord, sinon cookie → `Bearer` + `X-Step-Up-Token` + `{ code }`, réponse `{ enabled, recovery_codes }`
   conservée et, en mode ticket, session/ticket de sélection comme
   `verify`). Tous : `Cache-Control: no-store`, corps non JSON `400`, corps >
   8 Kio `413`, sans cookie ni ticket `401 SESSION_INVALID` sans appel, API
@@ -2800,17 +2871,18 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   `HttpOnly` **`saas_stepup`** (`Path=/api`, `Max-Age = expires_in`,
   `SameSite=Lax`, `Secure` en production) et retiré du corps : la réponse est
   `{ verified: true, expires_in }`. Le token n'est jamais exposé au
-  JavaScript ; les futurs relais d'actions sensibles convertiront ce cookie en
-  en-tête `x-step-up-token` pour l'API. Erreurs `STEP_UP_FAILED` (401),
-  `MFA_NOT_ENABLED` (409), `TOO_MANY_ATTEMPTS` (429 + `Retry-After`),
+  JavaScript ; les relais des actions sensibles convertissent ce cookie en
+  en-tête `X-Step-Up-Token` pour l'API. Erreurs `STEP_UP_FAILED` (401),
+  `MFA_NOT_ENABLED` et `MFA_FIRST_LOGIN_REQUIRED` (409), `TOO_MANY_ATTEMPTS` (429 + `Retry-After`),
   `VALIDATION_ERROR` (422) relayées sans cookie ; API injoignable `503`,
   réponse non JSON `502`, corps invalide `400`/`413`.
 - **Composant** : `web/src/features/auth/step-up-dialog.tsx`
   (`StepUpDialog`), dialogue modal réutilisable (`Dialog`/`DialogContent`,
   monté à la demande par les écrans métier) : titre par défaut « Confirmer
   votre identité », description par défaut, props `titre`, `description`,
-  `action` (libellé d'action transmis à l'audit) et `onVerified` (appelé après
-  succès, le dialogue est fermé par le parent). Champ « Mot de passe » par
+  `action` (libellé d'action transmis à l'audit), `motDePasseSeul` (ne propose
+  pas de code) et `onVerified` (appelé après succès, le dialogue est fermé par le
+  parent). Champ « Mot de passe » par
   défaut (`autoComplete="current-password"`), bascule « Utiliser un code
   d'authentification » (champ « Code à 6 chiffres », `inputMode="numeric"`,
   `autoComplete="one-time-code"`) puis « Utiliser un code de secours »
@@ -2826,13 +2898,14 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
 |---|---|
 | `STEP_UP_FAILED` (401) | bannière « Réauthentification refusée. » / « Vérifiez les informations saisies et réessayez. » |
 | `MFA_NOT_ENABLED` (409) | bascule sur « Mot de passe » ; bannière « L'authentification multifacteur n'est pas active sur ce compte. » / « Confirmez avec votre mot de passe. » |
+| `MFA_FIRST_LOGIN_REQUIRED` (409) | bascule sur « Mot de passe » ; bannière « Le code d'authentification servira ici après votre prochaine connexion. » / « Confirmez avec votre mot de passe. » |
 | `TOO_MANY_ATTEMPTS` (429) | bannière « Trop de tentatives de vérification. Réessayez dans quelques instants. » + délai `Retry-After` |
 | `VALIDATION_ERROR` (422) | bannière « Vérifiez les informations saisies et réessayez. » |
 | réseau / 5xx / code inconnu | `ErrorState` + « Réessayer » + référence `request_id` si fournie |
 
-- **Portée** : aucun écran métier de production n'appelle encore
-  `StepUpDialog` ni n'exige `X-Step-Up-Token` ; le composant et le garde serveur
-  `valider_jeton_step_up` sont prêts pour les épopées suivantes (§ 10).
+- **Portée** : les écrans des actions listées dans
+  [`contrats-modules.md`](../architecture/contrats-modules.md) § 2, « Identité
+  confirmée », dont l'ajout d'un second facteur (§ 8.10).
 
 ### 8.12 Catalogue des rôles système (FR-IAM-004 — `/roles`, US-03-01)
 
@@ -2884,8 +2957,9 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   `section`, `class`), `PorteeRole`, libellés français (`École`, `Campus`,
   `Niveau`, `Grade`, `Section`, `Classe`), validation UUID, tri canonique,
   normalisation `normaliserPortees` (rejet des doublons/type inconnu/UUID
-  invalide) et résumés humains `libellePortee` / `decrirePortee`
-  (« Établissement » si vide, sinon cibles triées `Campus (<uuid>), Grade`).
+  invalide). `PorteeNommee` et `ChoixCible`
+  (`web/src/features/roles/cibles.tsx`) nomment et font choisir les cibles :
+  « Établissement » si vide, sinon leur nom, jamais leur identifiant.
 - **Relais BFF** (`web/src/lib/auth/bff-roles-personnalises.ts` :
   `relayerVersApi`, `assainirRolePersonnalise`, `extraireSaisieRole`,
   `extraireFiltrePortee`, `traiterReponseRolePersonnalise`) :
@@ -3050,7 +3124,8 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
 - **Client** : `web/src/lib/api/utilisateurs.ts` (types et appels, dont
   `listerRolesUtilisateur`, `attribuerRoleUtilisateur`,
   `retirerRoleUtilisateur`), `web/src/lib/roles/portee.ts` (libellés des
-  types de portée, `decrirePortee`),
+  types de portée), `web/src/features/roles/cibles.tsx` (`PorteeNommee`,
+  `ChoixCible`),
   `web/src/features/utilisateurs/messages-utilisateurs.ts` (messages sans
   exposer le corps brut du serveur), `badge-statut-utilisateur.tsx`
   (`StatusBadge` : Invité / Actif / Désactivé / Archivé), `liste-utilisateurs.tsx`,
@@ -3083,7 +3158,7 @@ Précisions US-03-07 (consultation et export du journal d'audit) :
   `aria-label="Rôles attribués au membre"` de cartes `article`
   `data-slot="role-attribution"` (nom du rôle, `<code>` du code, badges
   « Rôle système »/« Rôle personnalisé », « Secondaire uniquement », « Rôle
-  désactivé », portée effective `decrirePortee` — « Établissement » ou cibles —,
+  désactivé », portée effective `PorteeNommee` — « Établissement » ou cibles par leur nom —,
   portée, attribué le, auteur ; bouton destructif « Retirer le rôle » par
   carte ouvrant un `ConfirmDialog` « Retirer ce rôle » qui rappelle l'effet
   immédiat et l'audit, `DELETE` puis rechargement silencieux et message
@@ -3312,43 +3387,43 @@ DATABASE_URL="postgres://saas:saas_dev_password@localhost:5433/saas_etablissemen
 
 | Test | Fichier | Ce qu'il prouve |
 |---|---|---|
-| Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2), jeton de vérification d'e-mail (1), vérification avec hachage factice (1) | `backend/crates/iam/src/{password,invitation,login,email_verification}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), jeton de vérification opaque (64 hex, hash SHA-256 distinct du brut, distinct à chaque émission), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide |
-| Jetons de session et de sélection (unitaire) | `backend/crates/iam/src/session.rs`, `backend/crates/api/src/session_tests.rs` | jeton d'accès HS256 (champs `typ: "access"`, `sub`, `sid`, `tenant_id`, `ver`, `jti`, `iat`, `exp`), ticket de sélection (`typ: "tenant_selection"`, `sub`, `jti`, `exp`), tickets MFA (`typ: "mfa_challenge"`, `typ: "mfa_enrollment"`) et jeton de step-up (`typ: "step_up"`, `sub`, `sid`, `tenant_id`) signés/vérifiés et **cloisonnés** (aucun type interchangeable avec accès, sélection ou l'autre), altération/expiration rejetées, jeton de rafraîchissement opaque 64 hex + hash SHA-256 distinct du brut, validation du format (64 hex minuscules uniquement), configuration `AuthConfig` (secret ≥ 32 caractères, secret trop court refusé, `AUTH_MFA_ENCRYPTION_KEY` facultative mais ≥ 32 caractères si fournie) ; `POST /api/v1/auth/refresh` : corps manquant/vide/non chaîne `422`, format invalide (longueur, majuscules, non hex, JWT) `401` avant toute base, format valide atteint la base |
+| Politique de mot de passe (5), invitations/jetons (4), clé de limitation (2), jeton de vérification d'e-mail (1), vérification avec hachage factice (1), empreinte du mot de passe haché (1) | `backend/crates/iam/src/{password,invitation,login,email_verification}.rs` | longueur 12–128, lettre + chiffre, Argon2id (`$argon2id$`, sels distincts, vérification), normalisation e-mail, format `role_code`, jeton préfixé tenant + SHA-256, jeton mal formé rejeté, clé `login_throttle_key` = SHA-256 de `login:<email>` (64 hex, sans e-mail en clair, déterministe et distincte selon l'adresse), jeton de vérification opaque (64 hex, hash SHA-256 distinct du brut, distinct à chaque émission), `verify_password_or_dummy` ne renvoie jamais `true` sans hash Argon2id valide, l'empreinte suit le haché sans le contenir |
+| Jetons de session et de sélection (unitaire) | `backend/crates/iam/src/session.rs`, `backend/crates/socle/src/session_tests.rs` | jeton d'accès HS256 (champs `typ: "access"`, `sub`, `sid`, `tenant_id`, `ver`, `jti`, `iat`, `exp`), ticket de sélection (`typ: "tenant_selection"`, `sub`, `jti`, `exp`), tickets MFA (`typ: "mfa_challenge"`, `typ: "mfa_enrollment"`) et jeton de step-up (`typ: "step_up"`, `sub`, `sid`, `tenant_id`) signés/vérifiés et **cloisonnés** (aucun type interchangeable avec accès, sélection ou l'autre), altération/expiration rejetées, ticket sans empreinte du mot de passe refusé, jeton de rafraîchissement opaque 64 hex + hash SHA-256 distinct du brut, validation du format (64 hex minuscules uniquement), configuration `AuthConfig` (secret ≥ 32 caractères, secret trop court refusé, `AUTH_MFA_ENCRYPTION_KEY` facultative mais ≥ 32 caractères si fournie) ; `POST /api/v1/auth/refresh` : corps manquant/vide/non chaîne `422`, format invalide (longueur, majuscules, non hex, JWT) `401` avant toute base, format valide atteint la base |
 | MFA TOTP (unitaire, US-02-08) | `backend/crates/iam/src/mfa.rs` | base32 (encode/decode réciproques), vecteurs de test RFC 6238 (SHA1), vérification ±1 pas et refus d'un code invalide ou expiré, secret 160 bits et 10 codes de secours aléatoires `XXXXX-XXXXX`, normalisation (casse/tirets/espaces) et hachage SHA-256, URI `otpauth://` complète et encodée (`issuer`, `algorithm=SHA1`, `digits=6`, `period=30`), chiffrement AES-256-GCM authentifié (nonce aléatoire, mauvaise clé refusée, format `v1:`), clé dérivée exigeant ≥ 32 caractères |
-| Requêtes MFA invalides et jeton de step-up (unitaire HTTP) | `backend/crates/api/src/mfa_tests.rs` | sans jeton de session, `GET /auth/mfa` et `POST /auth/step-up` → `401 SESSION_INVALID` avant toute base ; validation `422` de `step-up` (moyens multiples, `action` trop longue), `step-up` sans cookie/validation, `valider_jeton_step_up` accepte un jeton signé de même `sub`/`sid`/`tenant_id` et refuse jeton absent, d'une autre session, d'un autre utilisateur, d'un autre établissement, mal signé ou expiré (`401 STEP_UP_REQUIRED`) |
-| MFA TOTP : enrôlement, connexion, rôles sensibles, limitation et step-up (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/mfa_tests.rs` | `app_rw` sans accès direct aux 4 tables MFA (`42501`) ; `enroll` → secret chiffré en base (`v1:`, jamais en clair), `manual_key`/`otpauth_uri`/`issuer`/`account_name`, audit `iam.mfa_enrollment_started` ; `confirm` → `enabled_at`/`last_used_step`, 10 codes de secours hachés (le clair n'est jamais stocké), `iam.mfa_enabled`, codes renvoyés une seule fois, rejeu du même code refusé (`replay`), `MFA_CODE_INVALID` sur code invalide, `MFA_ALREADY_ENABLED`, `MFA_ENROLLMENT_NOT_FOUND` ; connexion → `mfa_required` + `mfa_ticket` sans session, `verify` par code TOTP ou code de secours (consomme le défi, pas de second essai), code de secours usé refusé, ticket expiré/inconnu `MFA_TICKET_INVALID`, `iam.login_succeeded`/`iam.session_created` avec `mfa`, audit `iam.mfa_verified` ; rôle sensible (`SUPER_ADMIN` ou propriétaire) sans MFA → `mfa_enrollment_required`, `enroll`/`confirm` par ticket puis session scopée ou sélection, pas d'accès sans MFA ; limitation progressive partagée `confirm`/`verify`/`step-up` (429 + `Retry-After`, audit `rate_limited`), `AUTH_MFA_ENCRYPTION_KEY` absente → `503 MFA_UNAVAILABLE` ; `step-up` accepté par mot de passe, code TOTP ou code de secours, mauvais mot de passe `STEP_UP_FAILED`, `MFA_NOT_ENABLED` sans MFA, jeton émis valable 5 min lié à la session, audits `iam.step_up_granted`/`iam.step_up_failed` (sans mot de passe ni code) |
-| Rafraîchissement rotatif et réutilisation (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/auth_refresh_tests.rs` | `app_rw` sans accès direct à `session_refresh_history` (`42501`) ; rotation `refresh1 → refresh2` (`200`, mêmes champs que la session ouverte, nouveaux jetons distincts, `refresh_expires_in` restant, hash courant = SHA-256(refresh2), `version = 1`, ancien hash dans l'historique, audit sans jeton ni e-mail) ; seconde rotation et historique ordonné ; réutilisation d'un ancien jeton `401` générique → session `revoked` (`revoked_reason = 'refresh_token_reuse'`, `version + 1`, hash courant inchangé), jeton d'accès associé et jeton courant refusés immédiatement, **autre session (autre famille) non affectée**, audit unique `iam.session_revoked` (`reason: "refresh_token_reuse"`) ; réutilisation répétée ou jeton inconnu → `401` sans nouvel audit ; session déconnectée, compte désactivé, appartenance ou établissement inactif → `401` immédiat au rafraîchissement comme sur `/session`, aucune écriture ni jeton émis |
-| Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/api/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants`/`login_throttles` (`42501`) |
-| Connexion e-mail + mot de passe (HTTP + PostgreSQL) | `backend/crates/api/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; validation `422` ; adresse inconnue et mot de passe erroné → **même** `401 INVALID_CREDENTIALS` (même code et même message) ; audit `iam.login_failed` avec `email_masked` sans e-mail en clair ni mot de passe ; compte `disabled` (mot de passe erroné → `401`, correct → `403 ACCOUNT_DISABLED`) sans mise à jour de `last_login_at` ; établissement suspendu seul → `403 TENANT_INACTIVE` ; compte sans appartenance → `403 NO_ACTIVE_MEMBERSHIP` sans ligne d'audit ; succès multi-établissements `200` (seuls les établissements **actifs**, triés par nom, aucun hash ni jeton dans la réponse), `iam.login_succeeded` dans chaque tenant actif et pas dans le suspendu, `last_login_at` renseigné, compteur supprimé ; barème : 4 échecs → `401` sans verrou, 5e → `429` + `Retry-After` 1–5 s, bon mot de passe pendant le verrou → `429` audité `rate_limited` sans incrément, 6e échec → `Retry-After` 6–10 s, 7e → 11–20 s, succès après déverrouillage ; adresse inconnue limitée de la même façon (clé hachée, sans e-mail en clair) ; compteur réinitialisé après 1 h sans échec |
-| Vérification d'e-mail (HTTP + PostgreSQL) | `backend/crates/api/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; l'acceptation d'une invitation émet un e-mail de vérification (capture en mémoire du port `TransportEmail`, un message vers l'adresse normalisée, lien `/verifier-email?token=` avec jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, non consommé, expiration à 24 h (± 1 h), `email_verified_at IS NULL` ; audit `iam.email_verification_sent` (`reason: "activation"`, `email_masked`, sans jeton ni e-mail en clair) ; jeton absent `422`, jeton inconnu `404 EMAIL_VERIFICATION_TOKEN_INVALID`, jeton valide `200 { verified: true }` (compte vérifié + jeton consommé + audit `iam.email_verified`), rejeu `404` ; jeton échu `410 EMAIL_VERIFICATION_TOKEN_EXPIRED` sans vérification, rejeu `404` ; renvoi sur adresse normalisée `202` + nouvel e-mail + audit `reason: "resend"` ; un second renvoi invalide le jeton précédent (`404`) et le nouveau vérifie ; adresse inconnue, compte déjà vérifié ou désactivé → `202` au même message et **aucun** nouvel e-mail ; adresses invalides `422` ; acceptation par un compte existant déjà vérifié → `account_created: false`, `verification_email_sent: false`, aucun e-mail |
-| Sessions, choix et bascule (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/auth_session_tests.rs` | `app_rw` sans accès direct à `sessions` (`42501`) ; connexion multi-appartenances → `selection_required: true`, ticket court, aucun jeton de session, aucune ligne `sessions` ; connexion mono-appartenance → session ouverte (`access_token`, `refresh_token`), ligne `sessions` (`status active`, `version = 1`, `refresh_token_hash = SHA-256(refresh)`), audit `iam.session_created` (`method: "password"`) ; `select-tenant` avec ticket valide → session scopée sur le tenant choisi, audit `method: "tenant_selection"` + `selection_ticket_jti` ; `select-tenant` vers un tenant non autorisé → `403 TENANT_NOT_AUTHORIZED` même avec un `tenant_id` valide et un ticket valide, aucune session créée ; ticket expiré/invalide ou jeton d'accès utilisé comme ticket → `401 SELECTION_TICKET_INVALID` ; `GET /session` avec le jeton d'accès → contexte du tenant ; `switch-tenant` → ancienne session `revoked` (`revoked_reason: "tenant_switch"`, version + 1) et nouvelle session dans le tenant cible, ancien jeton refusé en `401 SESSION_INVALID`, audit `iam.session_revoked` dans l'ancien tenant et `iam.session_created` (`method: "tenant_switch"`, `previous_tenant_id`, `previous_session_id`) dans le nouveau ; bascule vers le même tenant `422` ; bascule non autorisée `403` + audit `iam.tenant_switch_refused` dans le tenant courant, session courante toujours active ; `logout` → `204`, session `revoked` (`reason: "logout"`), audit `iam.session_revoked`, rejeu `204` sans second audit, jeton refusé ensuite ; appartenance ou compte ou établissement désactivé → jeton refusé immédiatement (`401 SESSION_INVALID`) sans attendre l'expiration ; `verifier_fonctions_iam` couvre les quatre fonctions de session et `iam_rafraichir_session` |
+| Requêtes MFA invalides et jeton de step-up (unitaire HTTP) | `backend/crates/socle/src/mfa_tests.rs` | sans jeton de session, `GET /auth/mfa` et `POST /auth/step-up` → `401 SESSION_INVALID` avant toute base ; validation `422` de `step-up` (moyens multiples, `action` trop longue), `step-up` sans cookie/validation, `valider_jeton_step_up` accepte un jeton signé de même `sub`/`sid`/`tenant_id` et refuse jeton absent, d'une autre session, d'un autre utilisateur, d'un autre établissement, mal signé ou expiré (`401 STEP_UP_REQUIRED`) |
+| MFA TOTP : enrôlement, connexion, rôles sensibles, limitation et step-up (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/mfa_tests.rs` | `app_rw` sans accès direct aux 4 tables MFA (`42501`) ; `enroll` → secret chiffré en base (`v1:`, jamais en clair), `manual_key`/`otpauth_uri`/`issuer`/`account_name`, audit `iam.mfa_enrollment_started` ; `confirm` → `enabled_at`/`last_used_step`, 10 codes de secours hachés (le clair n'est jamais stocké), `iam.mfa_enabled`, codes renvoyés une seule fois, rejeu du même code refusé (`replay`), `MFA_CODE_INVALID` sur code invalide, `MFA_ALREADY_ENABLED`, `MFA_ENROLLMENT_NOT_FOUND` ; connexion → `mfa_required` + `mfa_ticket` sans session, `verify` par code TOTP ou code de secours (consomme le défi, pas de second essai), code de secours usé refusé, ticket expiré/inconnu `MFA_TICKET_INVALID`, `iam.login_succeeded`/`iam.session_created` avec `mfa`, audit `iam.mfa_verified` ; rôle sensible (`SUPER_ADMIN` ou propriétaire) sans MFA → `mfa_enrollment_required`, `enroll`/`confirm` par ticket puis session scopée ou sélection, pas d'accès sans MFA ; limitation progressive partagée `confirm`/`verify`/`step-up` (429 + `Retry-After`, audit `rate_limited`), `AUTH_MFA_ENCRYPTION_KEY` absente → `503 MFA_UNAVAILABLE` ; `step-up` accepté par mot de passe, code TOTP ou code de secours, mauvais mot de passe `STEP_UP_FAILED`, `MFA_NOT_ENABLED` sans MFA, jeton émis valable 5 min lié à la session, audits `iam.step_up_granted`/`iam.step_up_failed` (sans mot de passe ni code) ; depuis une session, ajouter un second facteur demande une identité confirmée ; comptable et promoteur l'activent à leur prochaine connexion ; un code ne confirme une identité qu'après une connexion qui l'a demandé (`MFA_FIRST_LOGIN_REQUIRED`) |
+| Rafraîchissement rotatif et réutilisation (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/auth_refresh_tests.rs` | `app_rw` sans accès direct à `session_refresh_history` (`42501`) ; rotation `refresh1 → refresh2` (`200`, mêmes champs que la session ouverte, nouveaux jetons distincts, `refresh_expires_in` restant, hash courant = SHA-256(refresh2), `version = 1`, ancien hash dans l'historique, audit sans jeton ni e-mail) ; seconde rotation et historique ordonné ; réutilisation d'un ancien jeton `401` générique → session `revoked` (`revoked_reason = 'refresh_token_reuse'`, `version + 1`, hash courant inchangé), jeton d'accès associé et jeton courant refusés immédiatement, **autre session (autre famille) non affectée**, audit unique `iam.session_revoked` (`reason: "refresh_token_reuse"`) ; réutilisation répétée ou jeton inconnu → `401` sans nouvel audit ; session déconnectée, compte désactivé, appartenance ou établissement inactif → `401` immédiat au rafraîchissement comme sur `/session`, aucune écriture ni jeton émis |
+| Invitation et activation de bout en bout (HTTP + PostgreSQL) | `backend/crates/socle/src/iam_tests.rs` | absence d'en-têtes `401` ; appelant non membre `403` ; tenant suspendu `403 TENANT_INACTIVE` ; validation `422` ; création `201` (e-mail normalisé, `token_hash = SHA-256(jeton)`, `invited_by`, audit avec e-mail masqué et sans jeton) ; mot de passe faible `422` sans création de compte ; acceptation `200` (`account_created: true`, hash Argon2id vérifiable, appartenance active, audit, rejeu `404`) ; non-énumération à la création pour compte existant/inconnu ; acceptation par un compte existant (`account_created: false`, hash inchangé, **deux appartenances actives** dans deux tenants) ; doublon d'appartenance active `409` et `23505` en base ; ré-invitation qui révoque l'ancienne invitation ; invitation expirée `404` + statut `expired` ; jeton altéré `404` sans fuite ; compte désactivé `403` sans modification du hash ; `app_rw` sans privilège direct sur `users`/`tenants`/`login_throttles` (`42501`) |
+| Connexion e-mail + mot de passe (HTTP + PostgreSQL) | `backend/crates/socle/src/auth_tests.rs` | `app_rw` sans accès direct à `login_throttles` (`42501`) ; validation `422` ; adresse inconnue et mot de passe erroné → **même** `401 INVALID_CREDENTIALS` (même code et même message) ; audit `iam.login_failed` avec `email_masked` sans e-mail en clair ni mot de passe ; compte `disabled` (mot de passe erroné → `401`, correct → `403 ACCOUNT_DISABLED`) sans mise à jour de `last_login_at` ; établissement suspendu seul → `403 TENANT_INACTIVE` ; compte sans appartenance → `403 NO_ACTIVE_MEMBERSHIP` sans ligne d'audit ; succès multi-établissements `200` (seuls les établissements **actifs**, triés par nom, aucun hash ni jeton dans la réponse), `iam.login_succeeded` dans chaque tenant actif et pas dans le suspendu, `last_login_at` renseigné, compteur supprimé ; barème : 4 échecs → `401` sans verrou, 5e → `429` + `Retry-After` 1–5 s, bon mot de passe pendant le verrou → `429` audité `rate_limited` sans incrément, 6e échec → `Retry-After` 6–10 s, 7e → 11–20 s, succès après déverrouillage ; adresse inconnue limitée de la même façon (clé hachée, sans e-mail en clair) ; compteur réinitialisé après 1 h sans échec |
+| Vérification d'e-mail (HTTP + PostgreSQL) | `backend/crates/socle/src/email_verification_tests.rs` | `app_rw` sans accès direct à `email_verifications` (`42501`) ; accepter une invitation vérifie l'adresse sans second message ; une demande envoie le lien (capture en mémoire du port `TransportEmail`, un message vers l'adresse normalisée, lien `/verifier-email?token=` avec jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, non consommé, expiration à 24 h (± 1 h), `email_verified_at IS NULL` ; audit `iam.email_verification_sent` (`reason: "resend"`, `email_masked`, sans jeton ni e-mail en clair) ; jeton absent `422`, jeton inconnu `404 EMAIL_VERIFICATION_TOKEN_INVALID`, jeton valide `200 { verified: true }` (compte vérifié + jeton consommé + audit `iam.email_verified`), rejeu `404` ; jeton échu `410 EMAIL_VERIFICATION_TOKEN_EXPIRED` sans vérification, rejeu `404` ; renvoi sur adresse normalisée `202` + nouvel e-mail + audit `reason: "resend"` ; un second renvoi invalide le jeton précédent (`404`) et le nouveau vérifie ; adresse inconnue, compte déjà vérifié ou désactivé → `202` au même message et **aucun** nouvel e-mail ; adresses invalides `422` ; acceptation par un compte existant déjà vérifié → `account_created: false`, `password_set: false`, aucun e-mail |
+| Sessions, choix et bascule (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/auth_session_tests.rs` | `app_rw` sans accès direct à `sessions` (`42501`) ; connexion multi-appartenances → `selection_required: true`, ticket court, aucun jeton de session, aucune ligne `sessions` ; connexion mono-appartenance → session ouverte (`access_token`, `refresh_token`), ligne `sessions` (`status active`, `version = 1`, `refresh_token_hash = SHA-256(refresh)`), audit `iam.session_created` (`method: "password"`) ; `select-tenant` avec ticket valide → session scopée sur le tenant choisi, audit `method: "tenant_selection"` + `selection_ticket_jti` ; `select-tenant` vers un tenant non autorisé → `403 TENANT_NOT_AUTHORIZED` même avec un `tenant_id` valide et un ticket valide, aucune session créée ; ticket expiré/invalide ou jeton d'accès utilisé comme ticket → `401 SELECTION_TICKET_INVALID` ; `GET /session` avec le jeton d'accès → contexte du tenant ; `switch-tenant` → ancienne session `revoked` (`revoked_reason: "tenant_switch"`, version + 1) et nouvelle session dans le tenant cible, ancien jeton refusé en `401 SESSION_INVALID`, audit `iam.session_revoked` dans l'ancien tenant et `iam.session_created` (`method: "tenant_switch"`, `previous_tenant_id`, `previous_session_id`) dans le nouveau ; bascule vers le même tenant `422` ; bascule non autorisée `403` + audit `iam.tenant_switch_refused` dans le tenant courant, session courante toujours active ; `logout` → `204`, session `revoked` (`reason: "logout"`), audit `iam.session_revoked`, rejeu `204` sans second audit, jeton refusé ensuite ; appartenance ou compte ou établissement désactivé → jeton refusé immédiatement (`401 SESSION_INVALID`) sans attendre l'expiration ; `verifier_fonctions_iam` couvre les quatre fonctions de session et `iam_rafraichir_session` |
 | Rafraîchissement rotatif (web, BFF) | `web/tests/unit/refresh-proxy.test.ts` | `POST /api/auth/refresh` : rotation des cookies `saas_access`/`saas_refresh` (`Max-Age` issus de la réponse), corps assaini sans jeton, sans cookie → `401` + purge sans appel API, `401` de l'API → `401` générique + purge, API injoignable → `503` sans purge, réponse `200` inexploitable → reconnexion forcée + purge ; `GET /api/auth/session` : rafraîchissement transparent quand l'accès est absent (cookie expiré) ou rejeté `401` (enchaînement refresh → session avec le nouvel accès), refus du rafraîchissement → `401` + purge, échec de la relecture après rotation → les cookies rotatifs sont quand même posés, API injoignable → `503` sans purge |
-| Appareil et agent (unitaire, US-02-06) | `backend/crates/iam/src/appareil.rs` | normalisation de l'agent (caractères de contrôle supprimés, espaces compactés, borne 512 caractères, vide → `None`), extraction d'IP valide depuis `X-Forwarded-For` (première adresse valide) et repli `X-Real-IP`, adresses invalides ignorées, libellé `Navigateur · Système` (Chrome/Windows, Safari/iOS, Firefox/Linux, client HTTP, appareil inconnu) |
-| Sessions et appareils (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/auth_sessions_tests.rs` | liste : deux utilisateurs — seules les sessions actives de l'utilisateur authentifié sont renvoyées (celle d'un autre utilisateur absente), appareil, agent, IP (`host(ip_address)`), dates et drapeau `current` conformes au jeton porteur, aucun jeton ni hash dans la réponse, aucune fuite inter-utilisateurs ; révocation ciblée : `204`, session `revoked` (`reason: user_revoked`, `version + 1`), jeton d'accès de la session révoquée et son rafraîchissement refusés immédiatement, liste réduite, audit unique `iam.session_revoked` (`via: account_sessions`) sans jeton ni e-mail, idempotence, tentative sur la session d'un autre utilisateur `204` sans effet, UUID malformé `404 SESSION_NOT_FOUND` ; révocation des autres : `200 { revoked_count: 1 }`, `revoked_reason: user_revoked_others`, session courante toujours valide, audit avec `current_session_id`, second appel `0` ; révocation de sa propre session courante → jeton refusé ensuite ; nouvelle connexion → seule la nouvelle session listée ; entêtes bornés (agent de 1 000 caractères tronqué à 512, `device: "Chrome"`), `X-Forwarded-For` invalide ignoré (`ip_address` nul), agent absent → « Appareil inconnu », repli `X-Real-IP` |
+| Appareil et agent (unitaire, US-02-06) | `backend/crates/iam/src/appareil.rs` | normalisation de l'agent (caractères de contrôle supprimés, espaces compactés, borne 512 caractères, vide → `None`), adresse lue au rang du dernier mandataire de confiance, libellé `Navigateur · Système` (Chrome/Windows, Safari/iOS, Firefox/Linux, client HTTP, appareil inconnu) |
+| Sessions et appareils (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/auth_sessions_tests.rs` | liste : deux utilisateurs — seules les sessions actives de l'utilisateur authentifié sont renvoyées (celle d'un autre utilisateur absente), appareil, agent, IP (`host(ip_address)`), dates et drapeau `current` conformes au jeton porteur, aucun jeton ni hash dans la réponse, aucune fuite inter-utilisateurs ; révocation ciblée : `204`, session `revoked` (`reason: user_revoked`, `version + 1`), jeton d'accès de la session révoquée et son rafraîchissement refusés immédiatement, liste réduite, audit unique `iam.session_revoked` (`via: account_sessions`) sans jeton ni e-mail, idempotence, tentative sur la session d'un autre utilisateur `204` sans effet, UUID malformé `404 SESSION_NOT_FOUND` ; révocation des autres : `200 { revoked_count: 1 }`, `revoked_reason: user_revoked_others`, session courante toujours valide, audit avec `current_session_id`, second appel `0` ; révocation de sa propre session courante → jeton refusé ensuite ; nouvelle connexion → seule la nouvelle session listée ; entêtes bornés (agent de 1 000 caractères tronqué à 512, `device: "Chrome"`), adresse invalide ignorée (`ip_address` nul), agent absent → « Appareil inconnu », `X-Real-IP` jamais retenu |
 | Sessions et appareils (web, BFF) | `web/tests/unit/sessions-proxy.test.ts` | `GET /api/auth/sessions` : liste assainie (champs superflus et hash éliminés), `Authorization: Bearer` issu du cookie, sans cookie → `401` sans appel, `401` de l'API → purge, panne → `503` générique, réponse inexploitable → `502` ; `POST /api/auth/sessions/revoke` : `DELETE` relayé avec `Bearer`, `204`, corps invalide/`session_id` vide → `400`/`422` sans appel, sans cookie → `401`, `401` de l'API → purge, `404 SESSION_NOT_FOUND` relayé ; `POST /api/auth/sessions/revoke-others` : `{ revoked_count }` assaini, sans cookie → `401`, `401` de l'API → purge, compteur inexploitable → `502` |
 | Sessions et appareils (web, écran) | `web/tests/unit/sessions-appareils.test.tsx` | liste de l'utilisateur uniquement (2 lignes, aucune session tierce), date/appareil/agent/IP/dernière activité et badge « Session actuelle » (une seule ligne révocable), révocation d'une session après confirmation (corps `{ session_id }`, succès, rechargement, liste à jour, bouton global désactivé), révocation de toutes les autres après confirmation (compteur et message), échec de révocation → dialogue conservé, message générique sans fuite, annulation, révocation globale désactivée sans autre session, session invalide → « Se connecter », liste refusée `401` → session invalide, panne → référence + « Réessayer », retour à `/espace` |
 | Jeton de réinitialisation de mot de passe (unitaire, US-02-07) | `backend/crates/iam/src/password_reset.rs` | jeton opaque de 64 hexadécimaux distinct du hash SHA-256 et distinct à chaque émission ; expiration courte (60 min, inférieure à celle du jeton de vérification d'e-mail) |
-| Réinitialisation de mot de passe (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/password_reset_tests.rs` | `app_rw` sans accès direct à `password_reset_tokens` (`42501`) ; demande `202` générique et sans énumération (adresse inconnue, compte désactivé) ; e-mail capturé avec lien `/reinitialiser-mot-de-passe?token=` (jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, expiration 60 min (± 5 min) ; audit `iam.password_reset_requested` (`email_masked`, `reason: "forgot_password"`) ; validation `422`, jeton inconnu `404`, mot de passe faible `422` sans consommer le jeton ; réinitialisation `200 { reset: true }` (hash Argon2id vérifiable, session révoquée `revoked_reason = 'password_reset'`, audits `iam.password_reset_completed` et `iam.session_revoked` avec `via: "password_reset"`), rejeu `404` ; nouvelle demande invalidant le jeton précédent ; jeton échu `410` sans modification du mot de passe puis `404` au rejeu ; deux établissements actifs et un suspendu → les deux sessions actives révoquées et auditées dans leur tenant (`sessions_revoked: 2`), aucune ligne dans le tenant suspendu, session déjà révoquée non touchée |
+| Réinitialisation de mot de passe (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/password_reset_tests.rs` | `app_rw` sans accès direct à `password_reset_tokens` (`42501`) ; demande `202` générique et sans énumération (adresse inconnue, compte désactivé) ; e-mail capturé avec lien `/reinitialiser-mot-de-passe?token=` (jeton de 64 hex) ; en base seul `token_hash = SHA-256(jeton)` est stocké, expiration 60 min (± 5 min) ; audit `iam.password_reset_requested` (`email_masked`, `reason: "forgot_password"`) ; validation `422`, jeton inconnu `404`, mot de passe faible `422` sans consommer le jeton ; réinitialisation `200 { reset: true }` (hash Argon2id vérifiable, session révoquée `revoked_reason = 'password_reset'`, audits `iam.password_reset_completed` et `iam.session_revoked` avec `via: "password_reset"`), rejeu `404` ; nouvelle demande invalidant le jeton précédent ; jeton échu `410` sans modification du mot de passe puis `404` au rejeu ; deux établissements actifs et un suspendu → les deux sessions actives révoquées et auditées dans leur tenant (`sessions_revoked: 2`), aucune ligne dans le tenant suspendu, session déjà révoquée non touchée ; même réponse et même délai pour toute adresse, message envoyé après elle ; demandes rapprochées : un seul message, premier lien valable ; tickets d'une connexion commencée avec l'ancien mot de passe refusés (choix d'établissement, enrôlement, second facteur), sans consommer de code |
 | Réinitialisation de mot de passe (web, écran) | `web/tests/unit/reinitialisation-mot-de-passe.test.tsx` | extraction du jeton, demande : validation client, e-mail normalisé, confirmation générique, erreur de validation serveur, panne + réessayer ; réinitialisation : jeton absent → lien invalide sans appel, validation client (résumé + champ), bascule d'affichage + force, succès `{ reset: true }` + lien de connexion, `410` expiré, `404` invalide, `PASSWORD_POLICY_VIOLATION` conservant la saisie, panne + réessayer sans perte de saisie |
 | Réinitialisation de mot de passe (web, BFF) | `web/tests/unit/reinitialisation-mot-de-passe-proxy.test.ts` | `POST /api/auth/request-password-reset` : relais de `{ email }` seul, `no-store`, corps invalide/trop volumineux, `503`/`502` génériques ; `POST /api/auth/reset-password` : relais de `{ token, password }` seul, erreurs métier relayées, corps invalide/trop volumineux, `503`/`502` génériques |
 | MFA TOTP (web, BFF, US-02-08) | `web/tests/unit/mfa-proxy.test.ts` | connexion : relais de `mfa_required`/`mfa_enrollment_required` assainis, sans jeton ni cookie, `no-store` ; `POST /api/auth/mfa/verify` : relais `{ mfa_ticket, code }`/`{ mfa_ticket, recovery_code }`, cookies `saas_access`/`saas_refresh` posés et jetons retirés, corps limité aux champs connus, sélection relayée sans cookie, `429`+`Retry-After` et `401 MFA_CODE_INVALID` relayés, `503` sur panne, `400` sur JSON invalide ; `GET /api/auth/mfa` : cookie → `Bearer`, état assaini, sans cookie `401` sans appel ; `POST /api/auth/mfa/enroll` : cookie → `Bearer`+`{}`, ticket → `{ enrollment_ticket }` sans `Authorization`, champs assainis, sans cookie ni ticket `401` sans appel ; `POST /api/auth/mfa/confirm` : ticket → cookies + `recovery_codes` + `selection_required`, cookie → `{ code }`+`Bearer`, erreurs relayées ; `POST /api/auth/step-up` : `200` → cookie `saas_stepup` (`HttpOnly`, `Path=/api`, `Max-Age=300`) et corps `{ verified, expires_in }` sans jeton, sans cookie `401` sans appel, `STEP_UP_FAILED`/`429` relayés sans cookie |
 | MFA TOTP (web, écran, US-02-08) | `web/tests/unit/mfa.test.tsx` | tickets en `sessionStorage` (aller-retour, expiration/corruption purgées, défi et enrôlement) ; `VerificationMfa` : défi expiré sans appel, validation client (vide, non 6 chiffres), vérification TOTP → `/espace` + purge, sélection → `/connexion/etablissement`, bascule code de secours, `MFA_CODE_INVALID` conservé, `MFA_TICKET_INVALID` → expiration + purge, `429`+`Retry-After`, panne + réessayer, annulation ; `ConfigurationMfa` : mode session (état → intro → QR `role="img"` + clé manuelle → validation → confirmation → 10 codes de secours + avertissement → continuer → `/espace`), déjà active, session invalide, mode ticket (sans GET d'état, session ou sélection à la fin), `MFA_CODE_INVALID`/`429`/`MFA_ENROLLMENT_TICKET_INVALID`, panne + réessayer ; `StepUpDialog` : mot de passe, code TOTP, code de secours, `onVerified`, fermeture, erreurs `STEP_UP_FAILED`, `MFA_NOT_ENABLED` (retour mot de passe), `429`+`Retry-After`, panne + réessayer ; `LoginForm` : orientation `mfa_required` → `/connexion/mfa` et `mfa_enrollment_required` → `/mfa/configuration` |
-| Transport e-mail (unitaire) | `backend/crates/api/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
+| Transport e-mail (unitaire) | `backend/crates/socle/src/mail.rs` | transport fichier local écrit un fichier lisible (`À:`, `Sujet:`, corps) ; transport journal renvoie une erreur sans envoi ni fuite du destinataire complet ; masquage `a***@domaine` |
 | Isolation croisée | `backend/crates/tenant-db/tests/cross_tenant_isolation.rs` | `tenant_invitations` et `audit_events` couvertes (identifiant, payload forgé `42501`, `contexte_db`, append-only `UPDATE`/`DELETE` → `42501` sous son propre contexte, lignes intactes côté admin) ; `custom_roles`, `custom_role_permissions` et `custom_role_scopes` couvertes (présence dans `MODULES_EXPOSES`, lecture/`UPDATE`/`DELETE` d'une ligne d'un autre tenant invisibles ou en échec sous RLS, insertion avec `tenant_id` étranger refusée, clé intra-tenant refusée, clé étrangère composite inter-tenant refusée) ; depuis US-03-06, `tenant_education_levels`, `membership_role_assignments` et `membership_role_scopes` couvertes de la même façon (modules `iam.niveaux_education`, `iam.attributions_roles`, `iam.portees_attributions_roles` : lecture d'une ligne d'un autre tenant invisible, `UPDATE`/`DELETE` sans effet, insertion avec `tenant_id` ou clé étrangère d'un autre tenant refusée, cascade depuis l'appartenance ou le rôle personnalisé limitée au tenant) |
-| Rôles personnalisés (unitaire HTTP + PostgreSQL, `#[ignore]` → CI, US-03-02, US-03-03, US-03-04) | `backend/crates/api/src/roles_personnalises_tests.rs` | **session requise** sur les 7 endpoints (`401 SESSION_INVALID` sans jeton, avant toute base) ; **permissions de tenant uniquement** : refus `422` des permissions `saas.*`, inconnues, dupliquées, vides et non chaîne, des codes réservés système/SaaS, des noms de rôle système (insensible à la casse), création `201` assainie (`scope: "tenant"`), `409 ROLE_CODE_TAKEN` sur doublon de code, modification avec code immuable (`422`) et remplacement des permissions, contraintes déclaratives vérifiées en base (FK composite `(permission_code, permission_global)` refusant une permission `saas.*`, `CHECK (permission_global = false)`, unicité `(tenant_id, role_id, permission_code)`, formats de code/nom/description) ; **audit** `iam.role_created`, `iam.role_updated` (`permissions_added`/`permissions_removed`), `iam.role_activated`, `iam.role_deactivated`, `iam.role_deleted` (`was_used`, `used_count`), bascule idempotente sans nouvel audit ; **rôle utilisé** : `used_count` compte les invitations `pending`/`accepted` (révoquées et expirées ignorées), désactivation possible, `DELETE` sans `?confirmer=` → `409 ROLE_IN_USE` (rôle conservé), avec code inexact → `409`, avec code exact → `204` + cascade `custom_role_permissions` ; **isolation inter-tenant** : `404 ROLE_NOT_FOUND` générique pour un rôle d'un autre établissement en GET/PUT/DELETE/activate/deactivate, aucun rôle d'un autre tenant dans `GET /api/v1/roles/custom` ; **portées (US-03-03)** : création des six types (certains avec identifiant, d'autres `null`), JSON `scope: "restricted"` et `scopes` triés dans l'ordre canonique, lignes `custom_role_scopes` en base, détail exposant les portées ; **filtrage serveur** `?scope_type&scope_id` (portée « Établissement » toujours retournée, rôle restreint retourné si la cible couvre la cible demandée — type identique et identifiant identique ou portée de type sans identifiant, taille de liste vérifiée par cible), `422` sur filtre invalide (`tenant`, UUID invalide, `scope_id` sans `scope_type`) ; `PUT` remplace les portées (puis filtre suit la nouvelle portée), `PUT` sans `scopes` réinitialise à « Établissement » ; **10 portées invalides** refusées en `422` sans création (type interdit, inconnu, vide, UUID invalide, doublon, clé supplémentaire, plus de 50 cibles) ; **audit des portées** : `iam.role_scope_updated` émis uniquement quand l'ensemble des cibles change (métadonnées `previous_scopes`, `scopes`, `scopes_added`, `scopes_removed`, `scope_count`), `iam.role_updated` porte `scopes`/`scope_count` même sans changement de portée, `iam.role_created`/`iam.role_deleted` portent `scopes`/`scope_count`, suppression d'un rôle restreint → cascade `custom_role_scopes` ; **contraintes en base** : `CHECK` sur les six types (`scope_type = 'matiere'` → `23514`), unicité `NULLS NOT DISTINCT` (`23505`), clé étrangère composite inter-tenant (`23503`) ; **anti-escalade (US-03-04)** : propriétaire (`is_owner = true`) — `GET /api/v1/permissions` renvoie 91 permissions et `attributable` égal au catalogue trié sans `saas.*`, création `201` d'un rôle restreint (campus précis) avec permissions détenues ; membre non propriétaire — `attributable` vide, `POST` d'un rôle avec `student.read` → `403 PRIVILEGE_ESCALATION` (message exact, `details` `permissions : …` sans code de permission dans le corps, aucun rôle créé), `PUT` d'un rôle existant ajoutant une permission non détenue → `403 PRIVILEGE_ESCALATION`, rôle inchangé, deux lignes d'audit `iam.privilege_escalation_refused` par le membre (création : `resource_id` nul, `permissions_not_held` = permission refusée, `scopes` vide, `scope_exceeded` faux ; modification : `resource_id` du rôle, `permissions` et `permissions_not_held` complets) |
+| Rôles personnalisés (unitaire HTTP + PostgreSQL, `#[ignore]` → CI, US-03-02, US-03-03, US-03-04) | `backend/crates/socle/src/roles_personnalises_tests.rs` | **session requise** sur les 7 endpoints (`401 SESSION_INVALID` sans jeton, avant toute base) ; **permissions de tenant uniquement** : refus `422` des permissions `saas.*`, inconnues, dupliquées, vides et non chaîne, des codes réservés système/SaaS, des noms de rôle système (insensible à la casse), création `201` assainie (`scope: "tenant"`), `409 ROLE_CODE_TAKEN` sur doublon de code, modification avec code immuable (`422`) et remplacement des permissions, contraintes déclaratives vérifiées en base (FK composite `(permission_code, permission_global)` refusant une permission `saas.*`, `CHECK (permission_global = false)`, unicité `(tenant_id, role_id, permission_code)`, formats de code/nom/description) ; **audit** `iam.role_created`, `iam.role_updated` (`permissions_added`/`permissions_removed`), `iam.role_activated`, `iam.role_deactivated`, `iam.role_deleted` (`was_used`, `used_count`), bascule idempotente sans nouvel audit ; **rôle utilisé** : `used_count` compte les invitations `pending`/`accepted` (révoquées et expirées ignorées), désactivation possible, `DELETE` sans `?confirmer=` → `409 ROLE_IN_USE` (rôle conservé), avec code inexact → `409`, avec code exact → `204` + cascade `custom_role_permissions` ; **isolation inter-tenant** : `404 ROLE_NOT_FOUND` générique pour un rôle d'un autre établissement en GET/PUT/DELETE/activate/deactivate, aucun rôle d'un autre tenant dans `GET /api/v1/roles/custom` ; **portées (US-03-03)** : création des six types (certains avec identifiant, d'autres `null`), JSON `scope: "restricted"` et `scopes` triés dans l'ordre canonique, lignes `custom_role_scopes` en base, détail exposant les portées ; **filtrage serveur** `?scope_type&scope_id` (portée « Établissement » toujours retournée, rôle restreint retourné si la cible couvre la cible demandée — type identique et identifiant identique ou portée de type sans identifiant, taille de liste vérifiée par cible), `422` sur filtre invalide (`tenant`, UUID invalide, `scope_id` sans `scope_type`) ; `PUT` remplace les portées (puis filtre suit la nouvelle portée), `PUT` sans `scopes` réinitialise à « Établissement » ; **10 portées invalides** refusées en `422` sans création (type interdit, inconnu, vide, UUID invalide, doublon, clé supplémentaire, plus de 50 cibles) ; **audit des portées** : `iam.role_scope_updated` émis uniquement quand l'ensemble des cibles change (métadonnées `previous_scopes`, `scopes`, `scopes_added`, `scopes_removed`, `scope_count`), `iam.role_updated` porte `scopes`/`scope_count` même sans changement de portée, `iam.role_created`/`iam.role_deleted` portent `scopes`/`scope_count`, suppression d'un rôle restreint → cascade `custom_role_scopes` ; **contraintes en base** : `CHECK` sur les six types (`scope_type = 'matiere'` → `23514`), unicité `NULLS NOT DISTINCT` (`23505`), clé étrangère composite inter-tenant (`23503`) ; **anti-escalade (US-03-04)** : propriétaire (`is_owner = true`) — `GET /api/v1/permissions` renvoie 91 permissions et `attributable` égal au catalogue trié sans `saas.*`, création `201` d'un rôle restreint (campus précis) avec permissions détenues ; membre non propriétaire — `attributable` vide, `POST` d'un rôle avec `student.read` → `403 PRIVILEGE_ESCALATION` (message exact, `details` `permissions : …` sans code de permission dans le corps, aucun rôle créé), `PUT` d'un rôle existant ajoutant une permission non détenue → `403 PRIVILEGE_ESCALATION`, rôle inchangé, deux lignes d'audit `iam.privilege_escalation_refused` par le membre (création : `resource_id` nul, `permissions_not_held` = permission refusée, `scopes` vide, `scope_exceeded` faux ; modification : `resource_id` du rôle, `permissions` et `permissions_not_held` complets) |
 | Portées des rôles (unitaire, US-03-03) | `backend/crates/iam/src/portee.rs` | 7 tests : les six types de portée qui se lisent et s'affichent (`TypePortee::parse`/`as_str`/`libelle_fr`), une portée vide couvre toute ressource du tenant (portée « Établissement »), une portée sans identifiant couvre toutes les entités de son type, une portée sur entité ne couvre que cette entité, plusieurs portées étendent la couverture par union, une ressource hors portée est refusée même avec la permission (`autoriser` → `HorsPortee`, permission manquante → `PermissionManquante`), le filtrage des listes respecte la portée (`portee_couvre_cible`) |
 | Anti-escalade (unitaire, US-03-04) | `backend/crates/iam/src/escalade.rs` | 5 tests : un acteur ne peut attribuer que des permissions qu'il détient (écart trié et dédoublonné), une portée Établissement n'est attribuable que par un acteur Établissement, la portée attribuée ne peut pas dépasser celle de l'acteur (même entité précise autorisée ; autre entité, tout le type ou autre type refusés ; couverture par union de cibles ; une seule cible hors portée suffit à refuser), le refus peut cumuler permissions manquantes et portée dépassée, un acteur sans permission ne peut rien attribuer (sauf demande vide) |
 | Catalogue RBAC : rôles système et permissions (unitaire, US-03-01) | `backend/crates/iam/src/rbac.rs` | les 106 permissions du PRD § 9.1 sont présentes, uniques, triées et bien formées (91 de tenant + 15 `saas.*`) ; format `domaine.action` strict (segments `[a-z][a-z0-9_]*`, ≥ 2 segments, ≤ 100 caractères, rejet des majuscules, espaces, préfixe/suffixe point, segment vide) ; séparation totale : les 12 rôles système de tenant ne sont jamais des rôles SaaS réservés, `est_role_saas_reserve` n'accepte que `SUPER_ADMIN`/`SUPER_COMPTABLE`, `est_permission_saas` vrai pour toutes les permissions `saas.*` et seulement elles |
-| Catalogue RBAC (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/roles_tests.rs` | `app_rw` sans accès direct aux 5 tables du catalogue (`42501`) ; `GET /api/v1/roles` sans session `401 SESSION_INVALID` ; liste des **12 rôles système de tenant** (codes, noms, descriptions, `secondary_only` pour exactement 4 rôles du secondaire, comptes de permissions par rôle conformes à la matrice, `PERSONNEL` avec `permissions: []`, aucun rôle SaaS `SUPER_ADMIN`/`SUPER_COMPTABLE`, aucune permission `saas.*`), cohérence avec `PERMISSIONS_PRD` ; `GET /api/v1/permissions` sans session `401`, catalogue des **91 permissions de tenant** triées, `domain` = premier segment du code, aucune permission `saas.*`, aucune doublon, `attributable` vide pour un membre sans permission (US-03-04) ; `POST /api/v1/invitations` avec `role_code` SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) → `422 VALIDATION_ERROR` sans création d'invitation (et un code de tenant valide reste accepté en `201`) ; contraintes déclaratives : un rôle système de tenant ne peut pas référencer une permission `saas.*` (FK composite + `CHECK`), un rôle SaaS ne peut pas référencer une permission de tenant, `system_roles` refuse un code réservé (`SUPER_ADMIN`/`SUPER_COMPTABLE`, code `23514`), format `permissions` et cohérence `domain`/`is_global` vérifiés (`23514`/`23503`), seules les deux fonctions de lecture `iam_lister_*` exposées au catalogue pour le préfixe `iam_…permission…`/`iam_…roles…` |
-| Cycle de vie des membres : liste, fiche, désactivation, archivage, sessions (HTTP + PostgreSQL, `#[ignore]` → CI, US-03-05) | `backend/crates/api/src/utilisateurs_tests.rs` | `app_rw` sans accès direct aux tables IAM ; les endpoints exigent une session `Bearer` (`401 SESSION_INVALID` sans jeton, avant toute base) ; propriétaire : `GET /api/v1/users` liste membres et invitations `pending` non échues sans jeton ni hachage, `GET /api/v1/users/{id}` renvoie la fiche, uuid inconnu/malformé/autre tenant → `404 USER_NOT_FOUND` identique ; membre non propriétaire → `403 FORBIDDEN` sur tous les endpoints (`user.read`, `user.disable`, `user.session.revoke`) ; désactivation : `suspended`, sessions révoquées (`revoked_reason = 'member_deactivated'`), `sessions_revoked` compté, audit `iam.user_deactivated` (`email_masked`, `previous_status`, `self`), jeton d'accès de la session visée refusé immédiatement, seconde désactivation → `409 USER_STATE_INVALID` ; archivage : `revoked` présenté `archived`, sessions révoquées (`member_archived`), audit `iam.user_archived`, ligne conservée (historique/audit non supprimés), archivage d'un compte déjà archivé → `409 USER_STATE_INVALID` ; garde du dernier administrateur : propriétaire unique ne peut ni se désactiver ni s'archiver (`409 LAST_ACTIVE_ADMIN`, aucun changement d'état ni de session) ; avec un second propriétaire actif, tentative sur l'un d'eux → `200` ; sessions d'un membre : liste assainie (`current`, appareil, agent, IP), révocation `200 { sessions_revoked }` + audit `iam.user_sessions_revoked`, révocation répétée → `0` ; `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre` et `iam_revoquer_sessions_membre` couvertes |
+| Catalogue RBAC (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/roles_tests.rs` | `app_rw` sans accès direct aux 5 tables du catalogue (`42501`) ; `GET /api/v1/roles` sans session `401 SESSION_INVALID` ; liste des **12 rôles système de tenant** (codes, noms, descriptions, `secondary_only` pour exactement 4 rôles du secondaire, comptes de permissions par rôle conformes à la matrice, `PERSONNEL` avec `permissions: []`, aucun rôle SaaS `SUPER_ADMIN`/`SUPER_COMPTABLE`, aucune permission `saas.*`), cohérence avec `PERMISSIONS_PRD` ; `GET /api/v1/permissions` sans session `401`, catalogue des **91 permissions de tenant** triées, `domain` = premier segment du code, aucune permission `saas.*`, aucune doublon, `attributable` vide pour un membre sans permission (US-03-04) ; `POST /api/v1/invitations` avec `role_code` SaaS (`SUPER_ADMIN`, `SUPER_COMPTABLE`) → `422 VALIDATION_ERROR` sans création d'invitation (et un code de tenant valide reste accepté en `201`) ; contraintes déclaratives : un rôle système de tenant ne peut pas référencer une permission `saas.*` (FK composite + `CHECK`), un rôle SaaS ne peut pas référencer une permission de tenant, `system_roles` refuse un code réservé (`SUPER_ADMIN`/`SUPER_COMPTABLE`, code `23514`), format `permissions` et cohérence `domain`/`is_global` vérifiés (`23514`/`23503`), seules les deux fonctions de lecture `iam_lister_*` exposées au catalogue pour le préfixe `iam_…permission…`/`iam_…roles…` |
+| Cycle de vie des membres : liste, fiche, désactivation, archivage, sessions (HTTP + PostgreSQL, `#[ignore]` → CI, US-03-05) | `backend/crates/socle/src/utilisateurs_tests.rs` | `app_rw` sans accès direct aux tables IAM ; les endpoints exigent une session `Bearer` (`401 SESSION_INVALID` sans jeton, avant toute base) ; propriétaire : `GET /api/v1/users` liste membres et invitations `pending` non échues sans jeton ni hachage, `GET /api/v1/users/{id}` renvoie la fiche, uuid inconnu/malformé/autre tenant → `404 USER_NOT_FOUND` identique ; membre non propriétaire → `403 FORBIDDEN` sur tous les endpoints (`user.read`, `user.disable`, `user.session.revoke`) ; désactivation : `suspended`, sessions révoquées (`revoked_reason = 'member_deactivated'`), `sessions_revoked` compté, audit `iam.user_deactivated` (`email_masked`, `previous_status`, `self`), jeton d'accès de la session visée refusé immédiatement, seconde désactivation → `409 USER_STATE_INVALID` ; archivage : `revoked` présenté `archived`, sessions révoquées (`member_archived`), audit `iam.user_archived`, ligne conservée (historique/audit non supprimés), archivage d'un compte déjà archivé → `409 USER_STATE_INVALID` ; garde du dernier administrateur : propriétaire unique ne peut ni se désactiver ni s'archiver (`409 LAST_ACTIVE_ADMIN`, aucun changement d'état ni de session) ; avec un second propriétaire actif, tentative sur l'un d'eux → `200` ; sessions d'un membre : liste assainie (`current`, appareil, agent, IP), révocation `200 { sessions_revoked }` + audit `iam.user_sessions_revoked`, révocation répétée → `0` ; `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre` et `iam_revoquer_sessions_membre` couvertes |
 | Cycle de vie des membres (web, BFF) | `web/tests/unit/utilisateurs-proxy.test.ts` | 41 tests — liste et invitations assainies (sans jeton), `Bearer` issu du cookie, sans cookie `401` sans appel, purge sur `401`, panne `503` générique, `403 FORBIDDEN` relayé, réponse inexploitable `502` ; fiche : UUID valide relayé et assaini, UUID invalide `404 USER_NOT_FOUND` sans appel, `404` amont relayé ; désactivation/archivage : relais du corps `{ user, sessions_revoked }`, `409 LAST_ACTIVE_ADMIN` relayé sans purge, UUID invalide `404` sans appel, compteur inexploitable `502` ; sessions : liste assainie, UUID invalide, révocation relayée (compteur seul), `403` relayé, `401` purge ; invitations : liste blanche `{ email, role_code, expires_in_hours }` (trim, `is_owner`/`tenant_id` retirés), `invitation_token` retiré de la réponse, `invitation_email_sent: false` conservé, corps invalides `400`/`400`/`400`/`413` sans appel, sans cookie `401`, `422` relayé, panne `503` avec message dédié, `201` sans `invitation` → `502` ; **rôles attribués (US-03-06)** : `GET`/`POST /api/users/{id}/roles` et `DELETE /api/users/{id}/roles/{assignmentId}` — liste assainie avec `Bearer` et `Cache-Control: no-store`, rejet `502` d'une permission `saas.*`, d'un code de rôle SaaS réservé ou d'une incohérence `scope`/`scopes`/`custom_role_id`, UUID d'utilisateur ou d'attribution invalide `404` sans appel, sans cookie `401` sans appel, purge sur `401` amont, corps `POST` limité à la liste blanche `role_code` ou `custom_role_id` + `scopes` (métadonnées et `assigned_by` ignorés), corps invalides (12 cas, dont `> 16 384` caractères `413`) `400`/`413` sans appel, erreurs métier `403`/`422`/`409` relayées sans purge, `404` relayé, panne amont `500` → `503` générique sans fuite du corps brut, `DELETE` `204` corps vide avec `Cache-Control: no-store`, `502` sur enveloppe inexploitable |
 | Cycle de vie des membres (web, écrans) | `web/tests/unit/utilisateurs.test.tsx` | 27 tests — `ListeUtilisateurs` : affichage membres + invitations en attente sans jeton, navigation vers `/administration/utilisateurs/inviter` et la fiche, filtre de statut « Désactivé », état vide des invitations, session expirée → `/connexion`, `403` « Accès non autorisé » puis panne réessayable ; `FormulaireInvitation` : rôles système + personnalisés actifs (inactif exclu), aperçu, corps `POST` `{ email, role_code, expires_in_hours }`, jeton jamais affiché, réinitialisation et navigation, alerte `invitation_email_sent: false`, validation client, `422` mappé sans message brut, catalogue personnalisé `503` → encore utilisable, `401` → session expirée ; `FicheUtilisateur` : en-tête et onglets (Sessions par défaut), navigation retour, désactivation après confirmation (« Compte désactivé. 2 sessions ont été révoquées immédiatement. ») et bouton ensuite désactivé, `409 LAST_ACTIVE_ADMIN` conservant le dialogue, archivage exigeant la saisie exacte de l'e-mail (« Compte archivé. L'historique et l'audit sont conservés. »), révocation de toutes les sessions (succès, rechargement, appels attendus), `401` pendant une action → session expirée, `404 USER_NOT_FOUND` + retour, `403` puis panne réessayable ; **rôles (US-03-06)** : onglet Rôles chargeant `GET /api/users/{id}/roles` à la première ouverture (badges système/personnalisé/secondaire/désactivé, portée, date, auteur), retrait d'un rôle via `ConfirmDialog` puis `DELETE` et rechargement silencieux, attribution d'un rôle personnalisé restreint dans la portée sélectionnée (cases à cocher, validation locale « Sélectionnez au moins une cible couverte par le rôle. », corps `POST` `{ custom_role_id, scopes }`), attribution d'un rôle système en portée restreinte saisie (validation UUID locale, corps `{ role_code, scopes }`), `403 PRIVILEGE_ESCALATION` traduit sans message brut et dialogue maintenu ouvert, `422 ROLE_NOT_APPLICABLE` avec avertissement secondaire, session expirée pendant l'attribution (`401` → « Votre session n'est pas valide. » + « Se connecter »), `403` sur l'onglet Rôles et panne `503` réessayable, note propriétaire et état vide, membre suspendu (« Rôle désactivé », bouton d'attribution désactivé), `?role=SURVEILLANT` ouvrant la fiche sur l'onglet Rôles avec le dialogue prérempli et l'avertissement secondaire |
 | Migrations et fonctions | `backend/crates/worker/tests/migrations_integration.rs` | tables `tenant_invitations`/`audit_events` créées et couvertes par RLS + clés composites ; `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions` (dont colonnes `ip_address`/`user_agent` de la migration 0009), `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` et `saas_role_permissions`, `custom_roles` et `custom_role_permissions`, `custom_role_scopes` (migration 0014), `tenant_education_levels`, `membership_role_assignments` et `membership_role_scopes` (migration 0016, US-03-06), migration 0018 (US-05-01 : statut `configuration`, colonnes `establishment_type`, `country`, `domain`, `is_initial_admin`) présentes et couvertes par les garde-fous RLS, clés intra-tenant et `MODULES_EXPOSES` ; `verifier_fonctions_iam` : **40** fonctions `SECURITY DEFINER` exécutables par `app_rw` et pas par `PUBLIC` (dont `iam_creer_session` à 8 arguments, `iam_lister_sessions`, `iam_revoquer_autres_sessions`, `iam_preparer_reinitialisation_mot_de_passe`, `iam_consommer_reinitialisation_mot_de_passe`, les neuf fonctions `iam_*` MFA, `iam_lister_permissions_tenant`/`iam_lister_roles_systeme`, les quatre fonctions de cycle de vie des membres de la migration 0015 : `iam_lister_membres_tenant`, `iam_lire_membre`, `iam_lister_sessions_membre`, `iam_revoquer_sessions_membre`, les deux fonctions de provisionnement de la migration 0018 : `iam_permissions_globales_utilisateur`, `iam_creer_tenant_plateforme`, et les deux fonctions de cycle de vie de la migration 0019 (US-05-02) : `iam_lister_tenants_plateforme`, `iam_transitionner_tenant_plateforme`), aucun privilège direct de `app_rw` sur `login_throttles`, `email_verifications`, `password_reset_tokens`, `sessions`, `session_refresh_history`, `global_role_assignments`, `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges`, `permissions`, `system_roles`, `system_role_permissions`, `saas_roles` ni `saas_role_permissions` ; `verifier_modules_isoles` : toutes les tables métier (`tenant_memberships`, `tenant_invitations`, `audit_events`, `custom_roles`, `custom_role_permissions`, `custom_role_scopes`, `tenant_education_levels`, `membership_role_assignments`, `membership_role_scopes`) déclarées dans `MODULES_EXPOSES` |
-| Journal d'audit : routes protégées et lecture seule (unitaire HTTP) | `backend/crates/api/src/audit_tests.rs` (1 test non ignoré) | sans jeton `401 SESSION_INVALID` sur `GET /api/v1/audit/events` et `GET /api/v1/audit/events/export` ; aucune méthode `POST`/`PUT`/`PATCH`/`DELETE` acceptée sur les routes d'audit (`405`/`404`, AC3 lecture seule) ; codes d'action/de ressource validés selon la contrainte SQL et dates calendaires strictes (`audit.rs` tests unitaires) |
-| Journal d'audit : filtrage tenant et permission, export audité, plafond et append-only (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/audit_tests.rs` (3 tests PostgreSQL) | `403 FORBIDDEN` pour un membre sans `audit.read`, `200` pour le propriétaire et pour un membre portant `DIRECTEUR` (permission `audit.read`) ; attribution et retrait exposés avec acteur (identifiant + e-mail résolu), cible, rôle, portée, date et `result` (AC1) ; isolation multi-tenant : aucun événement d'un autre établissement, y compris via filtres et filtre `result` (AC2) ; filtres action, résultat, acteur, ressource, cible et période, pagination (`page`, `page_size`, `total`, `total_pages`), `422 VALIDATION_ERROR` des filtres invalides (`result` strictement `success`/`failure`/`refused`, sans export audité) ; détail avant/après/IP/appareil et `result` (US-18-03) ; export CSV enrichi (`200` avec `BOM`, en-tête `resultat`/`ip_address`/`appareil`/`avant`/`apres`, échappement RFC 4180, neutralisation des formules), filtres respectés, `403` sans permission, `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées sans ligne `audit.exported`, audit `audit.exported` (une ligne par export réussi, `rows` et `filters` dont `result`, aucun contenu exporté) ; `app_rw` ne peut ni `UPDATE` ni `DELETE` `audit_events` (`42501`) |
-| Attributions de rôles, gating par permission et niveaux d'enseignement (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/api/src/attributions_roles_tests.rs` (4 tests) | attribution d'un rôle système avec portée, liste des rôles attribués (type, code, nom, portée effective, permissions, auteur, date), **retrait effectif immédiat** — le jeton d'accès émis avant le retrait est refusé `403 FORBIDDEN` sur un endpoint à permission dès la requête suivante, sans attendre son expiration —, audits `iam.role_assigned` / `iam.role_removed` (sans e-mail en clair, avec `email_masked`, `assigned_by`, `removed_by`, `self`) ; gating `role.read`/`role.create`/`role.update`/`role.delete` des endpoints `/api/v1/roles`, `/api/v1/permissions`, `/api/v1/roles/custom…` (membre sans rôle → `403 FORBIDDEN`, membre avec rôle personnalisé portant `role.read`/`role.create`/`role.update` → autorisé, propriétaire → autorisé partout) ; règles d'attribution (`404 USER_NOT_FOUND` pour un membre inconnu ou d'un autre établissement, `409 USER_STATE_INVALID` membre non actif, `404 ROLE_NOT_FOUND`, `409 ROLE_INACTIVE`, `409 ROLE_ALREADY_ASSIGNED`, `422 VALIDATION_ERROR` saisie invalide/portée hors rôle personnalisé, `422 ROLE_NOT_APPLICABLE` rôle secondaire-only sans niveau secondaire puis acceptation après activation `PUT /api/v1/tenant/education-levels`, anti-escalade `403 PRIVILEGE_ESCALATION` d'un acteur aux droits restreints par un rôle personnalisé, audit `iam.privilege_escalation_refused`) et retrait (`404 ASSIGNMENT_NOT_FOUND` pour une attribution inconnue ou d'un autre établissement) ; niveaux d'enseignement (`GET` vide par défaut, `PUT` validé et trié dans l'ordre canonique, audit `tenant.education_levels_updated` avec `previous_levels`/`levels`, `409 EDUCATION_LEVEL_IN_USE` si un rôle secondaire-only est attribué, `403 FORBIDDEN` sans `tenant.settings.read`/`tenant.settings.update`) ; les tests `roles_tests.rs`/`roles_personnalises_tests.rs`/`utilisateurs_tests.rs` existants adaptés au gating `role.*` (jetons de propriétaire) |
-| Cycle de vie d'un établissement (HTTP + PostgreSQL, `#[ignore]` → CI, US-05-02) | `backend/crates/api/src/plateforme_tests.rs` (1 test PostgreSQL) | `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` : liste réservée à `saas.tenant.read`, activation motivée `configuration → active`, connexion et opérations métier d'un membre actif, suspension motivée avec révocation de toutes les sessions actives (`tenant_suspended`) et blocage connexion/rafraîchissement/opérations (`401 SESSION_INVALID`, `403 TENANT_INACTIVE`), réactivation sans perte de données ni rétablissement des anciennes sessions, archivage terminal avec révocation (`tenant_archived`) et interdiction des écritures, refus `403`/`404`/`409`/`422`, audit `tenant.activated`, `tenant.suspended`, `tenant.reactivated`, `tenant.archived` avec statut avant/après, motif et sessions révoquées, aucune fuite d'audit vers un autre tenant |
-| Provisionnement d'un établissement et de son administrateur initial (unitaire + HTTP + PostgreSQL, `#[ignore]` → CI, US-05-01) | `backend/crates/api/src/plateforme.rs`, `backend/crates/api/src/plateforme_tests.rs` (1 test PostgreSQL) | normalisation et validation du domaine (minuscules, point final retiré, format) et génération de code unique sans accents ; `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` : `401` sans session, `403` sans `saas.tenant.approve` (propriétaire ou rôle global sans cette permission), `422` champs manquants ou invalides, création `201` d'un tenant `configuration` avec `establishment_type`/`country`/`domain`, invitation `PROMOTEUR` `pending` `is_initial_admin: true` expirante, domaine dupliqué `409 DOMAIN_ALREADY_USED` sans tenant partiel, aucune donnée d'un autre tenant accessible, audit `tenant.provisioned` et `iam.invitation_created` (e-mail masqué, sans jeton ni hachage), e-mail d'activation, acceptation de l'invitation initiale avec `is_owner = true`, invitation ordinaire reste non propriétaire |
+| Journal d'audit : routes protégées et lecture seule (unitaire HTTP) | `backend/crates/socle/src/audit_tests.rs` (1 test non ignoré) | sans jeton `401 SESSION_INVALID` sur `GET /api/v1/audit/events` et `GET /api/v1/audit/events/export` ; aucune méthode `POST`/`PUT`/`PATCH`/`DELETE` acceptée sur les routes d'audit (`405`/`404`, AC3 lecture seule) ; codes d'action/de ressource validés selon la contrainte SQL et dates calendaires strictes (`audit.rs` tests unitaires) |
+| Journal d'audit : filtrage tenant et permission, export audité, plafond et append-only (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/audit_tests.rs` (3 tests PostgreSQL) | `403 FORBIDDEN` pour un membre sans `audit.read`, `200` pour le propriétaire et pour un membre portant `DIRECTEUR` (permission `audit.read`) ; attribution et retrait exposés avec acteur (identifiant + e-mail résolu), cible, rôle, portée, date et `result` (AC1) ; isolation multi-tenant : aucun événement d'un autre établissement, y compris via filtres et filtre `result` (AC2) ; filtres action, résultat, acteur, ressource, cible et période, pagination (`page`, `page_size`, `total`, `total_pages`), `422 VALIDATION_ERROR` des filtres invalides (`result` strictement `success`/`failure`/`refused`, sans export audité) ; détail avant/après/IP/appareil et `result` (US-18-03) ; export CSV enrichi (`200` avec `BOM`, en-tête `resultat`/`ip_address`/`appareil`/`avant`/`apres`, échappement RFC 4180, neutralisation des formules), filtres respectés, `403` sans permission, `422 EXPORT_TOO_LARGE` au-delà de 5 000 entrées sans ligne `audit.exported`, audit `audit.exported` (une ligne par export réussi, `rows` et `filters` dont `result`, aucun contenu exporté) ; `app_rw` ne peut ni `UPDATE` ni `DELETE` `audit_events` (`42501`) |
+| Attributions de rôles, gating par permission et niveaux d'enseignement (HTTP + PostgreSQL, `#[ignore]` → CI) | `backend/crates/socle/src/attributions_roles_tests.rs` (4 tests) | attribution d'un rôle système avec portée, liste des rôles attribués (type, code, nom, portée effective, permissions, auteur, date), **retrait effectif immédiat** — le jeton d'accès émis avant le retrait est refusé `403 FORBIDDEN` sur un endpoint à permission dès la requête suivante, sans attendre son expiration —, audits `iam.role_assigned` / `iam.role_removed` (sans e-mail en clair, avec `email_masked`, `assigned_by`, `removed_by`, `self`) ; gating `role.read`/`role.create`/`role.update`/`role.delete` des endpoints `/api/v1/roles`, `/api/v1/permissions`, `/api/v1/roles/custom…` (membre sans rôle → `403 FORBIDDEN`, membre avec rôle personnalisé portant `role.read`/`role.create`/`role.update` → autorisé, propriétaire → autorisé partout) ; règles d'attribution (`404 USER_NOT_FOUND` pour un membre inconnu ou d'un autre établissement, `409 USER_STATE_INVALID` membre non actif, `404 ROLE_NOT_FOUND`, `409 ROLE_INACTIVE`, `409 ROLE_ALREADY_ASSIGNED`, `422 VALIDATION_ERROR` saisie invalide/portée hors rôle personnalisé, `422 ROLE_NOT_APPLICABLE` rôle secondaire-only sans niveau secondaire puis acceptation après activation `PUT /api/v1/tenant/education-levels`, anti-escalade `403 PRIVILEGE_ESCALATION` d'un acteur aux droits restreints par un rôle personnalisé, audit `iam.privilege_escalation_refused`) et retrait (`404 ASSIGNMENT_NOT_FOUND` pour une attribution inconnue ou d'un autre établissement) ; niveaux d'enseignement (`GET` vide par défaut, `PUT` validé et trié dans l'ordre canonique, audit `tenant.education_levels_updated` avec `previous_levels`/`levels`, `409 EDUCATION_LEVEL_IN_USE` si un rôle secondaire-only est attribué, `403 FORBIDDEN` sans `tenant.settings.read`/`tenant.settings.update`) ; les tests `roles_tests.rs`/`roles_personnalises_tests.rs`/`utilisateurs_tests.rs` existants adaptés au gating `role.*` (jetons de propriétaire) |
+| Cycle de vie d'un établissement (HTTP + PostgreSQL, `#[ignore]` → CI, US-05-02) | `backend/crates/socle/src/plateforme_tests.rs` (1 test PostgreSQL) | `cycle_de_vie_tenant_suspend_reactivation_archivage_audites` : liste réservée à `saas.tenant.read`, activation motivée `configuration → active`, connexion et opérations métier d'un membre actif, suspension motivée avec révocation de toutes les sessions actives (`tenant_suspended`) et blocage connexion/rafraîchissement/opérations (`401 SESSION_INVALID`, `403 TENANT_INACTIVE`), réactivation sans perte de données ni rétablissement des anciennes sessions, archivage terminal avec révocation (`tenant_archived`) et interdiction des écritures, refus `403`/`404`/`409`/`422`, audit `tenant.activated`, `tenant.suspended`, `tenant.reactivated`, `tenant.archived` avec statut avant/après, motif et sessions révoquées, aucune fuite d'audit vers un autre tenant |
+| Provisionnement d'un établissement et de son administrateur initial (unitaire + HTTP + PostgreSQL, `#[ignore]` → CI, US-05-01) | `backend/crates/socle/src/plateforme.rs`, `backend/crates/socle/src/plateforme_tests.rs` (1 test PostgreSQL) | normalisation et validation du domaine (minuscules, point final retiré, format) et génération de code unique sans accents ; `provisionnement_tenant_et_administrateur_initial_audites_et_isoles` : `401` sans session, `403` sans `saas.tenant.approve` (propriétaire ou rôle global sans cette permission), `422` champs manquants ou invalides, création `201` d'un tenant `configuration` avec `establishment_type`/`country`/`domain`, invitation `PROMOTEUR` `pending` `is_initial_admin: true` expirante, domaine dupliqué `409 DOMAIN_ALREADY_USED` sans tenant partiel, aucune donnée d'un autre tenant accessible, audit `tenant.provisioned` et `iam.invitation_created` (e-mail masqué, sans jeton ni hachage), e-mail d'activation, acceptation de l'invitation initiale avec `is_owner = true`, invitation ordinaire reste non propriétaire |
 
 Web :
 
@@ -3440,11 +3515,10 @@ suppression contrôlée d'un rôle utilisé avec saisie exacte du code et
 sélection des cibles de portée, validation locale des UUID, corps `POST`/`PUT`
 avec `scopes` triés, chargement d'une portée restreinte et retour à
 « Établissement » en décochant, mappage d'une erreur `scopes :` du serveur).
-US-03-03 : `tests/unit/portee-roles.test.ts` (6 tests — six types de portée et
+US-03-03 : `tests/unit/portee-roles.test.ts` (4 tests — six types de portée et
 validation `estTypePortee`, identifiants UUID, normalisation/tri/rejet des
-portées mal formées, résumé humain `decrirePortee` (« Établissement » ou
-cibles triées), libellé d'une cible avec ou sans identifiant, tri sans
-mutation), `tests/unit/roles-personnalises-proxy.test.ts` complété (3 tests —
+portées mal formées, tri sans mutation), `tests/unit/roles-cibles.test.tsx`
+(cibles nommées et choisies par leur nom), `tests/unit/roles-personnalises-proxy.test.ts` complété (3 tests —
 assainissement d'une portée restreinte triée et relais des portées au `PUT`,
 validation puis relais du filtre `?scope_type=&scope_id=`, filtre invalide
 `400` sans appel, rejet `400` des portées de saisie invalides) et
@@ -3596,26 +3670,23 @@ Total web : **49 fichiers / 465 tests**.
 - **Transport d'e-mail non branché à un fournisseur réel (US-02-03)** : aucun
   fournisseur SMTP/API n'est encore choisi (QA-04 ouvert) et aucune dépendance
   SMTP n'est ajoutée à ce lot. Le port `TransportEmail`
-  (`backend/crates/api/src/mail.rs`, dans `AppState.mailer`) est une abstraction
+  (`backend/crates/socle/src/mail.rs`, dans `AppState.mailer`) est une abstraction
   synchrone : par défaut `TransportJournal` **n'envoie rien** (journal
   `iam_email_non_envoye_transport_non_configure` avec destinataire masqué, et
   l'émission renvoie `false`), en développement `TransportFichier` écrit les
   messages dans le répertoire `MAIL_OUTBOX_DIR` (dossier ignoré par Git,
   en-têtes `À:`/`Sujet:` et lien `/verifier-email?token=…` construit avec
   `WEB_PUBLIC_URL`, défaut `http://localhost:3000`), et les tests utilisent une
-  capture en mémoire. L'envoi est fait **hors transaction** après l'activation
-  (architecture § 4.3) ; l'envoi réel asynchrone/outbox (architecture § 5.5,
+  capture en mémoire. Les liens de compte partent **après la réponse** (§ 4.14),
+  l'invitation après le `commit` de sa création (architecture § 4.3) ; l'envoi réel asynchrone/outbox (architecture § 5.5,
   ADR-004) et la livraison via le module notifications relèvent d'**US-16-02**
-  (et du choix de fournisseur QA-04). Un échec d'envoi n'annule jamais
-  l'activation : `verification_email_sent: false` est renvoyé et l'événement
-  est journalisé sans jeton. Depuis **US-03-05**, l'e-mail d'**invitation**
+  (et du choix de fournisseur QA-04). Un échec d'envoi est journalisé sans jeton
+  ni adresse. Depuis **US-03-05**, l'e-mail d'**invitation**
   (lien `{WEB_PUBLIC_URL}/activation?token=…`) est émis via le même port
   `TransportEmail` **après le commit** de la création ; un échec d'envoi laisse
   l'invitation `pending` et renvoie `invitation_email_sent: false` ; le jeton
   brut n'apparaît ni dans la réponse de l'API ni dans le relais BFF, n'est
-  jamais journalisé et n'est jamais écrit dans l'audit. L'API renvoie encore le
-  `invitation_token` dans sa réponse `201` (pour les tests et un éventuel usage
-  opérationnel), mais le BFF web le retire avant de relayer.
+  jamais journalisé et n'est jamais écrit dans l'audit.
 - **Cycle de vie des utilisateurs (US-03-05)** : l'archivage est **logique**
   (`tenant_memberships.status = 'revoked'`, présenté `archived`) — aucune
   suppression physique ni anonymisation, l'historique et l'audit sont conservés
@@ -3649,7 +3720,8 @@ Total web : **49 fichiers / 465 tests**.
   une déconnexion après expiration du cookie d'accès (15 min) exige un
   rechargement de `/espace` (déclenchant le rafraîchissement) ou une
   reconnexion ; (4) le **ticket de sélection** reste un JWT **réutilisable
-  pendant ses 5 minutes** (chaque usage re-vérifie l'appartenance en base) —
+  pendant ses 5 minutes** (chaque usage re-vérifie en base l'appartenance et le
+  mot de passe) —
   sa consommation à usage unique reste à faire. La bascule révoque l'ancienne
   session **avant** de créer la nouvelle (aucune session concurrente dans deux
   établissements) : en cas d'échec de la création, l'utilisateur doit se
@@ -3675,10 +3747,9 @@ Total web : **49 fichiers / 465 tests**.
   pas mis à jour à chaque requête mais à la création et à chaque
   rafraîchissement réussi (`iam_rafraichir_session`) — une session laissée
   inactive apparaît donc avec l'heure de son dernier jeton de
-  rafraîchissement. L'IP provient des en-têtes `X-Forwarded-For`/`X-Real-IP`
-  relayés par le BFF : elle est fiable derrière un proxy qui écrase ces
-  en-têtes, mais un client direct peut les forger (limitation acceptée pour un
-  affichage indicatif, non utilisé pour une décision de sécurité). Le libellé
+  rafraîchissement. L'adresse vaut ce que valent `API_TRUSTED_PROXY_HOPS` et le
+  réseau devant l'API ([`garde-fous-reseau.md`](garde-fous-reseau.md) § 2.5). Le
+  libellé
   `device` est une heuristique d'affichage (§ 5.4). La session courante n'est
   pas révocable depuis `/compte/sessions` (la déconnexion s'en charge ; l'API
   accepte néanmoins `DELETE` sur sa propre session). Les routes BFF de
@@ -3737,23 +3808,21 @@ Total web : **49 fichiers / 465 tests**.
   l'utilisateur (sinon journal structuré
   `iam_audit_sans_tenant`), en attendant l'audit plateforme (non encore
   livré). Le jeton de vérification n'a pas de préfixe de tenant
-  (compte global) et le renvoi (comme la demande de réinitialisation) n'est
-  pas encore soumis à une limitation de débit dédiée (US-04-05).
-- **MFA TOTP et step-up (US-02-08)** : le **dialogue de step-up**
-  (`StepUpDialog`) et le garde serveur `valider_jeton_step_up` ne sont branchés
-  sur aucune action métier de production : ils sont prêts pour les épopées
-  suivantes (annulation de facture, modification de notes…), qui devront
-  exiger `X-Step-Up-Token` sur leurs endpoints sensibles ; le cookie
-  `saas_stepup` n'est posé que par `POST /api/auth/step-up`, aucun relais
-  sensible ne le convertit encore en en-tête. **Pas d'endpoint de
+  (compte global). Deux minutes au moins séparent deux liens de même sorte
+  envoyés au même compte, en plus des limites de débit
+  ([`garde-fous-reseau.md`](garde-fous-reseau.md) § 2).
+- **MFA TOTP et step-up (US-02-08)** : la confirmation d'identité protège les
+  actions listées dans [`contrats-modules.md`](../architecture/contrats-modules.md)
+  § 2 ; le cookie `saas_stepup` n'est posé que par `POST /api/auth/step-up`, et
+  les relais de ces actions le transmettent en en-tête. **Pas d'endpoint de
   désactivation du MFA ni de régénération des codes de secours** : un compte
   activé conserve son secret et ses codes jusqu'à une évolution dédiée (les
   codes restants sont visibles via `GET /api/v1/auth/mfa`, un code usé est
   définitivement consommé) ; le particulier qui perd son application et tous
   ses codes dépend d'un support administrateur (aucun parcours de secours
   self-service). **Rôles sensibles** : `global_role_assignments` n'a pas
-  encore d'API d'octroi (administration SaaS, US-03-xx) ; la qualité de
-  propriétaire (`is_owner`) est le seul chemin de test d'un rôle sensible ; le
+  encore d'API d'octroi (administration SaaS, US-03-xx) ; dans un établissement,
+  le propriétaire, le promoteur et le comptable (§ 2.8) ; le
   contrôle « MFA obligatoire » s'applique à la connexion (ticket d'enrôlement
   bloquant) et non encore aux sessions déjà ouvertes avant l'octroi d'un rôle
   sensible — le gating par permission d'US-03-06 est chargé à chaque requête

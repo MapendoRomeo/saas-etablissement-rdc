@@ -4,21 +4,32 @@ import { extendTailwindMerge } from "tailwind-merge";
 /**
  * tailwind-merge doit connaître les tailles de texte du design system
  * (`text-caption`, `text-small`, `text-body`…) pour ne pas les confondre avec
- * les couleurs (`text-neutral-700`) : sans cette déclaration, `text-small` est
+ * les couleurs (`text-texte-2`) : sans cette déclaration, `text-small` est
  * supprimé dès qu'une couleur de texte le suit.
  */
 const twMerge = extendTailwindMerge({
   extend: {
     theme: {
       text: [
+        "etiquette",
+        "micro",
         "caption",
         "small",
         "body",
         "body-lg",
+        "headline",
         "title",
         "heading",
         "display",
         "mono",
+        "chiffre",
+        "solde",
+        "encaisse",
+        "taux",
+        "filigrane",
+        "unite",
+        "unite-ligne",
+        "unite-saisie",
       ],
     },
   },

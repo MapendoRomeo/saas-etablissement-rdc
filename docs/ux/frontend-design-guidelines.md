@@ -9,6 +9,14 @@
 | Hors portée | Applications natives Android/iOS (voir `ux-design.md` § 14 et `architecture.md` § 12.2–12.3), contenu du bulletin `RDC-REF-V1` (`report-card-design-proposal.md`), choix de fonctionnalités |
 | Documents sources | [`ux-design.md`](ux-design.md) (validé Phase 11), [`architecture.md`](../architecture/architecture.md) § 12.1 et § 16, [`prd.md`](../requirements/prd.md) (NFR), [`stories/01-foundation.md`](../planning/stories/01-foundation.md) (US-19-01…05) |
 
+> **Révision du 25 décembre 2026.** L'apparence a été refaite. Pour les couleurs,
+> la typographie, les hauteurs, les rayons, le mouvement et les états,
+> [`direction-artistique.md`](direction-artistique.md) et
+> [`design-system-states.md`](design-system-states.md) font foi ; les valeurs
+> visuelles des § B.1, B.2, B.3 et B.10 ci-dessous décrivent la première version :
+> leurs noms (`bg-brand-700`, `text-neutral-700`, `shadow-elevation-1`…) n'existent
+> plus dans `globals.css`.
+
 > **Règle de dérivation.** Ce guide **ne définit aucune fonctionnalité nouvelle**.
 > Il traduit en décisions techniques directement exploitables ce qui est déjà
 > validé dans l'UX (tokens § 9, composants § 9.6, patterns § 10, états § 11,
@@ -335,8 +343,8 @@ Fichier `web/src/app/globals.css` — **contenu de référence** (Tailwind CSS v
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      transition-duration: 0.01ms !important;
+      animation-duration: 0s !important;
+      transition-duration: 0s !important;
       scroll-behavior: auto !important;
     }
   }
@@ -1050,8 +1058,8 @@ mutation.
 
 | ID · Route web proposée | Objectif | Structure et composants | Actions principales | Données et interactions backend | Responsive |
 |---|---|---|---|---|---|
-| **UX-PLT-01** `/inscription` | Demander l'inscription d'un établissement | Formulaire public en carte centrée (560 px) : établissement, contact, message, consentement | Envoyer la demande | Module `platform` : créer une demande d'inscription (anti-abus, idempotente) — aucun compte créé | 1 colonne, marges 16 px |
-| **UX-PLT-02** `/inscription/suivi` | Confirmer et suivre la demande | Écran de confirmation (référence de demande, e-mail) + formulaire de suivi par e-mail/référence | Consulter le statut, renvoyer l'accusé | Module `platform` : statut de demande (public, sans fuite) | 1 colonne |
+| **UX-PLT-01** `/inscription-ecole` | Demander l'inscription d'un établissement | Formulaire public en carte centrée (560 px) : établissement, contact, message, consentement | Envoyer la demande | Module `platform` : créer une demande d'inscription (anti-abus, idempotente) — aucun compte créé | 1 colonne, marges 16 px |
+| **UX-PLT-02** `/inscription-ecole/suivi` | Confirmer et suivre la demande | Écran de confirmation (référence de demande, e-mail) + formulaire de suivi par e-mail/référence | Consulter le statut, renvoyer l'accusé | Module `platform` : statut de demande (public, sans fuite) | 1 colonne |
 | **UX-PLT-03** `/plateforme/demandes` | Traiter les demandes entrantes | `DataTable` (date, établissement, contact, statut) + panneau de détail | Accepter, refuser avec motif, demander complément | Module `platform` : lister, décider, auditer | Cartes < 768 px |
 | **UX-PLT-04** `/plateforme/etablissements/[id]` | Piloter le cycle de vie d'un établissement | Fiche : statut, dates, plan, modules, historique ; actions de cycle de vie | Activer, suspendre, archiver, réactiver (motif requis) | Module `platform`/`tenant` : transitions de statut, audit, notifications | Sections empilées |
 | **UX-PLT-05** `/plateforme/plans` | Gérer plans, abonnements et modules | Liste de plans + fiche (modules inclus, limites, prix) ; affectation d'abonnement | Créer/modifier un plan (P0 selon besoin), affecter un abonnement | Module `platform` : plans, souscriptions | Colonnes prioritaires |

@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 
+use crate::invitation::hash_token;
+
 /// Longueur minimale d'un mot de passe (architecture § 7.2).
 pub const MIN_PASSWORD_LENGTH: usize = 12;
 /// Longueur maximale acceptée (borne le coût de hachage et l'abus d'entrée).
@@ -105,6 +107,13 @@ pub fn verify_password_or_dummy(password: &str, password_hash: Option<&str>) -> 
     }
 }
 
+/// Empreinte courte d'un mot de passe haché, sans rien en révéler. Les tickets de
+/// connexion portent celle du mot de passe qui les a obtenus. Même calcul que
+/// `iam_empreinte_mot_de_passe` (migration 0054).
+pub fn empreinte_mot_de_passe(hache: &str) -> String {
+    hash_token(hache)[..16].to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +194,17 @@ mod tests {
             "MotDePasse2026!",
             Some("hachage-invalide")
         ));
+    }
+
+    #[test]
+    fn l_empreinte_suit_le_mot_de_passe_hache_sans_le_contenir() {
+        let hache = hash_password("MotDePasse2026").expect("hachage");
+        let empreinte = empreinte_mot_de_passe(&hache);
+        assert_eq!(empreinte.len(), 16);
+        assert_eq!(empreinte, empreinte_mot_de_passe(&hache));
+        assert!(!hache.contains(&empreinte));
+        // Le même mot de passe, choisi de nouveau, compte comme un changement.
+        let encore = hash_password("MotDePasse2026").expect("hachage");
+        assert_ne!(empreinte, empreinte_mot_de_passe(&encore));
     }
 }

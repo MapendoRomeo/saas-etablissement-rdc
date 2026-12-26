@@ -1,11 +1,21 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  BoutonEtape,
+  CLASSES_BOUTON,
+  CLASSES_CHAMP,
+} from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { ChampCode } from "@/features/auth/champ-code";
+import { AideCodesPerdus } from "@/features/auth/aide-codes-perdus";
+import { Issue } from "@/features/auth/issue";
+import { PAGE_ECOLE_FERMEE } from "@/features/donnees-ecole/types";
 import { verifierMfa } from "@/lib/api/auth";
 import { purgerCachesLocaux } from "@/lib/auth/cache-local";
 import {
@@ -15,6 +25,7 @@ import {
 } from "@/lib/auth/mfa";
 import { enregistrerSelection } from "@/lib/auth/selection";
 import { naviguerVers } from "@/lib/navigation";
+import { cn } from "@/lib/utils";
 
 /**
  * Vérification du second facteur à la connexion (US-02-08, UX-AUTH-04,
@@ -42,59 +53,6 @@ type Banniere = {
   description?: string;
 };
 
-function BanniereErreur({ titre, description }: Banniere) {
-  return (
-    <div
-      role="alert"
-      data-slot="erreur-verification-mfa"
-      className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-danger-600"
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className="text-small font-semibold text-neutral-950">{titre}</p>
-        {description ? (
-          <p className="text-small text-neutral-700">{description}</p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function CarteExpiree() {
-  return (
-    <div className="flex flex-col gap-4">
-      <div
-        role="alert"
-        data-slot="verification-expiree"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Votre vérification a expiré.
-          </p>
-          <p className="text-small text-neutral-700">
-            Reconnectez-vous pour recevoir un nouveau défi de vérification.
-          </p>
-        </div>
-      </div>
-      <Button
-        type="button"
-        className="w-full"
-        onClick={() => naviguerVers("/connexion")}
-      >
-        Se reconnecter
-      </Button>
-    </div>
-  );
-}
-
 export function VerificationMfa() {
   const [etat, setEtat] = React.useState<Etat>({ phase: "initialisation" });
   const [mode, setMode] = React.useState<Mode>("code");
@@ -104,6 +62,7 @@ export function VerificationMfa() {
     null,
   );
   const [enEnvoi, setEnEnvoi] = React.useState(false);
+  const [fait, setFait] = React.useState(false);
   const enCoursRef = React.useRef(false);
   const lanceRef = React.useRef(false);
 
@@ -148,6 +107,7 @@ export function VerificationMfa() {
 
       if (resultat.ok) {
         setSaisie("");
+        setFait(true);
         purgerCachesLocaux();
         if (resultat.donnees.selection_required) {
           enregistrerSelection({
@@ -162,6 +122,14 @@ export function VerificationMfa() {
           naviguerVers("/espace");
         }
         // L'état reste « envoi » pendant la navigation pleine page.
+        return;
+      }
+
+      if (resultat.code === "SCHOOL_CLOSED_OWNER") {
+        setSaisie("");
+        effacerDefiMfa();
+        purgerCachesLocaux();
+        naviguerVers(PAGE_ECOLE_FERMEE);
         return;
       }
 
@@ -218,114 +186,144 @@ export function VerificationMfa() {
     naviguerVers("/connexion");
   }
 
-  if (etat.phase === "initialisation") {
+  if (etat.phase === "expiree") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement de la vérification…
-      </p>
+      <Issue
+        slot="verification-expiree"
+        issue={{
+          ton: "erreur",
+          titre: "Votre vérification a expiré.",
+          description:
+            "Reconnectez-vous pour recevoir un nouveau défi de vérification.",
+        }}
+      >
+        <Button
+          className={CLASSES_BOUTON}
+          onClick={() => naviguerVers("/connexion")}
+        >
+          Se reconnecter
+        </Button>
+      </Issue>
     );
   }
 
-  if (etat.phase === "expiree") {
-    return <CarteExpiree />;
+  const estCode = mode === "code";
+  const entete = (
+    <EnteteEtape titre="Vérification en deux étapes">
+      {estCode
+        ? "Saisissez le code généré par votre application d'authentification."
+        : "Chaque code de secours ne peut être utilisé qu'une seule fois."}
+    </EnteteEtape>
+  );
+
+  if (etat.phase === "initialisation") {
+    return (
+      <div className="flex flex-col gap-8">
+        {entete}
+        <p role="status" className="text-small text-texte-2">
+          Chargement de la vérification…
+        </p>
+      </div>
+    );
   }
 
-  const estCode = mode === "code";
-  const champId = estCode ? "code-mfa" : "code-secours";
+  function changerSaisie(valeur: string) {
+    setSaisie(valeur);
+    if (banniere) setBanniere(null);
+  }
 
   return (
-    <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-      <p className="text-small text-neutral-700">
-        Compte :{" "}
-        <span className="font-medium text-neutral-950">
-          {etat.defi.email}
-        </span>
-      </p>
+    <div className="flex flex-col gap-8">
+      {entete}
 
-      {panne ? (
-        <ErrorState
-          description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
-          requestId={panne.requestId}
-          onRetry={() => {
-            setPanne(null);
-            void envoyer();
-          }}
-        />
-      ) : null}
+      <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+        <p className="text-small break-words text-texte-2">
+          Compte :{" "}
+          <span className="font-semibold text-texte-1">{etat.defi.email}</span>
+        </p>
 
-      {banniere ? (
-        <BanniereErreur
-          titre={banniere.titre}
-          description={banniere.description}
-        />
-      ) : null}
-
-      <FormField
-        id={champId}
-        label={estCode ? "Code à 6 chiffres" : "Code de secours"}
-        required
-      >
-        {(controlProps) => (
-          <Input
-            {...controlProps}
-            type="text"
-            name={champId}
-            inputMode={estCode ? "numeric" : "text"}
-            autoComplete={estCode ? "one-time-code" : "off"}
-            autoCapitalize={estCode ? "none" : "characters"}
-            spellCheck={false}
-            maxLength={estCode ? 6 : 11}
-            value={saisie}
-            onChange={(event) => {
-              setSaisie(event.target.value);
-              if (banniere) setBanniere(null);
+        {panne ? (
+          <ErrorState
+            description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
+            requestId={panne.requestId}
+            onRetry={() => {
+              setPanne(null);
+              void envoyer();
             }}
+          />
+        ) : null}
+
+        {banniere ? (
+          <Alerte ton="danger" titre={banniere.titre}>
+            {banniere.description}
+          </Alerte>
+        ) : null}
+
+        {estCode ? (
+          <ChampCode
+            id="code-mfa"
+            valeur={saisie}
+            onChange={changerSaisie}
             disabled={enEnvoi}
           />
+        ) : (
+          <FormField id="code-secours" label="Code de secours" required>
+            {(controlProps) => (
+              <Input
+                {...controlProps}
+                type="text"
+                name="code-secours"
+                inputMode="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                maxLength={11}
+                value={saisie}
+                onChange={(event) => changerSaisie(event.target.value)}
+                disabled={enEnvoi}
+                className={cn(CLASSES_CHAMP, "font-mono text-title")}
+              />
+            )}
+          </FormField>
         )}
-      </FormField>
 
-      <p className="text-caption text-neutral-700">
-        {estCode
-          ? "Saisissez le code généré par votre application d'authentification."
-          : "Chaque code de secours ne peut être utilisé qu'une seule fois."}
-      </p>
-
-      <Button
-        type="submit"
-        loading={enEnvoi}
-        loadingText="Vérification en cours…"
-        className="w-full"
-      >
-        Vérifier
-      </Button>
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          type="button"
-          onClick={() => {
-            setMode(estCode ? "secours" : "code");
-            setSaisie("");
-            setBanniere(null);
-          }}
-          disabled={enEnvoi}
+        <BoutonEtape
+          type="submit"
+          loading={enEnvoi}
+          loadingText="Vérification en cours…"
+          fait={fait}
+          libelleFait="Code accepté"
+          className="mt-2"
         >
-          {estCode
-            ? "Utiliser un code de secours"
-            : "Utiliser un code à 6 chiffres"}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          type="button"
-          onClick={annuler}
-          disabled={enEnvoi}
-        >
-          Annuler et revenir à la connexion
-        </Button>
-      </div>
-    </form>
+          Vérifier
+        </BoutonEtape>
+
+        <div className="flex flex-col items-start">
+          <Button
+            variant="link"
+            className="min-h-11 px-0 md:min-h-11"
+            onClick={() => {
+              setMode(estCode ? "secours" : "code");
+              setSaisie("");
+              setBanniere(null);
+            }}
+            disabled={enEnvoi}
+          >
+            {estCode
+              ? "Utiliser un code de secours"
+              : "Utiliser un code à 6 chiffres"}
+          </Button>
+          <Button
+            variant="link"
+            className="min-h-11 px-0 text-texte-2 md:min-h-11"
+            onClick={annuler}
+            disabled={enEnvoi}
+          >
+            Annuler et revenir à la connexion
+          </Button>
+        </div>
+        <AideCodesPerdus />
+      </form>
+    </div>
   );
 }

@@ -8,13 +8,18 @@
  * membre ; l'opération est auditée. Un identifiant d'utilisateur non UUID est
  * refusé en `404 USER_NOT_FOUND`, un identifiant d'attribution non UUID en
  * `404 ASSIGNMENT_NOT_FOUND`, sans appel API.
+ *
+ * `PUT` sur la même adresse change où vaut le rôle, sans le retirer (`scopes` et la
+ * `version` lue ; `409 VERSION_CONFLICT` si quelqu'un l'a changé entre-temps).
  */
 
 import {
   estIdentifiantUtilisateurValide,
+  extraireSaisiePortee,
   relayerVersApiUtilisateurs,
   reponseAttributionRoleIntrouvable,
   reponseUtilisateurIntrouvable,
+  traiterReponseAttributionRole,
   traiterReponseRetraitRole,
 } from "@/lib/auth/bff-utilisateurs";
 
@@ -38,5 +43,26 @@ export async function DELETE(
     `/api/v1/users/${encodeURIComponent(id)}/roles/${encodeURIComponent(assignmentId)}`,
     { method: "DELETE" },
     traiterReponseRetraitRole,
+  );
+}
+
+export async function PUT(
+  request: Request,
+  contexte: ContexteRoute,
+): Promise<Response> {
+  const { id, assignmentId } = await contexte.params;
+  if (!estIdentifiantUtilisateurValide(id)) {
+    return reponseUtilisateurIntrouvable();
+  }
+  if (!estIdentifiantUtilisateurValide(assignmentId)) {
+    return reponseAttributionRoleIntrouvable();
+  }
+  const saisie = extraireSaisiePortee(await request.text());
+  if ("reponse" in saisie) return saisie.reponse;
+  return relayerVersApiUtilisateurs(
+    request,
+    `/api/v1/users/${encodeURIComponent(id)}/roles/${encodeURIComponent(assignmentId)}`,
+    { method: "PUT", body: JSON.stringify(saisie.corps) },
+    traiterReponseAttributionRole,
   );
 }

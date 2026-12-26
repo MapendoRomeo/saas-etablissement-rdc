@@ -1,8 +1,9 @@
 import * as React from "react";
-import { render, screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RolesPersonnalises } from "@/features/roles/roles-personnalises";
+import { rendreEcran } from "../aide/ecran";
 
 /**
  * Écran des rôles personnalisés (US-03-02, US-03-03, FR-IAM-005, FR-IAM-008,
@@ -47,7 +48,7 @@ const ROLES = [
     active: false,
     scope: "tenant",
     scopes: [],
-    permissions: ["library.read"],
+    permissions: ["teacher.read"],
     used: false,
     used_count: 0,
     created_at: "2026-12-19T08:00:00Z",
@@ -74,12 +75,10 @@ const ROLE_RESTREINT = {
 };
 
 function reponse(status: number, corps: unknown): Response {
-  return {
-    ok: status >= 200 && status < 300,
+  return new Response(status === 204 ? null : JSON.stringify(corps), {
     status,
-    headers: new Headers(),
-    json: async () => corps,
-  } as Response;
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 function erreurApi(
@@ -118,12 +117,11 @@ describe("RolesPersonnalises", () => {
   it("affiche les rôles, leur état, leur utilisation et la portée Établissement", async () => {
     const fetchMock = installerFetch(reponse(200, { roles: ROLES }));
     const user = userEvent.setup();
-    render(<RolesPersonnalises />);
+    rendreEcran(<RolesPersonnalises />);
 
     expect(await screen.findByText("Surveillant adjoint")).toBeInTheDocument();
-    expect(screen.getByText("SURVEILLANT_ADJOINT")).toBeInTheDocument();
+    expect(screen.queryByText("SURVEILLANT_ADJOINT")).not.toBeInTheDocument();
     expect(screen.getByText("Aide bibliothèque")).toBeInTheDocument();
-    expect(screen.getByText("BIBLIO_AIDE")).toBeInTheDocument();
     expect(
       screen.getByText(
         /2 rôles personnalisés : permissions de tenant uniquement, portée Établissement ou restreinte\./,
@@ -146,7 +144,7 @@ describe("RolesPersonnalises", () => {
     );
     expect(cartes[1]?.textContent).toContain("Désactivé");
     expect(cartes[1]?.textContent).toContain("Non utilisé");
-    expect(cartes[1]?.textContent).toContain("library.read");
+    expect(cartes[1]?.textContent).toContain("teacher.read");
 
     await user.click(screen.getByRole("button", { name: "Créer un rôle" }));
     expect(naviguerMock).toHaveBeenCalledWith("/roles/personnalises/nouveau");
@@ -161,30 +159,31 @@ describe("RolesPersonnalises", () => {
       screen.getByRole("button", { name: "Voir les rôles système" }),
     );
     expect(naviguerMock).toHaveBeenCalledWith("/roles");
-
-    await user.click(
-      screen.getByRole("button", { name: "Retour à mon espace" }),
-    );
-    expect(naviguerMock).toHaveBeenCalledWith("/espace");
   });
 
   it("affiche la portée restreinte d'un rôle limité à des cibles", async () => {
-    installerFetch(reponse(200, { roles: [ROLE_RESTREINT] }));
-    render(<RolesPersonnalises />);
+    installerFetch(
+      reponse(200, { roles: [ROLE_RESTREINT] }),
+      reponse(200, { items: [{ id: CAMPUS_ID, name: "Centre", active: true }] }),
+    );
+    rendreEcran(<RolesPersonnalises />, {
+      session: { permissions: ["role.read", "tenant.settings.read"] },
+    });
 
     const carte = await screen.findByRole("article");
-    expect(carte.textContent).toContain("Campus (0195f0a0-0000-7000-8000-0000000000a1)");
-    expect(carte.textContent).toContain("Grade");
-    expect(carte.textContent).toContain(
-      "Permissions sélectionnées (1) — portée : Campus (0195f0a0-0000-7000-8000-0000000000a1), Grade",
-    );
+    await waitFor(() => {
+      expect(carte.textContent).toContain(
+        "Permissions sélectionnées (1) — portée : Campus Centre, tous les grades",
+      );
+    });
+    expect(carte.textContent).not.toContain(CAMPUS_ID);
     expect(carte.textContent).not.toContain("Établissement");
   });
 
   it("propose de créer un premier rôle quand aucun rôle n'existe", async () => {
     installerFetch(reponse(200, { roles: [] }));
     const user = userEvent.setup();
-    render(<RolesPersonnalises />);
+    rendreEcran(<RolesPersonnalises />);
 
     expect(
       await screen.findByText("Aucun rôle personnalisé"),
@@ -204,7 +203,7 @@ describe("RolesPersonnalises", () => {
   it("ramène à la connexion quand la session n'est plus valide", async () => {
     installerFetch(erreurApi(401, "SESSION_INVALID"));
     const user = userEvent.setup();
-    render(<RolesPersonnalises />);
+    rendreEcran(<RolesPersonnalises />);
 
     expect(
       await screen.findByText("Votre session n'est pas valide."),
@@ -221,7 +220,7 @@ describe("RolesPersonnalises", () => {
       reponse(200, { roles: ROLES }),
     );
     const user = userEvent.setup();
-    render(<RolesPersonnalises />);
+    rendreEcran(<RolesPersonnalises />);
 
     expect(await screen.findByText("req_roles_perso_1")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Réessayer" }));

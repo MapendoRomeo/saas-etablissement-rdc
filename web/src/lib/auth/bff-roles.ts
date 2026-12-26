@@ -30,6 +30,13 @@ export type RoleSystemeBff = {
   description: string;
   secondary_only: boolean;
   permissions: string[];
+  mfa_required?: true;
+  /** Pourquoi cette école ne peut pas donner ce rôle ; absent si elle le peut. */
+  not_applicable?: string;
+  /** Il faut choisir où il vaut (classes affectées). */
+  scope_required?: true;
+  /** Niveaux d'enseignement auxquels il se limite d'ordinaire. */
+  suggested_levels?: string[];
 };
 
 function estTexteNonVide(valeur: unknown): valeur is string {
@@ -67,6 +74,16 @@ function assainirRole(valeur: unknown): RoleSystemeBff | null {
     description: objet.description,
     secondary_only: objet.secondary_only,
     permissions,
+    ...(objet.mfa_required === true ? { mfa_required: true } : {}),
+    ...(estTexteNonVide(objet.not_applicable)
+      ? { not_applicable: objet.not_applicable }
+      : {}),
+    ...(objet.scope_required === true ? { scope_required: true } : {}),
+    ...(Array.isArray(objet.suggested_levels) &&
+    objet.suggested_levels.length > 0 &&
+    objet.suggested_levels.every(estTexteNonVide)
+      ? { suggested_levels: objet.suggested_levels }
+      : {}),
   };
 }
 

@@ -367,6 +367,31 @@ describe("BFF — export CSV du journal d'audit", () => {
     );
   });
 
+  it("relaie un classeur Excel en octets, sous son nom", async () => {
+    vi.stubEnv("API_URL", "http://backend.test");
+    const type =
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const octets = new Uint8Array([0x50, 0x4b, 3, 4, 0xff, 0xfe, 0]);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(octets, { headers: { "Content-Type": type } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const reponse = await auditExportGET(
+      requete("/api/audit/export?format=xlsx&result=failure", COOKIE_ACCES),
+    );
+
+    expect(reponse.status).toBe(200);
+    expect(reponse.headers.get("Content-Type")).toBe(type);
+    expect(reponse.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="journal-audit.xlsx"',
+    );
+    expect(reponse.headers.get("Cache-Control")).toBe("no-store");
+    expect(new Uint8Array(await reponse.arrayBuffer())).toEqual(octets);
+    const { url } = entetesAppel(fetchMock);
+    expect(new URL(url).searchParams.get("format")).toBe("xlsx");
+  });
+
   it("refuse sans cookie d'accès sans appeler l'API", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

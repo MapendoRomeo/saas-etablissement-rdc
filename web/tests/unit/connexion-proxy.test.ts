@@ -101,7 +101,7 @@ describe("BFF — connexion", () => {
     expect(cookieRafraichissement).toContain(
       "saas_refresh=jeton-rafraichissement-test",
     );
-    expect(cookieRafraichissement).toContain("Path=/api/auth;");
+    expect(cookieRafraichissement).toContain("Path=/api;");
     expect(cookieRafraichissement).toContain("Max-Age=2592000");
     expect(cookieRafraichissement).toContain("HttpOnly");
     expect(cookieRafraichissement).toContain("SameSite=Lax");

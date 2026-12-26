@@ -51,9 +51,13 @@ umask 077
 backup_log "Synchronisation du stockage objet ${source_url} vers ${dest_url}..."
 aws "${endpoint[@]}" s3 sync "${source_url}" "${dest_url}" --only-show-errors
 
+# En texte, l'outil AWS compte page par page : un nombre par tranche de
+# 1 000 objets. En JSON, il compte une fois sur la liste entière.
 object_count="$(aws "${endpoint[@]}" s3api list-objects-v2 \
     --bucket "${bucket}" --prefix "${prefix}" \
-    --query 'length(Contents || `[]`)' --output text)"
+    --query 'length(Contents || `[]`)' --output json)"
+[[ "${object_count}" =~ ^[0-9]+$ ]] \
+    || backup_die "nombre d'objets illisible, manifeste non écrit : ${object_count}"
 
 cat > "${manifest}" <<JSON
 {

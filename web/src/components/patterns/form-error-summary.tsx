@@ -23,6 +23,19 @@ export type FormErrorSummaryProps = React.ComponentProps<"div"> & {
   title?: string;
 };
 
+const FOCALISABLE =
+  "input, select, textarea, button, [tabindex], [contenteditable]";
+
+/** Un groupe (boutons radio) ne prend pas le focus : son choix, si. */
+function focaliserChamp(cible: HTMLElement) {
+  const controle = cible.matches(FOCALISABLE)
+    ? cible
+    : (cible.querySelector<HTMLElement>("input:checked") ??
+      cible.querySelector<HTMLElement>(FOCALISABLE));
+  controle?.focus();
+  cible.scrollIntoView?.({ block: "center" });
+}
+
 export function FormErrorSummary({
   errors,
   title = "Le formulaire contient des erreurs.",
@@ -37,16 +50,20 @@ export function FormErrorSummary({
       tabIndex={-1}
       data-slot="form-error-summary"
       className={cn(
-        "flex flex-col gap-2 rounded-md border border-danger-600 bg-danger-bg px-4 py-3 text-small text-neutral-950 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus",
+        "flex flex-col gap-2 rounded-lg bg-danger-fond p-4 text-small text-texte-1",
         className,
       )}
       {...props}
     >
-      <p className="flex items-start gap-2 font-semibold text-danger-600">
-        <CircleAlert aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+      <p className="flex items-start gap-2.5 font-semibold text-danger">
+        <CircleAlert
+          aria-hidden="true"
+          strokeWidth={1.9}
+          className="size-5 shrink-0"
+        />
         <span>{title}</span>
       </p>
-      <ul className="flex list-disc flex-col gap-1 pl-7">
+      <ul className="flex list-disc flex-col gap-1 pl-11.5">
         {errors.map((error, index) => (
           <li key={`${error.fieldId}-${index}`}>
             <a
@@ -55,10 +72,9 @@ export function FormErrorSummary({
                 const target = document.getElementById(error.fieldId);
                 if (!target) return;
                 event.preventDefault();
-                target.focus();
-                target.scrollIntoView?.({ block: "center" });
+                focaliserChamp(target);
               }}
-              className="text-small text-danger-600 underline underline-offset-2 transition-colors hover:text-neutral-950 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus"
+              className="text-small underline underline-offset-2 hover:text-danger"
             >
               {error.label ? `${error.label} : ${error.message}` : error.message}
             </a>

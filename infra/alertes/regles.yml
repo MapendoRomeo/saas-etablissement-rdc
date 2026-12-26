@@ -1,0 +1,280 @@
+# Règles d'alerte au format Prometheus (US-25-05).
+#
+# Seuils, durées, gravités et procédures : docs/runbooks/alertes.md, § 2 et 3. Un test
+# du serveur refuse tout écart entre ce fichier, ce document et les mesures exposées
+# (`les_regles_suivent_le_runbook_et_les_mesures`, backend/crates/socle).
+#
+# Collecte attendue, toutes les 15 à 30 secondes :
+#   - job « api » : /metrics de chaque instance, par le réseau privé ;
+#   - job « sonde-externe » : blackbox_exporter hébergé hors d'AWS, chaque minute, sur
+#     /health/live de l'API et la page d'accueil du site ;
+#   - job « sonde-dependances » : le même blackbox_exporter, sur /health/ready, toutes les
+#     30 secondes au plus. Rien d'autre ne l'appelle, et DependanceEnPanne ne voit Redis,
+#     le stockage et les migrations que par ces appels.
+#
+# Quatre alertes ne sont pas ici, car leur mesure ne passe pas par Prometheus :
+# EspaceBase et SauvegardeAbsente (CloudWatch), RequetesLentes (journaux) et
+# SauvegardeEnEchec (.github/workflows/backup.yml).
+#
+# Vérifier : promtool check rules regles.yml && promtool test rules essais.yml
+
+groups:
+  - name: disponibilite
+    rules:
+      # Une sonde absente ne surveille rien : elle compte comme une panne.
+      - alert: ServiceInjoignable
+        expr: |
+          probe_success{job="sonde-externe"} == 0
+          or
+          absent(probe_success{job="sonde-externe"})
+        for: 2m
+        labels:
+          gravite: critique
+          proprietaire: devops-sre
+        annotations:
+          resume: "{{ with $labels.instance }}{{ . }}{{ else }}La sonde externe{{ end }} ne répond plus."
+          procedure: docs/runbooks/alertes.md#serviceinjoignable
+
+      # La requête témoin voit la base même si personne n'appelle /health/ready.
+      - alert: DependanceEnPanne
+        expr: |
+          sum(increase(http_requests_total{route="/health/ready",status="503"}[2m])) > 0
+          or min(db_up) == 0
+        for: 2m
+        labels:
+          gravite: critique
+          proprietaire: devops-sre
+        annotations:
+          resume: "Base, Redis, stockage ou migrations : /health/ready nomme la panne."
+          procedure: docs/runbooks/alertes.md#dependanceenpanne
+
+  - name: erreurs
+    rules:
+      - alert: ErreursServeur
+        expr: |
+          sum(rate(http_requests_total{status=~"5..",route!~"/health/.*"}[5m]))
+            / sum(rate(http_requests_total{route!~"/health/.*"}[5m])) > 0.05
+          and
+          sum(increase(http_requests_total{status=~"5..",route!~"/health/.*"}[5m])) >= 10
+        for: 5m
+        labels:
+          gravite: critique
+          proprietaire: backend
+        annotations:
+          resume: "{{ $value | humanizePercentage }} des réponses sont des erreurs du serveur."
+          procedure: docs/runbooks/alertes.md#erreursserveur
+
+      - alert: ErreursServeurDiffuses
+        expr: |
+          sum(rate(http_requests_total{status=~"5..",route!~"/health/.*"}[30m]))
+            / sum(rate(http_requests_total{route!~"/health/.*"}[30m])) > 0.01
+          and
+          sum(increase(http_requests_total{status=~"5..",route!~"/health/.*"}[30m])) >= 10
+        for: 30m
+        labels:
+          gravite: majeure
+          proprietaire: backend
+        annotations:
+          resume: "{{ $value | humanizePercentage }} des réponses sont des erreurs depuis une demi-heure."
+          procedure: docs/runbooks/alertes.md#erreursserveurdiffuses
+
+  - name: latence
+    rules:
+      - alert: LecturesLentes
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{
+            method="GET",
+            route!~".*/pdf|.*/download|/api/v1/downloads/.*|.*/exports?|/api/v1/reports/.*|/health/.*|/version|other"
+          }[5m]))) > 0.3
+          and
+          sum(increase(http_request_duration_seconds_count{
+            method="GET",
+            route!~".*/pdf|.*/download|/api/v1/downloads/.*|.*/exports?|/api/v1/reports/.*|/health/.*|/version|other"
+          }[5m])) >= 100
+        for: 5m
+        labels:
+          gravite: majeure
+          proprietaire: backend
+        annotations:
+          resume: "Une lecture sur vingt dépasse {{ $value | humanizeDuration }}, pour un budget de 300 ms."
+          procedure: docs/runbooks/alertes.md#lectureslentes
+
+      - alert: EcrituresLentes
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{
+            method=~"POST|PUT|PATCH|DELETE",
+            route!~".*/pdf|.*/download|/api/v1/downloads/.*|.*/exports?|/api/v1/reports/.*|/health/.*|/version|other"
+          }[5m]))) > 0.8
+          and
+          sum(increase(http_request_duration_seconds_count{
+            method=~"POST|PUT|PATCH|DELETE",
+            route!~".*/pdf|.*/download|/api/v1/downloads/.*|.*/exports?|/api/v1/reports/.*|/health/.*|/version|other"
+          }[5m])) >= 100
+        for: 5m
+        labels:
+          gravite: majeure
+          proprietaire: backend
+        annotations:
+          resume: "Une écriture sur vingt dépasse {{ $value | humanizeDuration }}, pour un budget de 800 ms."
+          procedure: docs/runbooks/alertes.md#ecritureslentes
+
+  - name: base
+    rules:
+      # D'abord la réserve d'une instance de l'API, puis le serveur PostgreSQL entier.
+      - alert: ConnexionsSaturees
+        expr: |
+          max(db_pool_connections{state="used"} / ignoring(state) db_pool_max_connections) > 0.8
+          or max(db_server_connections) / max(db_server_max_connections) > 0.8
+        for: 5m
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "{{ $value | humanizePercentage }} des connexions à la base sont occupées."
+          procedure: docs/runbooks/alertes.md#connexionssaturees
+
+      - alert: BaseLente
+        expr: max(db_probe_duration_seconds) > 0.1
+        for: 5m
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "La base met {{ $value | humanizeDuration }} à répondre à une requête vide."
+          procedure: docs/runbooks/alertes.md#baselente
+
+  - name: files
+    rules:
+      # Une minute de patience : après une panne de la base, le worker met un instant à
+      # noter son passage.
+      - alert: WorkerArrete
+        expr: max(worker_heartbeat_age_seconds) > 180
+        for: 1m
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "Aucun worker n'a lu la file depuis {{ $value | humanizeDuration }}."
+          procedure: docs/runbooks/alertes.md#workerarrete
+
+      - alert: FileEnRetard
+        expr: max by (event_type) (outbox_oldest_due_age_seconds) > 300
+        for: 5m
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "Un événement {{ $labels.event_type }} attend un worker depuis {{ $value | humanizeDuration }}."
+          procedure: docs/runbooks/alertes.md#fileenretard
+
+      # Une heure d'échecs, et l'événement est abandonné : prévenir avant.
+      - alert: TraitementsEnEchec
+        expr: max by (event_type) (outbox_events{status="retrying"}) > 10
+        for: 10m
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "{{ $value }} événements {{ $labels.event_type }} échouent ; ils seront abandonnés au bout d'une heure."
+          procedure: docs/runbooks/alertes.md#traitementsenechec
+
+      # Un dépôt annoncé attend normalement jusqu'à 24 heures : il est exclu.
+      - alert: TraitementBloque
+        expr: |
+          max by (event_type) (
+            outbox_oldest_event_age_seconds{event_type!="document.upload_requested"}
+          ) > 3600
+        for: 10m
+        labels:
+          gravite: majeure
+          proprietaire: backend
+        annotations:
+          resume: "Un événement {{ $labels.event_type }} n'aboutit pas depuis {{ $value | humanizeDuration }}."
+          procedure: docs/runbooks/alertes.md#traitementbloque
+
+      - alert: EvenementsAbandonnes
+        expr: max by (event_type) (delta(outbox_events{status="dead"}[1h])) > 0
+        labels:
+          gravite: majeure
+          proprietaire: backend
+        annotations:
+          resume: "Des événements {{ $labels.event_type }} viennent d'être abandonnés."
+          procedure: docs/runbooks/alertes.md#evenementsabandonnes
+
+      # Sans ces mesures, les alertes ci-dessus se taisent ; sans la sonde des dépendances,
+      # une panne de Redis ou du stockage aussi.
+      - alert: MesuresAbsentes
+        expr: |
+          absent(outbox_oldest_due_age_seconds)
+          or
+          absent(probe_success{job="sonde-dependances"})
+        for: 10m
+        labels:
+          gravite: mineure
+          proprietaire: devops-sre
+        annotations:
+          resume: "{{ if $labels.job }}Plus rien n'appelle /health/ready.{{ else }}L'API n'expose plus l'état de la file du worker.{{ end }}"
+          procedure: docs/runbooks/alertes.md#mesuresabsentes
+
+  - name: sauvegardes
+    rules:
+      # Une base qui n'archive pas ses journaux ne se restaure pas à un instant donné :
+      # c'est la même alerte. Des mesures illisibles ne disent rien de l'archivage :
+      # MesuresAbsentes s'en charge.
+      - alert: RepriseEnRetard
+        expr: |
+          max(db_wal_archive_age_seconds) > 900
+          or (max(db_server_connections) unless max(db_wal_archive_age_seconds))
+        for: 10m
+        labels:
+          gravite: critique
+          proprietaire: devops-sre
+        annotations:
+          resume: "Une restauration perdrait plus de quinze minutes de travail, ou la base n'archive pas."
+          procedure: docs/runbooks/alertes.md#repriseenretard
+
+  - name: synchronisation
+    rules:
+      - alert: SynchronisationRefusee
+        expr: |
+          sum(rate(sync_mutations_total{result="rejected"}[15m]))
+            / sum(rate(sync_mutations_total[15m])) > 0.05
+          and sum(increase(sync_mutations_total[15m])) >= 20
+        for: 15m
+        labels:
+          gravite: majeure
+          proprietaire: backend
+        annotations:
+          resume: "{{ $value | humanizePercentage }} des saisies hors ligne sont refusées."
+          procedure: docs/runbooks/alertes.md#synchronisationrefusee
+
+  - name: comptes
+    rules:
+      - alert: ConnexionsRefusees
+        expr: sum(increase(rate_limit_exceeded_total{dimension="ip_failures"}[10m])) > 20
+        labels:
+          gravite: majeure
+          proprietaire: securite
+        annotations:
+          resume: "{{ $value | humanize }} essais de mots de passe ou de codes bloqués en dix minutes."
+          procedure: docs/runbooks/alertes.md#connexionsrefusees
+
+      - alert: LimiteurIndisponible
+        expr: sum(increase(rate_limit_unavailable_total[5m])) > 0
+        for: 5m
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "La limitation de débit ne joint plus Redis : elle laisse tout passer."
+          procedure: docs/runbooks/alertes.md#limiteurindisponible
+
+      # Invitations et mots de passe oubliés ne passent pas par la file.
+      - alert: EmailsDeCompteRefuses
+        expr: sum(increase(account_emails_total{result="failed"}[15m])) > 3
+        labels:
+          gravite: majeure
+          proprietaire: devops-sre
+        annotations:
+          resume: "{{ $value | humanize }} e-mails d'invitation ou de mot de passe refusés en quinze minutes."
+          procedure: docs/runbooks/alertes.md#emailsdecompterefuses

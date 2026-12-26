@@ -148,26 +148,71 @@ impl LimiteurRedis {
         }
 
         if compteur > i64::from(limite) {
-            let ttl = self.entier(&[b"TTL", cle.as_bytes()]).await?;
-            let retry_after_secondes = if ttl > 0 {
-                u64::try_from(ttl).unwrap_or(u64::from(fenetre_secondes))
-            } else {
-                // Expiration absente (`-1`) : on la repose pour borner la clé ;
-                // clé déjà disparue (`-2`) : la fenêtre repart de zéro.
-                if ttl == -1 {
-                    let _ = self
-                        .entier(&[b"EXPIRE", cle.as_bytes(), fenetre.as_bytes()])
-                        .await;
-                }
-                u64::from(fenetre_secondes)
-            };
-            return Ok(DecisionDebit::Refuse {
-                retry_after_secondes: retry_after_secondes.max(1),
-            });
+            return self.refus(cle, fenetre_secondes).await;
         }
 
         let restant = limite - u32::try_from(compteur).unwrap_or(limite);
         Ok(DecisionDebit::Autorise { restant })
+    }
+
+    /// Décide sans compter : refus si la clé a déjà atteint `limite` dans la
+    /// fenêtre courante.
+    pub async fn consulter(
+        &self,
+        cle: &str,
+        limite: u32,
+        fenetre_secondes: u32,
+    ) -> Result<DecisionDebit, RateLimitError> {
+        if !cle_de_debit_valide(cle) {
+            return Err(RateLimitError::CleInvalide);
+        }
+        if !parametres_debit_valides(limite, fenetre_secondes) {
+            return Err(RateLimitError::ParametreInvalide);
+        }
+        let compteur = match self.config.executer(&[b"GET", cle.as_bytes()]).await? {
+            Reponse::Bulk(None) => 0,
+            Reponse::Bulk(Some(octets)) => std::str::from_utf8(&octets)
+                .ok()
+                .and_then(|texte| texte.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    RateLimitError::Redis("compteur de débit Redis invalide".to_string())
+                })?,
+            autre => {
+                return Err(RateLimitError::Redis(format!(
+                    "réponse Redis inattendue : {autre:?}"
+                )));
+            }
+        };
+        if compteur >= limite {
+            return self.refus(cle, fenetre_secondes).await;
+        }
+        Ok(DecisionDebit::Autorise {
+            restant: limite - compteur,
+        })
+    }
+
+    async fn refus(
+        &self,
+        cle: &str,
+        fenetre_secondes: u32,
+    ) -> Result<DecisionDebit, RateLimitError> {
+        let ttl = self.entier(&[b"TTL", cle.as_bytes()]).await?;
+        let retry_after_secondes = if ttl > 0 {
+            u64::try_from(ttl).unwrap_or(u64::from(fenetre_secondes))
+        } else {
+            // Expiration absente (`-1`) : on la repose pour borner la clé ;
+            // clé déjà disparue (`-2`) : la fenêtre repart de zéro.
+            if ttl == -1 {
+                let fenetre = fenetre_secondes.to_string();
+                let _ = self
+                    .entier(&[b"EXPIRE", cle.as_bytes(), fenetre.as_bytes()])
+                    .await;
+            }
+            u64::from(fenetre_secondes)
+        };
+        Ok(DecisionDebit::Refuse {
+            retry_after_secondes: retry_after_secondes.max(1),
+        })
     }
 }
 
@@ -224,6 +269,34 @@ mod tests {
                 .any(|commande| { commande == &vec!["TTL".to_string(), cle.to_string()] })
         );
         assert_eq!(faux.expiration(cle), Some(60));
+    }
+
+    #[tokio::test]
+    async fn consulter_decide_sans_compter() {
+        let faux = FakeRedis::demarrer().await;
+        let limiteur = LimiteurRedis::depuis_url(&faux.url()).expect("limiteur");
+        let cle = "rl:ip:0123456789abcdef:auth-echecs";
+        for _ in 0..3 {
+            assert_eq!(
+                limiteur.consulter(cle, 1, 60).await.expect("clé absente"),
+                DecisionDebit::Autorise { restant: 1 }
+            );
+        }
+        limiteur.verifier(cle, 1, 60).await.expect("premier échec");
+        assert!(matches!(
+            limiteur.consulter(cle, 1, 60).await.expect("limite atteinte"),
+            DecisionDebit::Refuse { retry_after_secondes } if (1..=60).contains(&retry_after_secondes)
+        ));
+        // Une expiration perdue est reposée : le refus ne dure jamais.
+        let orpheline = "rl:ip:fedcba9876543210:auth-echecs";
+        faux.ecrire_valeur_brute(orpheline, "5");
+        assert_eq!(
+            limiteur.consulter(orpheline, 1, 60).await.expect("refus"),
+            DecisionDebit::Refuse {
+                retry_after_secondes: 60
+            }
+        );
+        assert_eq!(faux.expiration(orpheline), Some(60));
     }
 
     #[tokio::test]

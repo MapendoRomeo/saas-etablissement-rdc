@@ -1,0 +1,30 @@
+[package]
+name = "module-document"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+hex.workspace = true
+kernel.workspace = true
+# Client HTTP du stockage S3, TLS par rustls (ring et racines webpki, comme sqlx).
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socle.workspace = true
+sqlx.workspace = true
+tenant-db.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+socle = { workspace = true, features = ["banc-essai"] }
+
+[[test]]
+name = "api"
+path = "tests/api/main.rs"

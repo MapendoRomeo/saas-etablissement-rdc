@@ -4,9 +4,11 @@
  *
  * Le navigateur appelle `POST /api/auth/mfa/confirm` avec `{ code }` (et
  * `{ enrollment_ticket }` pour un enrôlement issu de la connexion) :
- * - cookie `saas_access` présent → relais `Bearer` + `{ code }` (compte
- *   connecté) ;
- * - sinon ticket d'enrôlement non vide → relais `{ enrollment_ticket, code }` ;
+ * - ticket d'enrôlement non vide → relais `{ enrollment_ticket, code }`, même si
+ *   une autre session est restée ouverte ;
+ * - sinon cookie `saas_access` → relais `Bearer` + `{ code }` (compte connecté)
+ *   et de la preuve d'une identité confirmée (`saas_stepup`) ; sans elle,
+ *   `401 STEP_UP_REQUIRED` est relayé tel quel et la session reste ouverte ;
  * - sans cookie ni ticket, `401 SESSION_INVALID` sans appel API.
  *
  * La réponse porte les codes de secours (affichés une seule fois) ; dans le
@@ -15,17 +17,18 @@
  * (code TOTP) n'est jamais journalisé ; `Retry-After` est relayé.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  COOKIE_ACCES,
-  MESSAGE_SESSION_INVALIDE,
-  baseApi,
+  COOKIE_STEP_UP,
   lireCookie,
   reponseErreurBff,
   traiterReponseConfirmationMfa,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
+const MESSAGE_INDISPONIBLE =
+  "Le service d'authentification multifacteur est momentanément indisponible.";
 
 export async function POST(request: Request): Promise<Response> {
   let brut: string;
@@ -68,61 +71,43 @@ export async function POST(request: Request): Promise<Response> {
     typeof source.enrollment_ticket === "string"
       ? source.enrollment_ticket
       : "";
-  const accessToken = lireCookie(request, COOKIE_ACCES);
+  if (ticket.trim() !== "") {
+    return relayer(request, {}, { enrollment_ticket: ticket, code });
+  }
+  const stepUp = lireCookie(request, COOKIE_STEP_UP);
+  return avecSession(request, MESSAGE_INDISPONIBLE, (accessToken) =>
+    relayer(
+      request,
+      {
+        Authorization: `Bearer ${accessToken}`,
+        ...(stepUp ? { "X-Step-Up-Token": stepUp } : {}),
+      },
+      source.replace === true ? { code, replace: true } : { code },
+    ),
+  );
+}
 
+async function relayer(
+  request: Request,
+  entetes: Record<string, string>,
+  corps: Record<string, unknown>,
+): Promise<Response> {
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    if (accessToken) {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/confirm`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({ code }),
-        cache: "no-store",
-        signal,
-      });
-    } else if (ticket.trim() !== "") {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/confirm`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({ enrollment_ticket: ticket, code }),
-        cache: "no-store",
-        signal,
-      });
-    } else {
-      return reponseErreurBff(
-        401,
-        "SESSION_INVALID",
-        MESSAGE_SESSION_INVALIDE,
-      );
-    }
+    reponseApi = await appelerApi(request, "/api/v1/auth/mfa/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...entetes },
+      body: JSON.stringify(corps),
+    });
   } catch {
-    return reponseErreurBff(
-      503,
-      "SERVICE_UNAVAILABLE",
-      "Le service d'authentification multifacteur est momentanément indisponible.",
-    );
+    return reponseErreurBff(503, "SERVICE_UNAVAILABLE", MESSAGE_INDISPONIBLE);
   }
 
   let texte: string;
   try {
     texte = await reponseApi.text();
   } catch {
-    return reponseErreurBff(
-      502,
-      "INTERNAL_ERROR",
-      "Le service d'authentification multifacteur est momentanément indisponible.",
-    );
+    return reponseErreurBff(502, "INTERNAL_ERROR", MESSAGE_INDISPONIBLE);
   }
 
   return traiterReponseConfirmationMfa(

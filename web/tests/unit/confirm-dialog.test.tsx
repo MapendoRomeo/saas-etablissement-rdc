@@ -59,7 +59,7 @@ describe("ConfirmDialog — confirmation simple", () => {
     await waitFor(() => expect(cancel).toHaveFocus());
 
     const confirm = screen.getByRole("button", { name: "Supprimer" });
-    expect(confirm).toHaveClass("bg-danger-600");
+    expect(confirm).toHaveClass("bg-bouton-danger");
     await user.click(confirm);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onOpenChangeSpy).not.toHaveBeenCalled();
@@ -87,6 +87,40 @@ describe("ConfirmDialog — confirmation simple", () => {
     await waitFor(() => {
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("ConfirmDialog — fermeture", () => {
+  it("garde son dernier contenu quand l'écran a déjà oublié sa cible", () => {
+    const dialogue = (montant: string | null) => (
+      <ConfirmDialog
+        open={montant !== null}
+        onOpenChange={vi.fn()}
+        title={`Encaisser ${montant ?? "0 CDF"} ?`}
+        description="Le reçu sera émis."
+        confirmLabel="Encaisser"
+        onConfirm={vi.fn()}
+      />
+    );
+    // Radix garde la fenêtre affichée tant qu'une animation CSS est en cours.
+    const style = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation(
+        () =>
+          ({
+            animationName: "sortie",
+            display: "block",
+            getPropertyValue: () => "",
+          }) as unknown as CSSStyleDeclaration,
+      );
+    try {
+      const { rerender } = render(dialogue("100 001 CDF"));
+      expect(screen.getByText("Encaisser 100 001 CDF ?")).toBeInTheDocument();
+      rerender(dialogue(null));
+      expect(screen.queryByText("Encaisser 0 CDF ?")).not.toBeInTheDocument();
+    } finally {
+      style.mockRestore();
+    }
   });
 });
 

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CircleAlert } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
 import {
   FormErrorSummary,
@@ -11,6 +11,15 @@ import {
 import { FormField } from "@/components/patterns/form-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  BoutonEtape,
+  CLASSES_BOUTON,
+  CLASSES_CHAMP,
+} from "@/features/auth/bouton-etape";
+import { EnteteEtape } from "@/features/auth/cadre";
+import { ChampMotDePasse } from "@/features/auth/champ-mot-de-passe";
+import { Issue } from "@/features/auth/issue";
+import { PAGE_ECOLE_FERMEE } from "@/features/donnees-ecole/types";
 import { connecter } from "@/lib/api/auth";
 import { purgerCachesLocaux } from "@/lib/auth/cache-local";
 import {
@@ -54,7 +63,8 @@ type IssueFinale = {
 const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   ACCOUNT_DISABLED: {
     titre: "Ce compte est désactivé.",
-    description: "Contactez votre établissement pour réactiver votre accès.",
+    description:
+      "Il est bloqué sur toute la plateforme. Votre établissement peut contacter le support pour vous.",
   },
   TENANT_INACTIVE: {
     titre: "Cet établissement n'est pas actif.",
@@ -63,7 +73,8 @@ const ISSUES_FINALES: Readonly<Record<string, IssueFinale>> = {
   },
   NO_ACTIVE_MEMBERSHIP: {
     titre: "Aucun établissement actif n'est associé à ce compte.",
-    description: "Contactez votre établissement pour vérifier votre accès.",
+    description:
+      "Votre accès a pu être fermé. Votre établissement peut le rouvrir depuis la liste de ses utilisateurs.",
   },
 };
 
@@ -75,6 +86,7 @@ type ErreurBanniere = {
 type Etat =
   | { phase: "saisie" }
   | { phase: "envoi" }
+  | { phase: "entree" }
   | { phase: "refus"; issue: IssueFinale };
 
 function analyserDetailsValidation(details: string[]): ErreursChamp {
@@ -89,53 +101,10 @@ function analyserDetailsValidation(details: string[]): ErreursChamp {
   return champs;
 }
 
-function BanniereErreur({ titre, description }: ErreurBanniere) {
-  return (
-    <div
-      role="alert"
-      data-slot="erreur-connexion"
-      className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-danger-600"
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className="text-small font-semibold text-neutral-950">{titre}</p>
-        {description ? (
-          <p className="text-small text-neutral-700">{description}</p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function IssueFinaleCard({ issue }: { issue: IssueFinale }) {
-  return (
-    <div
-      role="alert"
-      data-slot="issue-finale"
-      className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-    >
-      <CircleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-5 shrink-0 text-danger-600"
-      />
-      <div className="flex flex-1 flex-col gap-1">
-        <p className="text-small font-semibold text-neutral-950">
-          {issue.titre}
-        </p>
-        <p className="text-small text-neutral-700">{issue.description}</p>
-      </div>
-    </div>
-  );
-}
-
 export function LoginForm() {
   const [etat, setEtat] = React.useState<Etat>({ phase: "saisie" });
   const [email, setEmail] = React.useState("");
   const [motDePasse, setMotDePasse] = React.useState("");
-  const [visible, setVisible] = React.useState(false);
   const [erreurs, setErreurs] = React.useState<ErreursChamp>({});
   const [resume, setResume] = React.useState<FormErrorSummaryItem[]>([]);
   const [banniere, setBanniere] = React.useState<ErreurBanniere | null>(null);
@@ -195,6 +164,7 @@ export function LoginForm() {
 
       if (resultat.ok) {
         setMotDePasse("");
+        setEtat({ phase: "entree" });
         purgerCachesLocaux();
         if ("mfa_required" in resultat.donnees) {
           enregistrerDefiMfa({
@@ -229,8 +199,16 @@ export function LoginForm() {
         } else {
           naviguerVers("/espace");
         }
-        // L'état reste « envoi » pendant la navigation pleine page : aucun
+        // L'état reste « entree » pendant la navigation pleine page : aucun
         // second appel ne peut être déclenché.
+        return;
+      }
+
+      if (resultat.code === "SCHOOL_CLOSED_OWNER") {
+        // École fermée : son propriétaire n'y entre plus, mais en reprend les données.
+        setMotDePasse("");
+        purgerCachesLocaux();
+        naviguerVers(PAGE_ECOLE_FERMEE);
         return;
       }
 
@@ -288,11 +266,10 @@ export function LoginForm() {
 
   if (etat.phase === "refus") {
     return (
-      <div className="flex flex-col gap-4">
-        <IssueFinaleCard issue={etat.issue} />
+      <Issue issue={{ ton: "erreur", ...etat.issue }}>
         <Button
           variant="secondary"
-          type="button"
+          className={CLASSES_BOUTON}
           onClick={() => {
             setMotDePasse("");
             setBanniere(null);
@@ -304,121 +281,124 @@ export function LoginForm() {
         >
           Revenir au formulaire
         </Button>
-      </div>
+      </Issue>
     );
   }
 
-  const enEnvoi = etat.phase === "envoi";
+  const fait = etat.phase === "entree";
+  const enEnvoi = etat.phase === "envoi" || fait;
 
   return (
-    <form noValidate onSubmit={soumettre} className="flex flex-col gap-4">
-      {panne ? (
-        <ErrorState
-          description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
-          requestId={panne.requestId}
-          onRetry={() => {
-            setPanne(null);
-            void envoyer();
-          }}
-        />
-      ) : null}
+    <div className="flex flex-col gap-8">
+      <EnteteEtape
+        titre="Bienvenue"
+        precision="Connectez-vous à votre espace."
+      />
 
-      {banniere ? (
-        <BanniereErreur
-          titre={banniere.titre}
-          description={banniere.description}
-        />
-      ) : null}
-
-      <FormErrorSummary ref={resumeRef} errors={resume} />
-
-      <FormField id="email" label="Adresse e-mail" required error={erreurs.email}>
-        {(controlProps) => (
-          <Input
-            {...controlProps}
-            type="email"
-            name="email"
-            inputMode="email"
-            autoComplete="email"
-            autoCapitalize="none"
-            spellCheck={false}
-            value={email}
-            onChange={(event) => {
-              setEmail(event.target.value);
-              if (erreurs.email) {
-                setErreurs((actuelles) => ({
-                  ...actuelles,
-                  email: undefined,
-                }));
-              }
-              if (resume.length > 0) setResume([]);
-              if (banniere) setBanniere(null);
+      <form noValidate onSubmit={soumettre} className="flex flex-col gap-5">
+        {panne ? (
+          <ErrorState
+            description="Réessayez. Si le problème persiste, communiquez la référence suivante à votre support."
+            requestId={panne.requestId}
+            onRetry={() => {
+              setPanne(null);
+              void envoyer();
             }}
-            disabled={enEnvoi}
           />
-        )}
-      </FormField>
+        ) : null}
 
-      <FormField
-        id="password"
-        label="Mot de passe"
-        required
-        error={erreurs.password}
-      >
-        {(controlProps) => (
-          <div className="flex flex-col gap-2">
+        {banniere ? (
+          <Alerte ton="danger" titre={banniere.titre}>
+            {banniere.description}
+          </Alerte>
+        ) : null}
+
+        <FormErrorSummary ref={resumeRef} errors={resume} />
+
+        <FormField
+          id="email"
+          label="Adresse e-mail"
+          required
+          error={erreurs.email}
+        >
+          {(controlProps) => (
             <Input
               {...controlProps}
-              type={visible ? "text" : "password"}
-              name="password"
-              autoComplete="current-password"
+              type="email"
+              name="email"
+              inputMode="email"
+              autoComplete="email"
               autoCapitalize="none"
               spellCheck={false}
-              value={motDePasse}
+              value={email}
               onChange={(event) => {
-                setMotDePasse(event.target.value);
-                if (erreurs.password) {
+                setEmail(event.target.value);
+                if (erreurs.email) {
                   setErreurs((actuelles) => ({
                     ...actuelles,
-                    password: undefined,
+                    email: undefined,
                   }));
                 }
                 if (resume.length > 0) setResume([]);
                 if (banniere) setBanniere(null);
               }}
               disabled={enEnvoi}
+              className={CLASSES_CHAMP}
             />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                aria-pressed={visible}
-                aria-controls="password"
-                onClick={() => setVisible((actuelle) => !actuelle)}
-                disabled={enEnvoi}
-              >
-                {visible ? "Masquer le mot de passe" : "Afficher le mot de passe"}
-              </Button>
-              <Link
-                href="/mot-de-passe-oublie"
-                className="text-small font-medium text-brand-700 underline-offset-4 hover:underline focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus"
-              >
-                Mot de passe oublié ?
-              </Link>
-            </div>
-          </div>
-        )}
-      </FormField>
+          )}
+        </FormField>
 
-      <Button
-        type="submit"
-        loading={enEnvoi}
-        loadingText="Connexion en cours…"
-        className="w-full"
-      >
-        Se connecter
-      </Button>
-    </form>
+        <ChampMotDePasse
+          id="password"
+          label="Mot de passe"
+          autoComplete="current-password"
+          valeur={motDePasse}
+          erreur={erreurs.password}
+          disabled={enEnvoi}
+          onChange={(valeur) => {
+            setMotDePasse(valeur);
+            if (erreurs.password) {
+              setErreurs((actuelles) => ({
+                ...actuelles,
+                password: undefined,
+              }));
+            }
+            if (resume.length > 0) setResume([]);
+            if (banniere) setBanniere(null);
+          }}
+        />
+
+        <BoutonEtape
+          type="submit"
+          loading={enEnvoi}
+          loadingText="Connexion en cours…"
+          fait={fait}
+          libelleFait="Vous êtes connecté"
+          className="mt-2"
+        >
+          Se connecter
+        </BoutonEtape>
+
+        <Link
+          href="/mot-de-passe-oublie"
+          className="inline-flex min-h-11 items-center self-start text-small font-semibold text-action underline-offset-4 hover:underline"
+        >
+          Mot de passe oublié ?
+        </Link>
+      </form>
+
+      <div className="flex flex-col gap-1 border-t border-separateur pt-5 text-small text-texte-2">
+        <p>Accès parent : demandez votre invitation à l&apos;école.</p>
+        <p>
+          Votre école n&apos;est pas encore inscrite ?{" "}
+          <Link
+            href="/inscription-ecole"
+            className="inline-flex min-h-11 items-center font-semibold text-action underline-offset-4 hover:underline"
+          >
+            Inscrire mon école
+          </Link>
+        </p>
+      </div>
+    </div>
   );
 }

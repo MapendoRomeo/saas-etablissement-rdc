@@ -9,10 +9,23 @@ license.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
 dotenvy.workspace = true
+iam.workspace = true
 kernel.workspace = true
+module-document.workspace = true
+module-finance.workspace = true
+module-notification.workspace = true
+module-platform.workspace = true
+module-reporting.workspace = true
+module-staff.workspace = true
+serde_json.workspace = true
+socle.workspace = true
 sqlx.workspace = true
 tenant-db.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+socle = { workspace = true, features = ["banc-essai"] }

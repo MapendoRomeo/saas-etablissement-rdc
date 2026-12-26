@@ -1,11 +1,23 @@
 //! Socle commun du worker : chargement de configuration, accès PostgreSQL
 //! et opérations d'exploitation (migrations, données de démonstration).
 
+pub mod boucle;
+pub mod compte_plateforme;
+pub mod migrations;
 pub mod seed;
 
+use std::sync::Arc;
+
 use anyhow::Context;
+use socle::AppState;
+use socle::garde_fous::GardeFous;
+use socle::mail::TransportJournal;
+use socle::metrics::Metrics;
+use socle::state::{AuthConfig, ReadinessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use tenant_db::TenantDb;
+use uuid::Uuid;
 
 /// Charge `.env` depuis le répertoire courant ou un parent (voir `.env.example`).
 pub fn load_env() {
@@ -61,4 +73,19 @@ pub async fn connect_app() -> anyhow::Result<PgPool> {
         "rôle PostgreSQL applicatif vérifié (sans BYPASSRLS)"
     );
     Ok(pool)
+}
+
+/// État applicatif du worker, pour rejouer une lecture avec les droits d'un
+/// compte. Il ne sert aucune requête : le secret de session, tiré au hasard,
+/// n'ouvre rien et disparaît avec le processus.
+pub fn etat_applicatif(db: TenantDb) -> anyhow::Result<AppState> {
+    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    Ok(AppState {
+        tenant_db: db,
+        readiness: ReadinessConfig::default(),
+        metrics: Arc::new(Metrics::default()),
+        mailer: Arc::new(TransportJournal),
+        auth: AuthConfig::nouveau(&secret)?,
+        garde_fous: Arc::new(GardeFous::depuis_env(None)?),
+    })
 }

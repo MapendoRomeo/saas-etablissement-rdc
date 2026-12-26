@@ -7,8 +7,10 @@
 #   scripts/backup/restore-postgres.sh ./backups/postgres-<horodatage>.dump.enc
 #
 # Vérifie l'empreinte SHA-256 du manifeste (si présent) avant de restaurer.
-# La base cible doit exister ; les objets existants sont remplacés
-# (--clean --if-exists), puis la restauration s'arrête à la première erreur.
+# La base cible doit exister, et le rôle app_rw avec elle
+# (scripts/db/init-app-role.sql) : la sauvegarde lui rend ses droits. Les objets
+# existants sont remplacés (--clean --if-exists), puis la restauration s'arrête à
+# la première erreur.
 
 set -euo pipefail
 
@@ -21,6 +23,7 @@ artifact="$1"
 [ -f "${artifact}" ] || backup_die "fichier de sauvegarde introuvable : ${artifact}"
 [ -n "${DATABASE_URL:-}" ] || backup_die "DATABASE_URL requis"
 require_cmd pg_restore
+require_cmd psql
 
 tmp_dir="$(mktemp -d)"
 cleanup() {
@@ -53,14 +56,29 @@ else
 fi
 
 backup_log "Restauration PostgreSQL vers la base cible..."
+# Les politiques « proprietaire » (migration 0031) nomment le compte d'origine, qui
+# n'existe pas forcément ici : elles sont refaites pour celui qui restaure.
+pg_restore --list "${plain}" | grep -v ' POLICY public [^ ]* proprietaire ' > "${tmp_dir}/contenu.txt"
 if ! pg_restore \
     --dbname="${DATABASE_URL}" \
     --no-owner \
-    --no-privileges \
     --clean \
     --if-exists \
     --exit-on-error \
+    --use-list="${tmp_dir}/contenu.txt" \
     "${plain}"; then
     backup_die "pg_restore a échoué"
 fi
+psql -X -q -v ON_ERROR_STOP=1 --single-transaction --dbname="${DATABASE_URL}" <<'SQL' \
+    || backup_die "politiques du propriétaire non rétablies"
+DO $$
+BEGIN
+    -- Absente d'une sauvegarde plus ancienne que la migration 0031.
+    IF to_regprocedure('ouvrir_au_proprietaire(regclass)') IS NOT NULL THEN
+        PERFORM ouvrir_au_proprietaire(oid) FROM pg_class
+          WHERE relnamespace = 'public'::regnamespace AND relforcerowsecurity;
+    END IF;
+END
+$$;
+SQL
 backup_log "Restauration PostgreSQL terminée."

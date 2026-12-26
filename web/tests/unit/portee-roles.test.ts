@@ -1,18 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   TYPES_PORTEE,
-  decrirePortee,
   estIdentifiantUuid,
   estTypePortee,
-  libellePortee,
   normaliserPortees,
   trierPortees,
 } from "@/lib/roles/portee";
 
 /**
  * Portées contextuelles des rôles personnalisés (US-03-03, FR-IAM-008,
- * FR-IAM-014) : validation des types et identifiants, normalisation et
- * résumé humain des cibles. Module pur, aucune dépendance réseau.
+ * FR-IAM-014) : validation des types et identifiants, normalisation et tri des
+ * cibles. Module pur, aucune dépendance réseau ; leurs noms viennent de
+ * `features/roles/cibles`.
  */
 
 const ID_A = "0195f0a0-0000-7000-8000-0000000000a1";
@@ -72,28 +71,7 @@ describe("portee des rôles — validation", () => {
   });
 });
 
-describe("portee des rôles — résumé humain", () => {
-  it("décrit la portée Établissement ou les cibles triées", () => {
-    expect(decrirePortee([])).toBe("Établissement");
-    expect(decrirePortee([{ type: "campus", id: ID_A }])).toBe(
-      `Campus (${ID_A})`,
-    );
-    expect(
-      decrirePortee([
-        { type: "class", id: null },
-        { type: "grade", id: ID_B },
-        { type: "school", id: null },
-      ]),
-    ).toBe(`École, Grade (${ID_B}), Classe`);
-  });
-
-  it("libelle une cible avec ou sans identifiant", () => {
-    expect(libellePortee({ type: "education_level", id: null })).toBe("Niveau");
-    expect(libellePortee({ type: "section", id: ID_B })).toBe(
-      `Section (${ID_B})`,
-    );
-  });
-
+describe("portee des rôles — ordre", () => {
   it("trie sans muter la liste d'origine", () => {
     const origine = [
       { type: "class" as const, id: null },

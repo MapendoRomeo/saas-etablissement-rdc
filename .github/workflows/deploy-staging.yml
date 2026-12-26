@@ -65,12 +65,12 @@ jobs:
             target: runner
     steps:
       - name: Checkout du commit à déployer
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Authentification AWS (OIDC, sans clé longue durée)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           role-session-name: github-staging-images-${{ github.run_id }}
@@ -78,10 +78,10 @@ jobs:
 
       - name: Connexion à Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
 
       - name: Build et push de l'image ${{ matrix.name }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -101,7 +101,7 @@ jobs:
     environment: staging
     steps:
       - name: Authentification AWS (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           role-session-name: github-staging-secrets-${{ github.run_id }}
@@ -115,6 +115,8 @@ jobs:
           API_CONTAINER_NAME: ${{ vars.STAGING_API_CONTAINER_NAME || 'api' }}
           WEB_CONTAINER_NAME: ${{ vars.STAGING_WEB_CONTAINER_NAME || 'web' }}
           WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
+          OPERATIONS_TASK_DEFINITION: ${{ vars.STAGING_OPERATIONS_TASK_DEFINITION }}
+          OPERATIONS_CONTAINER_NAME: ${{ vars.STAGING_OPERATIONS_CONTAINER_NAME || 'operations' }}
         run: |
           set -euo pipefail
           check_family() {
@@ -145,18 +147,23 @@ jobs:
                       | ($required | all(.[]; . as $name | ($injected | index($name)) != null))
                     )
                 )
+                and (
+                  ($required | index("DATABASE_URL")) != null
+                  or ([.containerDefinitions[].secrets[]? | select(.name == "DATABASE_URL")] | length) == 0
+                )
               ' > /dev/null; then
-              echo "${label} (${family}) : les secrets doivent être injectés via AWS Secrets Manager (bloc secrets), jamais en clair dans environment ; secrets requis via Secrets Manager : ${required_json}." >&2
+              echo "${label} (${family}) : les secrets doivent être injectés via AWS Secrets Manager (bloc secrets), jamais en clair dans environment ; secrets requis via Secrets Manager : ${required_json} ; DATABASE_URL (compte propriétaire) admis dans operations seulement." >&2
               exit 1
             fi
             echo "${label} (${family}) : injection des secrets conforme (${required_json})."
           }
-          # api : rôle applicatif app_rw uniquement. worker : app_rw pour le
-          # runtime + rôle propriétaire (DATABASE_URL) pour le job migrate qui
-          # réutilise la définition de tâche worker (US-04-01).
+          # Services permanents : rôle applicatif app_rw au plus. Le compte
+          # propriétaire (DATABASE_URL), qui voit toutes les écoles, ne va qu'à
+          # `operations`, lancée à la demande (US-04-01).
           check_family api "${API_TASK_DEFINITION}" "${API_CONTAINER_NAME}" APP_DATABASE_URL
-          check_family worker "${WORKER_TASK_DEFINITION}" "${WORKER_CONTAINER_NAME}" APP_DATABASE_URL DATABASE_URL
+          check_family worker "${WORKER_TASK_DEFINITION}" "${WORKER_CONTAINER_NAME}" APP_DATABASE_URL
           check_family web "${WEB_TASK_DEFINITION}" "${WEB_CONTAINER_NAME}"
+          check_family operations "${OPERATIONS_TASK_DEFINITION}" "${OPERATIONS_CONTAINER_NAME}" DATABASE_URL
 
   migrate:
     name: migrate
@@ -164,39 +171,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: staging
-    outputs:
-      worker_task_definition: ${{ steps.register-worker.outputs.task_definition_arn }}
     steps:
       - name: Authentification AWS (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           role-session-name: github-staging-migrate-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Enregistrer la révision worker avec la nouvelle image
-        id: register-worker
+      # Même image que le worker, avec le compte propriétaire et sans service.
+      - name: Enregistrer la révision operations avec la nouvelle image
+        id: register-operations
         env:
-          CLUSTER: ${{ vars.STAGING_ECS_CLUSTER }}
           ECR_REGISTRY: ${{ vars.STAGING_ECR_REGISTRY }}
-          WORKER_TASK_DEFINITION: ${{ vars.STAGING_WORKER_TASK_DEFINITION }}
-          WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
+          OPERATIONS_TASK_DEFINITION: ${{ vars.STAGING_OPERATIONS_TASK_DEFINITION }}
+          OPERATIONS_CONTAINER_NAME: ${{ vars.STAGING_OPERATIONS_CONTAINER_NAME || 'operations' }}
         run: |
           set -euo pipefail
           IMAGE="${ECR_REGISTRY}/saas-staging/worker:${IMAGE_TAG}"
           aws ecs describe-task-definition \
-            --task-definition "${WORKER_TASK_DEFINITION}" \
+            --task-definition "${OPERATIONS_TASK_DEFINITION}" \
             --query taskDefinition --output json \
-            | jq --arg image "${IMAGE}" --arg container "${WORKER_CONTAINER_NAME}" '
+            | jq --arg image "${IMAGE}" --arg container "${OPERATIONS_CONTAINER_NAME}" '
                 del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
                     .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
                 | .containerDefinitions |= map(
                     if .name == $container then .image = $image else . end)
-              ' > /tmp/worker-task-definition.json
+              ' > /tmp/operations-task-definition.json
           TASK_DEFINITION_ARN=$(aws ecs register-task-definition \
-            --cli-input-json file:///tmp/worker-task-definition.json \
+            --cli-input-json file:///tmp/operations-task-definition.json \
             --query taskDefinition.taskDefinitionArn --output text)
-          echo "Révision worker enregistrée : ${TASK_DEFINITION_ARN}"
+          echo "Révision operations enregistrée : ${TASK_DEFINITION_ARN}"
           echo "task_definition_arn=${TASK_DEFINITION_ARN}" >> "$GITHUB_OUTPUT"
 
       - name: Exécuter les migrations (tâche ECS dédiée, avant application)
@@ -205,25 +210,25 @@ jobs:
           CLUSTER: ${{ vars.STAGING_ECS_CLUSTER }}
           SUBNETS: ${{ vars.STAGING_PRIVATE_SUBNETS }}
           SECURITY_GROUPS: ${{ vars.STAGING_ECS_SECURITY_GROUPS }}
-          WORKER_TASK_DEFINITION: ${{ steps.register-worker.outputs.task_definition_arn }}
-          WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
+          OPERATIONS_TASK_DEFINITION: ${{ steps.register-operations.outputs.task_definition_arn }}
+          OPERATIONS_CONTAINER_NAME: ${{ vars.STAGING_OPERATIONS_CONTAINER_NAME || 'operations' }}
         run: |
           set -euo pipefail
-          OVERRIDES=$(jq -n --arg name "${WORKER_CONTAINER_NAME}" \
+          OVERRIDES=$(jq -n --arg name "${OPERATIONS_CONTAINER_NAME}" \
             '{containerOverrides: [{name: $name, command: ["/usr/local/bin/migrate"]}]}')
           TASK_ARN=$(aws ecs run-task \
             --cluster "${CLUSTER}" \
-            --task-definition "${WORKER_TASK_DEFINITION}" \
+            --task-definition "${OPERATIONS_TASK_DEFINITION}" \
             --launch-type FARGATE \
             --started-by "github-migrate-${IMAGE_TAG}" \
             --network-configuration "awsvpcConfiguration={subnets=[${SUBNETS}],securityGroups=[${SECURITY_GROUPS}],assignPublicIp=DISABLED}" \
             --overrides "${OVERRIDES}" \
-            --query taskArn --output text)
+            --query 'tasks[0].taskArn' --output text)
           echo "Tâche de migration : ${TASK_ARN}"
           aws ecs wait tasks-stopped --cluster "${CLUSTER}" --tasks "${TASK_ARN}"
           EXIT_CODE=$(aws ecs describe-tasks \
             --cluster "${CLUSTER}" --tasks "${TASK_ARN}" \
-            --query "tasks[0].containers[?name=='${WORKER_CONTAINER_NAME}'].exitCode | [0]" \
+            --query "tasks[0].containers[?name=='${OPERATIONS_CONTAINER_NAME}'].exitCode | [0]" \
             --output text)
           if [ "${EXIT_CODE}" != "0" ]; then
             echo "Échec des migrations (exitCode=${EXIT_CODE}) — détail de la tâche :" >&2
@@ -243,7 +248,7 @@ jobs:
     environment: staging
     steps:
       - name: Authentification AWS (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           role-session-name: github-staging-deploy-${{ github.run_id }}
@@ -255,12 +260,13 @@ jobs:
           ECR_REGISTRY: ${{ vars.STAGING_ECR_REGISTRY }}
           API_TASK_DEFINITION: ${{ vars.STAGING_API_TASK_DEFINITION }}
           WEB_TASK_DEFINITION: ${{ vars.STAGING_WEB_TASK_DEFINITION }}
+          WORKER_TASK_DEFINITION: ${{ vars.STAGING_WORKER_TASK_DEFINITION }}
           API_SERVICE: ${{ vars.STAGING_API_SERVICE }}
           WEB_SERVICE: ${{ vars.STAGING_WEB_SERVICE }}
           WORKER_SERVICE: ${{ vars.STAGING_WORKER_SERVICE }}
           API_CONTAINER_NAME: ${{ vars.STAGING_API_CONTAINER_NAME || 'api' }}
           WEB_CONTAINER_NAME: ${{ vars.STAGING_WEB_CONTAINER_NAME || 'web' }}
-          WORKER_TASK_DEFINITION_ARN: ${{ needs.migrate.outputs.worker_task_definition }}
+          WORKER_CONTAINER_NAME: ${{ vars.STAGING_WORKER_CONTAINER_NAME || 'worker' }}
         run: |
           set -euo pipefail
           register_and_update() {
@@ -287,12 +293,8 @@ jobs:
             "${ECR_REGISTRY}/saas-staging/api:${IMAGE_TAG}" "${API_CONTAINER_NAME}" "${API_SERVICE}"
           register_and_update web "${WEB_TASK_DEFINITION}" \
             "${ECR_REGISTRY}/saas-staging/web:${IMAGE_TAG}" "${WEB_CONTAINER_NAME}" "${WEB_SERVICE}"
-          echo "worker : ${WORKER_TASK_DEFINITION_ARN}"
-          aws ecs update-service \
-            --cluster "${CLUSTER}" \
-            --service "${WORKER_SERVICE}" \
-            --task-definition "${WORKER_TASK_DEFINITION_ARN}" \
-            --query 'service.serviceName' --output text
+          register_and_update worker "${WORKER_TASK_DEFINITION}" \
+            "${ECR_REGISTRY}/saas-staging/worker:${IMAGE_TAG}" "${WORKER_CONTAINER_NAME}" "${WORKER_SERVICE}"
           aws ecs wait services-stable \
             --cluster "${CLUSTER}" \
             --services "${API_SERVICE}" "${WEB_SERVICE}" "${WORKER_SERVICE}"
@@ -319,7 +321,7 @@ jobs:
     environment: staging
     steps:
       - name: Authentification AWS (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.STAGING_AWS_ROLE_ARN }}
           role-session-name: github-staging-rollback-${{ github.run_id }}

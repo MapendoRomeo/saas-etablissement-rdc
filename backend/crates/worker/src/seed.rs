@@ -137,7 +137,7 @@ pub async fn seed_demo(
     })
 }
 
-fn hash_password(password: &str) -> anyhow::Result<String> {
+pub(crate) fn hash_password(password: &str) -> anyhow::Result<String> {
     // Argon2id avec sel aléatoire généré par la bibliothèque (getrandom).
     let hash = Argon2::default()
         .hash_password(password.as_bytes())

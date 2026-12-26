@@ -6,24 +6,61 @@
 //! permission que si on possède soi-même les permissions concernées, dans une
 //! portée au moins égale ».
 //!
-//! Règles vérifiées par [`verifier_attribution`] :
-//! 1. chaque permission attribuée doit être détenue par l'acteur ;
-//! 2. chaque cible de portée attribuée doit être couverte par la portée de
-//!    l'acteur ; une portée vide (« Établissement ») demande une portée acteur
-//!    vide — un acteur restreint ne peut pas attribuer la portée Établissement ;
+//! Règles vérifiées par [`verifier_attribution`], rôle par rôle : la portée d'un
+//! rôle ne vaut que pour les permissions de ce rôle.
+//! 1. chaque permission attribuée doit être détenue par l'acteur, d'un rôle dont
+//!    la portée couvre toute la portée attribuée ;
+//! 2. une portée vide (« Établissement ») demande un rôle sans portée ;
 //! 3. une cible de l'acteur sans identifiant couvre toutes les entités de son
-//!    type ; une cible avec identifiant ne couvre que cette entité.
+//!    type ; une cible avec identifiant ne couvre que cette entité ;
+//! 4. un rôle de relation (enseignant, parent, élève) ne vaut que pour les cours
+//!    ou les élèves liés à la personne : il ne permet d'accorder ses permissions
+//!    qu'à travers ce même rôle système.
 
 use std::collections::BTreeSet;
 
 use crate::portee::PorteeCible;
 
-/// Droits effectifs d'un acteur dans l'établissement courant : permissions
-/// détenues et portée (`portees` vide = portée « Établissement »).
+/// Rôles système dont les données dépendent d'un lien avec la personne.
+const ROLES_DE_RELATION: &[&str] = &["ELEVE", "ENSEIGNANT", "PARENT"];
+
+/// Rôle détenu par l'acteur, applicable et actif.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleDetenu {
+    /// Code du rôle système ; absent pour un rôle personnalisé.
+    pub role_systeme: Option<String>,
+    pub permissions: BTreeSet<String>,
+    /// Portée effective (vide = tout l'établissement).
+    pub portees: Vec<PorteeCible>,
+}
+
+impl RoleDetenu {
+    fn permet_d_accorder(&self, permission: &str, role_systeme: Option<&str>) -> bool {
+        let code = self.role_systeme.as_deref();
+        self.permissions.contains(permission)
+            && (code == role_systeme || !code.is_some_and(|c| ROLES_DE_RELATION.contains(&c)))
+    }
+}
+
+/// Droits effectifs d'un acteur dans l'établissement courant.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DroitsActeur {
+    /// Permissions détenues, tous rôles confondus : ce que l'acteur peut faire.
     pub permissions: BTreeSet<String>,
-    pub portees: Vec<PorteeCible>,
+    /// Les mêmes, rôle par rôle : ce que l'acteur peut accorder ou retirer.
+    pub roles: Vec<RoleDetenu>,
+}
+
+impl DroitsActeur {
+    pub fn depuis_roles(roles: Vec<RoleDetenu>) -> Self {
+        Self {
+            permissions: roles
+                .iter()
+                .flat_map(|role| role.permissions.iter().cloned())
+                .collect(),
+            roles,
+        }
+    }
 }
 
 /// Écart entre ce que l'acteur peut attribuer et ce qui est demandé.
@@ -33,7 +70,8 @@ pub struct EcartEscalade {
     /// Permissions demandées que l'acteur ne détient pas (triées, sans
     /// doublon).
     pub permissions_manquantes: Vec<String>,
-    /// `true` si la portée demandée dépasse la portée de l'acteur.
+    /// `true` si la portée demandée dépasse celle des rôles qui permettraient
+    /// de l'accorder.
     pub portee_depassee: bool,
 }
 
@@ -77,25 +115,35 @@ pub fn portee_couvre_attribution(
         .all(|cible| portee_acteur_couvre_cible(portees_acteur, cible))
 }
 
-/// Vérifie que l'acteur peut attribuer les permissions et la portée demandées
-/// à un rôle (FR-IAM-006) : permissions détenues et portée couverte.
+/// Vérifie que l'acteur peut accorder ces permissions dans cette portée
+/// (FR-IAM-006) : chacune lui vient d'un rôle qui la couvre à lui seul.
+/// `role_systeme` est le code du rôle accordé, absent pour un rôle personnalisé.
+/// Retirer un rôle suit la même règle que l'accorder.
 pub fn verifier_attribution(
     droits: &DroitsActeur,
+    role_systeme: Option<&str>,
     permissions_demandees: &[String],
     portees_demandees: &[PorteeCible],
 ) -> Result<(), EcartEscalade> {
-    let permissions_manquantes: Vec<String> = permissions_demandees
+    let couvrants: Vec<&RoleDetenu> = droits
+        .roles
         .iter()
-        .filter(|permission| !droits.permissions.contains(*permission))
-        .cloned()
-        .collect::<BTreeSet<String>>()
-        .into_iter()
+        .filter(|role| portee_couvre_attribution(&role.portees, portees_demandees))
         .collect();
-    let portee_depassee = !portee_couvre_attribution(&droits.portees, portees_demandees);
-    let ecart = EcartEscalade {
-        permissions_manquantes,
-        portee_depassee,
+    let mut ecart = EcartEscalade {
+        permissions_manquantes: Vec::new(),
+        portee_depassee: couvrants.is_empty(),
     };
+    for permission in permissions_demandees.iter().collect::<BTreeSet<_>>() {
+        if !droits.permissions.contains(permission) {
+            ecart.permissions_manquantes.push(permission.clone());
+        } else if !couvrants
+            .iter()
+            .any(|role| role.permet_d_accorder(permission, role_systeme))
+        {
+            ecart.portee_depassee = true;
+        }
+    }
     if ecart.est_vide() { Ok(()) } else { Err(ecart) }
 }
 
@@ -109,15 +157,95 @@ mod tests {
         Uuid::from_u128(n)
     }
 
-    fn droits(permissions: &[&str], portees: Vec<PorteeCible>) -> DroitsActeur {
-        DroitsActeur {
+    fn role(systeme: Option<&str>, permissions: &[&str], portees: Vec<PorteeCible>) -> RoleDetenu {
+        RoleDetenu {
+            role_systeme: systeme.map(str::to_string),
             permissions: permissions.iter().map(|p| (*p).to_string()).collect(),
             portees,
         }
     }
 
+    /// Acteur qui tient tous ses droits d'un seul rôle personnalisé.
+    fn droits(permissions: &[&str], portees: Vec<PorteeCible>) -> DroitsActeur {
+        DroitsActeur::depuis_roles(vec![role(None, permissions, portees)])
+    }
+
     fn demandees(permissions: &[&str]) -> Vec<String> {
         permissions.iter().map(|p| (*p).to_string()).collect()
+    }
+
+    /// Rôle personnalisé demandé, comme dans la plupart des cas.
+    fn verifier_attribution(
+        droits: &DroitsActeur,
+        permissions: &[String],
+        portees: &[PorteeCible],
+    ) -> Result<(), EcartEscalade> {
+        super::verifier_attribution(droits, None, permissions, portees)
+    }
+
+    fn hors_portee() -> Result<(), EcartEscalade> {
+        Err(EcartEscalade {
+            permissions_manquantes: Vec::new(),
+            portee_depassee: true,
+        })
+    }
+
+    #[test]
+    fn la_portee_d_un_role_ne_vaut_que_pour_ses_propres_permissions() {
+        let grade = PorteeCible::sur_entite(TypePortee::Grade, uuid_valeur(10));
+        let acteur = DroitsActeur::depuis_roles(vec![
+            role(None, &["student.read", "role.assign"], vec![grade]),
+            role(None, &["library.read"], Vec::new()),
+            role(Some("PERSONNEL"), &[], Vec::new()),
+        ]);
+        let accorder = |codes: &[&str], portees: &[PorteeCible]| {
+            verifier_attribution(&acteur, &demandees(codes), portees)
+        };
+
+        assert_eq!(accorder(&["student.read"], &[grade]), Ok(()));
+        assert_eq!(accorder(&["student.read"], &[]), hors_portee());
+        assert_eq!(accorder(&["library.read"], &[]), Ok(()));
+        // Le rôle sans portée couvre aussi ce grade : les deux s'accordent là.
+        assert_eq!(
+            accorder(&["library.read", "student.read"], &[grade]),
+            Ok(())
+        );
+        assert_eq!(
+            accorder(&["library.read", "student.read"], &[]),
+            hors_portee()
+        );
+    }
+
+    #[test]
+    fn un_role_de_relation_ne_s_etend_pas_au_dela_de_lui_meme() {
+        let acteur = DroitsActeur::depuis_roles(vec![
+            role(
+                Some("ENSEIGNANT"),
+                &["grade.read", "grade.update"],
+                Vec::new(),
+            ),
+            role(None, &["role.assign", "student.read"], Vec::new()),
+        ]);
+        let notes = demandees(&["grade.read", "grade.update"]);
+        let accorder =
+            |systeme: Option<&str>| super::verifier_attribution(&acteur, systeme, &notes, &[]);
+
+        assert_eq!(accorder(Some("ENSEIGNANT")), Ok(()));
+        assert_eq!(accorder(None), hors_portee());
+        assert_eq!(accorder(Some("PREFET_ETUDES")), hors_portee());
+        assert_eq!(
+            verifier_attribution(&acteur, &demandees(&["student.read"]), &[]),
+            Ok(()),
+            "ses autres rôles gardent leur effet"
+        );
+        // Tenue aussi d'un rôle ordinaire, la permission s'accorde.
+        let mut cumul = acteur.clone();
+        cumul.roles.push(role(
+            Some("DIRECTEUR"),
+            &["grade.read", "grade.update"],
+            Vec::new(),
+        ));
+        assert_eq!(verifier_attribution(&cumul, &notes, &[]), Ok(()));
     }
 
     #[test]
@@ -304,19 +432,15 @@ mod tests {
     }
 
     #[test]
-    fn un_acteur_sans_permission_ne_peut_rien_attribuer() {
+    fn un_acteur_sans_role_ne_peut_rien_attribuer() {
         let aucun = DroitsActeur::default();
         assert_eq!(
             verifier_attribution(&aucun, &demandees(&["student.read"]), &[]),
             Err(EcartEscalade {
                 permissions_manquantes: vec!["student.read".to_string()],
-                portee_depassee: false,
+                portee_depassee: true,
             })
         );
-        assert_eq!(
-            verifier_attribution(&aucun, &[], &[]),
-            Ok(()),
-            "aucune permission ni portée demandée n'est pas une escalade"
-        );
+        assert_eq!(verifier_attribution(&aucun, &[], &[]), hors_portee());
     }
 }

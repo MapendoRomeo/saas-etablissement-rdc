@@ -13,13 +13,13 @@
 /** Route BFF same-origin de la liste paginée du journal d'audit. */
 export const ROUTE_BFF_AUDIT = "/api/audit";
 
-/** Route BFF same-origin de l'export CSV du journal d'audit. */
+/** Route BFF same-origin de l'export du journal d'audit. */
 export const ROUTE_BFF_AUDIT_EXPORT = "/api/audit/export";
 
 /** Taille de page demandée à l'API (1 à 100 côté serveur). */
 export const TAILLE_PAGE_AUDIT = 20;
 
-/** Plafond d'entrées d'un export CSV (US-03-07, limite documentée). */
+/** Plafond d'entrées d'un export (US-03-07, limite documentée). */
 export const EXPORT_AUDIT_MAX_ENTREES = 5_000;
 
 /** En-tête CSV attendu (BOM UTF-8 inclus). */
@@ -86,8 +86,16 @@ export type ResultatListeAudit =
   | EchecAppel;
 
 /** Résultat normalisé de l'export CSV du journal d'audit. */
+export type FormatExportAudit = "xlsx" | "csv";
+
 export type ResultatExportAudit =
-  | { ok: true; csv: string; nomFichier: string; entrees: number }
+  | {
+      ok: true;
+      fichier: Blob;
+      nomFichier: string;
+      /** `null` pour un classeur : on ne l'ouvre pas pour compter ses lignes. */
+      entrees: number | null;
+    }
   | EchecAppel;
 
 function texteOuIndefini(valeur: unknown): string | undefined {
@@ -304,14 +312,18 @@ export async function listerEvenementsAudit(
 }
 
 /**
- * Exporte en CSV les entrées correspondant aux filtres courants (permission
- * `audit.read` ; l'export est lui-même journalisé `audit.exported`). Refusé
- * (`EXPORT_TOO_LARGE`) au-delà de 5 000 entrées : affiner les filtres.
+ * Exporte les entrées correspondant aux filtres courants, en classeur Excel ou
+ * en CSV (permission `audit.read` ; l'export est lui-même journalisé
+ * `audit.exported`). Refusé (`EXPORT_TOO_LARGE`) au-delà de 5 000 entrées :
+ * affiner les filtres.
  */
 export async function exporterEvenementsAudit(
   filtres: FiltresAudit = {},
+  format: FormatExportAudit = "csv",
 ): Promise<ResultatExportAudit> {
-  const interrogation = construireParametresAudit(filtres).toString();
+  const parametres = construireParametresAudit(filtres);
+  if (format === "xlsx") parametres.set("format", format);
+  const interrogation = parametres.toString();
   const url =
     interrogation === ""
       ? ROUTE_BFF_AUDIT_EXPORT
@@ -320,7 +332,6 @@ export async function exporterEvenementsAudit(
   try {
     reponse = await fetch(url, {
       method: "GET",
-      headers: { Accept: "text/csv" },
       cache: "no-store",
       credentials: "same-origin",
     });
@@ -331,8 +342,14 @@ export async function exporterEvenementsAudit(
     const corps = await lireCorpsJson(reponse);
     return resultatEchec(reponse, corps);
   }
+  const nomFichier =
+    nomFichierDepuisEntete(reponse.headers.get("content-disposition")) ??
+    `journal-audit.${format}`;
   let texte: string;
   try {
+    if (format === "xlsx") {
+      return { ok: true, fichier: await reponse.blob(), nomFichier, entrees: null };
+    }
     texte = await reponse.text();
   } catch {
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
@@ -340,12 +357,9 @@ export async function exporterEvenementsAudit(
   if (!texte.startsWith(ENTETE_EXPORT_AUDIT)) {
     return { ok: false, code: "INTERNAL_ERROR", details: [] };
   }
-  const nomFichier =
-    nomFichierDepuisEntete(reponse.headers.get("content-disposition")) ??
-    "journal-audit.csv";
   return {
     ok: true,
-    csv: texte,
+    fichier: new Blob([texte], { type: "text/csv;charset=utf-8" }),
     nomFichier,
     entrees: compterEntreesCsv(texte),
   };

@@ -15,7 +15,7 @@ COPY crates ./crates
 COPY migrations ./migrations
 
 RUN cargo build --release --locked -p api --bin api \
-    && cargo build --release --locked -p worker --bin migrate --bin worker
+    && cargo build --release --locked -p worker --bin migrate --bin worker --bin compte-plateforme
 
 FROM debian:bookworm-slim AS runtime-base
 # Mise à jour des paquets de base au build : les correctifs de sécurité Debian
@@ -40,5 +40,7 @@ CMD ["/usr/local/bin/api"]
 FROM runtime-base AS worker
 COPY --from=builder /src/target/release/worker /usr/local/bin/worker
 COPY --from=builder /src/target/release/migrate /usr/local/bin/migrate
-# Le job de migration surcharge la commande par ["/usr/local/bin/migrate"].
+COPY --from=builder /src/target/release/compte-plateforme /usr/local/bin/compte-plateforme
+# Les tâches ponctuelles (migrations, premier compte de la plateforme) surchargent
+# la commande par ["/usr/local/bin/migrate"] ou ["/usr/local/bin/compte-plateforme", …].
 CMD ["/usr/local/bin/worker"]

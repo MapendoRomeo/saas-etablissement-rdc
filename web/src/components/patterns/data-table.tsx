@@ -24,7 +24,14 @@ import {
   type RowSelectionState,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ChevronsUpDown, Search } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsUpDown,
+  Search,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -400,14 +407,15 @@ export function DataTable<TData extends RowData>({
     >
       <div
         data-slot="data-table-toolbar"
-        className="mb-3 flex flex-wrap items-center justify-between gap-3"
+        className="mb-4 flex flex-wrap items-center justify-between gap-2"
       >
-        <div className="flex flex-1 flex-wrap items-center gap-3">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
           {searchable ? (
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full md:w-70">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-neutral-500"
+                strokeWidth={1.9}
+                className="pointer-events-none absolute top-1/2 left-4 size-4.5 -translate-y-1/2 text-texte-3"
               />
               <Input
                 type="search"
@@ -417,7 +425,7 @@ export function DataTable<TData extends RowData>({
                 }
                 placeholder={searchPlaceholder}
                 aria-label="Rechercher dans le tableau"
-                className="pl-10"
+                className="rounded-full border-transparent bg-structure pr-4 pl-11 text-small hover:border-transparent hover:bg-survol focus-visible:bg-fond md:h-10"
               />
             </div>
           ) : null}
@@ -443,7 +451,12 @@ export function DataTable<TData extends RowData>({
               >
                 <SelectTrigger
                   aria-label={filter.label}
-                  className="w-auto min-w-40"
+                  className={cn(
+                    "w-auto max-w-full gap-1.5 rounded-full border-transparent bg-survol pr-3.5 pl-4 text-small font-medium hover:border-transparent hover:bg-selection md:h-10",
+                    typeof currentValue === "string" &&
+                      currentValue !== "" &&
+                      "bg-encre text-sur-encre hover:bg-encre focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-sur-encre [&>svg]:text-current",
+                  )}
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -460,7 +473,7 @@ export function DataTable<TData extends RowData>({
           })}
 
           {hasActiveFilters ? (
-            <Button variant="ghost" size="sm" onClick={resetFilters}>
+            <Button variant="ghost" onClick={resetFilters}>
               Réinitialiser les filtres
             </Button>
           ) : null}
@@ -468,13 +481,13 @@ export function DataTable<TData extends RowData>({
 
         <div className="flex items-center gap-2">
           {readOnly ? (
-            <span className="text-caption font-medium text-neutral-700">
+            <span className="text-caption font-medium text-texte-2">
               Lecture seule
             </span>
           ) : null}
           <Button
-            variant="secondary"
-            size="sm"
+            variant="ghost"
+            className="text-texte-2 hover:text-texte-1"
             onClick={() =>
               setDensity((previous) =>
                 previous === "comfortable" ? "compact" : "comfortable",
@@ -489,11 +502,11 @@ export function DataTable<TData extends RowData>({
       {selectionEnabled && selectedCount > 0 ? (
         <div
           data-slot="data-table-selection-bar"
-          className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-brand-700/20 bg-brand-50 px-3 py-2"
+          className="mb-4 flex min-h-14 flex-wrap items-center gap-3 rounded-lg bg-selection py-2 pr-2 pl-5"
         >
           <span
             role="status"
-            className="text-small font-medium text-brand-700"
+            className="text-small font-semibold text-sur-selection"
           >
             Sélection : {selectedCount}
           </span>
@@ -506,9 +519,9 @@ export function DataTable<TData extends RowData>({
       ) : null}
 
       {renderMobileCard ? (
-        <div data-slot="data-table-cards" className="space-y-3 md:hidden">
+        <div data-slot="data-table-cards" className="md:hidden">
           {pageRows.length === 0 ? (
-            <p className="rounded-lg border border-neutral-200 bg-surface px-4 py-8 text-center text-small text-neutral-700">
+            <p className="py-8 text-center text-small text-texte-2">
               {emptyMessage}
             </p>
           ) : (
@@ -516,7 +529,7 @@ export function DataTable<TData extends RowData>({
               <article
                 key={row.id}
                 data-state={row.getIsSelected() ? "selected" : undefined}
-                className="rounded-lg border border-neutral-200 bg-surface p-4 data-[state=selected]:border-brand-700"
+                className="border-b border-separateur py-3 last:border-b-0 data-[state=selected]:bg-selection"
               >
                 {selectionEnabled ? (
                   <div className="mb-2">
@@ -567,7 +580,7 @@ export function DataTable<TData extends RowData>({
                         <button
                           type="button"
                           onClick={() => handleSortingToggle(header.column)}
-                          className="-mx-1 inline-flex items-center gap-1 rounded-sm px-1 py-1 text-small font-medium text-neutral-700 transition-colors hover:text-brand-700 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                          className="-mx-1 inline-flex items-center gap-1 rounded-sm px-1 py-0.5 transition-colors hover:text-texte-1"
                         >
                           <table.FlexRender header={header} />
                           {sorted === "asc" ? (
@@ -583,7 +596,7 @@ export function DataTable<TData extends RowData>({
                           ) : (
                             <ChevronsUpDown
                               aria-hidden="true"
-                              className="size-4 shrink-0 text-neutral-500"
+                              className="size-4 shrink-0 text-texte-3"
                             />
                           )}
                         </button>
@@ -601,7 +614,7 @@ export function DataTable<TData extends RowData>({
               <TableRow className="hover:bg-transparent">
                 <TableCell
                   colSpan={Math.max(columnCount, 1)}
-                  className="py-8 text-center text-neutral-700"
+                  className="py-8 text-center text-texte-2"
                 >
                   {emptyMessage}
                 </TableCell>
@@ -625,30 +638,34 @@ export function DataTable<TData extends RowData>({
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-small text-neutral-700">{summary}</p>
+        <p className="text-small text-texte-2">{summary}</p>
         {pageCount > 1 ? (
           <nav
             aria-label="Pagination du tableau"
-            className="flex items-center gap-2"
+            className="flex items-center gap-1"
           >
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => table.previousPage()}
-              disabled={!table.getCanPreviousPage()}
-            >
-              Précédent
-            </Button>
-            <span className="text-small text-neutral-700">
+            <span className="mr-2 text-small text-texte-2 tabular">
               Page {pagination.pageIndex + 1} sur {pageCount}
             </span>
             <Button
-              variant="secondary"
-              size="sm"
+              variant="ghost"
+              size="icone"
+              className="text-texte-1"
+              onClick={() => table.previousPage()}
+              disabled={!table.getCanPreviousPage()}
+            >
+              <ChevronLeft aria-hidden="true" className="size-5" />
+              <span className="sr-only">Précédent</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icone"
+              className="text-texte-1"
               onClick={() => table.nextPage()}
               disabled={!table.getCanNextPage()}
             >
-              Suivant
+              <ChevronRight aria-hidden="true" className="size-5" />
+              <span className="sr-only">Suivant</span>
             </Button>
           </nav>
         ) : null}

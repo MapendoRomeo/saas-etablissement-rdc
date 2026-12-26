@@ -3,10 +3,10 @@ import { cn } from "@/lib/utils";
 
 /**
  * Primitives de tableau accessibles (guide frontend § B.6) :
- * `<caption>`, `scope="col"` par défaut, en-tête `neutral.100`, séparateurs
- * `neutral.200`, survol et sélection `brand.50`, chiffres tabulaires via `.tabular`.
+ * `<caption>`, `scope="col"` par défaut, en-tête sans fond, séparateurs seuls,
+ * chiffres tabulaires via `.tabular`. Même allure que `Tableau`.
  * Densité pilotée par `data-density="comfortable | compact"` sur `<Table>`
- * (44 px / 36 px de hauteur de ligne).
+ * (52 px / 40 px de hauteur de ligne).
  */
 export function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
@@ -33,7 +33,7 @@ export function TableHeader({
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b [&_tr]:border-neutral-200", className)}
+      className={cn("[&_tr]:border-b [&_tr]:border-separateur", className)}
       {...props}
     />
   );
@@ -60,7 +60,7 @@ export function TableFooter({
     <tfoot
       data-slot="table-footer"
       className={cn(
-        "border-t border-neutral-200 bg-neutral-50 font-medium",
+        "bg-structure font-semibold",
         className,
       )}
       {...props}
@@ -76,7 +76,7 @@ export function TableRow({
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b border-neutral-200 transition-colors hover:bg-brand-50 data-[state=selected]:bg-brand-50",
+        "border-b border-separateur transition-colors duration-100 hover:bg-structure data-[state=selected]:bg-selection",
         className,
       )}
       {...props}
@@ -94,7 +94,7 @@ export function TableHead({
       data-slot="table-head"
       scope={scope}
       className={cn(
-        "h-11 whitespace-nowrap bg-neutral-100 px-4 text-left align-middle text-small font-medium text-neutral-700 group-data-[density=compact]/table:h-9",
+        "h-10 px-3 text-left align-middle text-caption font-medium whitespace-nowrap text-texte-2 first:pl-0 last:pr-0",
         className,
       )}
       {...props}
@@ -110,7 +110,7 @@ export function TableCell({
     <td
       data-slot="table-cell"
       className={cn(
-        "px-4 py-3 align-middle text-small text-neutral-950 group-data-[density=compact]/table:py-2",
+        "h-13 px-3 py-2 align-middle text-small text-texte-1 first:pl-0 last:pr-0 group-data-[density=compact]/table:h-10 group-data-[density=compact]/table:py-1",
         className,
       )}
       {...props}
@@ -125,7 +125,7 @@ export function TableCaption({
   return (
     <caption
       data-slot="table-caption"
-      className={cn("mt-4 text-small text-neutral-700", className)}
+      className={cn("mt-4 text-small text-texte-2", className)}
       {...props}
     />
   );

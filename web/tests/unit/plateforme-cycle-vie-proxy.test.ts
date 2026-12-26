@@ -98,7 +98,10 @@ describe("BFF — liste des établissements de la plateforme", () => {
       reponseApi(
         200,
         JSON.stringify({
-          tenants: [TENANT_ACTIF, TENANT_SUSPENDU],
+          items: [TENANT_ACTIF, TENANT_SUSPENDU],
+          page: 3,
+          page_size: 25,
+          total: 52,
           champ_interne: "ne-doit-pas-revenir",
         }),
       ),
@@ -106,18 +109,26 @@ describe("BFF — liste des établissements de la plateforme", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const reponse = await tenantsGET(
-      requeteSur("/api/platform/tenants", { cookie: COOKIE_ACCES }),
+      requeteSur(
+        "/api/platform/tenants?q=lumiere&status=active&page=3&inconnu=1",
+        { cookie: COOKIE_ACCES },
+      ),
     );
 
     expect(reponse.status).toBe(200);
     expect(reponse.headers.get("Cache-Control")).toBe("no-store");
     const corps = await reponse.json();
     expect(corps).toEqual({
-      tenants: [TENANT_ACTIF, TENANT_SUSPENDU],
+      items: [TENANT_ACTIF, TENANT_SUSPENDU],
+      page: 3,
+      page_size: 25,
+      total: 52,
     });
     expect(JSON.stringify(corps)).not.toContain("champ_interne");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("http://backend.test/api/v1/platform/tenants");
+    expect(url).toBe(
+      "http://backend.test/api/v1/platform/tenants?q=lumiere&status=active&page=3",
+    );
     expect(init.method).toBe("GET");
     const entetes = init.headers as Record<string, string>;
     expect(entetes.Authorization).toBe("Bearer jeton-acces-cookie");
@@ -175,11 +186,13 @@ describe("BFF — liste des établissements de la plateforme", () => {
 
   it("refuse une réponse 200 mal formée en 502 générique", async () => {
     vi.stubEnv("API_URL", "http://backend.test");
+    const enveloppe = { page: 1, page_size: 25, total: 1 };
     for (const charge of [
       {},
-      { tenants: "pas-un-tableau" },
-      { tenants: [{ ...TENANT_ACTIF, status: "inconnu" }] },
-      { tenants: [{ ...TENANT_ACTIF, created_at: null }] },
+      { ...enveloppe, items: "pas-un-tableau" },
+      { items: [TENANT_ACTIF] },
+      { ...enveloppe, items: [{ ...TENANT_ACTIF, status: "inconnu" }] },
+      { ...enveloppe, items: [{ ...TENANT_ACTIF, created_at: null }] },
     ]) {
       vi.stubGlobal(
         "fetch",

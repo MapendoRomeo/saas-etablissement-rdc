@@ -203,7 +203,6 @@ backend/
 │   ├── api/                   # composition root HTTP (Axum)
 │   └── worker/                # composition root des jobs
 ├── migrations/                # SQLx, forward-only
-├── openapi/                   # contrat généré et versionné
 └── tests/                     # intégration, isolation, contrats
 ```
 
@@ -647,7 +646,8 @@ L'export complet d'un tenant (NFR-020) produit un format documenté, sans secret
 ### 9.1 Principes
 
 - REST JSON, préfixe `/api/v1`.
-- OpenAPI générée depuis `utoipa`, versionnée dans le dépôt.
+- OpenAPI 3.1 tirée du code et des réponses observées pendant les tests, versionnée dans
+  `docs/api/openapi.json` et vérifiée par la CI ([docs/api](../api/README.md)).
 - Même API pour web, Android et iOS ; aucun endpoint spécifique à un écran.
 - Transport HTTPS uniquement ; en-têtes de sécurité standard.
 - Réponses et erreurs stables, documentées, sans fuite d'existence inter-tenant.

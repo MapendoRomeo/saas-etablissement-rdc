@@ -3,9 +3,8 @@ import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * État vide (guide frontend § B.12) : icône discrète, titre, description et
- * action facultative. À utiliser quand une liste ou un écran n'a aucune
- * donnée — jamais un tableau vide sans explication.
+ * État vide (direction artistique § 8.8) : une phrase qui dit pourquoi, une
+ * action qui dit la suite. Jamais un tableau vide sans explication.
  */
 export type EmptyStateProps = {
   title: string;
@@ -26,19 +25,26 @@ export function EmptyState({
     <div
       data-slot="empty-state"
       className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-neutral-200 bg-surface px-6 py-10 text-center",
+        "mx-auto flex w-full max-w-96 flex-col items-center justify-center gap-4 py-14 text-center",
         className,
       )}
     >
       {Icon ? (
-        <span className="inline-flex size-12 items-center justify-center rounded-full bg-neutral-100 text-neutral-700">
-          <Icon aria-hidden="true" className="size-6" />
+        // Une page blanche, hachurée : il reste à la remplir.
+        <span
+          aria-hidden="true"
+          className="relative inline-flex size-16 items-center justify-center rounded-xl bg-toile text-encre-toile"
+        >
+          <span className="hachure absolute inset-0 rounded-xl opacity-20" />
+          <Icon strokeWidth={1.6} className="relative size-7" />
         </span>
       ) : null}
-      <div className="flex max-w-md flex-col gap-1">
-        <p className="text-title font-semibold text-neutral-950">{title}</p>
+      <div className="flex flex-col gap-1">
+        <p className="text-title font-semibold text-balance text-texte-1">
+          {title}
+        </p>
         {description ? (
-          <p className="text-small text-neutral-700">{description}</p>
+          <p className="text-small text-texte-2">{description}</p>
         ) : null}
       </div>
       {action ? <div className="mt-1">{action}</div> : null}

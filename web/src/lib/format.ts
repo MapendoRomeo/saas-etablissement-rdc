@@ -30,22 +30,91 @@ export const formatTime = (d: Date | string) =>
     minute: "2-digit",
   }).format(new Date(d));
 
+/**
+ * Nombre à la française. L'espace fine des milliers, absente de notre police et
+ * trop étroite pour être vue, devient une espace insécable ordinaire.
+ */
+export function formatNombre(
+  valeur: number,
+  options: Intl.NumberFormatOptions = {},
+): string {
+  return new Intl.NumberFormat("fr-FR", options)
+    .format(valeur)
+    .replaceAll("\u202f", "\u00a0");
+}
+
 export const formatAmount = (value: string | number, currency: Currency) =>
-  `${new Intl.NumberFormat("fr-FR", {
+  `${formatNombre(Number(value), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(Number(value))} ${currency}`;
+  })} ${currency}`;
+
+/** Décimales de l'unité mineure : centimes en dollars, francs entiers. */
+export const EXPOSANTS: Record<Currency, number> = { USD: 2, CDF: 0 };
+
+/**
+ * Montant de l'API (`amount_minor` + `currency`) : `125050` USD devient
+ * « 1 250,50 USD ». Un négatif porte un vrai signe moins.
+ */
+export function formatMontant(mineur: number, devise: Currency): string {
+  const exposant = EXPOSANTS[devise];
+  const texte = formatNombre(Math.abs(mineur) / 10 ** exposant, {
+    minimumFractionDigits: exposant,
+    maximumFractionDigits: exposant,
+  });
+  return `${mineur < 0 ? "\u2212" : ""}${texte}\u00a0${devise}`;
+}
+
+/**
+ * Saisie localisée → unité mineure entière, sans calcul flottant :
+ * « 1 250,50 » en USD donne `125050`. `null` si la saisie n'est pas un montant
+ * de cette devise (centimes en francs, plus de deux décimales…).
+ */
+export function enUniteMineure(saisie: string, devise: Currency): number | null {
+  const texte = saisie.replace(/\s/g, "").replace(",", ".");
+  const lu = /^(\d+)(?:\.(\d+))?$/.exec(texte);
+  if (!lu) return null;
+  const decimales = lu[2] ?? "";
+  const exposant = EXPOSANTS[devise];
+  if (decimales.replace(/0+$/, "").length > exposant) return null;
+  const mineur = Number(
+    `${lu[1]}${decimales.slice(0, exposant).padEnd(exposant, "0")}`,
+  );
+  return Number.isSafeInteger(mineur) ? mineur : null;
+}
+
+/** Unité mineure → texte de champ de saisie : `125050` USD → « 1250,50 ». */
+export function enSaisie(mineur: number, devise: Currency): string {
+  const exposant = EXPOSANTS[devise];
+  return (mineur / 10 ** exposant).toFixed(exposant).replace(".", ",");
+}
+
+/** Décimal de l'API (note, coefficient, taux) : « 16.50 » → « 16,5 ». */
+export function formatDecimal(valeur: string | number, decimales = 2): string {
+  return formatNombre(Number(valeur), {
+    maximumFractionDigits: decimales,
+  });
+}
+
+/** « 25/12/2026 à 05:47 », en espaces insécables : l'heure suit sa date. */
+export const formatDateHeure = (d: Date | string) =>
+  `${formatDate(d)}\u00a0à\u00a0${formatTime(d)}`;
+
+/** Date du jour à Kinshasa, au format des champs et de l'API. */
+export function aujourdhui(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date());
+}
 
 export const formatPercent = (value: number) =>
-  `${new Intl.NumberFormat("fr-FR", {
+  `${formatNombre(value, {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
-  }).format(value)} %`;
+  })} %`;
 
 export const formatGrade = (value: number, max = 20) =>
-  `${new Intl.NumberFormat("fr-FR", {
+  `${formatNombre(value, {
     maximumFractionDigits: 2,
-  }).format(value)} / ${max}`;
+  })} / ${max}`;
 
 /**
  * Lit une saisie numérique localisée : accepte `,` et `.` comme séparateur

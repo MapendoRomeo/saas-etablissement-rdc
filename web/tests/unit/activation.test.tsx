@@ -147,7 +147,7 @@ describe("ActivationForm — validation client", () => {
 describe("ActivationForm — succès", () => {
   it("envoie le jeton et le mot de passe au BFF et annonce un nouveau compte", async () => {
     const fetchMock = installerFetch(
-      reponse(200, { ...BASE, account_created: true }),
+      reponse(200, { ...BASE, account_created: true, password_set: true, tenant_active: true }),
     );
     const user = userEvent.setup();
     render(<ActivationForm token={JETON} />);
@@ -174,7 +174,9 @@ describe("ActivationForm — succès", () => {
   });
 
   it("précise que le mot de passe existant reste inchangé pour un compte déjà existant", async () => {
-    installerFetch(reponse(200, { ...BASE, account_created: false }));
+    installerFetch(
+      reponse(200, { ...BASE, account_created: false, password_set: false, tenant_active: true }),
+    );
     const user = userEvent.setup();
     render(<ActivationForm token={JETON} />);
 
@@ -184,17 +186,18 @@ describe("ActivationForm — succès", () => {
       await screen.findByText("Votre accès à cet établissement est activé."),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/votre mot de passe reste inchangé/),
+      screen.getByText(
+        /Vous avez déjà un compte : connectez-vous avec votre mot de passe actuel\./,
+      ),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/le mot de passe que vous venez de définir/),
+    ).not.toBeInTheDocument();
   });
 
-  it("mentionne l'e-mail de vérification envoyé lors de l'activation", async () => {
+  it("retient le mot de passe choisi pour un compte existant jamais vérifié", async () => {
     installerFetch(
-      reponse(200, {
-        ...BASE,
-        account_created: true,
-        verification_email_sent: true,
-      }),
+      reponse(200, { ...BASE, account_created: false, password_set: true, tenant_active: true }),
     );
     const user = userEvent.setup();
     render(<ActivationForm token={JETON} />);
@@ -205,8 +208,23 @@ describe("ActivationForm — succès", () => {
       await screen.findByText("Votre compte est activé."),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Un e-mail de vérification vous a été envoyé/),
+      screen.getByText(/le mot de passe que vous venez de définir/),
     ).toBeInTheDocument();
+  });
+
+  it("dit que l'établissement n'est pas encore ouvert au lieu de proposer la connexion", async () => {
+    installerFetch(
+      reponse(200, { ...BASE, account_created: true, password_set: true, tenant_active: false }),
+    );
+    const user = userEvent.setup();
+    render(<ActivationForm token={JETON} />);
+
+    await soumettreMotDePasse(user, MOT_DE_PASSE);
+
+    expect(await screen.findByText("Votre compte est prêt.")).toBeInTheDocument();
+    expect(screen.getByText(/Votre établissement n'est pas encore ouvert/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Se connecter" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Retour à la connexion" })).toBeInTheDocument();
   });
 
   it("empêche toute double soumission pendant l'envoi", async () => {
@@ -233,7 +251,7 @@ describe("ActivationForm — succès", () => {
     await user.click(boutonChargement);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    resoudre(reponse(200, { ...BASE, account_created: true }));
+    resoudre(reponse(200, { ...BASE, account_created: true, password_set: true, tenant_active: true }));
     expect(
       await screen.findByText("Votre compte est activé."),
     ).toBeInTheDocument();
@@ -323,7 +341,7 @@ describe("ActivationForm — pannes de service", () => {
   it("propose de réessayer après une erreur réseau puis réussit", async () => {
     const fetchMock = installerFetch(
       new Error("hors ligne"),
-      reponse(200, { ...BASE, account_created: true }),
+      reponse(200, { ...BASE, account_created: true, password_set: true, tenant_active: true }),
     );
     const user = userEvent.setup();
     render(<ActivationForm token={JETON} />);

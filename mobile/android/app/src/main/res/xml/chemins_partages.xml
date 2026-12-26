@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Bulletins et reçus ouverts dans une visionneuse ou partagés à la demande. -->
+    <cache-path name="documents" path="documents/" />
+</paths>

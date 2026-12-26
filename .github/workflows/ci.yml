@@ -3,7 +3,8 @@ name: CI
 # Pipeline de qualité (EN-01-02, EN-01-05, EN-01-06, architecture § 16.3).
 # Vérifications obligatoires avant fusion sur `main` : backend, web, android, ios,
 # secrets, dependencies, images, backup-restore (voir docs/runbooks/ci.md pour la
-# protection de branche).
+# protection de branche). `e2e` rejoue les parcours dans un vrai navigateur ; il
+# reste à l'ajouter aux vérifications obligatoires dans les réglages du dépôt.
 on:
   push:
     branches: [main]
@@ -22,7 +23,7 @@ jobs:
   backend:
     name: backend
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17-alpine
@@ -77,15 +78,15 @@ jobs:
         working-directory: backend
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Toolchain Rust stable (rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: backend -> target
 
@@ -104,7 +105,7 @@ jobs:
         run: cargo test --workspace --all-targets -- --include-ignored
 
       - name: Publier le rapport de couverture d'isolation (US-04-03)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: isolation-report
           path: isolation-report
@@ -120,10 +121,10 @@ jobs:
         working-directory: web
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: npm
@@ -144,6 +145,155 @@ jobs:
       - name: Build Next.js
         run: npm run build
 
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # Identifiants éphémères du service CI (jamais utilisés hors runner).
+          POSTGRES_USER: saas
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U saas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Toolchain Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: backend -> target
+
+      - name: API et outils de données
+        working-directory: backend
+        run: cargo build -p api -p worker
+
+      - name: Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Site de production
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Navigateur
+        timeout-minutes: 5
+        working-directory: web
+        # Les bibliothèques système de Chromium sont déjà dans l'image de GitHub :
+        # les réinstaller dépend de miroirs parfois bloqués plusieurs minutes.
+        run: npx playwright install chromium
+
+      - name: Parcours de bout en bout et accessibilité
+        working-directory: web
+        env:
+          E2E_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
+        run: bash ../scripts/e2e/pile.sh npx playwright test --project=ordinateur --project=telephone
+
+      # Le travail « navigateurs » reprend ces fichiers au lieu de les reconstruire.
+      - name: Garder l'API et le site construits
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pile-e2e
+          path: |
+            backend/target/debug/api
+            backend/target/debug/migrate
+            backend/target/debug/seed-demo
+            web/.next/standalone
+            web/.next/static
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Publier les traces des échecs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-traces
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Firefox, Safari (WebKit) et iPhone, contre la même pile. À part : leurs
+  # bibliothèques système viennent de miroirs parfois lents.
+  navigateurs:
+    name: navigateurs
+    needs: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # Identifiants éphémères du service CI (jamais utilisés hors runner).
+          POSTGRES_USER: saas
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U saas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: API et site déjà construits
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pile-e2e
+
+      # Un artefact perd les droits d'exécution.
+      - name: Navigateurs
+        timeout-minutes: 12
+        working-directory: web
+        run: |
+          chmod +x ../backend/target/debug/{api,migrate,seed-demo}
+          npm ci
+          npx playwright install --with-deps firefox webkit
+
+      - name: Mêmes écrans dans Firefox, Safari et sur iPhone
+        working-directory: web
+        env:
+          E2E_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
+        run: bash ../scripts/e2e/pile.sh npx playwright test --project=firefox --project=safari --project=iphone
+
+      - name: Publier les traces des échecs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: navigateurs-traces
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
   android:
     name: android
     runs-on: ubuntu-latest
@@ -153,10 +303,10 @@ jobs:
         working-directory: mobile/android
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
@@ -172,21 +322,26 @@ jobs:
           "${SDKMANAGER}" "platform-tools" "platforms;android-37.1" "build-tools;36.0.0"
 
       - name: Cache Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Build, tests unitaires et lint Android
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
 
+      # La version de production est réduite par R8, contrairement à celle de
+      # développement : elle se vérifie à part. Adresse fictive, APK non signé.
+      - name: Version de production Android
+        run: ./gradlew :app:assembleRelease -Psaas.api.url.release=https://api.exemple.invalid --no-daemon
+
   ios:
     name: ios
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: mobile/ios
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: XcodeGen
         run: brew install xcodegen
@@ -210,6 +365,9 @@ jobs:
           xcrun simctl list devices available | grep 'iPhone 16 ('
 
       - name: Build et tests (simulateur iOS)
+        env:
+          # Où CapturesTests écrit l'image de chaque écran ; xcodebuild ôte le préfixe TEST_RUNNER_.
+          TEST_RUNNER_CAPTURES_DIR: ${{ runner.temp }}/captures-iphone
         run: |
           xcodebuild \
             -project SaasEtablissement.xcodeproj \
@@ -218,6 +376,42 @@ jobs:
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
             build test
+
+      # Même après un échec : c'est alors qu'on a besoin de voir. L'école montrée est inventée.
+      - name: Publier les images des écrans
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: captures-iphone
+          path: ${{ runner.temp }}/captures-iphone
+          if-no-files-found: error
+          retention-days: 7
+
+      # Pour un vrai iPhone, sans signature : elle demande un compte Apple.
+      - name: Version de production iOS
+        run: |
+          xcodebuild \
+            -project SaasEtablissement.xcodeproj \
+            -scheme SaasEtablissement \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            API_BASE_URL=https://api.exemple.invalid \
+            build
+
+      # L'application lancée devant une école d'essai, puis l'audit d'accessibilité du système sur chaque écran.
+      # Le lanceur de ces tests se signe lui-même (« - ») ; sans compte Apple, il n'a aucun droit à présenter.
+      - name: Accessibilité, écran par écran
+        timeout-minutes: 12
+        run: |
+          xcodebuild \
+            -project SaasEtablissement.xcodeproj \
+            -scheme Accessibilite \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -configuration Debug \
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGN_ENTITLEMENTS= \
+            test
 
   secrets:
     name: secrets
@@ -228,12 +422,12 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout (historique complet pour scanner les commits)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Détection de secrets (Gitleaks, EN-01-05)
-        uses: gitleaks/gitleaks-action@v3.0.0
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
@@ -246,13 +440,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Toolchain Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Installer cargo-audit
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-audit
 
@@ -261,7 +455,7 @@ jobs:
         run: cargo audit
 
       - name: Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
 
@@ -291,7 +485,7 @@ jobs:
             target: runner
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build de l'image ${{ matrix.name }}
         run: |
@@ -320,7 +514,7 @@ jobs:
           test "${uid}" != "0"
 
       - name: Scan de vulnérabilités de l'image (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: local/${{ matrix.name }}:${{ github.sha }}
           format: table
@@ -363,10 +557,6 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      DATABASE_URL: postgres://saas:ci_postgres_password@localhost:5432/saas_etablissement
-      RESTORE_DATABASE_URL: postgres://saas:ci_postgres_password@localhost:5432/saas_etablissement_restore
-      PGPASSWORD: ci_postgres_password
-      BACKUP_ENCRYPTION_KEY: ci_backup_encryption_key
       AWS_ACCESS_KEY_ID: ci_minio
       AWS_SECRET_ACCESS_KEY: ci_minio_password
       AWS_DEFAULT_REGION: us-east-1
@@ -374,10 +564,34 @@ jobs:
       S3_ENDPOINT_URL: http://127.0.0.1:9000
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Vérifier la syntaxe des scripts de sauvegarde
-        run: bash -n scripts/backup/*.sh
+      # Un par un : `bash -n a b` ne lit que le premier fichier.
+      - name: Vérifier la syntaxe des scripts
+        run: |
+          for script in scripts/backup/*.sh scripts/db/*.sh scripts/charge/*.sh; do bash -n "$script"; done
+          node --check scripts/charge/charge.mjs
+
+      - name: Vérifier que la matrice des droits suit le code
+        run: node scripts/securite/matrice-permissions.mjs --verifier
+
+      # Le second appel prouve, sur une copie, qu'un écart est bien refusé et nommé.
+      - name: Vérifier que la documentation de l'API suit le code
+        run: |
+          node scripts/api/openapi.mjs --verifier
+          node --test scripts/api/openapi.test.mjs
+
+      - name: Toolchain Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: backend -> target
+
+      - name: Outils de données (migrations, école de démonstration)
+        working-directory: backend
+        run: cargo build -p worker --bin migrate --bin seed-demo
 
       - name: Installer le client PostgreSQL 17 (dépôt PGDG)
         run: |
@@ -394,56 +608,12 @@ jobs:
           pg_dump --version
           aws --version
 
-      - name: Préparer la base source et la base de restauration
-        run: |
-          set -euo pipefail
-          psql -h localhost -U saas -d postgres -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE saas_etablissement_restore;'
-          psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f backend/migrations/0001_initial_schema.sql
-          psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 <<'SQL'
-          INSERT INTO tenants (id, code, name, status, activated_at)
-          VALUES ('01900000-0000-7000-8000-000000000001', 'demo-backup', 'École sauvegarde', 'active', now());
-          INSERT INTO users (id, email, password_hash, email_verified_at, status)
-          VALUES ('01900000-0000-7000-8000-000000000002', 'backup@example.rdc', 'hash-de-test', now(), 'active');
-          INSERT INTO tenant_memberships (id, tenant_id, user_id, status, is_owner, joined_at)
-          VALUES ('01900000-0000-7000-8000-000000000003', '01900000-0000-7000-8000-000000000001', '01900000-0000-7000-8000-000000000002', 'active', true, now());
-          SQL
-
-      - name: Sauvegarde PostgreSQL chiffrée et manifeste
-        run: |
-          set -euo pipefail
-          BACKUP_DIR="$PWD/backup-out" BACKUP_TIMESTAMP=ci bash scripts/backup/backup-postgres.sh
-          test -f backup-out/postgres-ci.dump.enc
-          test -f backup-out/postgres-ci.manifest.json
-          # Le contenu chiffré ne doit pas exposer les données en clair.
-          if grep -a -q 'backup@example.rdc' backup-out/postgres-ci.dump.enc; then
-            echo "Les données apparaissent en clair dans la sauvegarde chiffrée." >&2
-            exit 1
-          fi
-          # Altération volontaire : la restauration doit refuser le fichier.
-          cp backup-out/postgres-ci.dump.enc backup-out/postgres-ci-bad.dump.enc
-          cp backup-out/postgres-ci.manifest.json backup-out/postgres-ci-bad.manifest.json
-          printf 'x' >> backup-out/postgres-ci-bad.dump.enc
-          if DATABASE_URL="${RESTORE_DATABASE_URL}" bash scripts/backup/restore-postgres.sh \
-            backup-out/postgres-ci-bad.dump.enc; then
-            echo "La restauration aurait dû refuser une sauvegarde altérée." >&2
-            exit 1
-          fi
-
-      - name: Restauration PostgreSQL complète et vérification
-        run: |
-          set -euo pipefail
-          DATABASE_URL="${RESTORE_DATABASE_URL}" bash scripts/backup/restore-postgres.sh \
-            backup-out/postgres-ci.dump.enc
-          source_counts="$(psql "${DATABASE_URL}" -Atc \
-            "SELECT (SELECT count(*) FROM tenants)||','||(SELECT count(*) FROM users)||','||(SELECT count(*) FROM tenant_memberships)")"
-          restore_counts="$(psql "${RESTORE_DATABASE_URL}" -Atc \
-            "SELECT (SELECT count(*) FROM tenants)||','||(SELECT count(*) FROM users)||','||(SELECT count(*) FROM tenant_memberships)")"
-          echo "Lignes source=${source_counts} restaurées=${restore_counts}"
-          test "${source_counts}" = "${restore_counts}"
-          restored_code="$(psql "${RESTORE_DATABASE_URL}" -Atc \
-            "SELECT code FROM tenants WHERE id = '01900000-0000-7000-8000-000000000001'")"
-          test "${restored_code}" = "demo-backup"
+      # Toutes les migrations, deux écoles remplies ; le résultat, durée de
+      # restauration comprise, s'affiche dans le résumé de l'exécution.
+      - name: Sauvegarde et restauration PostgreSQL, puis comparaison complète
+        env:
+          RESTAURATION_ADMIN_URL: postgres://saas:ci_postgres_password@localhost:5432
+        run: RESTAURATION_RESULTAT="$GITHUB_STEP_SUMMARY" bash scripts/db/essai-restauration.sh
 
       - name: Sauvegarde et restauration du stockage objet (MinIO)
         run: |
@@ -455,21 +625,24 @@ jobs:
           done
           mkdir -p fixtures/source/documents
           printf 'bulletin 2026 eleve A\n' > fixtures/source/documents/bulletin-a.txt
-          printf 'recu paiement 125 USD\n' > fixtures/source/documents/recu-1.txt
+          # Plus de 1 000 objets : au-delà, le stockage répond en plusieurs pages.
+          for numero in $(seq 1 1000); do
+            printf 'recu paiement %s USD\n' "${numero}" > "fixtures/source/documents/recu-${numero}.txt"
+          done
           aws ${endpoint} s3 sync fixtures/source/documents s3://saas-source/documents --only-show-errors
-          source_hashes="$(cd fixtures/source/documents && sha256sum *.txt | sort)"
+          source_hashes="$(cd fixtures/source/documents && sha256sum *.txt | sort | sha256sum)"
           BACKUP_MANIFEST_DIR="$PWD/backup-out" BACKUP_TIMESTAMP=ci \
             bash scripts/backup/backup-storage.sh \
             s3://saas-source/documents s3://saas-backup/daily/ci/documents
           test -f backup-out/storage-ci.manifest.json
-          grep -q '"object_count": 2' backup-out/storage-ci.manifest.json
+          grep -q '"object_count": 1001$' backup-out/storage-ci.manifest.json
           # Simule la perte du stockage source puis restaure vers un compartiment vierge.
           aws ${endpoint} s3 rm s3://saas-source/documents --recursive --only-show-errors
           BACKUP_MANIFEST_FILE="$PWD/backup-out/storage-ci.manifest.json" \
             bash scripts/backup/restore-storage.sh \
             s3://saas-backup/daily/ci/documents s3://saas-restore/documents
           aws ${endpoint} s3 sync s3://saas-restore/documents fixtures/restored --only-show-errors
-          restored_hashes="$(cd fixtures/restored && sha256sum *.txt | sort)"
+          restored_hashes="$(cd fixtures/restored && sha256sum *.txt | sort | sha256sum)"
           echo "Empreintes source : ${source_hashes}"
           echo "Empreintes restaurées : ${restored_hashes}"
           test "${source_hashes}" = "${restored_hashes}"
@@ -492,3 +665,64 @@ jobs:
           grep -q -- '--region af-south-1 sns publish --topic-arn arn:aws:sns:af-south-1:000000000000:saas-staging-backup-alerts' \
             .tmp-fake-aws/calls.log
           grep -q "Test d'alerte d'échec de sauvegarde" .tmp-fake-aws/calls.log
+
+  # Infrastructure décrite en code : format, cohérence et essai avec un fournisseur
+  # simulé. Aucun identifiant AWS, aucune ressource créée. Puis les règles d'alerte.
+  infra:
+    name: infra
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: infra/terraform
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-extensions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      # Terraform signale une erreur tant que son dossier d'extensions manque.
+      - name: Format
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          terraform fmt -check -recursive -diff
+
+      # Seules les valeurs données au module et la clé de l'état les distinguent.
+      - name: Staging et production ont les mêmes fichiers
+        run: |
+          for fichier in versions.tf variables.tf sorties.tf .terraform.lock.hcl; do
+            diff "staging/$fichier" "production/$fichier"
+          done
+
+      - name: Validation des deux environnements
+        run: |
+          for env in staging production; do
+            terraform -chdir="$env" init -backend=false -lockfile=readonly
+            terraform -chdir="$env" validate
+          done
+
+      - name: Essai du module, fournisseur simulé
+        run: |
+          cp staging/.terraform.lock.hcl modules/saas/
+          terraform -chdir=modules/saas init -backend=false
+          terraform -chdir=modules/saas test
+
+      # L'outil de Prometheus lit les règles comme le fera le serveur, puis provoque
+      # chaque alerte une fois.
+      - name: Règles d'alerte (promtool)
+        working-directory: infra/alertes
+        run: |
+          promtool() {
+            docker run --rm --volume "$PWD:/alertes:ro" --workdir /alertes --entrypoint /bin/promtool \
+              prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c "$@"
+          }
+          promtool check rules regles.yml
+          promtool test rules essais.yml

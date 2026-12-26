@@ -43,11 +43,14 @@ cleanup() {
 trap cleanup EXIT
 
 backup_log "Sauvegarde logique PostgreSQL (contenu chiffré AES-256-CBC/PBKDF2) vers ${artifact}..."
+# Le propriétaire des tables lit toutes les écoles grâce à la politique
+# « proprietaire » (migration 0031), que pg_dump n'emploie qu'avec cette option. Une
+# table qui ne l'aurait pas fait échouer la sauvegarde : jamais de copie partielle.
 if ! pg_dump \
     --dbname="${DATABASE_URL}" \
     --format=custom \
     --no-owner \
-    --no-privileges \
+    --enable-row-security \
     --file="${partial}"; then
     backup_die "pg_dump a échoué"
 fi

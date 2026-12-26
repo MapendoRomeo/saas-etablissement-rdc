@@ -18,7 +18,7 @@ describe("StatusBadge", () => {
     const label = screen.getByText("Présent");
     const badge = label.closest("[data-slot='status-badge']");
     expect(badge).not.toBeNull();
-    expect(badge).toHaveClass("bg-success-bg", "text-success-600");
+    expect(badge).toHaveClass("bg-succes-fond", "text-succes");
 
     const icon = badge?.querySelector("svg");
     expect(icon).not.toBeNull();

@@ -11,14 +11,13 @@
  * journalisé ; `Retry-After` est relayé en cas de limitation progressive.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  baseApi,
   reponseErreurBff,
   traiterReponseAuthentification,
 } from "@/lib/auth/bff-session";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
 
 export async function POST(request: Request): Promise<Response> {
   let brut: string;
@@ -68,19 +67,10 @@ export async function POST(request: Request): Promise<Response> {
 
   let reponseApi: Response;
   try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-    reponseApi = await fetch(`${baseApi()}/api/v1/auth/mfa/verify`, {
+    reponseApi = await appelerApi(request, "/api/v1/auth/mfa/verify", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(relais),
-      cache: "no-store",
-      signal,
     });
   } catch {
     return reponseErreurBff(

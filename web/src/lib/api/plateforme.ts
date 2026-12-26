@@ -12,6 +12,8 @@
  * n'est jamais affiché. Aucune fonction ne lève d'exception.
  */
 
+import { appelApi } from "@/lib/api/client";
+
 /** Route BFF same-origin de provisionnement d'un établissement. */
 export const ROUTE_BFF_PROVISIONNEMENT = "/api/platform/tenants";
 
@@ -237,6 +239,40 @@ export type TransitionTenant =
   | "reactivate"
   | "archive";
 
+/** Où en est l'invitation du premier administrateur d'un établissement. */
+export type PremiereInvitation = {
+  status: "pending" | "expired" | "accepted" | "revoked" | null;
+  /** Rendue tant qu'elle peut encore être corrigée. */
+  email: string | null;
+  expires_at: string | null;
+  owner_active: boolean;
+};
+
+export type ResultatRenvoiInvitation =
+  | { ok: true; invitation: InvitationAdminInitial; emailSent: boolean }
+  | EchecAppel;
+
+/** Renvoie l'invitation du premier administrateur ; l'ancienne est révoquée. */
+export async function renvoyerInvitation(
+  tenantId: string,
+  email: string,
+): Promise<ResultatRenvoiInvitation> {
+  const resultat = await appelApi<Record<string, unknown>>(
+    "POST",
+    `/platform/tenants/${tenantId}/invitation`,
+    { corps: { email } },
+  );
+  if (!resultat.ok) return resultat;
+  const invitation = normaliserInvitationAdmin(resultat.donnees.invitation);
+  return invitation
+    ? {
+        ok: true,
+        invitation,
+        emailSent: resultat.donnees.invitation_email_sent === true,
+      }
+    : { ok: false, code: "INTERNAL_ERROR", details: [] };
+}
+
 export type EtablissementPlateforme = {
   id: string;
   code: string;
@@ -250,6 +286,8 @@ export type EtablissementPlateforme = {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Lue avec la liste ; absente de la réponse d'une transition. */
+  first_invitation?: PremiereInvitation;
 };
 
 const STATUTS_TENANT = new Set<StatutTenant>([
@@ -323,10 +361,6 @@ function normaliserEtablissementPlateforme(
   };
 }
 
-export type ResultatListeTenants =
-  | { ok: true; tenants: EtablissementPlateforme[] }
-  | EchecAppel;
-
 export type ResultatTransitionTenant =
   | {
       ok: true;
@@ -335,42 +369,6 @@ export type ResultatTransitionTenant =
       sessionsRevoked: number;
     }
   | EchecAppel;
-
-/** Liste des établissements de la plateforme (`saas.tenant.read`). */
-export async function listerTenants(): Promise<ResultatListeTenants> {
-  let reponse: Response;
-  try {
-    reponse = await fetch(ROUTE_BFF_TENANTS, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-    });
-  } catch {
-    return { ok: false, code: "NETWORK_ERROR", details: [] };
-  }
-  let corpsLu: unknown;
-  try {
-    corpsLu = await reponse.json();
-  } catch {
-    corpsLu = null;
-  }
-  if (!reponse.ok) return resultatEchec(reponse, corpsLu);
-  if (typeof corpsLu !== "object" || corpsLu === null) {
-    return { ok: false, code: "INTERNAL_ERROR", details: [] };
-  }
-  const enveloppe = corpsLu as Record<string, unknown>;
-  if (!Array.isArray(enveloppe.tenants)) {
-    return { ok: false, code: "INTERNAL_ERROR", details: [] };
-  }
-  const tenants: EtablissementPlateforme[] = [];
-  for (const element of enveloppe.tenants) {
-    const tenant = normaliserEtablissementPlateforme(element);
-    if (!tenant) return { ok: false, code: "INTERNAL_ERROR", details: [] };
-    tenants.push(tenant);
-  }
-  return { ok: true, tenants };
-}
 
 /**
  * Applique une transition motivée (`activate`, `suspend`, `reactivate`,

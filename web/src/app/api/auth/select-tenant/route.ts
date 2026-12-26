@@ -4,11 +4,12 @@
  *
  * Le navigateur appelle `POST /api/auth/select-tenant` avec `{ tenant_id }` et,
  * en phase de sélection initiale, `{ selection_ticket }` :
- * - si un cookie de session `saas_access` est présent, le BFF relaie
- *   `{ tenant_id }` à `POST /api/v1/auth/switch-tenant` avec le jeton `Bearer`
- *   (bascule confirmée explicitement côté écran) ;
- * - sinon, il relaie `{ selection_ticket, tenant_id }` à
- *   `POST /api/v1/auth/select-tenant` ;
+ * - avec un ticket, le BFF relaie `{ selection_ticket, tenant_id }` à
+ *   `POST /api/v1/auth/select-tenant` : il désigne le compte qui vient de donner
+ *   son mot de passe, même si une autre session est restée ouverte ;
+ * - sinon, il relaie `{ tenant_id }` à `POST /api/v1/auth/switch-tenant` avec le
+ *   jeton `Bearer` de la session (bascule confirmée explicitement côté écran),
+ *   prolongée si son accès a expiré ;
  * - sans cookie ni ticket, `401 SESSION_INVALID` générique sans appel API ;
  * - en cas de succès, les nouveaux jetons sont posés en cookies `HttpOnly`
  *   et retirés du corps renvoyé ; les erreurs métier (`403
@@ -16,17 +17,16 @@
  *   telles quelles.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
-  COOKIE_ACCES,
-  baseApi,
-  entetesAppareil,
-  lireCookie,
   reponseErreurBff,
   traiterReponseAuthentification,
 } from "@/lib/auth/bff-session";
+import { avecSession } from "@/lib/auth/rafraichissement";
 
 const TAILLE_MAX_CORPS = 8_192;
-const DELAI_IMPLICITE_MS = 10_000;
+const MESSAGE_INDISPONIBLE =
+  "Le service de sélection est momentanément indisponible.";
 
 function erreur(
   status: number,
@@ -35,6 +35,36 @@ function erreur(
   details: string[] = [],
 ): Response {
   return reponseErreurBff(status, code, message, details);
+}
+
+async function relayer(
+  request: Request,
+  chemin: string,
+  corps: Record<string, string>,
+  accessToken?: string,
+): Promise<Response> {
+  let reponseApi: Response;
+  try {
+    reponseApi = await appelerApi(request, chemin, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: JSON.stringify(corps),
+    });
+  } catch {
+    return erreur(503, "SERVICE_UNAVAILABLE", MESSAGE_INDISPONIBLE);
+  }
+
+  let texte: string;
+  try {
+    texte = await reponseApi.text();
+  } catch {
+    return erreur(502, "INTERNAL_ERROR", MESSAGE_INDISPONIBLE);
+  }
+
+  return traiterReponseAuthentification(texte, reponseApi.status);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -79,70 +109,20 @@ export async function POST(request: Request): Promise<Response> {
     typeof source.selection_ticket === "string"
       ? source.selection_ticket
       : "";
-  const accessToken = lireCookie(request, COOKIE_ACCES);
 
-  let reponseApi: Response;
-  try {
-    const signal =
-      typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-        : undefined;
-
-    if (accessToken) {
-      // Session déjà ouverte : bascule d'établissement. Le jeton d'accès
-      // n'est jamais renvoyé au navigateur ni journalisé.
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/switch-tenant`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken}`,
-          ...entetesAppareil(request),
-        },
-        body: JSON.stringify({ tenant_id: tenantId }),
-        cache: "no-store",
-        signal,
-      });
-    } else if (ticket.trim() !== "") {
-      reponseApi = await fetch(`${baseApi()}/api/v1/auth/select-tenant`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          ...entetesAppareil(request),
-        },
-        body: JSON.stringify({
-          selection_ticket: ticket,
-          tenant_id: tenantId,
-        }),
-        cache: "no-store",
-        signal,
-      });
-    } else {
-      return erreur(
-        401,
-        "SESSION_INVALID",
-        "Votre session n'est pas valide. Connectez-vous à nouveau.",
-      );
-    }
-  } catch {
-    return erreur(
-      503,
-      "SERVICE_UNAVAILABLE",
-      "Le service de sélection est momentanément indisponible.",
-    );
+  if (ticket.trim() !== "") {
+    return relayer(request, "/api/v1/auth/select-tenant", {
+      selection_ticket: ticket,
+      tenant_id: tenantId,
+    });
   }
-
-  let texte: string;
-  try {
-    texte = await reponseApi.text();
-  } catch {
-    return erreur(
-      502,
-      "INTERNAL_ERROR",
-      "Le service de sélection est momentanément indisponible.",
-    );
-  }
-
-  return traiterReponseAuthentification(texte, reponseApi.status);
+  // Le jeton d'accès n'est jamais renvoyé au navigateur ni journalisé.
+  return avecSession(request, MESSAGE_INDISPONIBLE, (accessToken) =>
+    relayer(
+      request,
+      "/api/v1/auth/switch-tenant",
+      { tenant_id: tenantId },
+      accessToken,
+    ),
+  );
 }

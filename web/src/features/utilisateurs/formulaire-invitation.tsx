@@ -1,9 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { CircleAlert, CircleCheck, Mail, UserPlus } from "lucide-react";
+import { Mail, Plus, Send, UserMinus, UserPlus } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
 import { ErrorState } from "@/components/patterns/error-state";
 import { FormField } from "@/components/patterns/form-field";
+import { ListeDefinitions } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -14,34 +17,42 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  listerRolesPersonnalises,
-  listerRolesSysteme,
-} from "@/lib/api/roles";
-import {
   creerInvitation,
   type InvitationCreee,
 } from "@/lib/api/utilisateurs";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { AccesRefuse, SessionExpiree } from "@/features/compte/etats-acces";
+import { ChoixRole } from "@/features/roles/choix-role";
+import { PorteeNommee } from "@/features/roles/cibles";
+import { useConfirmationRole } from "@/features/roles/confirmation";
+import { DomainesDuRole } from "@/features/roles/droits-lisibles";
+import {
+  chargerOptionsRole,
+  type OptionRole,
+} from "@/features/roles/options-role";
+import {
+  ChampPortee,
+  ciblesDe,
+  erreurPortee,
+  usePorteeProposee,
+  type SaisiePortee,
+} from "@/features/roles/portee-role";
+import { aUnEffet } from "@/features/roles/permissions-lisibles";
+import { MarqueSecondFacteur } from "@/features/roles/second-facteur-impose";
 import { messageErreurUtilisateur } from "@/features/utilisateurs/messages-utilisateurs";
 
 /**
  * Formulaire d'invitation d'un utilisateur (US-03-05, FR-IAM-001, UX-IAM-02).
  *
- * Une colonne : adresse e-mail, rôle (rôles système + rôles personnalisés
- * actifs de l'établissement), durée de validité, aperçu de l'invitation puis
- * envoi. La réponse est identique que l'adresse corresponde ou non à un compte
+ * Une colonne : adresse e-mail, nom facultatif, un ou plusieurs rôles (rôles
+ * système + rôles personnalisés actifs de l'établissement) avec l'endroit où
+ * chacun vaut, durée de validité, aperçu de l'invitation puis envoi. La réponse est identique que l'adresse corresponde ou non à un compte
  * existant (non-énumération) et le jeton d'activation n'est jamais affiché :
  * le lien part uniquement par e-mail. Si l'e-mail n'a pas pu être envoyé,
- * l'invitation reste enregistrée et l'écran l'indique clairement.
+ * l'invitation reste enregistrée et l'écran l'indique clairement. Un rôle
+ * sensible demande de confirmer son identité ; l'envoi reprend ensuite seul.
  */
-
-type OptionRole = {
-  code: string;
-  name: string;
-  description: string;
-  portee: string;
-};
 
 type Etat =
   | { phase: "chargement" }
@@ -52,9 +63,21 @@ type Etat =
 
 type Erreurs = {
   email?: string;
-  role_code?: string;
+  /** Par ligne de rôle. */
+  roles?: { role?: string; portee?: string }[];
   general?: string;
 };
+
+type LigneRole = {
+  /** Clé du rôle choisi, vide si aucun. */
+  cle: string;
+  /** Vide tant que la portée proposée n'a pas été touchée. */
+  portee: SaisiePortee | null;
+};
+
+const LIGNE_VIDE: LigneRole = { cle: "", portee: null };
+const ROLES_MAX = 5;
+const NOM_MAX = 200;
 
 type Duree = "24" | "72" | "168";
 
@@ -64,47 +87,6 @@ const DUREES: Array<{ valeur: Duree; libelle: string }> = [
   { valeur: "168", libelle: "7 jours (168 heures)" },
 ];
 
-type ResultatChargementRoles =
-  | { ok: true; roles: OptionRole[] }
-  | { ok: false; expiree: boolean; interdit: boolean; requestId?: string };
-
-async function chargerRoles(): Promise<ResultatChargementRoles> {
-  const systeme = await listerRolesSysteme();
-  if (!systeme.ok) {
-    return {
-      ok: false,
-      expiree: systeme.code === "SESSION_INVALID",
-      interdit: systeme.code === "FORBIDDEN",
-      requestId: systeme.requestId,
-    };
-  }
-  const roles: OptionRole[] = systeme.donnees.map((role) => ({
-    code: role.code,
-    name: role.name,
-    description: role.description,
-    portee: role.secondary_only ? "Établissement (secondaire uniquement)" : "Établissement",
-  }));
-  // Les rôles personnalisés actifs complètent la liste ; un refus ou une
-  // panne de ce catalogue secondaire ne bloque pas l'invitation par rôle
-  // système (défense en profondeur : l'API valide le code de rôle de toute façon).
-  const personnalises = await listerRolesPersonnalises();
-  if (personnalises.ok) {
-    for (const role of personnalises.donnees) {
-      if (!role.active) continue;
-      if (roles.some((existant) => existant.code === role.code)) continue;
-      roles.push({
-        code: role.code,
-        name: role.name,
-        description: role.description,
-        portee: role.scope === "tenant" ? "Établissement" : "Portée restreinte",
-      });
-    }
-  } else if (personnalises.code === "SESSION_INVALID") {
-    return { ok: false, expiree: true, interdit: false };
-  }
-  return { ok: true, roles };
-}
-
 function emailValide(email: string): boolean {
   const valeur = email.trim();
   const index = valeur.indexOf("@");
@@ -113,10 +95,16 @@ function emailValide(email: string): boolean {
   return domaine.length > 0 && domaine.includes(".") && !/\s/.test(valeur);
 }
 
+/** Ce que l'invitation attend encore. */
+function EnAttente({ children }: { children: React.ReactNode }) {
+  return <span className="font-normal text-texte-3">{children}</span>;
+}
+
 export function FormulaireInvitation() {
   const [etat, setEtat] = React.useState<Etat>({ phase: "chargement" });
   const [email, setEmail] = React.useState("");
-  const [codeRole, setCodeRole] = React.useState("");
+  const [nom, setNom] = React.useState("");
+  const [lignes, setLignes] = React.useState<LigneRole[]>([LIGNE_VIDE]);
   const [duree, setDuree] = React.useState<Duree>("72");
   const [erreurs, setErreurs] = React.useState<Erreurs>({});
   const [envoi, setEnvoi] = React.useState(false);
@@ -125,23 +113,15 @@ export function FormulaireInvitation() {
     emailSent: boolean;
   } | null>(null);
   const lanceRef = React.useRef(false);
+  const { confirmer, dialogue } = useConfirmationRole("user.invite");
 
   const charger = React.useCallback(async () => {
     setEtat({ phase: "chargement" });
-    const resultatRoles = await chargerRoles();
-    if (resultatRoles.ok) {
-      setEtat({ phase: "pret", roles: resultatRoles.roles });
-      return;
-    }
-    if (resultatRoles.expiree) {
-      setEtat({ phase: "expiree" });
-      return;
-    }
-    if (resultatRoles.interdit) {
-      setEtat({ phase: "interdit" });
-      return;
-    }
-    setEtat({ phase: "panne", requestId: resultatRoles.requestId });
+    const chargees = await chargerOptionsRole();
+    if (chargees.ok) setEtat({ phase: "pret", roles: chargees.options });
+    else if (chargees.code === "SESSION_INVALID") setEtat({ phase: "expiree" });
+    else if (chargees.code === "FORBIDDEN") setEtat({ phase: "interdit" });
+    else setEtat({ phase: "panne", requestId: chargees.requestId });
   }, []);
 
   React.useEffect(() => {
@@ -150,9 +130,26 @@ export function FormulaireInvitation() {
     void charger();
   }, [charger]);
 
+  const options = etat.phase === "pret" ? etat.roles : [];
+  const choisis = lignes.map(
+    ({ cle }) => options.find((option) => option.cle === cle) ?? null,
+  );
+  const proposer = usePorteeProposee(choisis);
+  const portees = lignes.map(
+    ({ portee }, rang) => portee ?? proposer(choisis[rang] ?? null),
+  );
+
+  function changerLigne(rang: number, ligne: LigneRole) {
+    setLignes((avant) =>
+      avant.map((autre, place) => (place === rang ? ligne : autre)),
+    );
+    setErreurs(({ email: surEmail }) => ({ email: surEmail }));
+  }
+
   function reinitialiser() {
     setEmail("");
-    setCodeRole("");
+    setNom("");
+    setLignes([LIGNE_VIDE]);
     setDuree("72");
     setErreurs({});
     setResultat(null);
@@ -167,19 +164,31 @@ export function FormulaireInvitation() {
     } else if (!emailValide(email)) {
       prochaines.email = "Saisissez une adresse e-mail valide.";
     }
-    if (codeRole === "") {
-      prochaines.role_code = "Choisissez un rôle pour cette invitation.";
+    const parLigne = choisis.map((role, rang) =>
+      role
+        ? { portee: erreurPortee(portees[rang]!) }
+        : { role: "Choisissez un rôle pour cette invitation." },
+    );
+    if (parLigne.some((ligne) => ligne.role ?? ligne.portee)) {
+      prochaines.roles = parLigne;
     }
     setErreurs(prochaines);
     if (Object.keys(prochaines).length > 0) return;
 
     setEnvoi(true);
     try {
-      const reponse = await creerInvitation({
-        email: email.trim(),
-        role_code: codeRole,
-        expires_in_hours: Number(duree),
-      });
+      const reponse = await confirmer(() =>
+        creerInvitation({
+          email: email.trim(),
+          ...(nom.trim() ? { person_name: nom.trim() } : {}),
+          roles: choisis.flatMap((role, rang) =>
+            role
+              ? [{ role_code: role.code, scopes: ciblesDe(role, portees[rang]!) }]
+              : [],
+          ),
+          expires_in_hours: Number(duree),
+        }),
+      );
       if (reponse.ok) {
         setResultat({
           invitation: reponse.invitation,
@@ -199,9 +208,11 @@ export function FormulaireInvitation() {
 
   if (etat.phase === "chargement") {
     return (
-      <p role="status" className="text-small text-neutral-700">
-        Chargement des rôles disponibles…
-      </p>
+      <SkeletonTable
+        rows={3}
+        columns={1}
+        label="Chargement des rôles disponibles…"
+      />
     );
   }
 
@@ -219,146 +230,86 @@ export function FormulaireInvitation() {
 
   if (etat.phase === "interdit") {
     return (
-      <div
-        role="alert"
-        data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
-        />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Accès non autorisé
-          </p>
-          <p className="text-small text-neutral-700">
-            Vous n&apos;avez pas la permission requise pour inviter des
-            utilisateurs dans cet établissement.
-          </p>
-        </div>
-      </div>
+      <AccesRefuse>
+        Vous n&apos;avez pas la permission requise pour inviter des utilisateurs
+        dans cet établissement.
+      </AccesRefuse>
     );
   }
 
   if (etat.phase === "expiree") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour inviter des utilisateurs.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
+      <SessionExpiree>
+        Connectez-vous à nouveau pour inviter des utilisateurs.
+      </SessionExpiree>
     );
   }
 
   if (resultat) {
     const { invitation, emailSent } = resultat;
+    const noms = choisis.flatMap((role) => role?.name ?? []);
     return (
       <section
-        role="status"
         data-slot="invitation-enregistree"
-        className="flex flex-col gap-4 rounded-md border border-success-600 bg-success-bg px-4 py-4"
+        className="flex animate-page flex-col items-start gap-6"
       >
-        <div className="flex items-start gap-3">
-          <CircleCheck
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-success-600"
-          />
-          <div className="flex flex-1 flex-col gap-2">
-            <p className="text-small font-semibold text-neutral-950">
-              Invitation enregistrée
+        <Alerte
+          ton={emailSent ? "succes" : "attention"}
+          titre="Invitation enregistrée"
+        >
+          {emailSent ? (
+            <p>
+              Un e-mail contenant le lien d&apos;activation a été envoyé à{" "}
+              <span className="font-semibold text-texte-1">
+                {invitation.email}
+              </span>
+              . Le lien est valable jusqu&apos;au{" "}
+              {formatDate(invitation.expires_at)} à{" "}
+              {formatTime(invitation.expires_at)} pour{" "}
+              {noms.length > 1 ? "les rôles" : "le rôle"}{" "}
+              <span className="font-semibold text-texte-1">
+                {noms.join(", ") || invitation.role_code}
+              </span>
+              .
             </p>
-            {emailSent ? (
-              <p className="text-small text-neutral-950">
-                Un e-mail contenant le lien d&apos;activation a été envoyé à{" "}
-                <span className="font-medium">{invitation.email}</span>. Le lien
-                est valable jusqu&apos;au {formatDate(invitation.expires_at)} à{" "}
-                {formatTime(invitation.expires_at)} pour le rôle{" "}
-                <code>{invitation.role_code}</code>.
-              </p>
-            ) : (
-              <p
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-warning-600 bg-warning-bg px-3 py-2 text-small text-warning-600"
-              >
-                <CircleAlert
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0"
-                />
-                <span>
-                  L&apos;invitation a été enregistrée pour {invitation.email},
-                  mais l&apos;e-mail n&apos;a pas pu être envoyé. Vous pouvez
-                  réessayer en créant une nouvelle invitation pour cette
-                  adresse ; la précédente sera alors remplacée.
-                </span>
-              </p>
-            )}
-            <p className="text-caption text-neutral-700">
-              Le lien d&apos;activation n&apos;est jamais affiché ici : il est
-              transmis uniquement par e-mail. Cette page ne révèle pas si
-              l&apos;adresse correspond déjà à un compte.
+          ) : (
+            <p role="alert">
+              L&apos;invitation a été enregistrée pour {invitation.email}, mais
+              l&apos;e-mail n&apos;a pas pu être envoyé. Renvoyez-la depuis la
+              liste des utilisateurs.
             </p>
-          </div>
-        </div>
+          )}
+        </Alerte>
+        <p className="text-small text-texte-2">
+          Le lien d&apos;activation n&apos;est jamais affiché ici : il est
+          transmis uniquement par e-mail. Cette page ne révèle pas si
+          l&apos;adresse correspond déjà à un compte.
+        </p>
         <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={reinitialiser}
-          >
-            <UserPlus aria-hidden="true" className="size-4" />
-            Inviter un autre utilisateur
-          </Button>
           <Button
             type="button"
             onClick={() => naviguerVers("/administration/utilisateurs")}
           >
             Retour à la liste des utilisateurs
           </Button>
+          <Button type="button" variant="secondary" onClick={reinitialiser}>
+            <UserPlus aria-hidden="true" className="size-4.5" />
+            Inviter un autre utilisateur
+          </Button>
         </div>
       </section>
     );
   }
 
-  const { roles } = etat;
-  const roleChoisi = roles.find((role) => role.code === codeRole) ?? null;
+  const secondFacteur = choisis.some((role) => role?.secondFacteur);
+  const ouverts = [
+    ...new Set(choisis.flatMap((role) => role?.permissions ?? [])),
+  ].filter(aUnEffet);
   const dureeChoisie =
     DUREES.find((option) => option.valeur === duree) ?? DUREES[1];
 
   return (
     <div className="flex flex-col gap-5">
-      <div>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => naviguerVers("/administration/utilisateurs")}
-        >
-          Retour à la liste des utilisateurs
-        </Button>
-      </div>
-
       <form
         noValidate
         onSubmit={(evenement) => {
@@ -390,42 +341,88 @@ export function FormulaireInvitation() {
         </FormField>
 
         <FormField
-          id="invitation-role"
-          label="Rôle"
-          required
-          error={erreurs.role_code}
-          help="Rôle attribué lors de l'acceptation de l'invitation."
+          id="invitation-nom"
+          label="Nom de la personne"
+          optional
+          help="Il la salue dans l'e-mail et la nomme dans vos listes."
         >
-          {(controlProps) => (
-            <Select
-              value={codeRole === "" ? undefined : codeRole}
-              onValueChange={(valeur) => {
-                setCodeRole(valeur);
-                setErreurs((precedent) => ({
-                  ...precedent,
-                  role_code: undefined,
-                  general: undefined,
-                }));
-              }}
-            >
-              <SelectTrigger
-                id={controlProps.id}
-                aria-invalid={controlProps["aria-invalid"]}
-                aria-describedby={controlProps["aria-describedby"]}
-                aria-required={controlProps["aria-required"]}
-              >
-                <SelectValue placeholder="Choisir un rôle" />
-              </SelectTrigger>
-              <SelectContent>
-                {roles.map((role) => (
-                  <SelectItem key={role.code} value={role.code}>
-                    {role.name} ({role.code})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
+          <Input
+            value={nom}
+            maxLength={NOM_MAX}
+            onChange={(evenement) => setNom(evenement.target.value)}
+            autoComplete="off"
+          />
         </FormField>
+
+        {lignes.map((ligne, rang) => {
+          const role = choisis[rang] ?? null;
+          const suffixe = rang === 0 ? "" : `-${rang + 1}`;
+          return (
+            <div key={rang} className="flex flex-col gap-4">
+              <FormField
+                id={`invitation-role${suffixe}`}
+                label={lignes.length > 1 ? `Rôle ${rang + 1}` : "Rôle"}
+                required
+                error={erreurs.roles?.[rang]?.role}
+                help="Attribué quand la personne accepte l'invitation."
+              >
+                {(controlProps) => (
+                  <ChoixRole
+                    {...controlProps}
+                    options={options}
+                    valeur={ligne.cle}
+                    dejaChoisis={lignes.flatMap(({ cle }, place) =>
+                      place === rang ? [] : cle,
+                    )}
+                    surChangement={(cle) =>
+                      changerLigne(rang, { cle, portee: null })
+                    }
+                  />
+                )}
+              </FormField>
+              {role ? (
+                <ChampPortee
+                  id={`invitation-portee${suffixe}`}
+                  role={role}
+                  valeur={portees[rang]!}
+                  surChangement={(portee) =>
+                    changerLigne(rang, { ...ligne, portee })
+                  }
+                  erreur={erreurs.roles?.[rang]?.portee}
+                />
+              ) : null}
+              {lignes.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="-ml-3 self-start"
+                  onClick={() => {
+                    setLignes((avant) =>
+                      avant.filter((_, place) => place !== rang),
+                    );
+                    setErreurs({});
+                  }}
+                >
+                  <UserMinus aria-hidden="true" className="size-4" />
+                  Enlever ce rôle
+                </Button>
+              ) : null}
+            </div>
+          );
+        })}
+        {lignes.length < ROLES_MAX && choisis.every(Boolean) ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-mt-2 -ml-3 self-start"
+            onClick={() => setLignes((avant) => [...avant, LIGNE_VIDE])}
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            Ajouter un autre rôle
+          </Button>
+        ) : null}
 
         <FormField
           id="invitation-duree"
@@ -457,38 +454,76 @@ export function FormulaireInvitation() {
 
         <section
           aria-labelledby="apercu-invitation-titre"
-          className="flex flex-col gap-2 rounded-md border border-neutral-200 bg-neutral-50 p-4"
+          className="flex flex-col gap-2 rounded-xl bg-structure p-5"
         >
           <h2
             id="apercu-invitation-titre"
-            className="flex items-center gap-2 text-body font-semibold text-neutral-950"
+            className="flex items-center gap-2.5 text-headline font-semibold"
           >
-            <Mail aria-hidden="true" className="size-5 shrink-0" />
+            <Mail
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="size-5 shrink-0"
+            />
             Aperçu de l&apos;invitation
           </h2>
-          <dl className="flex flex-col gap-1 text-caption text-neutral-700">
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Destinataire :</dt>
-              <dd className="break-words">{email.trim() || "—"}</dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Rôle :</dt>
-              <dd>
-                {roleChoisi
-                  ? `${roleChoisi.name} (${roleChoisi.code})`
-                  : "—"}
-              </dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Portée :</dt>
-              <dd>{roleChoisi ? roleChoisi.portee : "—"}</dd>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <dt className="font-medium text-neutral-950">Validité :</dt>
-              <dd>{dureeChoisie.libelle}</dd>
-            </div>
-          </dl>
-          <p className="text-caption text-neutral-700">
+          <ListeDefinitions
+            elements={[
+              {
+                libelle: "Destinataire",
+                valeur: email.trim() || <EnAttente>À saisir</EnAttente>,
+              },
+              {
+                libelle: "Rôle",
+                valeur: choisis.some(Boolean) ? (
+                  <ul className="flex flex-col gap-1">
+                    {choisis.map((role, rang) =>
+                      role ? (
+                        <li key={role.cle}>
+                          {role.name} :{" "}
+                          {erreurPortee(portees[rang]!) ? (
+                            <EnAttente>portée à choisir</EnAttente>
+                          ) : (
+                            <PorteeNommee
+                              scopes={ciblesDe(role, portees[rang]!)}
+                            />
+                          )}
+                        </li>
+                      ) : null,
+                    )}
+                  </ul>
+                ) : (
+                  <EnAttente>À choisir</EnAttente>
+                ),
+              },
+              ...(secondFacteur
+                ? [
+                    {
+                      libelle: "À la connexion",
+                      valeur: <MarqueSecondFacteur />,
+                    },
+                  ]
+                : []),
+              ...(choisis.some(Boolean)
+                ? [
+                    {
+                      libelle: "Ce qu'il ouvre",
+                      valeur:
+                        ouverts.length > 0 ? (
+                          <DomainesDuRole
+                            permissions={ouverts}
+                            libelle="Domaines ouverts par cette invitation"
+                          />
+                        ) : (
+                          "Aucune permission implicite."
+                        ),
+                    },
+                  ]
+                : []),
+              { libelle: "Validité", valeur: dureeChoisie.libelle },
+            ]}
+          />
+          <p className="text-caption text-texte-2">
             Par sécurité, cette page ne révèle jamais si l&apos;adresse
             correspond déjà à un compte : la réponse est identique dans tous
             les cas. Le lien d&apos;activation n&apos;est transmis que par
@@ -497,29 +532,30 @@ export function FormulaireInvitation() {
         </section>
 
         {erreurs.general ? (
-          <p
-            role="alert"
-            className="flex items-start gap-2 rounded-md border border-danger-600 bg-danger-bg px-3 py-2 text-small text-danger-600"
-          >
-            <CircleAlert
-              aria-hidden="true"
-              className="mt-0.5 size-4 shrink-0"
-            />
-            <span>{erreurs.general}</span>
-          </p>
+          <Alerte ton="danger" titre={erreurs.general} />
         ) : null}
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap gap-2">
           <Button
             type="submit"
+            size="lg"
             loading={envoi}
             loadingText="Envoi de l'invitation…"
           >
-            <UserPlus aria-hidden="true" className="size-4" />
+            <Send aria-hidden="true" className="size-4.5" />
             Envoyer l&apos;invitation
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="lg"
+            onClick={() => naviguerVers("/administration/utilisateurs")}
+          >
+            Retour à la liste des utilisateurs
           </Button>
         </div>
       </form>
+      {dialogue}
     </div>
   );
 }

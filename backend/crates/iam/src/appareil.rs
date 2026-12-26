@@ -44,22 +44,13 @@ pub fn normaliser_agent(brut: Option<&str>) -> Option<String> {
     }
 }
 
-/// Extrait l'adresse IP cliente depuis `X-Forwarded-For` (première entrée
-/// valide de la liste séparée par des virgules) ou, à défaut, `X-Real-IP`.
-/// Toute valeur qui n'est pas une adresse IPv4/IPv6 valide est ignorée.
-pub fn extraire_ip_client(
-    x_forwarded_for: Option<&str>,
-    x_real_ip: Option<&str>,
-) -> Option<String> {
-    let depuis_xff = x_forwarded_for.and_then(|valeur| {
-        valeur
-            .split(',')
-            .map(str::trim)
-            .find_map(|element| element.parse::<IpAddr>().ok())
-    });
-    depuis_xff
-        .or_else(|| x_real_ip.and_then(|valeur| valeur.trim().parse::<IpAddr>().ok()))
-        .map(|adresse| adresse.to_string())
+/// Adresse du visiteur lue dans `X-Forwarded-For`. Chaque mandataire y ajoute à
+/// droite l'adresse de celui qui l'appelle : derrière `mandataires` serveurs de
+/// confiance, celle du visiteur est donc à ce rang depuis la droite. Aucune autre
+/// n'est attestée, aucune autre n'est lue.
+pub fn extraire_ip_client(x_forwarded_for: &str, mandataires: usize) -> Option<IpAddr> {
+    let rang = mandataires.checked_sub(1)?;
+    x_forwarded_for.rsplit(',').nth(rang)?.trim().parse().ok()
 }
 
 /// Libellé court et lisible de l'appareil, dérivé de l'agent utilisateur
@@ -71,7 +62,10 @@ pub fn libelle_appareil(agent: Option<&str>) -> String {
     };
     let minuscule = agent.to_ascii_lowercase();
 
-    let navigateur = if minuscule.contains("edg/") || minuscule.contains("edgios") {
+    let navigateur = if minuscule.starts_with("saasetablissement/") {
+        // Agent des applications natives Android et iOS du produit.
+        "Application"
+    } else if minuscule.contains("edg/") || minuscule.contains("edgios") {
         "Edge"
     } else if minuscule.contains("opr/") || minuscule.contains("opera") {
         "Opera"
@@ -138,28 +132,25 @@ mod tests {
     }
 
     #[test]
-    fn l_adresse_ip_est_validee_et_extraite_du_proxy() {
-        assert_eq!(
-            extraire_ip_client(Some("203.0.113.7, 10.0.0.1"), None),
-            Some("203.0.113.7".to_string())
-        );
-        assert_eq!(
-            extraire_ip_client(Some("hote-inconnu, 198.51.100.23"), None),
-            Some("198.51.100.23".to_string())
-        );
-        assert_eq!(
-            extraire_ip_client(None, Some("192.0.2.50")),
-            Some("192.0.2.50".to_string())
-        );
-        assert_eq!(
-            extraire_ip_client(Some("2001:db8::1"), None),
-            Some("2001:db8::1".to_string())
-        );
-        assert_eq!(
-            extraire_ip_client(Some("pas-une-ip"), Some("aussi-invalide")),
-            None
-        );
-        assert_eq!(extraire_ip_client(None, None), None);
+    fn l_adresse_du_visiteur_est_au_rang_du_dernier_mandataire_de_confiance() {
+        let chaine = "192.0.2.50, 2001:db8::1,198.51.100.23 , 10.0.0.1";
+        for (mandataires, attendue) in [
+            (0, None),
+            (1, Some("10.0.0.1")),
+            (2, Some("198.51.100.23")),
+            (3, Some("2001:db8::1")),
+            (4, Some("192.0.2.50")),
+            (5, None),
+        ] {
+            assert_eq!(
+                extraire_ip_client(chaine, mandataires),
+                attendue.map(|adresse| adresse.parse().expect("adresse")),
+                "{mandataires} mandataire(s)"
+            );
+        }
+        // Une valeur illisible à ce rang n'est pas remplacée par sa voisine.
+        assert_eq!(extraire_ip_client("198.51.100.23, inconnue", 1), None);
+        assert_eq!(extraire_ip_client("", 1), None);
     }
 
     #[test]
@@ -195,5 +186,19 @@ mod tests {
         assert_eq!(libelle_appareil(Some("agent-exotique/1.0")), "Navigateur");
         assert_eq!(libelle_appareil(None), "Appareil inconnu");
         assert_eq!(libelle_appareil(Some("   ")), "Appareil inconnu");
+    }
+
+    #[test]
+    fn les_applications_natives_sont_reconnues() {
+        assert_eq!(
+            libelle_appareil(Some(
+                "SaasEtablissement/0.2.0 (Android 14; samsung SM-A135F)"
+            )),
+            "Application · Android"
+        );
+        assert_eq!(
+            libelle_appareil(Some("SaasEtablissement/0.2.0 (iOS 18.1; iPhone15,2)")),
+            "Application · iOS"
+        );
     }
 }

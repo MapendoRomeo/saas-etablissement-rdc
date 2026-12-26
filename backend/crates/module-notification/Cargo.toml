@@ -1,0 +1,36 @@
+[package]
+name = "module-notification"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+# Client SMTP bloquant, TLS par rustls (ring et racines webpki, comme sqlx).
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "hostname", "pool", "smtp-transport", "rustls-tls"] }
+# Firebase et Apple (`push`), avec le même TLS. Apple n'accepte que HTTP/2.
+reqwest = { version = "0.12.28", default-features = false, features = ["http2", "rustls-tls-webpki-roots"] }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socle.workspace = true
+sqlx.workspace = true
+tenant-db.workspace = true
+kernel.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# Faux serveur d'Apple des tests, en HTTP/2 comme le vrai.
+axum = { workspace = true, features = ["http2"] }
+socle = { workspace = true, features = ["banc-essai"] }
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[[test]]
+name = "api"
+path = "tests/api/main.rs"

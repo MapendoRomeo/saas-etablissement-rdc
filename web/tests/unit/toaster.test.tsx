@@ -32,6 +32,30 @@ describe("Toaster — notifications", () => {
     ).toBeInTheDocument();
   });
 
+  it("montre où est le focus, autour de la notification et sur ses boutons", async () => {
+    render(<Toaster />);
+
+    act(() => {
+      toast("Salle archivée.", {
+        action: { label: "Annuler", onClick: () => {} },
+      });
+    });
+
+    // Autour de la capsule : la page, où la sarcelle se voit.
+    const notification = (await screen.findByText("Salle archivée.")).closest("li");
+    expect(notification).toHaveClass(
+      "focus-visible:outline-3!",
+      "focus-visible:outline-action!",
+    );
+    // Dedans : l'encre, où elle ne donnerait que 2,1 pour 1.
+    for (const nom of ["Annuler", "Fermer la notification"]) {
+      expect(screen.getByRole("button", { name: nom })).toHaveClass(
+        "focus-visible:outline-3!",
+        "focus-visible:outline-sur-encre!",
+      );
+    }
+  });
+
   it("permet de fermer manuellement une notification", async () => {
     const user = userEvent.setup();
     render(<Toaster />);

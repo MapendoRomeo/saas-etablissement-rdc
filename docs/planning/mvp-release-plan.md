@@ -94,8 +94,11 @@ Sont explicitement hors du MVP :
   fiscales, l'export comptable et les rapports personnalisés ;
 - l'intégration automatisée à un fournisseur de paiement ou de mobile money ;
 - la télé-déclaration fiscale et sociale ;
-- l'inscription libre-service d'un établissement et le tableau de bord éditeur
-  avancé ;
+- l'ouverture d'un établissement sans l'accord de la plateforme (`US-05-07`) et le
+  tableau de bord éditeur avancé. La **demande** d'inscription, elle, est dans la
+  première version (`FR-SAAS-001` à `FR-SAAS-003`, P0) : une école la dépose seule, la
+  plateforme l'accepte, la met en attente ou la refuse (décision « Une école demande
+  elle-même son inscription », `docs/architecture/decisions-refonte.md`) ;
 - la gestion complète de l'Examen d'État (les exports restent disponibles) ;
 - la consolidation de groupes d'établissements, l'API publique, la marketplace et
   l'analytique avancée ;
@@ -715,7 +718,7 @@ de bulletin ou nouvelle version `RDC-REF-Vx` ; aucune régression P0.
 
 | Domaine | Stories |
 |---|---|
-| Inscriptions libre-service | `US-05-07` |
+| Ouverture d'une école sans accord de la plateforme | `US-05-07` |
 | Centres de coût | `US-13-13` |
 | Rapports personnalisés | `US-17-07` |
 | Bibliothèque | `US-24-01`, `US-24-02`, `US-24-03`, `US-24-04` |

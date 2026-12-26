@@ -48,31 +48,34 @@ export type ConfirmDialogProps = {
   className?: string;
 };
 
-export function ConfirmDialog({
-  open,
-  onOpenChange,
-  title,
-  description,
-  confirmLabel,
-  cancelLabel = "Annuler",
-  variant = "primary",
-  loading = false,
-  loadingLabel,
-  confirmationText,
-  confirmationLabel,
-  confirmationPlaceholder,
-  error,
-  onConfirm,
-  className,
-}: ConfirmDialogProps) {
+export function ConfirmDialog(props: ConfirmDialogProps) {
+  const { open, onOpenChange, onConfirm } = props;
   const inputId = React.useId();
   const [typedValue, setTypedValue] = React.useState("");
   const [previousOpen, setPreviousOpen] = React.useState(open);
+  // À la fermeture, l'écran a déjà oublié sa cible : garder le dernier contenu
+  // évite de lire « Encaisser 0 CDF ? » pendant l'animation de sortie.
+  const [dernier, setDernier] = React.useState(props);
+  if (open && dernier !== props) setDernier(props);
+  const {
+    title,
+    description,
+    confirmLabel,
+    cancelLabel = "Annuler",
+    variant = "primary",
+    loading = false,
+    loadingLabel,
+    confirmationText,
+    confirmationLabel,
+    confirmationPlaceholder,
+    error,
+    className,
+  } = open ? props : dernier;
 
-  // Réinitialise la saisie à la fermeture (motif React d'ajustement d'état).
+  // Réinitialise la saisie à l'ouverture (motif React d'ajustement d'état).
   if (previousOpen !== open) {
     setPreviousOpen(open);
-    if (!open && typedValue !== "") {
+    if (open && typedValue !== "") {
       setTypedValue("");
     }
   }
@@ -85,7 +88,7 @@ export function ConfirmDialog({
   const confirmDisabled = loading || !confirmationMatches;
 
   function handleOpenChange(nextOpen: boolean) {
-    if (!nextOpen && loading) return;
+    if (!nextOpen && props.loading) return;
     onOpenChange(nextOpen);
   }
 
@@ -95,7 +98,7 @@ export function ConfirmDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div className="flex flex-col gap-2 text-small text-neutral-700">
+            <div className="flex flex-col gap-2 text-small text-texte-2">
               {description}
             </div>
           </AlertDialogDescription>
@@ -122,7 +125,7 @@ export function ConfirmDialog({
         {error ? (
           <p
             role="alert"
-            className="flex items-start gap-2 rounded-md bg-danger-bg px-3 py-2 text-small text-danger-600"
+            className="flex items-start gap-2.5 rounded-lg bg-danger-fond px-4 py-3 text-small text-danger"
           >
             <CircleAlert
               aria-hidden="true"

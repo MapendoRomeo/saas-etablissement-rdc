@@ -5,36 +5,39 @@
  * (`POST /api/v1/auth/logout` avec le jeton `Bearer` du cookie `saas_access`)
  * puis purge systématiquement les cookies `HttpOnly` de session
  * (`Max-Age=0`, mêmes chemins) et répond `200 { deconnecte: true }` sans cache.
+ * Après quinze minutes, seul `saas_refresh` reste : la session est prolongée le
+ * temps de la fermer, sinon elle resterait ouverte trente jours côté serveur.
  * L'échec d'appel à l'API n'empêche jamais la purge des cookies côté
  * navigateur ; la révocation serveur reste idempotente.
  */
 
+import { appelerApi } from "@/lib/auth/appel-api";
 import {
   COOKIE_ACCES,
-  baseApi,
-  cookiesEffacement,
+  cookiesDeconnexion,
   lireCookie,
   reponseJson,
 } from "@/lib/auth/bff-session";
+import {
+  lireJetonRafraichissement,
+  rafraichirSession,
+} from "@/lib/auth/rafraichissement";
 
-const DELAI_IMPLICITE_MS = 5_000;
+const DELAI_MS = 5_000;
 
 export async function POST(request: Request): Promise<Response> {
-  const accessToken = lireCookie(request, COOKIE_ACCES);
+  let accessToken = lireCookie(request, COOKIE_ACCES);
+  const jeton = lireJetonRafraichissement(request);
+  if (!accessToken && jeton) {
+    const prolongation = await rafraichirSession(request, jeton);
+    if (prolongation.ok) accessToken = prolongation.jetons.access_token;
+  }
   if (accessToken) {
     try {
-      const signal =
-        typeof AbortSignal.timeout === "function"
-          ? AbortSignal.timeout(DELAI_IMPLICITE_MS)
-          : undefined;
-      await fetch(`${baseApi()}/api/v1/auth/logout`, {
+      await appelerApi(request, "/api/v1/auth/logout", {
         method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        cache: "no-store",
-        signal,
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(DELAI_MS),
       });
     } catch {
       // Révocation serveur best-effort : les cookies sont purgés quoi qu'il
@@ -42,5 +45,5 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  return reponseJson(200, { deconnecte: true }, cookiesEffacement());
+  return reponseJson(200, { deconnecte: true }, cookiesDeconnexion());
 }

@@ -1,40 +1,79 @@
 "use client";
 
 import * as React from "react";
-import { Building2, CircleAlert, CircleCheck, Plus } from "lucide-react";
+import Link from "next/link";
+import { ChevronDown, Plus } from "lucide-react";
+import { Alerte } from "@/components/patterns/alerte";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { RelectureEchouee } from "@/components/patterns/etat-lecture";
+import { Initiales } from "@/components/patterns/initiales";
+import {
+  ChampRechercheListe,
+  MenuFiltre,
+  useListe,
+  type FiltreListe,
+} from "@/components/patterns/liste";
+import { EntetePage } from "@/components/patterns/page";
+import { SkeletonTable } from "@/components/patterns/skeleton-table";
+import { MenuTri } from "@/components/patterns/tableau";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  ROUTE_BFF_TENANTS,
   changerStatutTenant,
-  listerTenants,
   type EtablissementPlateforme,
+  type StatutTenant,
   type TransitionTenant,
 } from "@/lib/api/plateforme";
 import { formatDate, formatTime } from "@/lib/format";
 import { naviguerVers } from "@/lib/navigation";
+import { Pagination } from "@/features/compte/pagination";
+import {
+  RenvoiInvitation,
+  peutRenvoyer,
+  phraseInvitation,
+} from "@/features/plateforme/invitation-administrateur";
 import {
   libelleStatutTenant,
   messageErreurCycleVie,
 } from "@/features/plateforme/messages-plateforme";
+import { StatutEcole } from "@/features/plateforme/statut-ecole";
 
 /**
  * Liste des établissements et pilotage de leur cycle de vie (US-05-02,
  * FR-SAAS-004, FR-SAAS-005, UX-PLT-04).
  *
- * L'administrateur de plateforme consulte statut, domaine et dates de chaque
- * établissement puis applique une transition motivée (`activate`, `suspend`,
+ * L'administrateur de plateforme cherche un établissement par nom, code ou
+ * domaine, consulte statut, domaine et dates, puis applique une transition
+ * motivée (`activate`, `suspend`,
  * `reactivate`, `archive`) : le motif est obligatoire (5 à 500 caractères) et
  * chaque changement est audité. Une suspension ou un archivage indique le
  * nombre de sessions actives révoquées. L'archivage est un état terminal qui
- * interdit toute écriture sans supprimer les données.
+ * interdit toute écriture sans supprimer les données. Tant qu'un établissement n'a
+ * pas de propriétaire, l'invitation du premier administrateur se renvoie d'ici.
  */
 
-type EtatEcran =
-  | "chargement"
-  | "pret"
-  | "expiree"
-  | "interdit"
-  | "indisponible";
+/** Les seuls états où l'application place une école ; un impayé se lit sur l'abonnement. */
+const STATUTS: readonly StatutTenant[] = [
+  "configuration",
+  "active",
+  "suspended",
+  "archived",
+];
+
+const FILTRE_STATUT: FiltreListe = {
+  cle: "status",
+  libelle: "Statut",
+  options: STATUTS.map((valeur) => ({
+    valeur,
+    libelle: libelleStatutTenant(valeur),
+  })),
+};
+
+const TRIS = [
+  { cle: "name", titre: "Nom", triable: true },
+  { cle: "created_at", titre: "Date de création", triable: true },
+];
 
 type ActionDisponible = {
   transition: TransitionTenant;
@@ -78,7 +117,21 @@ function libelleTransition(transition: TransitionTenant): string {
   }
 }
 
-function CarteEtablissement({
+/** Dates du cycle de vie, de la plus récente à la création. */
+function historiqueDe(tenant: EtablissementPlateforme): string {
+  const le = (texte: string, date: string) =>
+    `${texte} le ${formatDate(date)} à ${formatTime(date)}`;
+  return [
+    tenant.archived_at && le("Archivé", tenant.archived_at),
+    tenant.suspended_at && le("Suspendu", tenant.suspended_at),
+    tenant.activated_at && le("Activé", tenant.activated_at),
+    le("Créé", tenant.created_at),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function LigneEtablissement({
   tenant,
   onMiseAJour,
   onSessionExpiree,
@@ -131,7 +184,10 @@ function CarteEtablissement({
           `${libelleTransition(transitionEffective)} : l'établissement est désormais « ${libelleStatutTenant(reponse.tenant.status)} ».${sessions}`,
         );
         setMotif("");
-        onMiseAJour(reponse.tenant);
+        onMiseAJour({
+          ...reponse.tenant,
+          first_invitation: tenant.first_invitation,
+        });
         return;
       }
       if (reponse.code === "SESSION_INVALID") {
@@ -144,142 +200,129 @@ function CarteEtablissement({
     }
   }
 
+  const premiere = tenant.first_invitation;
+  const invitation = premiere ? phraseInvitation(premiere) : null;
   const inputId = `motif-${tenant.id}`;
   const selectId = `transition-${tenant.id}`;
 
   return (
     <article
       data-slot="etablissement"
-      className="flex flex-col gap-4 rounded-md border border-neutral-200 bg-surface p-5 shadow-elevation-1"
+      className="relative flex flex-col gap-3 border-b border-separateur py-5 last:border-b-0 md:gap-0"
     >
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <Building2
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-neutral-700"
-          />
-          <div className="flex flex-col gap-1">
-            <h2 className="text-subheading font-semibold text-neutral-950">
-              {tenant.name}
+      {/* À partir de 768 px, « Changer l'état » se place au bout de la ligne. */}
+      <header className="flex items-start gap-4 md:pr-42">
+        <Initiales nom={tenant.name} className="mt-0.5" />
+        <div className="flex min-w-0 flex-1 flex-col gap-x-4 gap-y-1.5 md:flex-row md:justify-between">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <h2 className="text-headline font-semibold break-words text-texte-1">
+              <Link
+                href={`/plateforme/etablissements/${tenant.id}`}
+                className="underline-offset-4 hover:underline"
+              >
+                {tenant.name}
+              </Link>
             </h2>
-            <p className="text-caption text-neutral-700">
+            <p className="text-small break-words text-texte-2">
               {tenant.code}
               {tenant.domain ? ` · ${tenant.domain}` : ""}
             </p>
+            <p className="text-caption text-texte-3">{historiqueDe(tenant)}</p>
+            {invitation ? (
+              <p
+                className={
+                  premiere?.status === "expired" && !premiere.owner_active
+                    ? "text-caption font-semibold text-alerte"
+                    : "text-caption text-texte-3"
+                }
+              >
+                {invitation}
+              </p>
+            ) : null}
           </div>
+          <span
+            data-slot="statut-tenant"
+            className="shrink-0 text-small md:pt-2"
+          >
+            <StatutEcole statut={tenant.status} />
+          </span>
         </div>
-        <span
-          data-slot="statut-tenant"
-          className="rounded-sm border border-neutral-300 bg-neutral-100 px-2 py-1 text-caption font-medium text-neutral-950"
-        >
-          {libelleStatutTenant(tenant.status)}
-        </span>
       </header>
 
-      <dl className="grid grid-cols-1 gap-2 text-small text-neutral-700 sm:grid-cols-2">
-        <div>
-          <dt className="font-medium text-neutral-950">Créé le</dt>
-          <dd>
-            {formatDate(tenant.created_at)} à {formatTime(tenant.created_at)}
-          </dd>
-        </div>
-        {tenant.activated_at ? (
-          <div>
-            <dt className="font-medium text-neutral-950">Activé le</dt>
-            <dd>
-              {formatDate(tenant.activated_at)} à {formatTime(tenant.activated_at)}
-            </dd>
-          </div>
-        ) : null}
-        {tenant.suspended_at ? (
-          <div>
-            <dt className="font-medium text-neutral-950">Suspendu le</dt>
-            <dd>
-              {formatDate(tenant.suspended_at)} à {formatTime(tenant.suspended_at)}
-            </dd>
-          </div>
-        ) : null}
-        {tenant.archived_at ? (
-          <div>
-            <dt className="font-medium text-neutral-950">Archivé le</dt>
-            <dd>
-              {formatDate(tenant.archived_at)} à {formatTime(tenant.archived_at)}
-            </dd>
-          </div>
-        ) : null}
-      </dl>
-
-      {actions.length > 0 ? (
-        <form className="flex flex-col gap-3" onSubmit={soumettre} noValidate>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={selectId}
-              className="text-small font-medium text-neutral-950"
-            >
-              Transition pour {tenant.name}
-            </label>
-            <select
-              id={selectId}
-              value={transitionEffective}
-              onChange={(evenement) =>
-                setTransition(evenement.target.value as TransitionTenant)
+      {peutRenvoyer(tenant) ? (
+        <details className="pl-13">
+          <summary className="inline-flex min-h-11 cursor-pointer items-center text-small font-semibold text-action underline-offset-4 hover:underline md:min-h-9">
+            Renvoyer l&apos;invitation
+          </summary>
+          <div className="pt-3 pb-4">
+            <RenvoiInvitation
+              tenantId={tenant.id}
+              nom={tenant.name}
+              email={premiere?.email ?? ""}
+              surRenvoi={(renvoyee) =>
+                onMiseAJour({ ...tenant, first_invitation: renvoyee })
               }
-              className="h-10 rounded-sm border border-neutral-300 bg-surface px-3 text-small text-neutral-950"
-            >
-              {actions.map((action) => (
-                <option key={action.transition} value={action.transition}>
-                  {action.libelle}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={inputId}
-              className="text-small font-medium text-neutral-950"
-            >
-              Motif du changement d&apos;état ({tenant.name})
-            </label>
-            <Input
-              id={inputId}
-              value={motif}
-              onChange={(evenement) => setMotif(evenement.target.value)}
-              maxLength={500}
-              placeholder="Ex. Suspension pour impayés"
             />
           </div>
-          {erreur ? (
-            <div
-              role="alert"
-              data-slot="erreur-cycle-vie"
-              className="flex items-start gap-2 rounded-sm border border-danger-600 bg-danger-bg px-3 py-2 text-small text-neutral-950"
-            >
-              <CircleAlert
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-danger-600"
-              />
-              <span>{erreur}</span>
+        </details>
+      ) : null}
+
+      {actions.length > 0 ? (
+        <details className="group/etat pl-13">
+          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center rounded-full bg-survol px-4.5 text-small font-semibold text-texte-1 transition-colors select-none group-open/etat:bg-selection hover:bg-selection md:absolute md:top-5 md:right-0 md:min-h-9 [&::-webkit-details-marker]:hidden">
+            Changer l&apos;état
+          </summary>
+          <form
+            className="flex max-w-formulaire flex-col gap-4 pt-4"
+            onSubmit={soumettre}
+            noValidate
+          >
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={selectId} className="text-small font-semibold">
+                Transition pour {tenant.name}
+              </label>
+              <span className="relative flex">
+                <select
+                  id={selectId}
+                  value={transitionEffective}
+                  onChange={(evenement) =>
+                    setTransition(evenement.target.value as TransitionTenant)
+                  }
+                  className="h-11 w-full appearance-none rounded-md border border-bordure-champ bg-fond pr-10 pl-3.5 text-body text-texte-1"
+                >
+                  {actions.map((action) => (
+                    <option key={action.transition} value={action.transition}>
+                      {action.libelle}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 right-3.5 size-4.5 -translate-y-1/2 text-texte-3"
+                />
+              </span>
             </div>
-          ) : null}
-          {succes ? (
-            <div
-              role="status"
-              data-slot="succes-cycle-vie"
-              className="flex items-start gap-2 rounded-sm border border-success-600 bg-success-bg px-3 py-2 text-small text-neutral-950"
-            >
-              <CircleCheck
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-success-600"
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={inputId} className="text-small font-semibold">
+                Motif du changement d&apos;état ({tenant.name})
+              </label>
+              <Input
+                id={inputId}
+                value={motif}
+                onChange={(evenement) => setMotif(evenement.target.value)}
+                maxLength={500}
+                placeholder="Ex. Suspension pour impayés"
               />
-              <span>{succes}</span>
             </div>
-          ) : null}
-          <Button type="submit" disabled={envoi} className="self-start">
-            {envoi ? "Enregistrement…" : "Appliquer la transition"}
-          </Button>
-        </form>
+            {erreur ? <Alerte ton="danger" titre={erreur} /> : null}
+            {succes ? <Alerte ton="succes" titre={succes} /> : null}
+            <Button type="submit" disabled={envoi} className="self-start">
+              {envoi ? "Enregistrement…" : "Appliquer la transition"}
+            </Button>
+          </form>
+        </details>
       ) : (
-        <p className="text-small text-neutral-700">
+        <p className="max-w-texte text-small text-texte-2 pl-13 md:pt-3">
           Établissement archivé : les écritures sont interdites et les données
           sont conservées selon la politique de rétention. Aucune transition
           n&apos;est possible depuis cet état.
@@ -290,181 +333,170 @@ function CarteEtablissement({
 }
 
 export function ListeEtablissements() {
-  const [etat, setEtat] = React.useState<EtatEcran>("chargement");
-  const [tenants, setTenants] = React.useState<EtablissementPlateforme[]>([]);
-  const [erreurChargement, setErreurChargement] = React.useState<string | null>(
-    null,
+  const liste = useListe<EtablissementPlateforme>(ROUTE_BFF_TENANTS, {
+    filtres: ["status"],
+  });
+  const { lecture, modifier } = liste;
+  const [sessionPerdue, setSessionPerdue] = React.useState(false);
+  // Un changement d'état se voit sur sa ligne, avec son message, même si le
+  // filtre en cours ne la retiendrait plus.
+  const [modifies, setModifies] = React.useState<
+    Record<string, EtablissementPlateforme>
+  >({});
+  const chercher = React.useCallback(
+    (q: string) => modifier({ q: q || null }),
+    [modifier],
   );
-  const [rechargement, setRechargement] = React.useState(0);
+  const total = lecture.data?.total ?? 0;
+  const tenants = (lecture.data?.items ?? []).map((tenant) => {
+    const modifie = modifies[tenant.id];
+    return modifie && modifie.updated_at >= tenant.updated_at
+      ? modifie
+      : tenant;
+  });
+  // Le zéro d'une recherche qu'on vient d'effacer ne dit rien de la liste entière.
+  const aucunEncore =
+    lecture.data !== undefined &&
+    !lecture.isPlaceholderData &&
+    total === 0 &&
+    !liste.filtree;
+  const trouves = total > 1 ? "trouvés" : "trouvé";
 
-  React.useEffect(() => {
-    let actif = true;
-    (async () => {
-      const reponse = await listerTenants();
-      if (!actif) return;
-      if (reponse.ok) {
-        setTenants(reponse.tenants);
-        setEtat("pret");
-        return;
-      }
-      if (reponse.code === "SESSION_INVALID") {
-        setEtat("expiree");
-        return;
-      }
-      if (reponse.code === "FORBIDDEN") {
-        setEtat("interdit");
-        return;
-      }
-      setErreurChargement(messageErreurCycleVie(reponse.code));
-      setEtat("indisponible");
-    })();
-    return () => {
-      actif = false;
-    };
-  }, [rechargement]);
+  const creer = (
+    <Button
+      type="button"
+      onClick={() => naviguerVers("/plateforme/etablissements/nouveau")}
+    >
+      <Plus aria-hidden="true" className="size-4.5" />
+      Créer un établissement
+    </Button>
+  );
 
-  function mettreAJour(tenantMisAJour: EtablissementPlateforme) {
-    setTenants((courants) =>
-      courants.map((tenant) =>
-        tenant.id === tenantMisAJour.id ? tenantMisAJour : tenant,
-      ),
-    );
-  }
-
-  if (etat === "expiree") {
-    return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="session-expiree"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
+  function contenu() {
+    if (sessionPerdue || lecture.error?.code === "SESSION_INVALID") {
+      return (
+        <Alerte
+          ton="danger"
+          titre="Votre session n'est pas valide."
+          action={
+            <Button type="button" onClick={() => naviguerVers("/connexion")}>
+              Se connecter
+            </Button>
+          }
         >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
-          />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Votre session n&apos;est pas valide.
-            </p>
-            <p className="text-small text-neutral-700">
-              Connectez-vous à nouveau pour gérer les établissements.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          className="w-full"
-          onClick={() => naviguerVers("/connexion")}
-        >
-          Se connecter
-        </Button>
-      </div>
-    );
-  }
+          Connectez-vous à nouveau pour gérer les établissements.
+        </Alerte>
+      );
+    }
 
-  if (etat === "interdit") {
-    return (
-      <div
-        role="alert"
-        data-slot="acces-refuse"
-        className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-      >
-        <CircleAlert
-          aria-hidden="true"
-          className="mt-0.5 size-5 shrink-0 text-danger-600"
+    if (lecture.error?.code === "FORBIDDEN") {
+      return (
+        <Alerte ton="danger" titre="Accès non autorisé">
+          Vous n&apos;avez pas la permission de plateforme requise pour consulter
+          les établissements.
+        </Alerte>
+      );
+    }
+
+    if (lecture.error && !lecture.data) {
+      return (
+        <Alerte
+          ton="danger"
+          titre="Liste indisponible"
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void lecture.refetch()}
+            >
+              Réessayer
+            </Button>
+          }
+        >
+          {messageErreurCycleVie(lecture.error.code)}
+        </Alerte>
+      );
+    }
+
+    if (aucunEncore) {
+      return (
+        <EmptyState
+          title="Aucun établissement n'est encore enregistré sur la plateforme."
+          action={creer}
         />
-        <div className="flex flex-1 flex-col gap-1">
-          <p className="text-small font-semibold text-neutral-950">
-            Accès non autorisé
-          </p>
-          <p className="text-small text-neutral-700">
-            Vous n&apos;avez pas la permission de plateforme requise pour
-            consulter les établissements.
-          </p>
-        </div>
-      </div>
-    );
-  }
+      );
+    }
 
-  if (etat === "indisponible") {
     return (
-      <div className="flex flex-col gap-4">
-        <div
-          role="alert"
-          data-slot="liste-indisponible"
-          className="flex items-start gap-3 rounded-md border border-danger-600 bg-danger-bg px-4 py-4"
-        >
-          <CircleAlert
-            aria-hidden="true"
-            className="mt-0.5 size-5 shrink-0 text-danger-600"
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <ChampRechercheListe
+            valeur={liste.q}
+            surChangement={chercher}
+            invite="Nom, code ou domaine"
           />
-          <div className="flex flex-1 flex-col gap-1">
-            <p className="text-small font-semibold text-neutral-950">
-              Liste indisponible
-            </p>
-            <p className="text-small text-neutral-700">
-              {erreurChargement}
-            </p>
-          </div>
+          <MenuFiltre
+            filtre={FILTRE_STATUT}
+            valeur={liste.valeurs.status ?? ""}
+            surChangement={(status) => modifier({ status })}
+          />
+          <MenuTri
+            colonnes={TRIS}
+            tri={liste.tri}
+            surTri={liste.trier}
+            className="mb-0 md:inline-flex md:min-h-10"
+          />
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          className="self-start"
-          onClick={() => {
-            setEtat("chargement");
-            setErreurChargement(null);
-            setRechargement((valeur) => valeur + 1);
-          }}
-        >
-          Réessayer
-        </Button>
+        <RelectureEchouee lecture={lecture} />
+        {!lecture.data ? (
+          <SkeletonTable rows={4} columns={3} />
+        ) : tenants.length === 0 ? (
+          <EmptyState
+            title="Aucun établissement ne correspond."
+            action={
+              <Button type="button" variant="secondary" onClick={liste.effacer}>
+                Effacer les filtres
+              </Button>
+            }
+          />
+        ) : (
+          <div className="flex flex-col">
+            {tenants.map((tenant) => (
+              <LigneEtablissement
+                key={tenant.id}
+                tenant={tenant}
+                onMiseAJour={(modifie) =>
+                  setModifies((avant) => ({ ...avant, [modifie.id]: modifie }))
+                }
+                onSessionExpiree={() => setSessionPerdue(true)}
+              />
+            ))}
+          </div>
+        )}
+        {lecture.data ? (
+          <Pagination
+            libelle="Pagination des établissements"
+            page={liste.page}
+            pages={Math.ceil(total / liste.parPage)}
+            surPage={(page) => modifier({ page: String(page) })}
+          />
+        ) : null}
       </div>
-    );
-  }
-
-  if (etat === "chargement") {
-    return (
-      <p role="status" className="text-body text-neutral-700">
-        Chargement des établissements…
-      </p>
     );
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-small text-neutral-700">
-          {tenants.length} établissement(s) sur la plateforme.
-        </p>
-        <Button
-          type="button"
-          onClick={() => naviguerVers("/plateforme/etablissements/nouveau")}
-        >
-          <Plus aria-hidden="true" className="size-4" />
-          Créer un établissement
-        </Button>
-      </div>
-      {tenants.length === 0 ? (
-        <p
-          data-slot="liste-vide"
-          className="rounded-md border border-neutral-200 bg-surface p-5 text-small text-neutral-700"
-        >
-          Aucun établissement n&apos;est encore enregistré sur la plateforme.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          {tenants.map((tenant) => (
-            <CarteEtablissement
-              key={tenant.id}
-              tenant={tenant}
-              onMiseAJour={mettreAJour}
-              onSessionExpiree={() => setEtat("expiree")}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+    <>
+      <EntetePage
+        titre="Établissements de la plateforme"
+        precision={
+          total > 0
+            ? `${total} ${liste.filtree ? trouves : "au total"}`
+            : undefined
+        }
+        actions={lecture.data && !aucunEncore ? creer : null}
+      />
+      {contenu()}
+    </>
   );
 }
