@@ -68,6 +68,18 @@ describe("accueil famille", () => {
     expect(chantal).toHaveTextContent("Rien à payer");
   });
 
+  it("compte des cours manqués quand l'école n'appelle que ses cours", async () => {
+    const alerts = { ...ALINE.alerts, absences_30d: 6, absent_lessons_30d: 6 };
+    simulerApi({ "GET /family/children": enfants({ ...ALINE, alerts }) });
+    rendre();
+    expect(
+      await screen.findByRole("link", { name: /^6 cours manqués non justifiés/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("region", { name: "Kabila Aline" })).toHaveTextContent(
+      "6 cours manqués, 1 retard",
+    );
+  });
+
   it("le dit clairement quand rien ne demande d'action", async () => {
     simulerApi({ "GET /family/children": enfants(CHANTAL) });
     rendre();

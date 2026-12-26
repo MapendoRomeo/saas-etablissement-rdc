@@ -53,6 +53,7 @@ import {
 import { SiPermission, usePermissions, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { DocumentsLies } from "@/features/documents/documents-lies";
+import { anneeClose } from "@/features/finance/affichage";
 import {
   DEPENSES,
   DEVISES,
@@ -211,12 +212,14 @@ export function EcranDepenses() {
           {
             cle: "number",
             titre: "Numéro",
+            triable: true,
             rendu: (d) => d.number,
             className: "font-mono",
           },
           {
             cle: "expense_date",
             titre: "Date",
+            triable: true,
             rendu: (d) => formatDate(d.expense_date),
           },
           {
@@ -241,6 +244,7 @@ export function EcranDepenses() {
           {
             cle: "amount_minor",
             titre: "Montant",
+            triable: true,
             alignement: "droite",
             mobile: "valeur",
             rendu: (d) => formatMontant(d.amount_minor, d.currency),
@@ -330,6 +334,11 @@ function ContenuPanneau({
   );
 }
 
+const phraseSoumise = (depense: Depense) =>
+  depense.approvals_required === 2
+    ? "Dépense soumise. Deux personnes doivent l'approuver."
+    : "Dépense soumise à approbation.";
+
 function FicheDepense({
   depense: d,
   surFin,
@@ -340,19 +349,28 @@ function FicheDepense({
   surChoix: (type: "modifier" | "payer" | "refuser" | "contre-passer") => void;
 }) {
   const gerer = usePermissions().peut("expense.manage");
-  const auteur = useSession().user.id === d.created_by?.user_id;
+  const moi = useSession().user.id;
+  const auteur = moi === d.created_by?.user_id;
+  // Au-delà du montant choisi par l'école, deux personnes approuvent.
+  const deuxAccords = d.approvals_required === 2;
+  const premierAccord = d.first_approved_by ?? null;
+  const dejaApprouvee = moi === premierAccord?.user_id;
+  const close = anneeClose(d.year);
   const soumettre = useEcriture<void, Depense>({
     chemin: `/finance/expenses/${d.id}/submit`,
     corps: () => ({}),
     invalide: ["/finance"],
-    succes: "Dépense soumise à approbation.",
+    succes: phraseSoumise,
     apresSucces: surFin,
   });
   const approuver = useEcriture<void, Depense>({
     chemin: `/finance/expenses/${d.id}/approve`,
     corps: () => ({}),
     invalide: ["/finance"],
-    succes: "Dépense approuvée.",
+    succes: (reponse) =>
+      reponse.status === "approved"
+        ? "Dépense approuvée."
+        : "Premier accord enregistré. Une autre personne doit donner le second.",
     apresSucces: surFin,
   });
   const echec = soumettre.error ?? approuver.error;
@@ -393,10 +411,23 @@ function FicheDepense({
             libelle: "Saisie par",
             valeur: personne(d.created_by?.label, d.created_at),
           },
+          ...(premierAccord
+            ? [
+                {
+                  libelle: "Premier accord",
+                  valeur: personne(premierAccord.label, d.first_approved_at ?? null),
+                },
+              ]
+            : []),
           ...(d.decided_at
             ? [
                 {
-                  libelle: d.status === "rejected" ? "Refusée par" : "Approuvée par",
+                  libelle:
+                    d.status === "rejected"
+                      ? "Refusée par"
+                      : deuxAccords
+                        ? "Second accord"
+                        : "Approuvée par",
                   valeur: personne(d.decided_by?.label, d.decided_at),
                 },
               ]
@@ -429,20 +460,46 @@ function FicheDepense({
         ]}
       />
       <DocumentsLies type="expense" id={d.id} libelle={d.number} titre="Pièces" />
-      {gerer && d.status === "submitted" && auteur ? (
-        <Alerte titre="Une autre personne doit approuver cette dépense.">
+      {gerer && close && !["approved", "reversed"].includes(d.status) ? (
+        <Alerte titre={`L'année ${d.year?.name} est clôturée`}>
+          {d.status === "paid"
+            ? "Cette dépense compte dans ses totaux : elle ne se corrige plus."
+            : "Cette dépense ne peut plus être approuvée. Saisissez-la de nouveau dans l'année en cours."}
+        </Alerte>
+      ) : gerer && d.status === "submitted" && auteur ? (
+        <Alerte
+          titre={
+            deuxAccords && !premierAccord
+              ? "Deux autres personnes doivent approuver cette dépense."
+              : "Une autre personne doit approuver cette dépense."
+          }
+        >
           Vous en êtes l&apos;auteur.
+        </Alerte>
+      ) : gerer && d.status === "submitted" && deuxAccords ? (
+        <Alerte
+          titre={
+            dejaApprouvee
+              ? "Une autre personne doit donner le second accord."
+              : "Cette dépense demande l'accord de deux personnes."
+          }
+        >
+          {dejaApprouvee
+            ? "Vous avez donné le premier."
+            : premierAccord
+              ? `Le premier est donné par ${premierAccord.label ?? "une autre personne"} : le vôtre permettra de la payer.`
+              : "Son montant dépasse celui que votre école a choisi."}
         </Alerte>
       ) : null}
       {echec ? <Alerte ton="danger" titre={echec.message} /> : null}
       {gerer ? (
         <div className="flex flex-wrap justify-end gap-2">
-          {auteur && (d.status === "draft" || d.status === "rejected") ? (
+          {!close && auteur && (d.status === "draft" || d.status === "rejected") ? (
             <Button variant="secondary" onClick={() => surChoix("modifier")}>
               Modifier
             </Button>
           ) : null}
-          {auteur && d.status === "draft" ? (
+          {!close && auteur && d.status === "draft" ? (
             <Button
               loading={soumettre.isPending}
               loadingText="Envoi…"
@@ -456,7 +513,7 @@ function FicheDepense({
               Refuser
             </Button>
           ) : null}
-          {!auteur && d.status === "submitted" ? (
+          {!close && !auteur && !dejaApprouvee && d.status === "submitted" ? (
             <Button
               loading={approuver.isPending}
               loadingText="Approbation…"
@@ -468,7 +525,7 @@ function FicheDepense({
           {d.status === "approved" ? (
             <Button onClick={() => surChoix("payer")}>Payer</Button>
           ) : null}
-          {d.status === "paid" ? (
+          {!close && d.status === "paid" ? (
             <Button variant="danger" onClick={() => surChoix("contre-passer")}>
               Corriger par une contre-écriture
             </Button>
@@ -593,7 +650,7 @@ function SaisieDepense({
     invalide: ["/finance"],
     succes: (reponse) =>
       reponse.status === "submitted"
-        ? "Dépense soumise à approbation."
+        ? phraseSoumise(reponse)
         : "Brouillon enregistré.",
     apresSucces: surFin,
   });

@@ -16,6 +16,8 @@ import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { Button } from "@/components/ui/button";
+import { nommerAbsences } from "@/features/attendance/libelles";
+import { JustificatifsDeLEnfant } from "@/features/famille/justificatifs-enfant";
 import {
   Ligne,
   SqueletteLignes,
@@ -27,8 +29,13 @@ import {
   formatJour,
   formatPourcentage,
 } from "@/features/famille/textes";
-import type { Assiduite, StatutPresence } from "@/features/famille/types";
+import type {
+  Assiduite,
+  Enfant,
+  StatutPresence,
+} from "@/features/famille/types";
 import { useLecture } from "@/lib/api/requetes";
+import { usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 const STATUTS: Record<
@@ -67,7 +74,14 @@ function Chiffre({ valeur, libelle }: { valeur: number; libelle: string }) {
   );
 }
 
-function DetailAbsences({ donnees }: { donnees: Assiduite }) {
+function DetailAbsences({
+  donnees,
+  justifiable,
+}: {
+  donnees: Assiduite;
+  /** Le justificatif se dépose plus bas, dans la même rubrique. */
+  justifiable: boolean;
+}) {
   const { summary, records, from } = donnees;
   const [tout, setTout] = React.useState(false);
   const affiches = tout ? records : records.slice(0, PREMIERS);
@@ -92,20 +106,35 @@ function DetailAbsences({ donnees }: { donnees: Assiduite }) {
         <dl className="grid grid-cols-3 gap-4">
           <Chiffre
             valeur={summary.absent}
-            libelle={summary.absent > 1 ? "absences à justifier" : "absence à justifier"}
+            libelle={nommerAbsences(
+              summary.absent,
+              summary.absent_lessons,
+              "à justifier",
+            )}
           />
           <Chiffre
             valeur={summary.justified}
-            libelle={summary.justified > 1 ? "absences justifiées" : "absence justifiée"}
+            libelle={nommerAbsences(
+              summary.justified,
+              summary.justified_lessons,
+              "justifié",
+            )}
           />
           <Chiffre
             valeur={summary.late}
             libelle={summary.late > 1 ? "retards" : "retard"}
           />
         </dl>
-        {summary.absent > 0 ? (
+        {summary.absent > 0 && !justifiable ? (
           <p className="text-body text-texte-2">
             Pour justifier une absence, adressez-vous à l&apos;école.
+          </p>
+        ) : null}
+        {records.some(({ counted }) => !counted) ? (
+          <p className="text-body text-texte-2">
+            Une journée ne compte qu&apos;une fois. Quand l&apos;école a fait
+            l&apos;appel de la journée, les cours manqués ce jour-là se lisent
+            dans la liste, sans s&apos;ajouter au total.
           </p>
         ) : null}
       </div>
@@ -142,28 +171,58 @@ function DetailAbsences({ donnees }: { donnees: Assiduite }) {
   );
 }
 
-export function AbsencesDeLEnfant({ eleveId }: { eleveId: string }) {
+export function AbsencesDeLEnfant({
+  eleveId,
+  enfant,
+}: {
+  eleveId: string;
+  /** Absent tant que la liste des enfants se charge. */
+  enfant: Enfant | undefined;
+}) {
+  const { peut, souscrit } = usePermissions();
+  // Sans classe, il n'y a plus d'absence à justifier.
+  const justificatifs =
+    peut("attendance.read") && souscrit("attendance") && Boolean(enfant?.class);
+  const parent = enfant?.relationship_type !== "self";
   const absences = useLecture<Assiduite>(
     `/family/children/${eleveId}/attendance`,
     { fraicheur: FRAICHEUR },
   );
   return (
-    <EtatLecture
-      lecture={absences}
-      titreErreur="Les absences n'ont pas pu être chargées."
-      chargement={
-        <SqueletteLignes lignes={5} libelle="Chargement des absences…" />
-      }
-      estVide={({ summary }) => summary.total === 0}
-      vide={
-        <EmptyState
-          icon={CalendarCheck}
-          title="Aucun appel n'est encore enregistré cette année."
-          description="Les absences et les retards apparaîtront ici après l'appel."
+    <div className="flex flex-col gap-9">
+      <EtatLecture
+        lecture={absences}
+        titreErreur="Les absences n'ont pas pu être chargées."
+        chargement={
+          <SqueletteLignes lignes={5} libelle="Chargement des absences…" />
+        }
+        estVide={({ summary }) => summary.total === 0}
+        vide={
+          <EmptyState
+            icon={CalendarCheck}
+            title="Aucun appel n'est encore enregistré cette année."
+            description="Les absences et les retards apparaîtront ici après l'appel."
+          />
+        }
+      >
+        {(donnees) => (
+          <DetailAbsences
+            donnees={donnees}
+            justifiable={justificatifs && parent}
+          />
+        )}
+      </EtatLecture>
+      {/* Même sans aucun appel : une absence prévue se justifie avant d'avoir lieu. */}
+      {justificatifs ? (
+        <JustificatifsDeLEnfant
+          eleveId={eleveId}
+          depose={parent}
+          jour={
+            absences.data?.records.find(({ status }) => status === "absent")
+              ?.date
+          }
         />
-      }
-    >
-      {(donnees) => <DetailAbsences donnees={donnees} />}
-    </EtatLecture>
+      ) : null}
+    </div>
   );
 }

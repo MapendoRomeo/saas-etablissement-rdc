@@ -1,18 +1,16 @@
-//! Soldes et échéances (US-13-07). Le solde se lit sur les factures émises :
-//! facturé − avoirs − payé. USD et CDF restent séparés, aucune somme ne les
-//! mélange.
-
-use std::collections::HashMap;
+//! Soldes et échéances (US-13-07) : relevé d'un élève et vue d'ensemble. Le solde
+//! se lit sur les factures émises : facturé − avoirs − payé. USD et CDF restent
+//! séparés, aucune somme ne les mélange. La liste des élèves qui doivent encore
+//! quelque chose est dans [`crate::impayes`].
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use kernel::Devise;
-use kernel::texte::normaliser;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use socle::{Acteur, AppState, ErreurApi, Pagination, Resultat, page};
+use socle::{Acteur, AppState, ErreurApi, Resultat};
 use uuid::Uuid;
 
 use crate::commun::{Auteurs, TotauxDevise, annee, aujourdhui, nom_personne, vue_familiale};
@@ -26,12 +24,11 @@ macro_rules! factures_dues {
              SELECT i.id, i.student_id, i.currency, i.total_minor, i.paid_minor, i.credited_minor,
                     CASE WHEN i.status IN ('issued', 'partially_paid')
                          THEN i.balance_minor ELSE 0 END AS solde,
-                    coalesce(r.montant, 0)::bigint AS retard, r.plus_ancienne
+                    coalesce(r.montant, 0)::bigint AS retard
              FROM invoices i
              JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
              LEFT JOIN LATERAL (
-                 SELECT sum(x.amount_minor - x.paid_minor) AS montant,
-                        min(x.due_date) AS plus_ancienne
+                 SELECT sum(x.amount_minor - x.paid_minor) AS montant
                  FROM echeances_en_vigueur x
                  WHERE i.status IN ('issued', 'partially_paid') AND x.tenant_id = i.tenant_id
                    AND x.invoice_id = i.id AND x.paid_minor < x.amount_minor AND x.due_date < $2
@@ -42,26 +39,6 @@ macro_rules! factures_dues {
     };
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Filtres {
-    year_id: Option<Uuid>,
-    class_id: Option<Uuid>,
-    #[serde(default)]
-    overdue: bool,
-    q: Option<String>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct LigneSolde {
-    student_id: Uuid,
-    matricule: String,
-    eleve: String,
-    classe_id: Option<Uuid>,
-    classe: Option<String>,
-    plus_ancienne: Option<NaiveDate>,
-    total: i64,
-}
-
 /// Totaux d'une devise, avoirs compris.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 struct Totaux {
@@ -69,109 +46,6 @@ struct Totaux {
     #[serde(flatten)]
     devise: TotauxDevise,
     credited_minor: i64,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-struct TotauxEleve {
-    student_id: Uuid,
-    #[sqlx(flatten)]
-    totaux: Totaux,
-}
-
-/// Élèves dont un solde reste ouvert, les plus en retard d'abord.
-pub async fn lister(
-    acteur: Acteur,
-    State(etat): State<AppState>,
-    Query(filtres): Query<Filtres>,
-    Query(pagination): Query<Pagination>,
-) -> Resultat {
-    let mut op = acteur.ouvrir(&etat, "invoice.read").await?;
-    let perimetre = op.perimetre("invoice.read").await?;
-    let annee = annee(&mut op, filtres.year_id).await?;
-    let jour = aujourdhui(&mut op).await?;
-    let classes = perimetre.classes_visibles();
-    let recherche = filtres
-        .q
-        .as_deref()
-        .map(normaliser)
-        .filter(|texte| !texte.is_empty());
-    let lignes: Vec<LigneSolde> = sqlx::query_as(concat!(
-        factures_dues!(),
-        "SELECT d.student_id, s.matricule, ",
-        nom_personne!(),
-        " AS eleve, c.id AS classe_id, c.display_name AS classe,
-            min(d.plus_ancienne) AS plus_ancienne, count(*) OVER () AS total
-         FROM dues d
-         JOIN students s ON s.tenant_id = $1 AND s.id = d.student_id
-         JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
-         LEFT JOIN enrollments a ON a.tenant_id = $1 AND a.student_id = d.student_id
-              AND a.academic_year_id = $3 AND a.status = 'active'
-         LEFT JOIN classes c ON c.tenant_id = a.tenant_id AND c.id = a.class_id
-         WHERE ($7::uuid IS NULL OR c.id = $7)
-           AND ($8::text IS NULL OR strpos(p.search_name, $8) > 0
-                OR strpos(lower(s.matricule), $8) > 0)
-         GROUP BY d.student_id, s.matricule, p.last_name, p.middle_name, p.first_name,
-                  p.search_name, c.id, c.display_name
-         HAVING sum(d.solde) > 0 AND (NOT $9 OR sum(d.retard) > 0)
-         ORDER BY min(d.plus_ancienne) NULLS LAST, p.search_name, d.student_id
-         LIMIT $10 OFFSET $11"
-    ))
-    .bind(acteur.tenant_id())
-    .bind(jour)
-    .bind(annee.id)
-    .bind(perimetre.complet)
-    .bind(&classes)
-    .bind(&perimetre.eleves)
-    .bind(filtres.class_id)
-    .bind(&recherche)
-    .bind(filtres.overdue)
-    .bind(pagination.limite())
-    .bind(pagination.decalage())
-    .fetch_all(&mut *op)
-    .await?;
-    let eleves: Vec<Uuid> = lignes.iter().map(|ligne| ligne.student_id).collect();
-    let totaux: Vec<TotauxEleve> = sqlx::query_as(concat!(
-        factures_dues!(),
-        "SELECT student_id, currency, sum(total_minor)::bigint AS invoiced_minor,
-                sum(credited_minor)::bigint AS credited_minor,
-                sum(paid_minor)::bigint AS paid_minor, sum(solde)::bigint AS balance_minor,
-                sum(retard)::bigint AS overdue_minor
-         FROM dues WHERE student_id = ANY($7)
-         GROUP BY student_id, currency ORDER BY student_id, currency DESC"
-    ))
-    .bind(acteur.tenant_id())
-    .bind(jour)
-    .bind(annee.id)
-    .bind(perimetre.complet)
-    .bind(&classes)
-    .bind(&perimetre.eleves)
-    .bind(&eleves)
-    .fetch_all(&mut *op)
-    .await?;
-    op.valider().await?;
-    let mut par_eleve: HashMap<Uuid, Vec<Totaux>> = HashMap::new();
-    for ligne in totaux {
-        par_eleve
-            .entry(ligne.student_id)
-            .or_default()
-            .push(ligne.totaux);
-    }
-    let items = lignes
-        .iter()
-        .map(|ligne| {
-            json!({
-                "student": {
-                    "id": ligne.student_id, "matricule": ligne.matricule,
-                    "display_name": ligne.eleve,
-                },
-                "class": ligne.classe_id.map(|id| json!({ "id": id, "display_name": ligne.classe })),
-                "oldest_due_date": ligne.plus_ancienne,
-                "currency_totals": par_eleve.get(&ligne.student_id),
-            })
-        })
-        .collect::<Vec<Value>>();
-    let total = lignes.first().map_or(0, |ligne| ligne.total);
-    Ok(Json(page(items, total, &pagination)).into_response())
 }
 
 #[derive(Debug, Deserialize)]

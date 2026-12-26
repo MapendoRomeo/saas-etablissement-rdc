@@ -14,6 +14,7 @@ use crate::commun::Controle;
 macro_rules! categorie_json {
     () => {
         "jsonb_build_object('id', c.id, 'code', c.code, 'name', c.name, 'active', c.active,
+            'version', c.version,
             'used', EXISTS (SELECT 1 FROM expenses d
                              WHERE d.tenant_id = c.tenant_id AND d.category_id = c.id))"
     };
@@ -39,6 +40,8 @@ pub struct Saisie {
     name: String,
     #[serde(default = "actif")]
     active: bool,
+    /// Modification seulement : version lue.
+    version: Option<i64>,
 }
 
 const fn actif() -> bool {
@@ -115,8 +118,12 @@ pub async fn modifier(
     let nom = controle.texte("name", &saisie.name, 2, 80);
     controle.conclure()?;
     let avant = lire(&mut op, id).await?;
+    if avant["version"] != json!(saisie.version) {
+        return Err(ErreurApi::version_perimee());
+    }
     sqlx::query(
-        "UPDATE expense_categories SET name = $3, active = $4 WHERE tenant_id = $1 AND id = $2",
+        "UPDATE expense_categories SET name = $3, active = $4, version = version + 1
+          WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acteur.tenant_id())
     .bind(id)

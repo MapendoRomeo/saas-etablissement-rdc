@@ -80,6 +80,7 @@ const schema = z
           classes: z.array(
             z.object({ id: z.string(), display_name: z.string() }),
           ),
+          level: choixOptionnel(),
           grade_id: choixOptionnel(),
           section_id: choixOptionnel(),
           student_category_id: choixOptionnel(),
@@ -144,6 +145,7 @@ type Sortie = z.output<typeof schema>;
 
 const CRITERE_VIDE = {
   classes: [] as ClasseRef[],
+  level: "",
   grade_id: "",
   section_id: "",
   student_category_id: "",
@@ -156,6 +158,7 @@ function reunirClasses(criteres: readonly CritereFrais[]) {
   const lignes = new Map<string, Entree["applicabilities"][number]>();
   for (const critere of criteres) {
     const autres = {
+      level: critere.level ?? "",
       grade_id: critere.grade?.id ?? "",
       section_id: critere.section?.id ?? "",
       student_category_id: critere.student_category?.id ?? "",
@@ -224,8 +227,8 @@ function useOptions(chemin: string | null): Option[] {
 }
 
 /**
- * Critères d'une ligne. Une classe a déjà son grade, sa section et son campus :
- * ces choix disparaissent dès qu'une classe est retenue.
+ * Critères d'une ligne. Une classe a déjà son niveau, son grade, sa section et
+ * son campus : ces choix disparaissent dès qu'une classe est retenue.
  */
 function LigneCriteres({
   rang,
@@ -235,7 +238,12 @@ function LigneCriteres({
   rang: number;
   classes: readonly ClasseSituee[];
   criteres: readonly {
-    cle: "grade_id" | "section_id" | "student_category_id" | "campus_id";
+    cle:
+      | "level"
+      | "grade_id"
+      | "section_id"
+      | "student_category_id"
+      | "campus_id";
     libelle: string;
     options: Option[];
   }[];
@@ -250,7 +258,8 @@ function LigneCriteres({
       !choisies.some(({ id }) => id === classe.id) &&
       // Un choix qui n'est plus à l'écran ne cache aucune classe.
       (choisies.length > 0 ||
-        ((!ligne?.grade_id || classe.grade?.id === ligne.grade_id) &&
+        ((!ligne?.level || classe.level_code === ligne.level) &&
+          (!ligne?.grade_id || classe.grade?.id === ligne.grade_id) &&
           (!ligne?.section_id || classe.section?.id === ligne.section_id) &&
           (!ligne?.campus_id || classe.campus?.id === ligne.campus_id))),
   );
@@ -343,7 +352,7 @@ function Criteres({
     control,
     name: "applicabilities",
   });
-  const { grades, sections } = useStructure();
+  const { niveaux, grades, sections } = useStructure();
   const { lecture: lectureClasses } = useClasses(anneeId);
   const classes = lectureClasses.data?.items ?? [];
   const categories = useOptions(
@@ -352,7 +361,10 @@ function Criteres({
   const campus = useOptions(
     peut("tenant.settings.read") ? "/school/campuses" : null,
   );
+  const dejaVise = (cle: "campus_id" | "level") =>
+    fields.some((ligne) => ligne[cle] !== "");
   const criteres = [
+    { cle: "level", libelle: "Niveau", options: niveaux },
     { cle: "grade_id", libelle: "Grade", options: grades },
     { cle: "section_id", libelle: "Section", options: sections },
     {
@@ -362,7 +374,12 @@ function Criteres({
     },
     { cle: "campus_id", libelle: "Campus", options: campus },
   ] as const;
-  const utiles = criteres.filter(({ options }) => options.length > 0);
+  // Toute école a un campus et un niveau : seuls, ils ne distinguent personne.
+  const utiles = criteres.filter(
+    ({ cle, options }) =>
+      options.length >
+      ((cle === "campus_id" || cle === "level") && !dejaVise(cle) ? 1 : 0),
+  );
   return (
     <SectionPage
       titre="Élèves concernés"
@@ -582,7 +599,13 @@ function FormulaireFrais({
           // campus écarterait la classe du frais le jour où elle en change.
           const autres =
             classes.length > 0
-              ? { ...criteres, grade_id: null, section_id: null, campus_id: null }
+              ? {
+                  ...criteres,
+                  level: null,
+                  grade_id: null,
+                  section_id: null,
+                  campus_id: null,
+                }
               : criteres;
           return visees.map(({ id }) => ({ ...autres, class_id: id }));
         },

@@ -210,6 +210,38 @@ impl Jeu {
         .await;
     }
 
+    /// Appel validé du cours de mathématiques de 07:30, `il_y_a` jours avant aujourd'hui.
+    pub async fn appel_de_cours(&self, eleve: &EleveTest, il_y_a: i32, statut: &str) {
+        self.sql(
+            "WITH jour AS (
+                 SELECT (now() AT TIME ZONE 'Africa/Kinshasa')::date - ($2 ->> 'il_y_a')::int AS date
+             ), creneau AS (
+                 INSERT INTO time_slots (id, tenant_id, day_of_week, start_time, end_time, label)
+                 SELECT gen_random_uuid(), $1, extract(isodow FROM date), '07:30', '08:20',
+                        '1re heure'
+                 FROM jour RETURNING id
+             ), seance AS (
+                 INSERT INTO attendance_sessions
+                     (id, tenant_id, academic_year_id, class_id, session_date, session_type,
+                      time_slot_id, class_subject_id, status, taken_by)
+                 SELECT gen_random_uuid(), $1, e.academic_year_id, e.class_id, jour.date, 'course',
+                        creneau.id, ($2 ->> 'cours')::uuid, 'submitted', ($2 ->> 'auteur')::uuid
+                 FROM jour, creneau, enrollments e
+                 WHERE e.tenant_id = $1 AND e.id = ($2 ->> 'inscription')::uuid
+                 RETURNING id)
+             INSERT INTO attendance_records
+                 (id, tenant_id, session_id, enrollment_id, status, recorded_by)
+             SELECT gen_random_uuid(), $1, id, ($2 ->> 'inscription')::uuid, $2 ->> 'statut',
+                    ($2 ->> 'auteur')::uuid
+             FROM seance",
+            json!({
+                "il_y_a": il_y_a, "statut": statut, "inscription": eleve.inscription,
+                "cours": self.ecole.cours_a[0], "auteur": self.auteur(),
+            }),
+        )
+        .await;
+    }
+
     /// Bulletin de la période 1 ; une révision suit la précédente.
     pub async fn bulletin(&self, eleve: &EleveTest, revision: i32, statut: &str) -> Uuid {
         let id = Uuid::now_v7();

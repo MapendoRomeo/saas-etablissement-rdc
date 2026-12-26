@@ -8,7 +8,22 @@ export type EleveRef = { id: string; matricule: string; display_name: string };
 export type ClasseRef = { id: string; display_name: string };
 export type Reference = { id: string; name: string };
 
-export type GenreMode = "cash" | "transfer" | "mobile_money" | "card" | "other";
+export type GenreMode =
+  | "cash"
+  | "transfer"
+  | "mobile_money"
+  | "card"
+  | "cheque"
+  | "other";
+
+export type TypePayeur = "guardian" | "student" | "employee" | "other";
+
+/** Personne du dossier de l'élève, proposée au guichet. */
+export type PayeurConnu = {
+  type: "guardian" | "student";
+  person_id: string;
+  name: string;
+};
 
 export type ModePaiement = {
   id: string;
@@ -104,6 +119,8 @@ export type SituationEleve = {
   class: ClasseRef | null;
   /** Tuteurs, le principal en premier. */
   payers: string[];
+  /** Tuteurs puis élève ; absents d'une réponse ancienne. */
+  known_payers?: PayeurConnu[];
   invoices: FactureDue[];
   credits: CreditDisponible[];
 };
@@ -126,10 +143,13 @@ export type Paiement = {
   id: string;
   number: string;
   status: StatutPaiement;
+  /** Réception de l'argent ; `recorded_at` en diffère quand elle précède la saisie. */
   paid_at: string;
+  recorded_at?: string;
   student: EleveRef;
   class: ClasseRef | null;
   payer_name: string;
+  payer_type?: TypePayeur | null;
   amount_minor: number;
   currency: Currency;
   base_amount_minor: number;
@@ -144,6 +164,7 @@ export type Paiement = {
 export type StatutRemboursement = "requested" | "approved" | "paid" | "rejected";
 
 export type PaiementDetaille = Paiement & {
+  year?: Reference & { status: string };
   cash_register: Reference | null;
   cash_session: { id: string; status: "open" | "closed" } | null;
   exchange_rate: TauxApplique | null;
@@ -190,6 +211,27 @@ export type PagePaiements = PageApi<Paiement> & {
   }[];
 };
 
+/** Argent versé d'avance, pas encore affecté à une facture. */
+export type Avance = {
+  id: string;
+  student: EleveRef;
+  class: ClasseRef | null;
+  payment: { id: string; number: string };
+  currency: Currency;
+  amount_minor: number;
+  remaining_minor: number;
+  created_at: string;
+};
+
+export type PageAvances = PageApi<Avance> & {
+  totals: {
+    currency: Currency;
+    count: number;
+    student_count: number;
+    remaining_minor: number;
+  }[];
+};
+
 export type Remboursement = {
   id: string;
   number: string;
@@ -208,6 +250,9 @@ export type Remboursement = {
   decision_note: string | null;
   paid_by: Auteur;
   paid_at: string | null;
+  payer_name?: string;
+  /** Personne qui a reçu l'argent, une fois versé. */
+  beneficiary_name?: string | null;
   method: (Reference & { kind: GenreMode }) | null;
   reference: string | null;
   cash_register: Reference | null;
@@ -237,6 +282,7 @@ export type CategorieDepense = {
   name: string;
   active: boolean;
   used: boolean;
+  version: number;
 };
 
 export type StatutDepense =
@@ -261,8 +307,14 @@ export type Depense = {
   base_currency: Currency;
   exchange_rate: TauxApplique | null;
   expense_date: string;
+  /** Absente d'une réponse ancienne. */
+  year?: Reference & { status: string };
   created_at: string;
   created_by: Auteur;
+  /** Deux au-delà du montant choisi par l'école ; absent : une seule. */
+  approvals_required?: number;
+  first_approved_by?: Auteur;
+  first_approved_at?: string | null;
   decided_by: Auteur;
   decided_at: string | null;
   decision_note: string | null;

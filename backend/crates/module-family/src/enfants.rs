@@ -20,6 +20,8 @@ use crate::reponse::json_validable;
 struct Situation {
     eleve: Uuid,
     absences: i64,
+    /// Part des absences qui sont des cours manqués, non des journées.
+    cours_manques: i64,
     retards: i64,
     non_lus: i64,
     bulletin: Option<Uuid>,
@@ -60,7 +62,7 @@ pub async fn lister(acteur: Acteur, State(etat): State<AppState>, entetes: Heade
     let finances_pour_soi = op.peut("invoice.read");
 
     let situations: Vec<Situation> = sqlx::query_as(concat!(
-        "SELECT eleve.id AS eleve, p.absences, p.retards, n.non_lus,
+        "SELECT eleve.id AS eleve, p.absences, p.cours_manques, p.retards, n.non_lus,
                 d.id AS bulletin, d.report_card_type, d.general_percentage, d.rank, d.class_size,
                 d.published_at, d.periode, d.periode_nom, c.factures_en_retard, c.soldes
          FROM unnest($3::uuid[]) AS eleve(id)
@@ -69,14 +71,14 @@ pub async fn lister(acteur: Acteur, State(etat): State<AppState>, entetes: Heade
         "
          CROSS JOIN LATERAL (
              SELECT count(*) FILTER (WHERE r.status = 'absent') AS absences,
+                    count(*) FILTER (WHERE r.status = 'absent' AND a.session_type = 'course')
+                        AS cours_manques,
                     count(*) FILTER (WHERE r.status = 'late') AS retards
              FROM enrollments e
              JOIN attendance_records r
                ON r.tenant_id = e.tenant_id AND r.enrollment_id = e.id
               AND r.status IN ('absent', 'late')
-             JOIN attendance_sessions a
-               ON a.tenant_id = r.tenant_id AND a.id = r.session_id
-              AND a.status IN ('submitted', 'locked')
+             JOIN appels_comptes($1) a ON a.tenant_id = r.tenant_id AND a.id = r.session_id
              WHERE e.tenant_id = $1 AND e.student_id = eleve.id
                AND a.session_date > j.jour - 30 AND a.session_date <= j.jour) p
          CROSS JOIN LATERAL (
@@ -141,6 +143,7 @@ pub async fn lister(acteur: Acteur, State(etat): State<AppState>, entetes: Heade
                 "year": dossier.ref_annee(),
                 "alerts": {
                     "absences_30d": situation.absences,
+                    "absent_lessons_30d": situation.cours_manques,
                     "late_30d": situation.retards,
                     "unread_report_cards": situation.non_lus,
                     "overdue_invoices": finances.then_some(situation.factures_en_retard),

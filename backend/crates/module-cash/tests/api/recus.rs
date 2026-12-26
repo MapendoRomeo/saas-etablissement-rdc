@@ -385,3 +385,84 @@ async fn un_parent_n_ouvre_que_les_recus_de_ses_enfants() {
         "un refus n'est pas un téléchargement"
     );
 }
+
+/// Texte du reçu, tel que la comptable l'imprime.
+async fn texte_imprime(scene: &Scene, paiement: &serde_json::Value) -> String {
+    let chemin = format!("{}/pdf", recu_de(paiement));
+    let (statut, _, pdf) = scene
+        .banc
+        .appeler_brut("GET", &chemin, Some(&scene.comptable), None, &[])
+        .await;
+    assert_eq!(statut, StatusCode::OK);
+    if let Ok(dossier) = std::env::var("DOSSIER_RECUS") {
+        std::fs::write(format!("{dossier}/recu-textes-{}.pdf", id(paiement)), &pdf)
+            .expect("écriture");
+    }
+    textes_du_pdf(&pdf).join("\n")
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_recu_porte_les_textes_de_l_ecole_au_jour_de_son_emission() {
+    let scene = Scene::ouverte().await;
+    let (tenant, admin) = (scene.banc.tenant, &scene.banc.admin);
+    sqlx::query(
+        "INSERT INTO schools (id, tenant_id, name, motto)
+         VALUES (gen_random_uuid(), $1, 'Institut du Fleuve', 'Savoir et servir')
+         ON CONFLICT (tenant_id) DO UPDATE SET motto = excluded.motto",
+    )
+    .bind(tenant)
+    .execute(admin)
+    .await
+    .expect("devise");
+    sqlx::query(
+        "INSERT INTO finance_settings (id, tenant_id, payment_terms, bank_details, footer, updated_by)
+         VALUES (gen_random_uuid(), $1, 'Aucun remboursement après le 15 octobre',
+                 'Banque du Lac, compte 00123', 'Gardez ce reçu', $2)",
+    )
+    .bind(tenant)
+    .bind(scene.comptable.user_id)
+    .execute(admin)
+    .await
+    .expect("textes");
+    let ancien = scene.encaisser(scene.especes(1_000, "USD", &[])).await;
+    let paiement = scene.encaisser(scene.especes(1_000, "USD", &[])).await;
+    sqlx::query("UPDATE finance_settings SET footer = 'Autre texte' WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(admin)
+        .await
+        .expect("texte changé");
+    let textes = [
+        "Savoir et servir",
+        "Aucun remboursement",
+        "Banque du Lac, compte 00123",
+        "Gardez ce reçu",
+    ];
+    let imprime = texte_imprime(&scene, &paiement).await;
+    for attendu in textes {
+        assert!(
+            imprime.contains(attendu),
+            "{attendu} absent de :\n{imprime}"
+        );
+    }
+    assert!(!imprime.contains("Autre texte"), "{imprime}");
+
+    // Un reçu d'avant ces textes connaissait déjà la devise de l'école sans
+    // l'imprimer : sa réimpression ne gagne pas une ligne.
+    sqlx::query(
+        "WITH v AS (SELECT id, (snapshot - 'mentions' - 'recorded_on') || '{\"version\": 1}' AS vu
+                      FROM receipts WHERE tenant_id = $1 AND payment_id = $2)
+         UPDATE receipts r
+            SET snapshot = v.vu, checksum = encode(sha256(convert_to(v.vu::text, 'UTF8')), 'hex')
+           FROM v WHERE r.tenant_id = $1 AND r.id = v.id",
+    )
+    .bind(tenant)
+    .bind(id(&ancien))
+    .execute(admin)
+    .await
+    .expect("reçu d'avant");
+    let imprime = texte_imprime(&scene, &ancien).await;
+    for absent in textes {
+        assert!(!imprime.contains(absent), "{absent} ajouté à :\n{imprime}");
+    }
+}

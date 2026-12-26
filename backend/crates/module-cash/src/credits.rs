@@ -17,7 +17,8 @@ use socle::{
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Etablissement, devise, exiger_eleve, exiger_taux, nom_personne, verrouiller_taux,
+    Controle, Etablissement, devise, exiger_eleve, exiger_taux, motif, nom_personne,
+    verrouiller_taux,
 };
 use crate::encaissement::{
     SaisieAffectation, demandes_de_repartition, inserer_affectations, recalculer_factures,
@@ -95,6 +96,9 @@ pub async fn consommer(
 #[derive(Debug, Deserialize)]
 pub struct Filtres {
     student_id: Option<Uuid>,
+    currency: Option<String>,
+    q: Option<String>,
+    sort: Option<String>,
 }
 
 /// Filtre commun au décompte et à la page.
@@ -110,12 +114,16 @@ macro_rules! credits_visibles {
                 AND ($3::boolean OR x.student_id = ANY($4) OR EXISTS (
                      SELECT 1 FROM enrollments e WHERE e.tenant_id = x.tenant_id
                         AND e.student_id = x.student_id AND e.status = 'active'
-                        AND e.class_id = ANY($5)))"
+                        AND e.class_id = ANY($5)))
+                AND ($6::text IS NULL OR x.currency = $6)
+                AND ($7::text IS NULL OR pe.search_name LIKE $7 OR s.matricule ILIKE $8
+                     OR p.number ILIKE $8)"
         )
     };
 }
 
-/// Crédits disponibles, du plus ancien au plus récent.
+/// Crédits disponibles (les avances des familles), du plus ancien au plus récent,
+/// et leur total par devise.
 pub async fn lister(
     acteur: Acteur,
     State(etat): State<AppState>,
@@ -126,14 +134,33 @@ pub async fn lister(
     let perimetre = op.perimetre("payment.read").await?;
     let pagination = Pagination::from(pagination);
     let classes = perimetre.classes_visibles();
-    let total: i64 = sqlx::query_scalar(concat!("SELECT count(*)", credits_visibles!()))
-        .bind(acteur.tenant_id())
-        .bind(filtres.student_id)
-        .bind(perimetre.complet)
-        .bind(&perimetre.eleves)
-        .bind(&classes)
-        .fetch_one(&mut *op)
-        .await?;
+    let recherche = filtres
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
+    let texte = recherche.map(|q| motif(&kernel::texte::normaliser(q)));
+    let brut = recherche.map(motif);
+    let devise_voulue = filtres
+        .currency
+        .as_deref()
+        .filter(|devise| !devise.is_empty());
+    let totaux: Vec<(String, i64, i64, i64)> = sqlx::query_as(concat!(
+        "SELECT x.currency, count(*), count(DISTINCT x.student_id),
+                sum(x.remaining_minor)::bigint",
+        credits_visibles!(),
+        " GROUP BY x.currency ORDER BY x.currency DESC"
+    ))
+    .bind(acteur.tenant_id())
+    .bind(filtres.student_id)
+    .bind(perimetre.complet)
+    .bind(&perimetre.eleves)
+    .bind(&classes)
+    .bind(devise_voulue)
+    .bind(&texte)
+    .bind(&brut)
+    .fetch_all(&mut *op)
+    .await?;
     let items: Vec<Value> = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('id', x.id, 'currency', x.currency,
                 'amount_minor', x.amount_minor, 'remaining_minor', x.remaining_minor,
@@ -141,21 +168,47 @@ pub async fn lister(
                 'payment', jsonb_build_object('id', p.id, 'number', p.number),
                 'student', jsonb_build_object('id', s.id, 'matricule', s.matricule, 'display_name', ",
         nom_personne!(),
-        "))",
+        "),
+                'class', (SELECT jsonb_build_object('id', c.id, 'display_name', c.display_name)
+                    FROM enrollments e
+                    JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
+                   WHERE e.tenant_id = x.tenant_id AND e.student_id = x.student_id
+                   ORDER BY (e.status = 'active') DESC, e.enrollment_date DESC LIMIT 1))",
         credits_visibles!(),
-        " ORDER BY x.created_at, x.id LIMIT $6 OFFSET $7"
+        " ORDER BY CASE WHEN $11 = 'student' THEN pe.search_name END ASC,
+                   CASE WHEN $11 = '-student' THEN pe.search_name END DESC,
+                   CASE WHEN $11 IN ('remaining', '-remaining') THEN x.currency END DESC,
+                   CASE WHEN $11 = 'remaining' THEN x.remaining_minor END ASC,
+                   CASE WHEN $11 = '-remaining' THEN x.remaining_minor END DESC,
+                   CASE WHEN $11 = '-created_at' THEN x.created_at END DESC,
+                   x.created_at, x.id LIMIT $9 OFFSET $10"
     ))
     .bind(acteur.tenant_id())
     .bind(filtres.student_id)
     .bind(perimetre.complet)
     .bind(&perimetre.eleves)
     .bind(&classes)
+    .bind(devise_voulue)
+    .bind(&texte)
+    .bind(&brut)
     .bind(pagination.limite())
     .bind(pagination.decalage())
+    .bind(filtres.sort.as_deref().unwrap_or_default())
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
-    Ok(Json(page(items, total, &pagination)).into_response())
+    let total = totaux.iter().map(|ligne| ligne.1).sum();
+    let mut corps = page(items, total, &pagination);
+    corps["totals"] = totaux
+        .iter()
+        .map(|(currency, count, eleves, reste)| {
+            json!({
+                "currency": currency, "count": count, "student_count": eleves,
+                "remaining_minor": reste,
+            })
+        })
+        .collect();
+    Ok(Json(corps).into_response())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -211,7 +264,7 @@ pub async fn affecter(
             .iter()
             .any(|demande| demande.devise != devise_credit);
     let taux = if conversion {
-        let taux = exiger_taux(&mut op, saisie.exchange_rate_id).await?;
+        let taux = exiger_taux(&mut op, saisie.exchange_rate_id, None).await?;
         verrouiller_taux(&mut op, taux.id).await?;
         Some(taux)
     } else {

@@ -207,3 +207,45 @@ async fn le_rappel_suit_l_echeancier_accorde_a_la_famille() {
     c.passer_les_echeances().await;
     assert_eq!(c.retards(&c.ecole.parent).await.len(), 2);
 }
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_echeance_proche_est_rappelee_une_seule_fois_avant_sa_date() {
+    let _seul = PASSAGE.lock().await;
+    let c = contexte().await;
+    let aline = c.ecole.eleves_a[0].id;
+    c.creer_frais(c.saisie_frais("MIN", "USD", &[(5, 6_000), (90, 4_000)]))
+        .await;
+    let facture = c.facture_ancienne(aline).await;
+    // Dates accordées : dans deux jours, puis dans deux mois.
+    c.echeancier(&facture, &[(2, 6_000), (60, 4_000)]).await;
+    // Émise aujourd'hui et due demain : la famille vient d'en recevoir l'avis.
+    c.creer_frais(c.saisie_frais("CARTE", "USD", &[(1, 2_000)]))
+        .await;
+    c.facture_emise(aline).await;
+    c.passer_les_echeances().await;
+
+    let rappels = c
+        .banc
+        .notifications(&c.ecole.parent, "invoice.due_soon")
+        .await;
+    assert_eq!(rappels.len(), 1, "{rappels:?}");
+    let (texte, lien, donnees) = &rappels[0];
+    let jour = c.dans(2).format("%d/%m/%Y").to_string();
+    assert!(
+        texte.contains(&jour) && !texte.contains("USD") && !texte.contains("60,00"),
+        "{texte}"
+    );
+    assert!(
+        lien.as_deref()
+            .is_some_and(|l| l.ends_with("?onglet=paiements"))
+    );
+    assert_eq!(donnees["invoice_id"], json!(id(&facture)));
+    assert!(c.retards(&c.ecole.parent).await.is_empty());
+
+    // Réglée avant sa date, l'échéance n'est pas signalée en retard ensuite.
+    c.encaisser(&facture, 6_000).await;
+    c.laisser_passer(3).await;
+    c.passer_les_echeances().await;
+    assert!(c.retards(&c.ecole.parent).await.is_empty());
+}

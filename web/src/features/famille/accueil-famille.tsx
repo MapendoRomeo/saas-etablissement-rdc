@@ -25,6 +25,7 @@ import { EtatLecture } from "@/components/patterns/etat-lecture";
 import { Initiales } from "@/components/patterns/initiales";
 import { CorpsPage, EntetePage, SectionPage } from "@/components/patterns/page";
 import { Button } from "@/components/ui/button";
+import { nommerAbsences } from "@/features/attendance/libelles";
 import { Cahier, couperNom } from "@/features/famille/cahier";
 import {
   LigneAction,
@@ -86,11 +87,7 @@ export function actionsAttendues(enfants: readonly Enfant[]): Action[] {
       cle: `absence-${student.id}`,
       icone: CalendarX,
       ton: "alerte",
-      titre: compter(
-        alerts.absences_30d,
-        "absence non justifiée",
-        "absences non justifiées",
-      ),
+      titre: `${alerts.absences_30d} ${nommerAbsences(alerts.absences_30d, alerts.absent_lessons_30d, "non justifié")}`,
       detail: `${student.display_name} · 30\u00a0derniers\u00a0jours`,
       href: lienEnfant(student.id, "absences"),
     }));
@@ -111,9 +108,15 @@ export function actionsAttendues(enfants: readonly Enfant[]): Action[] {
 }
 
 /** Les absences justifiées ne sont pas comptées ici : « Aucune » serait faux. */
-function resumeAbsences({ absences_30d, late_30d }: Enfant["alerts"]): string {
+function resumeAbsences({
+  absences_30d,
+  absent_lessons_30d,
+  late_30d,
+}: Enfant["alerts"]): string {
   const morceaux = [
-    absences_30d > 0 ? compter(absences_30d, "absence") : null,
+    absences_30d > 0
+      ? `${absences_30d} ${nommerAbsences(absences_30d, absent_lessons_30d)}`
+      : null,
     late_30d > 0 ? compter(late_30d, "retard") : null,
   ].filter(Boolean);
   return morceaux.length > 0 ? morceaux.join(", ") : "Rien à signaler";
@@ -173,7 +176,7 @@ function CahierEnfant({ enfant }: { enfant: Enfant }) {
             <h2 id={id} className="pr-12">
               <Link
                 href={lienEnfant(student.id)}
-                className="after:absolute after:inset-0 after:rounded-lg"
+                className="block after:absolute after:inset-0 after:rounded-lg"
               >
                 {nom ? (
                   <span className="block text-small font-medium text-texte-2">

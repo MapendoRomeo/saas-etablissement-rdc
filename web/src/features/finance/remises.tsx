@@ -52,11 +52,12 @@ import {
   DocumentsLies,
   useDocumentsLies,
 } from "@/features/documents/documents-lies";
-import { valeurRemise } from "@/features/finance/affichage";
+import { NATURES_REMISE, valeurRemise } from "@/features/finance/affichage";
 import type {
   Auteur,
   EleveRef,
   Frais,
+  NatureRemise,
   Remise,
 } from "@/features/finance/types";
 import { cn } from "@/lib/utils";
@@ -67,11 +68,18 @@ const STATUTS: Record<Remise["status"], string> = {
   approved: "Approuvée",
   rejected: "Refusée",
 };
+const NATURES = Object.entries(NATURES_REMISE).map(([valeur, libelle]) => ({
+  valeur,
+  libelle,
+}));
+const natureDe = (remise: Remise) =>
+  NATURES_REMISE[remise.nature ?? "reduction"];
 
 const schema = z
   .object({
     student_id: choixRequis("Choisissez l'élève concerné."),
     fee_id: choixOptionnel(),
+    nature: z.enum(["reduction", "exemption", "scholarship"]),
     discount_type: z.enum(["percentage", "fixed"]),
     percentage: z.string(),
     amount_minor: z.string(),
@@ -120,6 +128,7 @@ function FormulaireRemise({
     valeurs: {
       student_id: "",
       fee_id: "",
+      nature: "reduction" satisfies NatureRemise,
       discount_type: "percentage",
       percentage: "",
       amount_minor: "",
@@ -133,6 +142,7 @@ function FormulaireRemise({
       year_id: anneeId,
       student_id: saisie.student_id,
       fee_id: saisie.fee_id,
+      nature: saisie.nature,
       discount_type: saisie.discount_type,
       reason: saisie.reason,
       ...(saisie.discount_type === "percentage"
@@ -155,6 +165,7 @@ function FormulaireRemise({
 
   return (
     <Formulaire formulaire={formulaire} surEnvoi={demander.mutateAsync}>
+      <ChampSegmente nom="nature" libelle="Nature" segments={NATURES} />
       <ChampRecherche<EleveRef>
         nom="student_id"
         libelle="Élève"
@@ -256,6 +267,7 @@ function FicheRemise({ remise: r }: { remise: Remise }) {
       </div>
       <ListeDefinitions
         elements={[
+          { libelle: "Nature", valeur: natureDe(r) },
           { libelle: "État", valeur: STATUTS[r.status] },
           { libelle: "Motif", valeur: r.reason },
           ...(r.requested_by
@@ -356,7 +368,7 @@ export function EcranRemises() {
   const [decision, setDecision] = React.useState<Decision | null>(null);
   const idMot = React.useId();
   const liste = useListe<Remise>(annee ? CHEMIN : null, {
-    filtres: ["status"],
+    filtres: ["status", "nature"],
     parametres: { year_id: annee?.id },
   });
   const decider = useEcriture<Decision, Remise>({
@@ -400,12 +412,14 @@ export function EcranRemises() {
               libelle,
             })),
           },
+          { cle: "nature", libelle: "Nature", options: NATURES },
         ]}
         cle={(remise) => remise.id}
         colonnes={[
           {
             cle: "student",
             titre: "Élève",
+            triable: true,
             rendu: (remise) => (
               <span className="flex items-center gap-3">
                 <Initiales
@@ -444,6 +458,12 @@ export function EcranRemises() {
             ),
           },
           {
+            cle: "nature",
+            titre: "Nature",
+            mobile: "precision",
+            rendu: natureDe,
+          },
+          {
             cle: "fee",
             titre: "Frais concerné",
             rendu: (remise) => remise.fee?.name ?? "Tous les frais",
@@ -457,8 +477,9 @@ export function EcranRemises() {
             rendu: (remise) => remise.reason,
           },
           {
-            cle: "requested_by",
+            cle: "created_at",
             titre: "Demandée par",
+            triable: true,
             secondaire: true,
             mobile: "masquee",
             rendu: (remise) =>
@@ -561,7 +582,8 @@ export function EcranRemises() {
           decision ? (
             <>
               <p className="text-texte-1">
-                {valeurRemise(decision.remise)} pour{" "}
+                {natureDe(decision.remise)} : {valeurRemise(decision.remise)}{" "}
+                pour{" "}
                 {decision.remise.student.display_name},{" "}
                 {decision.remise.fee
                   ? `sur « ${decision.remise.fee.name} »`
@@ -573,7 +595,7 @@ export function EcranRemises() {
               <FormField
                 id={idMot}
                 label="Mot pour la famille"
-                help="Elle le lira avec la décision, sans votre nom."
+                help="Prévenue de la décision, elle lira ce mot dans l'application, sans votre nom."
                 optional
                 className="py-1"
               >

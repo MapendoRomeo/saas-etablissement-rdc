@@ -16,7 +16,7 @@ use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{aujourdhui, texte};
+use crate::commun::{aujourdhui, exiger_annee_ouverte, texte};
 use crate::factures::{detail, verrouiller};
 
 const PORTEE: &str = "finance.credit_note.issue";
@@ -301,6 +301,7 @@ pub async fn emettre(
             "Un avoir corrige une facture émise. Celle-ci est un brouillon ou une facture annulée.",
         ));
     }
+    exiger_annee_ouverte(&mut op, facture.academic_year_id).await?;
     if facture.version != saisie.version {
         return Err(ErreurApi::version_perimee());
     }

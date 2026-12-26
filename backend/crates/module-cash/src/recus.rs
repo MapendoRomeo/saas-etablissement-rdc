@@ -24,11 +24,18 @@ const RECU_INTROUVABLE: &str = "Reçu introuvable.";
 /// identifiant : l'image citée ne change plus.
 const INSTANTANE: &str = concat!(
     "SELECT jsonb_build_object(
-        'version', 1,
+        'version', 2,
         'payment_number', p.number,
         'paid_at', p.paid_at,
         'local_date', to_char(p.paid_at AT TIME ZONE $4, 'DD/MM/YYYY'),
-        'local_time', to_char(p.paid_at AT TIME ZONE $4, 'HH24:MI'),
+        'local_time', CASE WHEN p.paid_at = p.created_at
+            THEN to_char(p.paid_at AT TIME ZONE $4, 'HH24:MI') END,
+        'recorded_on', CASE WHEN p.paid_at <> p.created_at
+            THEN to_char(p.created_at AT TIME ZONE $4, 'DD/MM/YYYY') END,
+        'mentions', (SELECT jsonb_strip_nulls(jsonb_build_object(
+                'payment_terms', r.payment_terms, 'bank_details', r.bank_details,
+                'footer', r.footer))
+            FROM finance_settings r WHERE r.tenant_id = p.tenant_id),
         'school', coalesce((SELECT jsonb_build_object('name', e.name, 'legal_name', e.legal_name,
                 'approval_number', e.approval_number, 'address', e.address, 'commune', e.commune,
                 'province', e.education_province, 'phone', e.phone, 'email', e.email,
@@ -151,6 +158,23 @@ async fn enfant_de_l_acteur(op: &mut Operation<'_>, eleve: Uuid) -> Result<bool,
     .await?)
 }
 
+/// Un parent ouvre les reçus de ses enfants ; toute autre personne a besoin de
+/// `payment.read` et du bon périmètre. `eleve` est absent si la pièce n'existe pas.
+pub async fn exiger_acces(
+    op: &mut Operation<'_>,
+    eleve: Option<Uuid>,
+    absent: &'static str,
+) -> Result<(), ErreurApi> {
+    if let Some(eleve) = eleve
+        && enfant_de_l_acteur(op, eleve).await?
+    {
+        return Ok(());
+    }
+    op.exiger("payment.read")?;
+    let eleve = eleve.ok_or_else(|| ErreurApi::introuvable(absent))?;
+    exiger_eleve(op, "payment.read", eleve, absent).await
+}
+
 /// Lit un reçu accessible à l'acteur ; une empreinte différente révèle une
 /// altération en base et bloque l'impression.
 async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Recu, ErreurApi> {
@@ -172,15 +196,9 @@ async fn charger(op: &mut Operation<'_>, id: Uuid) -> Result<Recu, ErreurApi> {
     .bind(id)
     .fetch_optional(&mut **op)
     .await?;
-    let recu = match recu {
-        Some(recu) if enfant_de_l_acteur(op, recu.student_id).await? => recu,
-        recu => {
-            op.exiger("payment.read")?;
-            let recu = recu.ok_or_else(|| ErreurApi::introuvable(RECU_INTROUVABLE))?;
-            exiger_eleve(op, "payment.read", recu.student_id, RECU_INTROUVABLE).await?;
-            recu
-        }
-    };
+    let eleve = recu.as_ref().map(|recu| recu.student_id);
+    exiger_acces(op, eleve, RECU_INTROUVABLE).await?;
+    let recu = recu.ok_or_else(|| ErreurApi::introuvable(RECU_INTROUVABLE))?;
     if !recu.intact {
         return Err(ErreurApi::interne(&format!(
             "empreinte du reçu {id} différente de son instantané"
@@ -209,7 +227,7 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
 
 /// Image citée par l'instantané, avec le rapport de sa largeur à sa hauteur ;
 /// `None` pour un reçu émis sans elle.
-async fn image(op: &mut Operation<'_>, id: &Value) -> Result<Option<(Image, f64)>, ErreurApi> {
+pub async fn image(op: &mut Operation<'_>, id: &Value) -> Result<Option<(Image, f64)>, ErreurApi> {
     let Some(id) = id.as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
         return Ok(None);
     };

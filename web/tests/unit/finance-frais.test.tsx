@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EcranConfigurationFinances } from "@/features/finance/configuration";
 import { FicheFacture } from "@/features/finance/fiche-facture";
 import { ModifierFrais, NouveauFrais } from "@/features/finance/formulaire-frais";
-import { GrilleFrais } from "@/features/finance/grille-frais";
+import { CategoriesEleves, GrilleFrais } from "@/features/finance/grille-frais";
 import { repartirEgalement } from "@/features/finance/repartition";
 import { rendreEcran, simulerApi, type ReponsesApi } from "../aide/ecran";
 
@@ -41,6 +41,8 @@ const REFERENTIELS: ReponsesApi = {
     corps: {
       levels: [
         {
+          code: "secondaire",
+          name: "Secondaire",
           cycles: [{ grades: [{ id: "g-1", name: "1re secondaire", active: true }] }],
         },
       ],
@@ -247,7 +249,46 @@ describe("configuration des finances", () => {
       "href",
       "/configuration/finances/frais/nouveau",
     );
-    expect(onglets()).toEqual(["Frais", "Catégories d'élèves", "Encaissement"]);
+    expect(onglets()).toEqual(["Frais", "Catégories d'élèves", "Encaissement", "Règles"]);
+  });
+});
+
+describe("catégories d'élèves, vues des frais", () => {
+  const ouvrir = (items: object[], permissions: string[]) => {
+    simulerApi({
+      "GET /finance/fees": { corps: { items: [FRAIS] } },
+      "GET /students/categories": { corps: { items } },
+    });
+    return rendreEcran(<CategoriesEleves />, {
+      url: "/configuration/finances?onglet=categories",
+      session: { permissions },
+    });
+  };
+
+  it("mènent à l'écran où elles se créent", async () => {
+    const { unmount } = ouvrir([], ["fee.read", "fee.manage", "student.read"]);
+    expect(await screen.findByRole("link", { name: "Créer une catégorie" })).toHaveAttribute(
+      "href",
+      "/configuration/listes",
+    );
+    unmount();
+    const lecture = ouvrir([], ["fee.read", "student.read"]);
+    await screen.findByText("Aucune catégorie d'élèves.");
+    expect(screen.queryByRole("link")).toBeNull();
+    lecture.unmount();
+    ouvrir(
+      [
+        { id: "k-1", code: "INTERNES", name: "Internes", active: true },
+        { id: "k-2", code: "DEMI", name: "Demi-pension", active: false },
+      ],
+      ["fee.read", "fee.manage", "student.read"],
+    );
+    expect(await screen.findByText("Demi-pension")).toBeInTheDocument();
+    expect(screen.getByText("Désactivée")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Gérer les catégories" })).toHaveAttribute(
+      "href",
+      "/configuration/listes",
+    );
   });
 });
 
@@ -288,6 +329,30 @@ describe("formulaire d'un frais", () => {
     expect(await screen.findByRole("option", { name: "Électronique" })).toBeInTheDocument();
   });
 
+  it("ne parle de campus que si l'école en a plusieurs", async () => {
+    const user = clavier();
+    const campus = (...noms: string[]) => ({
+      ...REFERENTIELS,
+      "GET /school/campuses": {
+        corps: { items: noms.map((name) => ({ id: name, name, active: true })) },
+      },
+    });
+    const criteres = async (...noms: string[]) => {
+      simulerApi(campus(...noms));
+      const { unmount } = rendreEcran(<NouveauFrais />, {
+        url: "/configuration/finances/frais/nouveau",
+        session: GERANT,
+      });
+      await user.click(await screen.findByRole("button", { name: "Limiter à certains élèves" }));
+      await screen.findByLabelText(/^Catégorie d'élèves/);
+      const present = screen.queryByLabelText(/^Campus/) !== null;
+      unmount();
+      return present;
+    };
+    expect(await criteres("Principal")).toBe(false);
+    expect(await criteres("Principal", "Limete")).toBe(true);
+  });
+
   it("vise plusieurs classes, croisées avec une catégorie d'élèves", async () => {
     const { user, appels } = await saisir();
     await user.type(screen.getByLabelText("Au plus tard le"), "2026-10-15");
@@ -306,12 +371,75 @@ describe("formulaire d'un frais", () => {
     await user.click(await screen.findByRole("option", { name: "Internes" }));
     await user.click(screen.getByRole("button", { name: "Ajouter le frais" }));
     await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
-    const internes = { grade_id: null, section_id: null, student_category_id: "k-1", campus_id: null };
+    const internes = { level: null, grade_id: null, section_id: null, student_category_id: "k-1", campus_id: null };
     const { applicabilities } = appels.mock.calls.find(([a]) => a.methode === "POST")![0]
       .corps as { applicabilities: unknown };
     expect(applicabilities).toEqual([
       { ...internes, class_id: "c-a" },
       { ...internes, class_id: "c-b" },
+    ]);
+  });
+
+  it("vise tout un niveau, seulement si l'école en a plusieurs", async () => {
+    const user = clavier();
+    simulerApi(REFERENTIELS);
+    const { unmount } = rendreEcran(<NouveauFrais />, {
+      url: "/configuration/finances/frais/nouveau",
+      session: GERANT,
+    });
+    await user.click(await screen.findByRole("button", { name: "Limiter à certains élèves" }));
+    await screen.findByLabelText(/^Grade/);
+    expect(screen.queryByLabelText(/^Niveau/)).not.toBeInTheDocument();
+    unmount();
+
+    const secondaire = {
+      code: "secondaire",
+      name: "Secondaire",
+      cycles: [{ grades: [{ id: "g-1", name: "1re secondaire", active: true }] }],
+    };
+    const appels = simulerApi({
+      ...REFERENTIELS,
+      "GET /academics/structure": {
+        corps: {
+          levels: [
+            { code: "primaire", name: "Primaire", cycles: [{ grades: [] }] },
+            // Un niveau sans cycle n'est pas ouvert dans cette école.
+            { code: "maternelle", name: "Maternelle", cycles: [] },
+            secondaire,
+          ],
+          sections: [],
+        },
+      },
+      "GET /finance/fees": {
+        corps: {
+          items: [
+            {
+              ...FRAIS,
+              applicabilities: [
+                { class: null, level: "primaire", grade: null, section: null, student_category: null, campus: null },
+              ],
+            },
+          ],
+        },
+      },
+      "PUT /finance/fees/f-1": { corps: FRAIS },
+    });
+    rendreEcran(<ModifierFrais id="f-1" />, { url: "/configuration/finances/frais/f-1", session: GERANT });
+    const niveau = await screen.findByLabelText(/^Niveau/);
+    await waitFor(() => expect(niveau).toHaveTextContent("Primaire"));
+    await user.click(niveau);
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Tous",
+      "Primaire",
+      "Secondaire",
+    ]);
+    await user.click(screen.getByRole("option", { name: "Secondaire" }));
+    await user.click(screen.getByRole("button", { name: "Enregistrer le frais" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
+    const { applicabilities } = appels.mock.calls.find(([a]) => a.methode === "PUT")![0]
+      .corps as { applicabilities: unknown };
+    expect(applicabilities).toEqual([
+      { level: "secondaire", grade_id: null, section_id: null, student_category_id: null, campus_id: null, class_id: null },
     ]);
   });
 
@@ -343,7 +471,7 @@ describe("formulaire d'un frais", () => {
     }
     await user.click(screen.getByRole("button", { name: "Ajouter le frais" }));
     await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
-    const aucun = { grade_id: null, section_id: null, student_category_id: null, campus_id: null };
+    const aucun = { level: null, grade_id: null, section_id: null, student_category_id: null, campus_id: null };
     const { applicabilities } = appels.mock.calls.find(([a]) => a.methode === "POST")![0]
       .corps as { applicabilities: unknown };
     expect(applicabilities).toEqual([
@@ -422,7 +550,7 @@ describe("formulaire d'un frais", () => {
     expect(within(ligneClasses!).getByRole("combobox", { name: /^Classes/ })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Enregistrer le frais" }));
     await waitFor(() => expect(window.location.pathname).toBe("/configuration/finances"));
-    const aucun = { grade_id: null, section_id: null, student_category_id: null, campus_id: null };
+    const aucun = { level: null, grade_id: null, section_id: null, student_category_id: null, campus_id: null };
     expect(appels.mock.calls.find(([a]) => a.methode === "PUT")![0].corps).toMatchObject({
       version: 4,
       applicabilities: [

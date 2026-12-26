@@ -32,6 +32,7 @@ pub struct Taux {
     validated_at: Option<DateTime<Utc>>,
     used_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
+    version: i64,
 }
 
 impl Taux {
@@ -50,6 +51,7 @@ impl Taux {
             "validated_at": self.validated_at,
             "used_at": self.used_at,
             "created_at": self.created_at,
+            "version": self.version,
         })
     }
 
@@ -73,7 +75,7 @@ impl Taux {
 macro_rules! colonnes {
     () => {
         "id, from_currency, to_currency, rate, effective_at, source, status, entered_by, \
-         validated_by, validated_at, used_at, created_at"
+         validated_by, validated_at, used_at, created_at, version"
     };
 }
 
@@ -201,6 +203,8 @@ pub struct SaisieTaux {
     /// À défaut : maintenant.
     effective_at: Option<DateTime<Utc>>,
     source: String,
+    /// Correction seulement : version lue.
+    version: Option<i64>,
 }
 
 struct TauxValide {
@@ -313,6 +317,7 @@ pub async fn corriger(
     Path(id): Path<Uuid>,
     Corps(saisie): Corps<SaisieTaux>,
 ) -> Resultat {
+    let version = saisie.version;
     let saisie = saisie.verifier()?;
     let mut op = acteur
         .ouvrir_etablissement(&etat, "exchange_rate.manage")
@@ -324,10 +329,13 @@ pub async fn corriger(
             "Un taux validé ne se modifie pas. Saisissez un nouveau taux.",
         ));
     }
+    if version != Some(avant.version) {
+        return Err(ErreurApi::version_perimee());
+    }
     let taux: Taux = sqlx::query_as(concat!(
         "UPDATE exchange_rates
             SET from_currency = $3, to_currency = $4, rate = $5, effective_at = $6, source = $7,
-                entered_by = $8
+                entered_by = $8, version = version + 1
           WHERE tenant_id = $1 AND id = $2 RETURNING ",
         colonnes!()
     ))

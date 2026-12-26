@@ -22,6 +22,8 @@ mod depenses;
 mod droits;
 #[path = "api/paiements.rs"]
 mod paiements;
+#[path = "api/payeurs.rs"]
+mod payeurs;
 #[path = "api/recus.rs"]
 mod recus;
 #[path = "api/remboursements.rs"]

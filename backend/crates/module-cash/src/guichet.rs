@@ -5,6 +5,7 @@
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
+use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, ErreurApi, Resultat};
@@ -17,6 +18,8 @@ use crate::encaissement::ELEVE_INTROUVABLE;
 #[derive(Debug, Deserialize)]
 pub struct Filtres {
     student_id: Option<Uuid>,
+    /// Jour de réception choisi : le taux affiché est celui de ce jour.
+    received_on: Option<NaiveDate>,
 }
 
 const MOYENS: &str = "SELECT jsonb_build_object(
@@ -54,6 +57,21 @@ const ELEVE: &str = concat!(
                     JOIN persons pe ON pe.tenant_id = g.tenant_id AND pe.id = g.person_id
                    WHERE gs.tenant_id = s.tenant_id AND gs.student_id = s.id
                      AND gs.status = 'active' AND g.status = 'active' GROUP BY 1) x),
+        'known_payers', (SELECT coalesce(jsonb_agg(jsonb_build_object('type', x.genre,
+                'person_id', x.id, 'name', x.nom)
+                ORDER BY x.rang, x.nom), '[]'::jsonb)
+            FROM (SELECT 'guardian' AS genre, pe.id, ",
+    nom_personne!(),
+    " AS nom, CASE WHEN bool_or(gs.is_primary) THEN 0 ELSE 1 END AS rang
+                    FROM guardian_students gs
+                    JOIN guardians g ON g.tenant_id = gs.tenant_id AND g.id = gs.guardian_id
+                    JOIN persons pe ON pe.tenant_id = g.tenant_id AND pe.id = g.person_id
+                   WHERE gs.tenant_id = s.tenant_id AND gs.student_id = s.id
+                     AND gs.status = 'active' AND g.status = 'active' GROUP BY pe.id, 3
+                  UNION ALL
+                  SELECT 'student', pe.id, ",
+    nom_personne!(),
+    ", 2) x),
         'invoices', (SELECT coalesce(jsonb_agg(jsonb_build_object(
                 'id', i.id, 'number', i.number, 'currency', i.currency, 'status', i.status,
                 'issue_date', i.issue_date, 'due_date', coalesce(e.derniere, i.due_date),
@@ -101,7 +119,7 @@ pub async fn lire(
         .bind(acteur.user_id())
         .fetch_one(&mut *op)
         .await?;
-    let taux = taux_en_vigueur(&mut op).await?;
+    let taux = taux_en_vigueur(&mut op, filtres.received_on).await?;
     corps["base_currency"] = json!(etablissement.devise);
     corps["today"] = json!(etablissement.jour);
     corps["exchange_rate"] = json!(taux.as_ref().map(TauxEnVigueur::json));

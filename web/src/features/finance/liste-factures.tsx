@@ -1,36 +1,35 @@
 "use client";
 
-/** Factures de l'année et soldes par élève (US-13-02, US-13-07). */
+/** Factures de l'année et impayés par élève (US-13-02, US-13-07). */
 
 import * as React from "react";
-import { FilePlus2 } from "lucide-react";
+import { FilePlus2, Send } from "lucide-react";
 import Link from "next/link";
+import { BarreActions } from "@/components/patterns/barre-actions";
+import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { Initiales } from "@/components/patterns/initiales";
 import { TableauListe, useListe } from "@/components/patterns/liste";
 import { Onglets } from "@/components/patterns/onglets";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { Button } from "@/components/ui/button";
-import { formatDate, formatMontant } from "@/lib/format";
+import { useEcriture } from "@/lib/api/requetes";
+import { formatMontant } from "@/lib/format";
 import { useAnnee, usePermissions } from "@/lib/session";
 import {
   EtatFacture,
-  MontantsParDevise,
   STATUTS_FACTURE,
   dateOuTiret,
+  pluriel,
 } from "@/features/finance/affichage";
+import { EN_RETARD, OngletImpayes } from "@/features/finance/impayes";
 import { useClasses } from "@/features/finance/referentiels";
-import type {
-  Facture,
-  PageFactures,
-  SoldeEleve,
-} from "@/features/finance/types";
-
-const EN_RETARD = {
-  cle: "overdue",
-  libelle: "Échéances",
-  options: [{ valeur: "true", libelle: "en retard" }],
-};
+import {
+  CaseLigne,
+  ChoisirLaPage,
+  useSelection,
+} from "@/features/finance/selection";
+import type { Facture, PageFactures } from "@/features/finance/types";
 
 /** Pastille et nom ; sous 768 px, le nom seul : la ligne est déjà étroite. */
 function NomEleve({ nom }: { nom: string }) {
@@ -67,15 +66,38 @@ function OngletFactures({
   anneeId,
   classes,
   facturer,
+  lectureSeule,
 }: {
   anneeId: string | undefined;
   classes: { valeur: string; libelle: string }[];
   facturer: React.ReactNode;
+  lectureSeule: boolean;
 }) {
+  const { peut } = usePermissions();
   const liste = useListe<Facture>(anneeId ? "/finance/invoices" : null, {
     filtres: ["status", "class_id", "overdue"],
     parametres: { year_id: anneeId },
   });
+  const selection = useSelection(
+    JSON.stringify([anneeId, liste.valeurs, liste.q]),
+  );
+  const [confirmation, setConfirmation] = React.useState(false);
+  const emettre = useEcriture<void, { issued_count: number }>({
+    chemin: "/finance/invoices/batch/issue",
+    corps: () => ({ invoice_ids: [...selection.choisis] }),
+    invalide: ["/finance/invoices", "/finance/balances", "/finance/discounts"],
+    succes: ({ issued_count }) =>
+      `${pluriel(issued_count, "facture émise", "factures émises")}. Les familles sont prévenues.`,
+    apresSucces: () => {
+      setConfirmation(false);
+      selection.vider();
+    },
+  });
+  const brouillons = (liste.lecture.data?.items ?? []).filter(
+    (facture) => facture.status === "draft",
+  );
+  const emettable = peut("invoice.update") && !lectureSeule;
+  const nombre = selection.choisis.size;
   return (
     <div className="flex flex-col gap-4">
       <ResumeTotaux page={liste.lecture.data as PageFactures | undefined} />
@@ -95,12 +117,22 @@ function OngletFactures({
           { cle: "class_id", libelle: "Classe", options: classes },
           EN_RETARD,
         ]}
+        commandes={
+          emettable && brouillons.length > 0 ? (
+            <ChoisirLaPage
+              selection={selection}
+              ids={brouillons.map(({ id }) => id)}
+              libelle="Choisir les brouillons de la page"
+            />
+          ) : undefined
+        }
         cle={(facture) => facture.id}
         href={(facture) => `/finances/factures/${facture.id}`}
         colonnes={[
           {
             cle: "student",
             titre: "Élève",
+            triable: true,
             rendu: (facture) => (
               <NomEleve nom={facture.student.display_name} />
             ),
@@ -108,17 +140,20 @@ function OngletFactures({
           {
             cle: "number",
             titre: "Numéro",
+            triable: true,
             rendu: (facture) => facture.number ?? "Sans numéro",
           },
           {
             cle: "class",
             titre: "Classe",
+            triable: true,
             secondaire: true,
             rendu: (facture) => facture.class.display_name,
           },
           {
             cle: "due",
             titre: "Prochaine échéance",
+            triable: true,
             mobile: "masquee",
             // Sur deux lignes, l'en-tête laisse la place aux montants à 1024 px.
             className: "whitespace-normal",
@@ -127,6 +162,7 @@ function OngletFactures({
           {
             cle: "total",
             titre: "Total",
+            triable: true,
             alignement: "droite",
             mobile: "masquee",
             // Sans l'avoir, le total ne s'expliquerait plus par le payé et le reste.
@@ -144,6 +180,7 @@ function OngletFactures({
           {
             cle: "balance",
             titre: "Reste",
+            triable: true,
             alignement: "droite",
             mobile: "valeur",
             rendu: (facture) =>
@@ -158,6 +195,18 @@ function OngletFactures({
             rendu: (facture) => <EtatFacture facture={facture} />,
           },
         ]}
+        actions={
+          emettable && brouillons.length > 0
+            ? (facture) =>
+                facture.status === "draft" ? (
+                  <CaseLigne
+                    selection={selection}
+                    id={facture.id}
+                    libelle={`Choisir le brouillon de ${facture.student.display_name}`}
+                  />
+                ) : null
+            : undefined
+        }
         vide={
           <EmptyState
             title="Aucune facture pour cette année."
@@ -166,96 +215,42 @@ function OngletFactures({
           />
         }
       />
+      {emettable && nombre > 0 ? (
+        <BarreActions
+          resume={pluriel(nombre, "brouillon choisi", "brouillons choisis")}
+        >
+          <Button variant="secondary" onClick={selection.vider}>
+            Ne rien choisir
+          </Button>
+          <Button
+            onClick={() => {
+              emettre.reset();
+              setConfirmation(true);
+            }}
+          >
+            <Send aria-hidden="true" className="size-4.5" />
+            {`Émettre ${pluriel(nombre, "facture")}`}
+          </Button>
+        </BarreActions>
+      ) : null}
+      <ConfirmDialog
+        open={confirmation}
+        onOpenChange={setConfirmation}
+        title={`Émettre ${pluriel(nombre, "facture")} ?`}
+        description={
+          <p>
+            Chaque facture recevra un numéro définitif et les familles seront
+            prévenues. Une facture émise ne se modifie plus : une erreur se
+            corrige par un avoir.
+          </p>
+        }
+        confirmLabel={`Émettre ${pluriel(nombre, "facture")}`}
+        loading={emettre.isPending}
+        loadingLabel="Émission…"
+        error={emettre.error?.message}
+        onConfirm={() => emettre.mutate()}
+      />
     </div>
-  );
-}
-
-function OngletSoldes({
-  anneeId,
-  classes,
-}: {
-  anneeId: string | undefined;
-  classes: { valeur: string; libelle: string }[];
-}) {
-  const liste = useListe<SoldeEleve>(anneeId ? "/finance/balances" : null, {
-    filtres: ["class_id", "overdue"],
-    parametres: { year_id: anneeId },
-  });
-  const montants = (
-    solde: SoldeEleve,
-    champ: "balance_minor" | "overdue_minor",
-  ) =>
-    solde.currency_totals.map((total) => ({
-      currency: total.currency,
-      montant: total[champ],
-    }));
-  return (
-    <TableauListe
-      liste={liste}
-      legende="Élèves dont un solde reste à payer"
-      entite={{ singulier: "élève", pluriel: "élèves" }}
-      recherche="Rechercher un élève"
-      filtres={[
-        { cle: "class_id", libelle: "Classe", options: classes },
-        EN_RETARD,
-      ]}
-      cle={(solde) => solde.student.id}
-      href={(solde) =>
-        `/finances/factures?q=${encodeURIComponent(solde.student.matricule)}`
-      }
-      colonnes={[
-        {
-          cle: "student",
-          titre: "Élève",
-          rendu: (solde) => <NomEleve nom={solde.student.display_name} />,
-        },
-        {
-          cle: "matricule",
-          titre: "Matricule",
-          mobile: "precision",
-          rendu: (solde) => solde.student.matricule,
-        },
-        {
-          cle: "class",
-          titre: "Classe",
-          rendu: (solde) => solde.class?.display_name ?? "Sans classe",
-        },
-        {
-          cle: "oldest",
-          titre: "En retard depuis",
-          mobile: "precision",
-          rendu: (solde) =>
-            solde.oldest_due_date ? formatDate(solde.oldest_due_date) : "—",
-        },
-        {
-          cle: "overdue",
-          titre: "En retard",
-          alignement: "droite",
-          mobile: "precision",
-          rendu: (solde) => (
-            <MontantsParDevise
-              montants={montants(solde, "overdue_minor")}
-              vide="—"
-            />
-          ),
-        },
-        {
-          cle: "balance",
-          titre: "Reste à payer",
-          alignement: "droite",
-          mobile: "valeur",
-          rendu: (solde) => (
-            <MontantsParDevise montants={montants(solde, "balance_minor")} />
-          ),
-        },
-      ]}
-      vide={
-        <EmptyState
-          title="Aucun solde à payer."
-          description="Toutes les factures émises cette année sont réglées, ou aucune n'est encore émise."
-        />
-      }
-    />
   );
 }
 
@@ -287,13 +282,14 @@ export function EcranFactures() {
                 anneeId={annee?.id}
                 classes={classes}
                 facturer={facturer("secondary")}
+                lectureSeule={lectureSeule}
               />
             ),
           },
           {
             cle: "soldes",
-            libelle: "Soldes par élève",
-            contenu: <OngletSoldes anneeId={annee?.id} classes={classes} />,
+            libelle: "Impayés",
+            contenu: <OngletImpayes anneeId={annee?.id} classes={classes} />,
           },
         ]}
       />

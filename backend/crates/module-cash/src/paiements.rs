@@ -13,7 +13,7 @@ use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
-use crate::commun::{Controle, exiger_eleve, motif, nom_personne, vue_familiale};
+use crate::commun::{Controle, annee_close, exiger_eleve, motif, nom_personne, vue_familiale};
 use crate::encaissement::{prevenir_famille, recalculer_factures};
 use crate::sessions::solde_attendu;
 
@@ -28,6 +28,8 @@ macro_rules! resume {
         concat!(
             "jsonb_build_object(
                 'id', p.id, 'number', p.number, 'status', p.status, 'paid_at', p.paid_at,
+                'received_on', (p.paid_at AT TIME ZONE (SELECT timezone FROM tenant_courant()))::date,
+                'recorded_at', p.created_at,
                 'student', jsonb_build_object('id', s.id, 'matricule', s.matricule,
                     'display_name', ",
             nom_personne!(),
@@ -38,7 +40,7 @@ macro_rules! resume {
                    WHERE e.tenant_id = p.tenant_id AND e.student_id = p.student_id
                      AND e.academic_year_id = p.academic_year_id
                    ORDER BY (e.status = 'active') DESC, e.enrollment_date DESC LIMIT 1),
-                'payer_name', p.payer_name,
+                'payer_name', p.payer_name, 'payer_type', p.payer_type,
                 'amount_minor', p.amount_minor, 'currency', p.currency,
                 'base_amount_minor', p.base_amount_minor, 'base_currency', p.base_currency,
                 'method', jsonb_build_object('id', m.id, 'name', m.name, 'kind', m.kind),
@@ -72,6 +74,7 @@ const FICHE: &str = concat!(
     "SELECT ",
     resume!("$3"),
     " || jsonb_build_object(
+        'year', jsonb_build_object('id', y.id, 'name', y.name, 'status', y.status),
         'cash_register', CASE WHEN g.id IS NOT NULL
             THEN jsonb_build_object('id', g.id, 'name', g.name) END,
         'cash_session', CASE WHEN k.id IS NOT NULL AND NOT $3
@@ -110,17 +113,24 @@ const FICHE: &str = concat!(
             FROM refunds f
            WHERE f.tenant_id = p.tenant_id AND f.payment_id = p.id
              AND (NOT $3 OR f.status = 'paid')),
-        'refundable_minor', CASE WHEN p.status = 'validated' THEN p.amount_minor - (
-            SELECT coalesce(sum(f.amount_minor), 0) FROM refunds f
-             WHERE f.tenant_id = p.tenant_id AND f.payment_id = p.id AND f.status <> 'rejected')
-            ELSE 0 END,
-        'reversible', p.status = 'validated'
+        'refundable_minor', CASE WHEN p.status <> 'validated' THEN 0
+            WHEN y.status IN ('closed', 'archived') THEN greatest(0, d.credit - d.en_cours)
+            ELSE p.amount_minor - d.demande END,
+        'reversible', p.status = 'validated' AND y.status NOT IN ('closed', 'archived')
             AND NOT EXISTS (SELECT 1 FROM refunds f WHERE f.tenant_id = p.tenant_id
                              AND f.payment_id = p.id AND f.status <> 'rejected')
             AND (m.kind <> 'cash' OR k.status = 'open'))
      FROM payments p",
     jointures!(),
-    " LEFT JOIN cash_registers g ON g.tenant_id = p.tenant_id AND g.id = p.cash_register_id
+    " JOIN academic_years y ON y.tenant_id = p.tenant_id AND y.id = p.academic_year_id
+      CROSS JOIN LATERAL (
+          SELECT coalesce(sum(f.amount_minor) FILTER (WHERE f.status <> 'rejected'), 0) AS demande,
+                 coalesce(sum(f.amount_minor) FILTER (WHERE f.status IN ('requested', 'approved')), 0)
+                     AS en_cours,
+                 (SELECT coalesce(sum(x.remaining_minor), 0) FROM student_credits x
+                   WHERE x.tenant_id = p.tenant_id AND x.source_payment_id = p.id) AS credit
+            FROM refunds f WHERE f.tenant_id = p.tenant_id AND f.payment_id = p.id) d
+      LEFT JOIN cash_registers g ON g.tenant_id = p.tenant_id AND g.id = p.cash_register_id
       LEFT JOIN cash_sessions k ON k.tenant_id = p.tenant_id AND k.id = p.cash_session_id
       LEFT JOIN LATERAL libelles_comptes(ARRAY[p.cashier_user_id]) o ON true
      WHERE p.tenant_id = $1 AND p.id = $2"
@@ -167,6 +177,7 @@ pub struct Filtres {
     status: Option<String>,
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
+    sort: Option<String>,
 }
 
 /// Paramètres 1 à 13, partagés par la page et les totaux.
@@ -189,14 +200,30 @@ macro_rules! conditions {
     };
 }
 
-/// `$14` et `$15` : limite et décalage ; `$16` : vue familiale.
+/// Ordre de la page. Deux devises ne se comparent pas : les montants se rangent
+/// dans la leur.
+macro_rules! ordre {
+    () => {
+        " ORDER BY
+            CASE WHEN $17 = 'student' THEN pe.search_name END ASC,
+            CASE WHEN $17 = '-student' THEN pe.search_name END DESC,
+            CASE WHEN $17 IN ('amount_minor', '-amount_minor') THEN p.currency END DESC,
+            CASE WHEN $17 = 'amount_minor' THEN p.amount_minor END ASC,
+            CASE WHEN $17 = '-amount_minor' THEN p.amount_minor END DESC,
+            CASE WHEN $17 = 'paid_at' THEN p.paid_at END ASC,
+            p.paid_at DESC, p.id DESC"
+    };
+}
+
+/// `$14` et `$15` : limite et décalage ; `$16` : vue familiale ; `$17` : tri.
 const PAGE: &str = concat!(
     "WITH retenus AS (
         SELECT p.id FROM payments p",
     jointures!(),
     " WHERE ",
     conditions!(),
-    " ORDER BY p.paid_at DESC, p.id DESC LIMIT $14 OFFSET $15),
+    ordre!(),
+    " LIMIT $14 OFFSET $15),
      auteurs AS (SELECT * FROM libelles_comptes(ARRAY(
         SELECT DISTINCT p.cashier_user_id FROM payments p JOIN retenus x ON x.id = p.id
          WHERE p.tenant_id = $1)))
@@ -204,8 +231,8 @@ const PAGE: &str = concat!(
     resume!("$16"),
     " FROM retenus x JOIN payments p ON p.tenant_id = $1 AND p.id = x.id",
     jointures!(),
-    " LEFT JOIN auteurs o ON o.user_id = p.cashier_user_id
-     ORDER BY p.paid_at DESC, p.id DESC"
+    " LEFT JOIN auteurs o ON o.user_id = p.cashier_user_id",
+    ordre!()
 );
 
 /// Totaux du filtre, par devise, mode et statut. USD et CDF ne s'additionnent
@@ -277,6 +304,7 @@ pub async fn lister(
     .bind(pagination.limite())
     .bind(pagination.decalage())
     .bind(vue_familiale(&perimetre))
+    .bind(filtres.sort.as_deref().unwrap_or_default())
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
@@ -313,6 +341,7 @@ impl Motif {
 #[derive(Debug, sqlx::FromRow)]
 struct AAnnuler {
     student_id: Uuid,
+    academic_year_id: Uuid,
     amount_minor: i64,
     currency: String,
     status: String,
@@ -334,8 +363,8 @@ pub async fn annuler(
     let motif = saisie.verifier()?;
 
     let paiement: AAnnuler = sqlx::query_as(
-        "SELECT p.student_id, p.amount_minor, p.currency, p.status, m.kind = 'cash' AS especes,
-                p.cash_session_id
+        "SELECT p.student_id, p.academic_year_id, p.amount_minor, p.currency, p.status,
+                m.kind = 'cash' AS especes, p.cash_session_id
          FROM payments p
          JOIN payment_methods m ON m.tenant_id = p.tenant_id AND m.id = p.payment_method_id
          WHERE p.tenant_id = $1 AND p.id = $2 FOR UPDATE OF p",
@@ -348,6 +377,12 @@ pub async fn annuler(
         return Err(ErreurApi::conflit(
             "PAYMENT_ALREADY_REVERSED",
             "Ce paiement est déjà annulé.",
+        ));
+    }
+    if annee_close(&mut op, paiement.academic_year_id).await? {
+        return Err(ErreurApi::conflit(
+            "YEAR_CLOSED",
+            "L'année scolaire de ce paiement est clôturée : il ne s'annule plus.",
         ));
     }
     let remboursements: bool = sqlx::query_scalar(

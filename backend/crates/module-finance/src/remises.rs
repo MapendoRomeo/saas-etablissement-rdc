@@ -13,7 +13,7 @@ use kernel::texte::normaliser;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use socle::notifier::{Notification, comptes_avec_roles};
+use socle::notifier::{Notification, comptes_avec_roles, comptes_des_tuteurs};
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Resultat, page};
 use uuid::Uuid;
 
@@ -34,6 +34,7 @@ struct Remise {
     annee: String,
     fee_id: Option<Uuid>,
     frais: Option<String>,
+    nature: String,
     discount_type: String,
     percentage: Option<Decimal>,
     amount_minor: Option<i64>,
@@ -62,7 +63,7 @@ macro_rules! selection {
             "SELECT d.id, d.student_id, s.matricule, ",
             nom_personne!(),
             " AS eleve, c.id AS classe_id, c.display_name AS classe, d.academic_year_id,
-                y.name AS annee, d.fee_id, f.name AS frais, d.discount_type, d.percentage,
+                y.name AS annee, d.fee_id, f.name AS frais, d.nature, d.discount_type, d.percentage,
                 d.amount_minor, d.currency, d.reason, d.status, d.requested_by, d.decided_by,
                 d.decided_at, d.decision_note, d.created_at",
             source!(),
@@ -90,7 +91,8 @@ macro_rules! filtre {
         " WHERE d.tenant_id = $1 AND ($2::uuid IS NULL OR d.academic_year_id = $2)
             AND ($3::uuid IS NULL OR d.student_id = $3) AND ($4::text IS NULL OR d.status = $4)
             AND ($5::text IS NULL OR strpos(p.search_name, $5) > 0 OR strpos(lower(s.matricule), $5) > 0)
-            AND ($6 OR c.id = ANY($7) OR (d.student_id = ANY($8) AND d.status <> 'pending')) "
+            AND ($6 OR c.id = ANY($7) OR (d.student_id = ANY($8) AND d.status <> 'pending'))
+            AND ($9::text IS NULL OR d.nature = $9) "
     };
 }
 
@@ -120,6 +122,7 @@ impl Remise {
             "academic_year_id": self.academic_year_id,
             "year": reference(Some(self.academic_year_id), Some(&self.annee)),
             "fee": reference(self.fee_id, self.frais.as_deref()),
+            "nature": self.nature,
             "discount_type": self.discount_type,
             "percentage": self.percentage.map(|p| p.to_string()),
             "amount_minor": self.amount_minor,
@@ -138,7 +141,7 @@ impl Remise {
 
     fn audit(&self) -> Value {
         json!({
-            "student_id": self.student_id, "fee_id": self.fee_id,
+            "student_id": self.student_id, "fee_id": self.fee_id, "nature": self.nature,
             "discount_type": self.discount_type,
             "percentage": self.percentage.map(|p| p.to_string()),
             "amount_minor": self.amount_minor, "currency": self.currency,
@@ -147,6 +150,8 @@ impl Remise {
     }
 }
 
+/// Une famille ne lit une déduction qu'une fois la facture émise : elle ne voit
+/// pas les brouillons.
 async fn en_json(
     op: &mut Operation<'_>,
     remises: &[Remise],
@@ -159,12 +164,14 @@ async fn en_json(
                 count(DISTINCT i.id) AS invoice_count
          FROM invoice_line_discounts a
          JOIN invoices i ON i.tenant_id = a.tenant_id AND i.id = a.invoice_id
-         WHERE a.tenant_id = $1 AND a.discount_id = ANY($2) AND ",
+         WHERE a.tenant_id = $1 AND a.discount_id = ANY($2)
+           AND (NOT $3 OR i.number IS NOT NULL) AND ",
         consomme_ses_remises!(),
         " GROUP BY a.discount_id, i.currency"
     ))
     .bind(tenant_id)
     .bind(&ids)
+    .bind(familiale)
     .fetch_all(&mut **op)
     .await?;
     let auteurs = if familiale {
@@ -196,7 +203,9 @@ pub struct Filtres {
     year_id: Option<Uuid>,
     student_id: Option<Uuid>,
     status: Option<String>,
+    nature: Option<String>,
     q: Option<String>,
+    sort: Option<String>,
 }
 
 pub async fn lister(
@@ -233,13 +242,18 @@ pub async fn lister(
     .bind(perimetre.complet)
     .bind(&classes)
     .bind(&perimetre.eleves)
+    .bind(&filtres.nature)
     .fetch_all(&mut *op)
     .await?
     .into_iter()
     .collect();
     let remises: Vec<Remise> = sqlx::query_as(selection!(concat!(
         filtre!(),
-        " ORDER BY (d.status = 'pending') DESC, d.created_at DESC, d.id LIMIT $9 OFFSET $10"
+        " ORDER BY CASE WHEN $12 = 'student' THEN p.search_name END ASC,
+                   CASE WHEN $12 = '-student' THEN p.search_name END DESC,
+                   CASE WHEN $12 = 'created_at' THEN d.created_at END ASC,
+                   CASE WHEN $12 = '-created_at' THEN d.created_at END DESC,
+                   (d.status = 'pending') DESC, d.created_at DESC, d.id LIMIT $10 OFFSET $11"
     )))
     .bind(acteur.tenant_id())
     .bind(annee_id)
@@ -249,8 +263,10 @@ pub async fn lister(
     .bind(perimetre.complet)
     .bind(&classes)
     .bind(&perimetre.eleves)
+    .bind(&filtres.nature)
     .bind(pagination.limite())
     .bind(pagination.decalage())
+    .bind(filtres.sort.as_deref().unwrap_or_default())
     .fetch_all(&mut *op)
     .await?;
     let items = en_json(&mut op, &remises, familiale).await?;
@@ -265,12 +281,16 @@ pub struct SaisieRemise {
     year_id: Option<Uuid>,
     student_id: Uuid,
     fee_id: Option<Uuid>,
+    /// `reduction` (défaut), `exemption` ou `scholarship`.
+    nature: Option<String>,
     discount_type: String,
     percentage: Option<Decimal>,
     amount_minor: Option<i64>,
     currency: Option<Devise>,
     reason: String,
 }
+
+const NATURES: [&str; 3] = ["reduction", "exemption", "scholarship"];
 
 pub async fn demander(
     acteur: Acteur,
@@ -300,6 +320,10 @@ pub async fn demander(
 
     let mut erreurs = Vec::new();
     let motif = texte("reason", &saisie.reason, 5, 500, &mut erreurs);
+    let nature = saisie.nature.as_deref().unwrap_or(NATURES[0]);
+    if !NATURES.contains(&nature) {
+        erreurs.push("nature : choisissez réduction, exonération ou bourse.".into());
+    }
     let frais: Option<(i64, String)> = match saisie.fee_id {
         Some(id) => {
             let frais = sqlx::query_as(
@@ -352,8 +376,8 @@ pub async fn demander(
     sqlx::query(
         "INSERT INTO discounts
              (id, tenant_id, student_id, academic_year_id, fee_id, discount_type, percentage,
-              amount_minor, currency, reason, requested_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+              amount_minor, currency, reason, requested_by, nature)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(id)
     .bind(acteur.tenant_id())
@@ -366,6 +390,7 @@ pub async fn demander(
     .bind(montant.map(|(_, devise)| devise.code()))
     .bind(&motif)
     .bind(acteur.user_id())
+    .bind(nature)
     .execute(&mut *op)
     .await?;
     let remise = charger(&mut op, id).await?;
@@ -514,9 +539,49 @@ async fn decider(
         },
     )
     .await?;
+    prevenir_la_famille(&mut op, id, eleve, accord).await?;
     let corps = en_json(&mut op, std::slice::from_ref(&remise), false)
         .await?
         .remove(0);
     op.valider().await?;
     Ok(Json(corps).into_response())
+}
+
+/// L'avis dit seulement que l'école a décidé : le montant, le motif et son mot se
+/// lisent dans l'application.
+async fn prevenir_la_famille(
+    op: &mut Operation<'_>,
+    remise: Uuid,
+    eleve: Uuid,
+    accord: bool,
+) -> Result<(), ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    let tuteurs: Vec<Uuid> = comptes_des_tuteurs(&mut *op, tenant_id, &[eleve])
+        .await?
+        .into_iter()
+        .map(|(compte, _)| compte)
+        .collect();
+    op.notifier(
+        &tuteurs,
+        &Notification {
+            // Le domaine `invoice` ouvre les paiements dans les applications.
+            type_code: "invoice.discount",
+            titre: if accord {
+                "Remise accordée"
+            } else {
+                "Remise refusée"
+            },
+            corps: if accord {
+                "L'école accorde une remise sur les frais de votre enfant. Ouvrez l'application \
+                 pour voir laquelle."
+            } else {
+                "L'école n'accorde pas la remise demandée pour votre enfant. Ouvrez l'application \
+                 pour lire sa réponse."
+            },
+            lien: Some(&format!("/famille/{eleve}?onglet=paiements")),
+            donnees: json!({ "discount_id": remise, "student_id": eleve }),
+        },
+    )
+    .await?;
+    Ok(())
 }

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::avoirs::{self, Avoir};
 use crate::commun::aujourdhui;
-use crate::factures;
+use crate::{factures, reglages};
 
 /// « 1 234,50 USD », « 125 000 CDF », espaces insécables.
 pub fn montant(mineur: i64, devise: Devise) -> String {
@@ -114,6 +114,16 @@ struct Vue {
     payment_plan: Option<Accord>,
 }
 
+/// Textes de l'école, figés à l'émission. Une facture d'avant cette règle n'en a
+/// pas : elle reste telle qu'elle a été remise.
+#[derive(Debug, Default, Deserialize)]
+struct Mentions {
+    motto: Option<String>,
+    payment_terms: Option<String>,
+    bank_details: Option<String>,
+    footer: Option<String>,
+}
+
 /// Dates accordées à la famille, à la place de celles des frais.
 #[derive(Debug, Deserialize)]
 struct Accord {
@@ -152,7 +162,13 @@ struct Echeance {
     amount_minor: i64,
 }
 
-fn composer(ecole: &Ecole, facture: &Vue, avoirs: &[Avoir], jour: NaiveDate) -> Vec<u8> {
+fn composer(
+    ecole: &Ecole,
+    facture: &Vue,
+    mentions: &Mentions,
+    avoirs: &[Avoir],
+    jour: NaiveDate,
+) -> Vec<u8> {
     let numero = facture.number.as_deref().unwrap_or("brouillon");
     let intitule = format!("Facture {numero}");
     let devise = facture.currency;
@@ -182,11 +198,23 @@ fn composer(ecole: &Ecole, facture: &Vue, avoirs: &[Avoir], jour: NaiveDate) -> 
         );
     }
     ecole.en_tete(&mut doc, entete);
+    if let Some(devise) = &mentions.motto {
+        doc.espace(1.5);
+        doc.paragraphe(devise, &Style::mention().italique());
+    }
     doc.espace(5.0);
     doc.filet(0.6);
     doc.espace(4.0);
 
-    let echeance = facture.due_date.map(date).unwrap_or_default();
+    // L'accord remplace la date des frais, même une fois soldé ou effacé par un avoir.
+    let echeance = match facture.payment_plan {
+        Some(_) => facture
+            .installments
+            .last()
+            .map(|derniere| derniere.due_date),
+        None => facture.due_date,
+    };
+    let echeance = echeance.map(date).unwrap_or_default();
     let mut champs = vec![
         ("Élève", facture.student.display_name.as_str()),
         ("Classe", facture.class.display_name.as_str()),
@@ -315,7 +343,46 @@ fn composer(ecole: &Ecole, facture: &Vue, avoirs: &[Avoir], jour: NaiveDate) -> 
             &Style::corps(),
         );
     }
+    for (titre, texte) in [
+        ("Conditions de paiement", &mentions.payment_terms),
+        ("Coordonnées bancaires", &mentions.bank_details),
+    ] {
+        if let Some(texte) = texte {
+            doc.espace(6.0);
+            doc.reserver(18.0);
+            doc.paragraphe(titre, &Style::corps().gras());
+            doc.espace(1.0);
+            doc.paragraphe(texte, &Style::corps());
+        }
+    }
+    if let Some(bas) = &mentions.footer {
+        doc.espace(8.0);
+        doc.paragraphe(bas, &Style::mention().centre());
+    }
     doc.terminer()
+}
+
+/// Mentions figées à l'émission ; un brouillon montre celles du jour, qu'il
+/// recevra.
+async fn mentions(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    brouillon: bool,
+) -> Result<Mentions, ErreurApi> {
+    let valeur = if brouillon {
+        Some(reglages::mentions(op).await?)
+    } else {
+        let tenant_id = op.acteur.tenant_id();
+        sqlx::query_scalar("SELECT mentions FROM invoices WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(id)
+            .fetch_one(&mut **op)
+            .await?
+    };
+    valeur
+        .map(|valeur| serde_json::from_value(valeur).map_err(|err| ErreurApi::interne(&err)))
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 pub async fn telecharger(
@@ -329,6 +396,7 @@ pub async fn telecharger(
     let corps = factures::detail(&mut op, id, &perimetre, jour).await?;
     let avoirs = avoirs::de_la_facture(&mut op, id).await?;
     let ecole = ecole(&mut op).await?;
+    let mentions = mentions(&mut op, id, corps["status"] == "draft").await?;
     op.auditer(
         "invoice.downloaded",
         "invoice",
@@ -347,7 +415,8 @@ pub async fn telecharger(
             format!("inline; filename=\"facture-{nom}.pdf\""),
         ),
     ];
-    Ok((entetes, composer(&ecole, &facture, &avoirs, jour)).into_response())
+    let octets = composer(&ecole, &facture, &mentions, &avoirs, jour);
+    Ok((entetes, octets).into_response())
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ import {
 } from "@/components/patterns/page";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { useEcriture, useLecture } from "@/lib/api/requetes";
+import { useEcriture, useInvalider, useLecture } from "@/lib/api/requetes";
 import {
   aujourdhui,
   enSaisie,
@@ -227,9 +227,11 @@ function CaisseFermee({ caisse }: { caisse: Caisse }) {
           </p>
         ) : null}
       </div>
-      {caisse.can_open ? (
-        <FeuilleCaisse caisse={caisse} session={undefined} />
-      ) : null}
+      <FeuilleCaisse
+        caisse={caisse}
+        session={undefined}
+        permise={caisse.can_open}
+      />
       {reservee && configure ? (
         <Button asChild variant="ghost">
           <Link href="/configuration/finances?onglet=encaissement">
@@ -245,20 +247,28 @@ function CaisseFermee({ caisse }: { caisse: Caisse }) {
 function FeuilleCaisse({
   caisse,
   session,
+  permise = true,
 }: {
   caisse: Caisse;
   session: SessionCaisse | undefined;
+  /**
+   * Faux : pas de bouton. Le panneau d'une caisse réservée pendant la saisie
+   * reste ouvert, le temps de lire le refus.
+   */
+  permise?: boolean;
 }) {
   const [feuille, setFeuille] = React.useState(false);
   return (
     <>
-      <Button
-        variant="secondary"
-        className={session && "bg-fond hover:bg-fond active:bg-fond"}
-        onClick={() => setFeuille(true)}
-      >
-        {session ? "Clôturer la caisse" : "Ouvrir la caisse"}
-      </Button>
+      {permise ? (
+        <Button
+          variant="secondary"
+          className={session && "bg-fond hover:bg-fond active:bg-fond"}
+          onClick={() => setFeuille(true)}
+        >
+          {session ? "Clôturer la caisse" : "Ouvrir la caisse"}
+        </Button>
+      ) : null}
       <Sheet open={feuille} onOpenChange={setFeuille}>
         <SheetContent
           titre={session ? `Clôturer « ${caisse.name} »` : `Ouvrir « ${caisse.name} »`}
@@ -344,8 +354,21 @@ function Ouverture({ caisse, surFin }: { caisse: Caisse; surFin: () => void }) {
     succes: "Caisse ouverte.",
     apresSucces: surFin,
   });
+  const invalider = useInvalider();
   return (
-    <Formulaire formulaire={formulaire} surEnvoi={ouvrir.mutateAsync}>
+    <Formulaire
+      formulaire={formulaire}
+      surEnvoi={(saisie) =>
+        ouvrir.mutateAsync(saisie, {
+          // Réservée à d'autres depuis l'ouverture de l'écran : la ligne le dit.
+          onError: ({ code }) => {
+            if (code === "CASHIER_NOT_ALLOWED") {
+              void invalider("/finance/cash-registers");
+            }
+          },
+        })
+      }
+    >
       <ChampMontant
         nom="opening_balance_minor"
         libelle="Fonds de caisse compté"

@@ -1,5 +1,5 @@
 //! `GET /family/children/{id}/marks` : notes publiées d'une année, par
-//! matière.
+//! matière, sauf celles que l'école masque aux familles.
 
 use std::collections::HashMap;
 
@@ -129,6 +129,7 @@ pub async fn lire(
           AND m.status IN ('published', 'corrected')
          JOIN evaluations v
            ON v.tenant_id = m.tenant_id AND v.id = m.evaluation_id AND v.status = 'published'
+          AND v.hidden_at IS NULL
          JOIN academic_periods pe ON pe.tenant_id = v.tenant_id AND pe.id = v.period_id
          JOIN evaluation_categories k ON k.tenant_id = v.tenant_id AND k.id = v.category_id
          JOIN class_subjects cs ON cs.tenant_id = v.tenant_id AND cs.id = v.class_subject_id

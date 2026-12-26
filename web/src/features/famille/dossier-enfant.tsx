@@ -123,7 +123,7 @@ export function DossierEnfant({ eleveId }: { eleveId: string }) {
     {
       cle: "absences",
       libelle: "Absences",
-      contenu: <AbsencesDeLEnfant eleveId={eleveId} />,
+      contenu: <AbsencesDeLEnfant eleveId={eleveId} enfant={enfant} />,
     },
     {
       cle: "horaires",

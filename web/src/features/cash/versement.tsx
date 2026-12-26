@@ -15,6 +15,7 @@ import {
   ChampTexte,
   Formulaire,
   choixRequis,
+  texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte } from "@/components/patterns/alerte";
@@ -28,10 +29,14 @@ export type SaisieVersement = {
   payment_method_id: string;
   cash_register_id: string | null;
   reference: string | null;
+  /** Remboursement seulement : la personne qui reçoit l'argent. */
+  beneficiary_name?: string;
 };
 
 export type FormulaireVersementProps = {
   devise: Currency;
+  /** Nom proposé de la personne remboursée ; absent, l'écran ne le demande pas. */
+  beneficiaire?: string;
   libelle: string;
   surEnvoi: (saisie: SaisieVersement) => Promise<unknown>;
   surAnnulation: () => void;
@@ -66,6 +71,7 @@ export function FormulaireVersement(props: FormulaireVersementProps) {
 
 function Saisie({
   devise,
+  beneficiaire,
   libelle,
   surEnvoi,
   surAnnulation,
@@ -80,6 +86,10 @@ function Saisie({
       payment_method_id: choixRequis("Choisissez un mode de paiement."),
       cash_register_id: z.string(),
       reference: z.string().trim().max(100, "100 caractères au maximum."),
+      beneficiary_name:
+        beneficiaire === undefined
+          ? z.string()
+          : texteRequis("Indiquez à qui l'argent est remis.", 150),
     })
     .superRefine((saisie, contexte) => {
       const mode = modes.find((m) => m.id === saisie.payment_method_id);
@@ -104,6 +114,7 @@ function Saisie({
       payment_method_id: modes[0]?.id ?? "",
       cash_register_id: caisses[0]?.id ?? "",
       reference: "",
+      beneficiary_name: beneficiaire ?? "",
     },
   });
   const modeId = useWatch({ control: formulaire.control, name: "payment_method_id" });
@@ -117,6 +128,9 @@ function Saisie({
           payment_method_id: saisie.payment_method_id,
           cash_register_id: especes ? saisie.cash_register_id : null,
           reference: saisie.reference || null,
+          ...(beneficiaire === undefined
+            ? {}
+            : { beneficiary_name: saisie.beneficiary_name }),
         })
       }
     >
@@ -149,6 +163,14 @@ function Saisie({
         facultatif={!mode?.requires_reference}
         maxLength={100}
       />
+      {beneficiaire === undefined ? null : (
+        <ChampTexte
+          nom="beneficiary_name"
+          libelle="Remis à"
+          aide="Ce nom figure sur le reçu du remboursement."
+          maxLength={150}
+        />
+      )}
       <ActionsFormulaire
         libelle={libelle}
         surAnnulation={surAnnulation}

@@ -16,7 +16,7 @@ use socle::notifier::{Notification, comptes_des_tuteurs};
 use socle::{Acteur, AppState, CleIdempotence, Corps, ErreurApi, Operation, Perimetre, Resultat};
 use uuid::Uuid;
 
-use crate::commun::{aujourdhui, texte};
+use crate::commun::{aujourdhui, exiger_annee_ouverte, texte};
 use crate::factures::{Verrouillee, detail, verrouiller};
 
 const PORTEE: &str = "finance.payment_plan.grant";
@@ -144,6 +144,7 @@ async fn ouvrir(
 ) -> Result<Verrouillee, ErreurApi> {
     let facture = verrouiller(op, id, perimetre).await?;
     exiger_solde(&facture)?;
+    exiger_annee_ouverte(op, facture.academic_year_id).await?;
     if facture.version != version {
         return Err(ErreurApi::version_perimee());
     }

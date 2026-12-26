@@ -3,7 +3,7 @@ import { EcranFactures } from "@/features/finance/liste-factures";
 
 export const metadata: Metadata = {
   title: "Factures",
-  description: "Factures de frais scolaires et soldes par élève.",
+  description: "Factures de frais scolaires et impayés par élève.",
 };
 
 export default function Page() {

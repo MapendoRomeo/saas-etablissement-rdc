@@ -14,12 +14,12 @@ import { ArrowRight, RotateCcw } from "lucide-react";
 import { z } from "zod";
 import {
   ChampChoix,
+  ChampDate,
   ChampSegmente,
   ChampTexte,
   Champ,
   Formulaire,
   choixRequis,
-  texteRequis,
   useFormulaire,
 } from "@/components/formulaire";
 import { Alerte, AlerteErreur } from "@/components/patterns/alerte";
@@ -43,7 +43,7 @@ import {
   type Currency,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { DEVISES, phraseTaux } from "@/features/cash/affichage";
+import { DEVISES, PAYEURS, phraseTaux } from "@/features/cash/affichage";
 import { CocheTracee } from "@/features/cash/coche";
 import { UtiliserCredit } from "@/features/cash/credit";
 import {
@@ -60,6 +60,7 @@ import type {
   Guichet,
   PaiementDetaille,
   SituationEleve,
+  TauxApplique,
 } from "@/features/cash/types";
 import {
   Coupon,
@@ -78,7 +79,11 @@ type CorpsPaiement = {
   payment_method_id: string;
   cash_register_id: string | null;
   reference: string | null;
+  payer_type: string;
+  payer_person_id: string | null;
   payer_name: string;
+  /** Jour où l'argent est arrivé, s'il précède aujourd'hui. */
+  received_on: string | null;
   exchange_rate_id: string | null;
   allocations: { invoice_id: string; amount_invoice_minor: number }[];
   expected_credit_minor: number;
@@ -91,7 +96,13 @@ const A_ACTUALISER = new Set([
   "EXCHANGE_RATE_OUTDATED",
   "PAYMENT_PREVIEW_OUTDATED",
   "CASH_SESSION_REQUIRED",
+  "PAYER_NOT_LINKED",
 ]);
+
+/** Comme le serveur : plus ancienne, la date de réception est mal tapée. */
+const RECEPTION_MAX_JOURS = 366;
+const joursEntre = (debut: string, fin: string) =>
+  (Date.parse(fin) - Date.parse(debut)) / 86_400_000;
 
 export function EcranGuichet() {
   const initial = useSearchParams().get("eleve");
@@ -195,6 +206,24 @@ export function EcranGuichet() {
   );
 }
 
+/**
+ * Qui paie : une personne du dossier de l'élève (`type:identifiant`), sinon un
+ * employé ou une autre personne, dont on écrit le nom.
+ */
+function payeursProposes({ known_payers = [] }: SituationEleve) {
+  return [
+    ...known_payers.map(({ type, person_id, name }) => ({
+      valeur: `${type}:${person_id}`,
+      libelle: `${name} (${PAYEURS[type]})`,
+    })),
+    { valeur: "employee", libelle: "Un employé de l'école" },
+    { valeur: "other", libelle: "Une autre personne" },
+  ];
+}
+
+const nomLibre = (payeur: string | undefined) =>
+  payeur === "employee" || payeur === "other";
+
 function construireSchema(guichet: Guichet) {
   return z
     .object({
@@ -203,7 +232,9 @@ function construireSchema(guichet: Guichet) {
       payment_method_id: choixRequis("Choisissez un mode de paiement."),
       cash_register_id: z.string(),
       reference: z.string().trim().max(100, "100 caractères au maximum."),
-      payer_name: texteRequis("Indiquez le nom de la personne qui paie.", 150),
+      received_on: z.string(),
+      payeur: choixRequis("Indiquez qui paie."),
+      payer_name: z.string().trim().max(150, "150 caractères au maximum."),
     })
     .superRefine((saisie, contexte) => {
       const refuser = (path: string, message: string) =>
@@ -223,6 +254,21 @@ function construireSchema(guichet: Guichet) {
       }
       if (mode?.kind === "cash" && saisie.cash_register_id === "") {
         refuser("cash_register_id", "Choisissez une caisse ouverte.");
+      }
+      if (mode?.kind !== "cash" && saisie.received_on === "") {
+        refuser("received_on", "Indiquez quand l'argent est arrivé.");
+      }
+      if (mode?.kind !== "cash" && saisie.received_on > guichet.today) {
+        refuser("received_on", "Cette date est à venir.");
+      }
+      if (
+        mode?.kind !== "cash" &&
+        joursEntre(saisie.received_on, guichet.today) > RECEPTION_MAX_JOURS
+      ) {
+        refuser("received_on", "Cette date a plus d'un an : vérifiez l'année.");
+      }
+      if (nomLibre(saisie.payeur) && saisie.payer_name === "") {
+        refuser("payer_name", "Indiquez le nom de la personne qui paie.");
       }
     });
 }
@@ -245,10 +291,12 @@ function deviseProposee(guichet: Guichet, factures: readonly FactureDue[]): Curr
   return !ouverte(due) && ouverte(autre) && guichet.exchange_rate ? autre : due;
 }
 
-function messageRefus(refus: RefusRepartition): string {
+function messageRefus(refus: RefusRepartition, autreJour: boolean): string {
   switch (refus.motif) {
     case "taux":
-      return "Aucun taux de change validé n'est en vigueur : ce montant ne peut pas être converti.";
+      return autreJour
+        ? "Aucun taux de change validé n'était en vigueur ce jour-là : ce montant ne peut pas être converti."
+        : "Aucun taux de change validé n'est en vigueur : ce montant ne peut pas être converti.";
     case "depassement":
       return `Les montants affectés dépassent le paiement. Ce paiement permet d'affecter ${formatMontant(refus.disponible, refus.devise)}.`;
     case "part":
@@ -266,8 +314,8 @@ function Encaissement({
   surEncaisse: (paiement: PaiementDetaille) => void;
 }) {
   const { invoices: factures, credits } = situation;
-  const taux = guichet.exchange_rate;
   const deviseInitiale = deviseProposee(guichet, factures);
+  const payeurs = payeursProposes(situation);
   const formulaire = useFormulaire({
     schema: construireSchema(guichet),
     valeurs: {
@@ -276,7 +324,11 @@ function Encaissement({
       payment_method_id: guichet.methods[0]?.id ?? "",
       cash_register_id: caissesOuvertes(guichet, deviseInitiale)[0]?.id ?? "",
       reference: "",
-      payer_name: situation.payers[0] ?? "",
+      received_on: guichet.today,
+      payeur:
+        payeurs.find(({ valeur }) => valeur.startsWith("guardian:"))?.valeur ??
+        "other",
+      payer_name: situation.known_payers ? "" : (situation.payers[0] ?? ""),
     },
   });
   const { control, setValue, setFocus } = formulaire;
@@ -285,6 +337,25 @@ function Encaissement({
   const mode = guichet.methods.find((m) => m.id === saisie.payment_method_id);
   const caisses = caissesOuvertes(guichet, devise);
   const montant = enUniteMineure(saisie.amount_minor ?? "", devise) ?? 0;
+
+  // Des espèces se comptent le jour même. Un virement a pu arriver avant : il se
+  // convertit alors au taux de ce jour-là.
+  const recuLe = saisie.received_on ?? "";
+  const autreJour =
+    mode?.kind !== "cash" && recuLe !== "" && recuLe < guichet.today
+      ? recuLe
+      : null;
+  const tauxPasse = useLecture<Guichet>(
+    autreJour ? "/finance/payments/counter" : null,
+    {
+      parametres: { student_id: situation.student.id, received_on: autreJour },
+      fraicheur: 0,
+    },
+  );
+  const taux = autreJour
+    ? (tauxPasse.data?.exchange_rate ?? null)
+    : guichet.exchange_rate;
+  const tauxInconnu = autreJour !== null && !tauxPasse.data;
 
   /** Montants saisis à la main ; `null` tant que la proposition s'applique. */
   const [manuel, setManuel] = React.useState<Record<string, string> | null>(null);
@@ -372,8 +443,12 @@ function Encaissement({
     <Formulaire
       formulaire={formulaire}
       surEnvoi={(valeurs) => {
-        if (!calcul.ok || saisieInvalide) return;
+        if (!calcul.ok || saisieInvalide || tauxInconnu) return;
         encaisser.reset();
+        const [type = "other", personne = null] = valeurs.payeur.split(":");
+        const connu = situation.known_payers?.find(
+          ({ person_id }) => person_id === personne,
+        );
         setAConfirmer({
           student_id: situation.student.id,
           amount_minor: montant,
@@ -382,7 +457,10 @@ function Encaissement({
           cash_register_id:
             mode?.kind === "cash" ? valeurs.cash_register_id : null,
           reference: valeurs.reference || null,
-          payer_name: valeurs.payer_name,
+          payer_type: type,
+          payer_person_id: personne,
+          payer_name: connu?.name ?? valeurs.payer_name,
+          received_on: autreJour,
           exchange_rate_id: conversion ? (taux?.id ?? null) : null,
           allocations: parts.map((part) => ({
             invoice_id: part.facture,
@@ -423,8 +501,7 @@ function Encaissement({
               </Button>
             ) : null}
           </div>
-          {/* Le nom du payeur est long : il a sa ligne. */}
-          <div className="grid gap-4 md:grid-cols-2 md:[&>:last-child]:col-span-2">
+          <div className="grid gap-4 md:grid-cols-2">
             <ChampChoix
               nom="payment_method_id"
               libelle="Mode de paiement"
@@ -439,15 +516,49 @@ function Encaissement({
                 />
               )
             ) : (
-              <ChampTexte
-                nom="reference"
-                libelle="Référence de l'opération"
-                facultatif={!mode?.requires_reference}
-                maxLength={100}
-              />
+              <>
+                <ChampTexte
+                  nom="reference"
+                  libelle={
+                    mode?.kind === "cheque"
+                      ? "Numéro du chèque"
+                      : "Référence de l'opération"
+                  }
+                  facultatif={!mode?.requires_reference}
+                  maxLength={100}
+                />
+                <ChampDate
+                  nom="received_on"
+                  libelle="Argent reçu le"
+                  aide="Le jour où l'argent est arrivé, s'il précède aujourd'hui."
+                  max={guichet.today}
+                />
+              </>
             )}
-            <ChampPayeur suggestions={situation.payers} />
+            <ChampChoix nom="payeur" libelle="Payé par" options={payeurs} />
+            {nomLibre(saisie.payeur) ? (
+              <ChampTexte
+                nom="payer_name"
+                libelle="Nom de la personne qui paie"
+                autoComplete="off"
+                maxLength={150}
+              />
+            ) : null}
           </div>
+          {autreJour && tauxPasse.error ? (
+            <AlerteErreur
+              titre={`Le taux du ${formatDate(autreJour)} n'a pas pu être lu.`}
+              requestId={tauxPasse.error.requestId}
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={() => void tauxPasse.refetch()}
+                >
+                  Réessayer
+                </Button>
+              }
+            />
+          ) : null}
           {especesSansCaisse ? (
             <Alerte
               ton="attention"
@@ -526,18 +637,24 @@ function Encaissement({
         <Recapitulatif
           montant={montant}
           devise={devise}
-          guichet={guichet}
+          reference={guichet.base_currency}
+          taux={taux}
           factures={factures}
           parts={parts}
           credit={calcul.ok ? calcul.repartition.credit : null}
           equivalent={calcul.ok ? calcul.repartition.equivalent : null}
         />
-        {montant > 0 && !calcul.ok ? (
+        {montant > 0 && !calcul.ok && !tauxInconnu ? (
           <p role="alert" className="text-small text-danger">
-            {messageRefus(calcul.refus)}
+            {messageRefus(calcul.refus, autreJour !== null)}
           </p>
         ) : null}
-        <Button type="submit" size="lg" className="h-14 text-headline">
+        <Button
+          type="submit"
+          size="lg"
+          className="h-14 text-headline"
+          disabled={tauxInconnu}
+        >
           {montant > 0
             ? `Encaisser ${formatMontant(montant, devise)}`
             : "Encaisser"}
@@ -555,6 +672,9 @@ function Encaissement({
             <p>
               {situation.student.display_name}, payé par{" "}
               {aConfirmer?.payer_name ?? ""} ({mode?.name}).
+              {aConfirmer?.received_on
+                ? ` Argent reçu le ${formatDate(aConfirmer.received_on)}.`
+                : ""}
             </p>
             {calcul.ok && calcul.repartition.equivalent !== null && taux ? (
               <p>
@@ -649,24 +769,6 @@ function SaisieMontant({ devise }: { devise: Currency }) {
   );
 }
 
-function ChampPayeur({ suggestions }: { suggestions: readonly string[] }) {
-  const idListe = React.useId();
-  return (
-    <Champ nom="payer_name" libelle="Payé par">
-      {(controle) => (
-        <>
-          <Input {...controle} list={idListe} autoComplete="off" maxLength={150} />
-          <datalist id={idListe}>
-            {suggestions.map((nom) => (
-              <option key={nom} value={nom} />
-            ))}
-          </datalist>
-        </>
-      )}
-    </Champ>
-  );
-}
-
 function LigneFactureDue({
   facture,
   part,
@@ -747,7 +849,8 @@ function LigneFactureDue({
 function Recapitulatif({
   montant,
   devise,
-  guichet,
+  reference,
+  taux,
   factures,
   parts,
   credit,
@@ -755,13 +858,13 @@ function Recapitulatif({
 }: {
   montant: number;
   devise: Currency;
-  guichet: Guichet;
+  reference: Currency;
+  taux: TauxApplique | null;
   factures: readonly FactureDue[];
   parts: readonly PartDemandee[];
   credit: number | null;
   equivalent: number | null;
 }) {
-  const taux = guichet.exchange_rate;
   const converti =
     taux && (equivalent !== null || parts.some((p) => p.devise !== devise));
   const regle = (d: Currency) =>
@@ -786,7 +889,7 @@ function Recapitulatif({
         </span>
         {equivalent !== null && montant > 0 ? (
           <span className="text-headline font-semibold tabular">
-            soit {formatMontant(equivalent, guichet.base_currency)}
+            soit {formatMontant(equivalent, reference)}
           </span>
         ) : null}
         {converti ? (

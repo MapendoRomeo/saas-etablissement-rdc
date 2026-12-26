@@ -294,7 +294,7 @@ async fn un_frais_de_classe_se_combine_avec_les_autres_criteres() {
     assert_eq!(
         labo["applicabilities"],
         json!([{
-            "class": { "id": classe_a, "display_name": "1re Électronique A" },
+            "class": { "id": classe_a, "display_name": "1re Électronique A" }, "level": null,
             "grade": null, "section": null, "student_category": null, "campus": null,
         }])
     );
@@ -542,4 +542,31 @@ async fn une_facturation_attend_la_fin_d_un_changement_de_classe() {
         (&json!(2), &json!(2)),
         "{lot}"
     );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_frais_de_niveau_concerne_toutes_ses_classes_et_aucune_autre() {
+    let c = contexte().await;
+    let secondaire = c
+        .frais_de_classes("LABO", 1_000, json!([{ "level": "secondaire" }]))
+        .await;
+    assert_eq!(secondaire["applicabilities"][0]["level"], "secondaire");
+    c.frais_de_classes("GOUTER", 500, json!([{ "level": "primaire" }]))
+        .await;
+    for classe in [c.ecole.classe_a, c.ecole.classe_b] {
+        let (statut, apercu) = c
+            .poster(crate::APERCU, &c.comptable, json!({ "class_id": classe }))
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{apercu}");
+        let eleves = apercu["student_count"].as_i64().expect("effectif");
+        assert_eq!(
+            apercu["totals"],
+            json!([{ "currency": "USD", "invoice_count": eleves, "total_minor": eleves * 1_000 }])
+        );
+    }
+    let mut inconnu = c.saisie_frais("AUTRE", "USD", &[(30, 1_000)]);
+    inconnu["applicabilities"] = json!([{ "level": "universite" }]);
+    let (statut, _) = c.poster(FRAIS, &c.comptable, inconnu).await;
+    assert_eq!(statut, StatusCode::UNPROCESSABLE_ENTITY);
 }

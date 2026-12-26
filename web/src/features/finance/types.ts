@@ -7,6 +7,10 @@ export type EleveRef = { id: string; matricule: string; display_name: string };
 export type ClasseRef = { id: string; display_name: string };
 export type Auteur = { user_id: string; label: string } | null;
 export type Reference = { id: string; name: string } | null;
+export type Niveau = "maternelle" | "primaire" | "secondaire";
+
+/** Année d'une écriture ; `status` manque dans une réponse ancienne. */
+export type AnneeEcriture = { id: string; name: string; status?: string };
 
 export type TotauxDevise = {
   currency: Currency;
@@ -25,6 +29,7 @@ export type TauxChange = {
   rate: string;
   effective_at: string;
   source: string;
+  version: number;
   status: "draft" | "validated" | "locked";
   is_current: boolean;
   entered_by: Auteur;
@@ -50,6 +55,8 @@ export type TypeFrais =
 
 export type CritereFrais = {
   class: ClasseRef | null;
+  /** Absent d'une version de frais rangée avant ce critère. */
+  level?: Niveau | null;
   grade: Reference;
   section: Reference;
   student_category: Reference;
@@ -91,8 +98,12 @@ export type VersionFrais = {
   changed_at: string;
 };
 
+export type NatureRemise = "reduction" | "exemption" | "scholarship";
+
 export type Remise = {
   id: string;
+  /** Absente d'une réponse ancienne : une réduction. */
+  nature?: NatureRemise;
   student: EleveRef;
   class: ClasseRef | null;
   year: { id: string; name: string };
@@ -126,7 +137,7 @@ export type Facture = {
   number: string | null;
   student: EleveRef;
   class: ClasseRef;
-  year: { id: string; name: string };
+  year: AnneeEcriture;
   issue_date: string | null;
   due_date: string | null;
   next_due_date: string | null;
@@ -160,6 +171,7 @@ export type LigneFacture = {
     discount_id: string;
     amount_minor: number;
     percentage: string | null;
+    nature?: NatureRemise;
     reason: string;
   }[];
 };
@@ -206,7 +218,40 @@ export type Avoir = {
   issued_by?: Auteur;
 };
 
+/** Rappel envoyé aux parents d'une facture en retard. */
+export type Relance = {
+  id: string;
+  sent_at: string;
+  sent_by: Auteur;
+  recipients: number;
+};
+
+export type ResultatRelance = {
+  reminded_invoices: number;
+  reminded_students: number;
+  accounts: number;
+  skipped: {
+    invoice: { id: string; number: string };
+    student: { id: string; display_name: string };
+    reason: "not_overdue" | "too_soon" | "no_account";
+  }[];
+};
+
+/** Réglages de l'école : textes imprimés et accord des grosses dépenses. */
+export type ReglagesFinances = {
+  payment_terms: string | null;
+  bank_details: string | null;
+  footer: string | null;
+  /** Dans `base_currency` ; `null` : une seule approbation suffit. */
+  expense_threshold_minor: number | null;
+  base_currency: Currency;
+  expense_managers: number;
+  version: number;
+};
+
 export type FactureDetaillee = Facture & {
+  /** Absentes pour une famille, comme les auteurs. */
+  reminders?: Relance[];
   lines: LigneFacture[];
   /** Échéances en vigueur : celles de l'échéancier accordé, sinon des frais. */
   installments: EcheanceFacture[];
@@ -232,8 +277,15 @@ export type PageFactures = PageApi<Facture> & {
 export type SoldeEleve = {
   student: EleveRef;
   class: ClasseRef | null;
+  level: Niveau | null;
   oldest_due_date: string | null;
+  last_reminder_at: string | null;
   currency_totals: TotauxDevise[];
+};
+
+export type PageSoldes = PageApi<SoldeEleve> & {
+  /** Toute la liste filtrée, pas seulement la page. */
+  totals: { currency: Currency; balance_minor: number; overdue_minor: number }[];
 };
 
 export type TotalLot = {

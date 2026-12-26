@@ -23,7 +23,12 @@ import { ConfirmDialog } from "@/components/patterns/confirm-dialog";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { GrandChiffre } from "@/components/patterns/grand-chiffre";
 import { TableauListe, useListe } from "@/components/patterns/liste";
-import { CorpsPage, EntetePage } from "@/components/patterns/page";
+import {
+  CorpsPage,
+  EntetePage,
+  ListeDefinitions,
+  SectionPage,
+} from "@/components/patterns/page";
 import { Statut } from "@/components/patterns/status-badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -123,6 +128,7 @@ function FormulaireTaux({
       rate,
       effective_at: versInstant(jour, heure),
       source,
+      version: taux?.version,
     }),
     invalide: ["/finance/exchange-rates", "/finance/balances"],
     succes: "Taux enregistré. Validez-le pour qu'il s'applique.",
@@ -264,6 +270,38 @@ function TauxDuJour({
   );
 }
 
+/** Le mode de l'application (FR-TNT-006, Q19 du cahier des charges), dit à l'école. */
+function RegleDuTaux() {
+  return (
+    <SectionPage titre="Comment le taux s'applique">
+      <ListeDefinitions
+        elements={[
+          {
+            libelle: "D'où il vient",
+            valeur:
+              "Votre école le saisit, puis le valide. L'application n'en reprend aucun d'elle-même.",
+          },
+          {
+            libelle: "Qui s'en charge",
+            valeur:
+              "Le comptable, ou toute personne dont le rôle permet de « saisir et valider le taux de change ».",
+          },
+          {
+            libelle: "Quand il change",
+            valeur:
+              "À la date d'effet du taux validé suivant. Un paiement déjà enregistré garde le sien.",
+          },
+          {
+            libelle: "Arrondi",
+            valeur:
+              "Une seule fois, au plus proche : au centime en dollars, au franc en francs.",
+          },
+        ]}
+      />
+    </SectionPage>
+  );
+}
+
 export function EcranTaux() {
   const { peut } = usePermissions();
   const gerer = peut("exchange_rate.manage");
@@ -387,6 +425,8 @@ export function EcranTaux() {
           />
         }
       />
+
+      <RegleDuTaux />
 
       <Sheet
         open={saisie !== null}

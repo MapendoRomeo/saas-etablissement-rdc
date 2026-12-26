@@ -228,7 +228,7 @@ describe("fiche d'un paiement", () => {
       });
     const { unmount } = afficher([...lecture, "payment.create"]);
     expect(
-      await screen.findByRole("button", { name: "Télécharger Bordereau" }),
+      await screen.findByRole("button", { name: "Ouvrir Bordereau" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Ajouter un document" }),
@@ -244,7 +244,7 @@ describe("fiche d'un paiement", () => {
 
     afficher(lecture);
     expect(
-      await screen.findByRole("button", { name: "Télécharger Bordereau" }),
+      await screen.findByRole("button", { name: "Ouvrir Bordereau" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Ajouter un document" }),

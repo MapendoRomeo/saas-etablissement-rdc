@@ -95,6 +95,17 @@ impl Contexte {
             .collect()
     }
 
+    /// Textes de la facture imprimée.
+    async fn imprimer(&self, facture: &Value) -> String {
+        let chemin = format!("{FACTURES}/{}/pdf", id(facture));
+        let (statut, _, octets) = self
+            .banc
+            .appeler_brut("GET", &chemin, Some(&self.comptable), None, &[])
+            .await;
+        assert_eq!(statut, StatusCode::OK);
+        socle::banc::textes_du_pdf(&octets).join(" ")
+    }
+
     /// Annule le paiement de ce montant comme le fait la caisse.
     async fn annuler_paiement(&self, facture: &Value, montant: i64) {
         sqlx::query(
@@ -103,7 +114,8 @@ impl Contexte {
                         reversal_reason = 'Billets refusés'
                   WHERE tenant_id = $1 AND amount_minor = $3 RETURNING id)
              UPDATE payment_allocations a SET reversed_at = now()
-               FROM annule WHERE a.tenant_id = $1 AND a.payment_id = annule.id",
+               FROM annule WHERE a.tenant_id = $1 AND a.payment_id = annule.id
+                AND a.reversed_at IS NULL",
         )
         .bind(self.banc.tenant)
         .bind(self.comptable.user_id)
@@ -338,6 +350,26 @@ async fn annuler_un_paiement_d_avant_l_echeancier_rend_la_somme_due_a_part() {
 
 #[tokio::test]
 #[ignore = "PostgreSQL requis"]
+async fn un_avoir_plus_grand_que_l_echeancier_l_efface_sans_cacher_de_dette() {
+    let c = contexte().await;
+    c.frais_simple("MIN", "USD", 10_001).await;
+    let facture = c.facture_emise(c.ecole.eleves_a[0].id).await;
+    c.encaisser(&facture, 3_334).await;
+    c.echeancier(&facture, &[(20, 3_334), (50, 3_333)]).await;
+    // 8 000 d'avoir sur 6 667 échelonnés : 1 333 déjà payés sont rendus.
+    let soldee = c.avoir(&facture, 8_000).await;
+    assert_eq!(soldee["status"], "paid");
+    assert!(c.etat(&facture).await.is_empty());
+    // Le paiement d'avant l'accord est annulé : ce qu'il couvrait encore est dû.
+    c.annuler_paiement(&facture, 3_334).await;
+    assert_eq!(c.etat(&facture).await, [(0, 20, 2_001, 0)]);
+    c.encaisser(&facture, 2_001).await;
+    assert!(c.etat(&facture).await.is_empty());
+    c.verifier_les_comptes().await;
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
 async fn les_listes_les_soldes_et_la_facture_imprimee_suivent_l_echeancier() {
     let c = contexte().await;
     let aline = c.ecole.eleves_a[0].id;
@@ -387,18 +419,7 @@ async fn les_listes_les_soldes_et_la_facture_imprimee_suivent_l_echeancier() {
         (&json!(c.dans(15)), &json!(c.dans(45)))
     );
 
-    let (statut, _, octets) = c
-        .banc
-        .appeler_brut(
-            "GET",
-            &format!("{FACTURES}/{}/pdf", id(&facture)),
-            Some(&c.comptable),
-            None,
-            &[],
-        )
-        .await;
-    assert_eq!(statut, StatusCode::OK);
-    let textes = socle::banc::textes_du_pdf(&octets).join(" ");
+    let textes = c.imprimer(&facture).await;
     assert!(textes.contains("Échéancier accordé pour"), "{textes}");
     for (jours, present) in [(15, true), (45, true), (90, false), (-10, false)] {
         let jour = c.dans(jours).format("%d/%m/%Y").to_string();
@@ -419,6 +440,27 @@ async fn les_listes_les_soldes_et_la_facture_imprimee_suivent_l_echeancier() {
     assert_eq!(avis.len(), 2, "{avis:?}");
     let (statut, corps) = c.retirer_echeancier(&c.comptable, &rendue).await;
     assert_eq!(statut, StatusCode::NOT_FOUND, "{corps}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn soldee_la_facture_imprimee_garde_la_derniere_date_accordee() {
+    let c = contexte().await;
+    c.frais_simple("MIN", "USD", 10_001).await;
+    let facture = c.facture_emise(c.ecole.eleves_a[0].id).await;
+    c.echeancier(&facture, &[(10, 5_001), (75, 5_000)]).await;
+    c.encaisser(&facture, 10_001).await;
+    let textes = c.imprimer(&facture).await;
+    // Le trentième jour est l'échéance des frais, remplacée par l'accord.
+    for (jours, present) in [(10, true), (75, true), (30, false)] {
+        let jour = c.dans(jours).format("%d/%m/%Y").to_string();
+        assert_eq!(textes.contains(&jour), present, "{jour} : {textes}");
+    }
+    // Un avoir du total efface toutes les échéances : la date des frais, que
+    // l'accord a remplacée, ne revient pas pour autant.
+    c.avoir(&facture, 10_001).await;
+    let textes = c.imprimer(&facture).await;
+    assert!(!textes.contains("À régler au plus tard"), "{textes}");
 }
 
 #[tokio::test]

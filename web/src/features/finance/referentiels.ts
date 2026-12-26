@@ -5,7 +5,7 @@
 import * as React from "react";
 import { useLecture } from "@/lib/api/requetes";
 import { usePermissions } from "@/lib/session";
-import type { ClasseRef, Reference } from "@/features/finance/types";
+import type { ClasseRef, Niveau, Reference } from "@/features/finance/types";
 
 type Option = { valeur: string; libelle: string };
 
@@ -13,12 +13,13 @@ type Element = { id: string; name: string; active: boolean };
 
 /** Ce que les finances lisent de `GET /academics/structure`. */
 type Structure = {
-  levels: { cycles: { grades: Element[] }[] }[];
+  levels: { code: Niveau; name: string; cycles: { grades: Element[] }[] }[];
   sections: Element[];
 };
 
 /** Ce que les finances lisent de `GET /academics/classes`. */
 export type ClasseSituee = ClasseRef & {
+  level_code: Niveau;
   grade: Reference;
   section: Reference;
   campus: Reference;
@@ -42,7 +43,7 @@ export function useClasses(anneeId: string | undefined) {
   return { lecture, options };
 }
 
-/** Grades et sections actifs de l'établissement. */
+/** Niveaux ouverts, grades et sections actifs de l'établissement. */
 export function useStructure() {
   const { peut } = usePermissions();
   const lecture = useLecture<Structure>(
@@ -57,6 +58,9 @@ export function useStructure() {
         .map<Option>(({ id, name }) => ({ valeur: id, libelle: name }));
     return {
       lecture,
+      niveaux: levels
+        .filter(({ cycles }) => cycles.length > 0)
+        .map<Option>(({ code, name }) => ({ valeur: code, libelle: name })),
       grades: enOptions(
         levels.flatMap(({ cycles }) => cycles.flatMap(({ grades }) => grades)),
       ),

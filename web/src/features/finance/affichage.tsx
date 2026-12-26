@@ -11,8 +11,11 @@ import {
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
+  AnneeEcriture,
   CritereFrais,
   Facture,
+  NatureRemise,
+  Niveau,
   Remise,
   StatutFacture,
   TauxChange,
@@ -29,6 +32,22 @@ export const TYPES_FRAIS: Record<TypeFrais, string> = {
   activity: "Activité",
   other: "Autre",
 };
+
+export const NIVEAUX: Record<Niveau, string> = {
+  maternelle: "Maternelle",
+  primaire: "Primaire",
+  secondaire: "Secondaire",
+};
+
+export const NATURES_REMISE: Record<NatureRemise, string> = {
+  reduction: "Réduction",
+  exemption: "Exonération",
+  scholarship: "Bourse",
+};
+
+/** Une année clôturée ne change plus : ses écritures se lisent seulement. */
+export const anneeClose = (annee: AnneeEcriture | undefined) =>
+  annee?.status === "closed" || annee?.status === "archived";
 
 export const STATUTS_FACTURE: Record<StatutFacture, string> = {
   draft: "Brouillon",
@@ -158,6 +177,7 @@ export function decrireApplicabilite(criteres: readonly CritereFrais[]): string 
     .map((critere) =>
       [
         critere.class?.display_name,
+        critere.level && NIVEAUX[critere.level],
         critere.grade?.name,
         critere.section?.name,
         critere.student_category?.name,

@@ -54,6 +54,7 @@ export function enSaisieFrais(frais: Frais) {
     version: frais.version,
     applicabilities: frais.applicabilities.map((critere) => ({
       class_id: critere.class?.id ?? null,
+      level: critere.level ?? null,
       grade_id: critere.grade?.id ?? null,
       section_id: critere.section?.id ?? null,
       student_category_id: critere.student_category?.id ?? null,
@@ -281,14 +282,20 @@ export function GrilleFrais() {
   );
 }
 
-type Categorie = { id: string; code: string; name: string; active: boolean };
+type Categorie = { id: string; name: string; active: boolean };
 
-/** Lecture seule : les catégories se gèrent avec les élèves. */
+/** Lecture seule : les catégories se tiennent dans « Catégories et contrats ». */
 export function CategoriesEleves() {
-  const { peut } = usePermissions();
+  const { peut, peutUn } = usePermissions();
   const lecture = useLecture<{ items: Categorie[] }>(
     peut("student.read") ? "/students/categories" : null,
   );
+  const gerer = (libelle: string) =>
+    peutUn(["fee.manage", "student.update"]) ? (
+      <Button variant="secondary" asChild>
+        <Link href="/configuration/listes">{libelle}</Link>
+      </Button>
+    ) : undefined;
   return (
     <EtatLecture
       lecture={lecture}
@@ -297,26 +304,28 @@ export function CategoriesEleves() {
       vide={
         <EmptyState
           title="Aucune catégorie d'élèves."
-          description="Une catégorie (internes, enfants du personnel…) permet de réserver un frais à certains élèves. Elle se crée dans le dossier des élèves."
+          description="Une catégorie (internes, enfants du personnel…) permet de réserver un frais à certains élèves."
+          action={gerer("Créer une catégorie")}
         />
       }
     >
       {({ items }) => (
-        <ListeGroupee
-          titre="Catégories d'élèves"
-          titreMasque
-          aide="Les catégories s'attribuent dans la fiche de chaque élève et servent ici à cibler un frais."
-          className="max-w-fiche"
-        >
-          {items.map((categorie) => (
-            <LigneListe
-              key={categorie.id}
-              titre={categorie.name}
-              detail={categorie.code}
-              valeur={categorie.active ? undefined : "Inactive"}
-            />
-          ))}
-        </ListeGroupee>
+        <div className="flex max-w-fiche flex-col gap-4">
+          <ListeGroupee
+            titre="Catégories d'élèves"
+            titreMasque
+            aide="Les catégories s'attribuent dans la fiche de chaque élève et servent ici à cibler un frais."
+          >
+            {items.map((categorie) => (
+              <LigneListe
+                key={categorie.id}
+                titre={categorie.name}
+                valeur={categorie.active ? undefined : "Désactivée"}
+              />
+            ))}
+          </ListeGroupee>
+          <div>{gerer("Gérer les catégories")}</div>
+        </div>
       )}
     </EtatLecture>
   );

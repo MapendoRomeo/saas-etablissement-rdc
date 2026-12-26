@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use socle::banc::Compte;
+use socle::banc::{Compte, textes_du_pdf};
 use uuid::Uuid;
 
 use crate::commun::{PAIEMENTS, REMBOURSEMENTS, SESSIONS, Scene, id, refuse};
@@ -54,6 +54,12 @@ async fn un_remboursement_se_demande_s_approuve_par_un_autre_puis_se_verse() {
     let chemin = format!("{REMBOURSEMENTS}/{}", id(&remboursement));
     let versement =
         json!({ "payment_method_id": scene.especes, "cash_register_id": scene.caisse_usd });
+    let (statut, fiche) = scene.lire(&chemin, &scene.collegue).await;
+    assert_eq!(statut, StatusCode::OK, "{fiche}");
+    assert_eq!(
+        (&fiche["number"], &fiche["amount_minor"]),
+        (&remboursement["number"], &json!(5_000))
+    );
     refuse(
         scene
             .poster_cle(
@@ -388,5 +394,125 @@ async fn annuler_et_rembourser_demandent_a_chacun_de_confirmer_son_identite() {
     assert_eq!(
         (statut, &corps["code"]),
         (StatusCode::UNAUTHORIZED, &json!("STEP_UP_REQUIRED"))
+    );
+}
+
+/// PDF du reçu de ce remboursement, tel que `compte` l'ouvre.
+async fn recu(scene: &Scene, chemin: &str, compte: &Compte) -> (StatusCode, Vec<u8>) {
+    let (statut, _, octets) = scene
+        .banc
+        .appeler_brut("GET", &format!("{chemin}/pdf"), Some(compte), None, &[])
+        .await;
+    (statut, octets)
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_remboursement_verse_a_son_recu_numerote_et_reimprimable() {
+    let scene = Scene::ouverte().await;
+    let facture = scene.facture(0, "USD", 8_000).await;
+    let paiement = scene
+        .encaisser(scene.especes(10_000, "USD", &[(facture, 8_000)]))
+        .await;
+    let chemin = approuve(&scene, &paiement, 5_000).await;
+    let (statut, refus) = recu(&scene, &chemin, &scene.comptable).await;
+    assert_eq!(statut, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&refus).contains("REFUND_NOT_PAID"));
+
+    let (statut, verse) = scene
+        .poster_cle(
+            &format!("{chemin}/pay"),
+            &scene.comptable,
+            json!({
+                "payment_method_id": scene.especes, "cash_register_id": scene.caisse_usd,
+                "beneficiary_name": "Joseph Mwamba",
+            }),
+        )
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{verse}");
+    assert_eq!(verse["beneficiary_name"], "Joseph Mwamba");
+
+    let (statut, premier) = recu(&scene, &chemin, &scene.comptable).await;
+    assert_eq!(statut, StatusCode::OK);
+    if let Ok(dossier) = std::env::var("DOSSIER_RECUS") {
+        std::fs::write(format!("{dossier}/recu-remboursement.pdf"), &premier).expect("écriture");
+    }
+    let textes = textes_du_pdf(&premier).join(" ");
+    for attendu in [
+        verse["number"].as_str().expect("numéro"),
+        paiement["number"].as_str().expect("paiement"),
+        paiement["receipt"]["number"].as_str().expect("reçu"),
+        "Joseph Mwamba",
+        "Espèces",
+        "cinquante",
+    ] {
+        assert!(textes.contains(attendu), "« {attendu} » absent : {textes}");
+    }
+    let empreinte: String =
+        sqlx::query_scalar("SELECT left(checksum, 12) FROM refund_receipts WHERE tenant_id = $1")
+            .bind(scene.banc.tenant)
+            .fetch_one(&scene.banc.admin)
+            .await
+            .expect("empreinte");
+    assert!(
+        textes.contains(&format!("Empreinte {empreinte}")),
+        "empreinte coupée : {textes}"
+    );
+    // Un parent ouvre celui de son enfant, les mêmes octets ; un autre compte non.
+    let (statut, second) = recu(&scene, &chemin, &scene.ecole.parent).await;
+    assert_eq!((statut, second == premier), (StatusCode::OK, true));
+    let (statut, _) = recu(&scene, &chemin, &scene.ecole.enseignant).await;
+    assert_eq!(statut, StatusCode::FORBIDDEN);
+    let (_, etranger) = scene.banc.autre_etablissement().await;
+    assert_eq!(
+        recu(&scene, &chemin, &etranger).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Un instantané retouché en base ne s'imprime plus.
+    sqlx::query(
+        "UPDATE refund_receipts SET snapshot = jsonb_set(snapshot, '{amount_minor}', '1')
+         WHERE tenant_id = $1",
+    )
+    .bind(scene.banc.tenant)
+    .execute(&scene.banc.admin)
+    .await
+    .expect("altération");
+    assert_eq!(
+        recu(&scene, &chemin, &scene.comptable).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_remboursement_verse_avant_les_recus_recoit_le_sien_a_la_premiere_ouverture() {
+    let scene = Scene::ouverte().await;
+    let paiement = scene.encaisser(scene.especes(5_000, "USD", &[])).await;
+    let chemin = approuve(&scene, &paiement, 5_000).await;
+    let versement =
+        json!({ "payment_method_id": scene.especes, "cash_register_id": scene.caisse_usd });
+    let (statut, verse) = scene
+        .poster_cle(&format!("{chemin}/pay"), &scene.comptable, versement)
+        .await;
+    assert_eq!(statut, StatusCode::OK, "{verse}");
+    assert_eq!(
+        verse["beneficiary_name"], "Irène Kabila",
+        "à défaut, le payeur"
+    );
+    sqlx::query("DELETE FROM refund_receipts WHERE tenant_id = $1")
+        .bind(scene.banc.tenant)
+        .execute(&scene.banc.admin)
+        .await
+        .expect("comme avant la migration");
+    let (statut, premier) = recu(&scene, &chemin, &scene.comptable).await;
+    assert_eq!(statut, StatusCode::OK);
+    let (_, second) = recu(&scene, &chemin, &scene.comptable).await;
+    assert_eq!(premier, second);
+    assert_eq!(
+        scene
+            .compter("SELECT count(*) FROM refund_receipts WHERE tenant_id = $1")
+            .await,
+        1
     );
 }

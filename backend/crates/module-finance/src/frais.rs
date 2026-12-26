@@ -17,6 +17,7 @@ use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Resultat};
 use uuid::Uuid;
 
 use crate::commun::{Annee, Auteurs, annee, reference, texte, vue_familiale};
+use crate::impayes::NIVEAUX;
 
 const TYPES: [&str; 8] = [
     "tuition",
@@ -53,6 +54,7 @@ struct Applicabilite {
     fee_id: Uuid,
     class_id: Option<Uuid>,
     class: Option<String>,
+    level_code: Option<String>,
     grade_id: Option<Uuid>,
     grade: Option<String>,
     section_id: Option<Uuid>,
@@ -107,7 +109,7 @@ async fn charger(
     .await?;
     let ids: Vec<Uuid> = frais.iter().map(|f| f.id).collect();
     let applicabilites: Vec<Applicabilite> = sqlx::query_as(
-        "SELECT a.fee_id, a.class_id, d.display_name AS class, a.grade_id, g.name AS grade,
+        "SELECT a.fee_id, a.class_id, d.display_name AS class, a.level_code, a.grade_id, g.name AS grade,
                 a.section_id, s.name AS section, a.student_category_id, k.name AS category,
                 a.campus_id, c.name AS campus
          FROM fee_applicabilities a
@@ -118,7 +120,8 @@ async fn charger(
            ON k.tenant_id = a.tenant_id AND k.id = a.student_category_id
          LEFT JOIN campuses c ON c.tenant_id = a.tenant_id AND c.id = a.campus_id
          WHERE a.tenant_id = $1 AND a.fee_id = ANY($2)
-         ORDER BY g.sequence, g.name, s.name, d.display_name, k.name, c.name",
+         ORDER BY array_position(ARRAY['maternelle', 'primaire', 'secondaire'], a.level_code),
+                  g.sequence, g.name, s.name, d.display_name, k.name, c.name",
     )
     .bind(tenant_id)
     .bind(&ids)
@@ -137,6 +140,7 @@ async fn charger(
     for a in &applicabilites {
         criteres.entry(a.fee_id).or_default().push(json!({
             "class": a.class_id.map(|id| json!({ "id": id, "display_name": a.class })),
+            "level": a.level_code,
             "grade": reference(a.grade_id, a.grade.as_deref()),
             "section": reference(a.section_id, a.section.as_deref()),
             "student_category": reference(a.student_category_id, a.category.as_deref()),
@@ -247,6 +251,8 @@ pub async fn versions(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 pub struct SaisieCritere {
     class_id: Option<Uuid>,
+    /// `maternelle`, `primaire` ou `secondaire`.
+    level: Option<String>,
     grade_id: Option<Uuid>,
     section_id: Option<Uuid>,
     student_category_id: Option<Uuid>,
@@ -320,6 +326,14 @@ impl SaisieFrais {
             erreurs.push(format!(
                 "applicabilities : {CRITERES_MAX} critères au plus."
             ));
+        }
+        if self
+            .applicabilities
+            .iter()
+            .filter_map(|critere| critere.level.as_deref())
+            .any(|niveau| !NIVEAUX.contains(&niveau))
+        {
+            erreurs.push("applicabilities : niveau inconnu.".into());
         }
         if self.applicabilities.contains(&SaisieCritere::default()) {
             erreurs.push("applicabilities : chaque ligne doit porter au moins un critère.".into());
@@ -474,9 +488,10 @@ async fn ecrire_details(
     };
     sqlx::query(
         "INSERT INTO fee_applicabilities
-             (id, tenant_id, fee_id, class_id, grade_id, section_id, student_category_id, campus_id)
+             (id, tenant_id, fee_id, class_id, grade_id, section_id, student_category_id, campus_id,
+              level_code)
          SELECT gen_random_uuid(), $1, $2, v.* FROM unnest
-             ($3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[]) AS v",
+             ($3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[], $8::text[]) AS v",
     )
     .bind(tenant_id)
     .bind(frais_id)
@@ -485,6 +500,13 @@ async fn ecrire_details(
     .bind(colonne(|c| c.section_id))
     .bind(colonne(|c| c.student_category_id))
     .bind(colonne(|c| c.campus_id))
+    .bind(
+        frais
+            .criteres
+            .iter()
+            .map(|critere| critere.level.clone())
+            .collect::<Vec<_>>(),
+    )
     .execute(&mut **op)
     .await?;
     let (mut libelles, mut dates, mut montants) = (Vec::new(), Vec::new(), Vec::new());

@@ -17,6 +17,9 @@ mod facturation;
 mod facture_pdf;
 mod factures;
 mod frais;
+mod impayes;
+mod reglages;
+mod relances;
 mod remises;
 mod retards;
 mod soldes;
@@ -68,6 +71,14 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/finance/invoices/batch/preview",
             post(facturation::apercu),
         )
+        .route(
+            "/api/v1/finance/invoices/batch/issue",
+            post(factures::emettre_des_brouillons),
+        )
+        .route(
+            "/api/v1/finance/invoices/reminders",
+            post(relances::relancer),
+        )
         .route("/api/v1/finance/invoices/{id}", get(factures::lire))
         .route(
             "/api/v1/finance/invoices/{id}/pdf",
@@ -97,7 +108,17 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/finance/credit-notes/{id}/pdf",
             get(avoir_pdf::telecharger),
         )
-        .route("/api/v1/finance/balances", get(soldes::lister))
+        .route("/api/v1/finance/settings", get(reglages::lire))
+        .route(
+            "/api/v1/finance/settings/mentions",
+            put(reglages::enregistrer_mentions),
+        )
+        .route(
+            "/api/v1/finance/settings/expense-approval",
+            put(reglages::enregistrer_circuit),
+        )
+        .route("/api/v1/finance/balances", get(impayes::lister))
+        .route("/api/v1/finance/balances/export", get(impayes::exporter))
         .route("/api/v1/finance/balances/overview", get(soldes::synthese))
         .route("/api/v1/finance/balances/students/{id}", get(soldes::eleve))
 }

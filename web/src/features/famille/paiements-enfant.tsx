@@ -7,6 +7,7 @@ import {
   CircleAlert,
   CircleCheck,
   ReceiptText,
+  Undo2,
   Wallet,
 } from "lucide-react";
 import { AlerteErreur } from "@/components/patterns/alerte";
@@ -20,8 +21,17 @@ import { Button } from "@/components/ui/button";
 import { BoutonFichier } from "@/features/famille/bouton-fichier";
 import { Ligne, SqueletteAplats, Valeur } from "@/features/famille/ligne";
 import { FRAICHEUR, formatDateSimple, nomFichier } from "@/features/famille/textes";
-import type { Facture, FinancesEnfant, Paiement } from "@/features/famille/types";
-import { soldeeParAvoir, valeurRemise } from "@/features/finance/affichage";
+import type {
+  Facture,
+  FinancesEnfant,
+  Paiement,
+  Remboursement,
+} from "@/features/famille/types";
+import {
+  NATURES_REMISE,
+  soldeeParAvoir,
+  valeurRemise,
+} from "@/features/finance/affichage";
 import type { Remise } from "@/features/finance/types";
 import { telecharger } from "@/lib/api/client";
 import { useLecture, type PageApi } from "@/lib/api/requetes";
@@ -259,6 +269,37 @@ function AvoirsFacture({ facture }: { facture: Facture }) {
   );
 }
 
+/** Ce qui est facturé : la première question d'un parent devant un montant. */
+function FraisFacture({ facture }: { facture: Facture }) {
+  const { lines: lignes = [], currency } = facture;
+  if (lignes.length === 0) return null;
+  return (
+    <ul
+      aria-label={`Frais de la facture ${facture.number}`}
+      className="mt-2 flex flex-col gap-1 text-small text-texte-2 tabular"
+    >
+      {lignes.map((ligne) => (
+        <li key={ligne.id} className="flex justify-between gap-4">
+          <span className="min-w-0 wrap-anywhere">{ligne.description}</span>
+          <span className="shrink-0 text-right">
+            {formatMontant(ligne.total_minor, currency)}{" "}
+            {ligne.discount_minor > 0 ? (
+              // Sur sa ligne : à 360 px, deux montants ne laissaient rien au libellé.
+              <span className="block text-caption">
+                au lieu de{" "}
+                {formatMontant(
+                  ligne.unit_amount_minor * ligne.quantity,
+                  currency,
+                )}
+              </span>
+            ) : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function LigneFacture({ facture }: { facture: Facture }) {
   const { currency, installments, payment_plan: accorde } = facture;
   const ouverte = facture.balance_minor > 0 && facture.status !== "void";
@@ -280,6 +321,7 @@ function LigneFacture({ facture }: { facture: Facture }) {
         </span>
       }
     >
+      <FraisFacture facture={facture} />
       {facture.discount_minor > 0 ? (
         <p className="mt-1 text-small text-texte-2 tabular">
           Remise déjà comprise : {formatMontant(facture.discount_minor, currency)}
@@ -315,6 +357,18 @@ function LigneFacture({ facture }: { facture: Facture }) {
           </ul>
         </details>
       ) : null}
+      <div className="mt-3">
+        <BoutonFichier
+          libelle="Facture (PDF)"
+          description={`Ouvrir la facture ${facture.number} en PDF`}
+          ouvrir={() =>
+            telecharger(
+              `/finance/invoices/${facture.id}/pdf`,
+              `${nomFichier("facture", facture.number)}.pdf`,
+            )
+          }
+        />
+      </div>
     </Ligne>
   );
 }
@@ -332,6 +386,7 @@ function LigneRemise({ remise }: { remise: Remise }) {
       titre={remise.fee?.name ?? "Tous les frais de l'année"}
       detail={
         <>
+          {remise.nature ? `${NATURES_REMISE[remise.nature]} · ` : ""}
           {accordee ? "Accordée" : "Refusée"}
           {remise.decided_at ? ` le ${formatLongDate(remise.decided_at)}` : ""} ·{" "}
           {remise.year.name}
@@ -424,6 +479,31 @@ function LignePaiement({ paiement }: { paiement: Paiement }) {
   );
 }
 
+/** Argent rendu par l'école, avec son reçu. */
+function LigneRemboursement({ remboursement: r }: { remboursement: Remboursement }) {
+  return (
+    <Ligne
+      icone={Undo2}
+      titre={r.paid_at ? formatLongDate(r.paid_at) : r.number}
+      detail={`Rendu par l'école · ${r.reason}`}
+      valeur={formatMontant(r.amount_minor, r.currency)}
+    >
+      <div className="mt-3 pl-14.5">
+        <BoutonFichier
+          libelle="Reçu (PDF)"
+          description={`Ouvrir le reçu du remboursement ${r.number} en PDF`}
+          ouvrir={() =>
+            telecharger(
+              `/finance/refunds/${r.id}/pdf`,
+              `${nomFichier("recu", r.number)}.pdf`,
+            )
+          }
+        />
+      </div>
+    </Ligne>
+  );
+}
+
 export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
   const finances = useLecture<FinancesEnfant>(
     `/family/children/${eleveId}/finance`,
@@ -456,7 +536,7 @@ export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
         </div>
       }
     >
-      {({ currency_totals, invoices, payments }) => (
+      {({ currency_totals, invoices, payments, refunds = [] }) => (
         <div className="flex max-w-texte flex-col gap-7">
           <div className="flex flex-col gap-3">
             <Soldes totaux={currency_totals} factures={invoices} />
@@ -489,6 +569,18 @@ export function PaiementsDeLEnfant({ eleveId }: { eleveId: string }) {
               </p>
             )}
           </SectionPage>
+          {refunds.length > 0 ? (
+            <SectionPage titre="Remboursements" className="gap-1">
+              <ul>
+                {refunds.map((remboursement) => (
+                  <LigneRemboursement
+                    key={remboursement.id}
+                    remboursement={remboursement}
+                  />
+                ))}
+              </ul>
+            </SectionPage>
+          ) : null}
         </div>
       )}
     </EtatLecture>

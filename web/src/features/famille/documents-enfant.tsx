@@ -2,41 +2,30 @@
 
 /** Documents que l'école partage avec la famille (UX-PAR-06, US-21-09). */
 
-import { FileText } from "lucide-react";
+import * as React from "react";
+import Link from "next/link";
+import { Eye, FileText } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { EtatLecture } from "@/components/patterns/etat-lecture";
-import { BoutonFichier } from "@/features/famille/bouton-fichier";
+import { formatTaille } from "@/components/patterns/televersement";
+import { Button } from "@/components/ui/button";
+import { MentionReserve } from "@/features/documents/mention-reserve";
+import type { DocumentRecu } from "@/features/documents/types";
+import { VisionneuseDocument } from "@/features/documents/visionneuse";
 import { Ligne, SqueletteLignes } from "@/features/famille/ligne";
 import { FRAICHEUR } from "@/features/famille/textes";
-import type { DocumentFamille } from "@/features/famille/types";
-import { appelApi } from "@/lib/api/client";
 import { useLecture, type PageApi } from "@/lib/api/requetes";
-import { formatDecimal, formatLongDate } from "@/lib/format";
-
-function taille(octets: number): string {
-  return octets < 1_000_000
-    ? `${Math.max(1, Math.round(octets / 1000))}\u00a0ko`
-    : `${formatDecimal(octets / 1_000_000, 1)}\u00a0Mo`;
-}
-
-/** Le fichier vient du stockage par une adresse signée de courte durée. */
-async function ouvrirDocument(id: string) {
-  const resultat = await appelApi<{ url: string }>(
-    "GET",
-    `/documents/${id}/download`,
-  );
-  if (resultat.ok) window.location.assign(resultat.donnees.url);
-  return resultat;
-}
+import { formatLongDate } from "@/lib/format";
 
 export function DocumentsDeLEnfant({ eleveId }: { eleveId: string }) {
-  const documents = useLecture<PageApi<DocumentFamille>>("/documents", {
+  const [ouvert, setOuvert] = React.useState<DocumentRecu | null>(null);
+  const documents = useLecture<PageApi<DocumentRecu>>("/documents", {
     parametres: { owner_type: "student", owner_id: eleveId, page_size: 100 },
     fraicheur: FRAICHEUR,
   });
   // Un membre du personnel qui est aussi parent verrait ici, par son rôle, des
   // documents internes : cet écran ne montre que ceux destinés aux familles.
-  const partages = (page: PageApi<DocumentFamille>) =>
+  const partages = (page: PageApi<DocumentRecu>) =>
     page.items.filter((document) => document.access_level === "family");
   return (
     <EtatLecture
@@ -55,30 +44,66 @@ export function DocumentsDeLEnfant({ eleveId }: { eleveId: string }) {
       }
     >
       {(page) => (
-        <ul aria-label="Documents partagés" className="max-w-texte">
-          {partages(page).map((document) => (
-            <Ligne
-              key={document.id}
-              icone={FileText}
-              titre={document.title}
-              detail={`${document.category_label} · ${formatLongDate(document.created_at)} · ${taille(document.size_bytes)}`}
-            >
-              <div className="mt-3 pl-14.5">
-                {document.can_download ? (
-                  <BoutonFichier
-                    libelle="Ouvrir"
-                    description={`Ouvrir le document ${document.title}`}
-                    ouvrir={() => ouvrirDocument(document.id)}
-                  />
-                ) : (
-                  <p className="text-small text-texte-2">
-                    Téléchargement momentanément indisponible.
-                  </p>
-                )}
-              </div>
-            </Ligne>
-          ))}
-        </ul>
+        <div className="flex max-w-texte flex-col gap-3">
+          <ul aria-label="Documents partagés">
+            {partages(page).map((document) => (
+              <Ligne
+                key={document.id}
+                icone={FileText}
+                titre={
+                  <span className="flex flex-wrap items-center gap-x-2">
+                    {document.title}
+                    <MentionReserve document={document} />
+                  </span>
+                }
+                detail={[
+                  document.category_label,
+                  // Partagé avec toute la classe, et non pour cet enfant seul.
+                  document.owner.type === "class" ? document.owner.label : null,
+                  formatLongDate(document.created_at),
+                  formatTaille(document.size_bytes),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              >
+                <div className="mt-3 pl-14.5">
+                  {document.can_download ? (
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      aria-label={`Ouvrir le document ${document.title}`}
+                      onClick={() => setOuvert(document)}
+                    >
+                      <Eye aria-hidden="true" className="size-4.5" />
+                      Ouvrir
+                    </Button>
+                  ) : (
+                    <p className="text-small text-texte-2">
+                      Ouverture momentanément indisponible.
+                    </p>
+                  )}
+                </div>
+              </Ligne>
+            ))}
+          </ul>
+          {page.total > page.items.length ? (
+            <p className="text-small text-texte-2">
+              Les plus récents sont affichés.{" "}
+              <Link
+                href="/documents"
+                className="font-medium text-action hover:underline"
+              >
+                Voir tous les documents
+              </Link>
+            </p>
+          ) : null}
+          {ouvert ? (
+            <VisionneuseDocument
+              document={ouvert}
+              surFermeture={() => setOuvert(null)}
+            />
+          ) : null}
+        </div>
       )}
     </EtatLecture>
   );

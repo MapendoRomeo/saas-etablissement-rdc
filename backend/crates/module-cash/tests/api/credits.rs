@@ -1,6 +1,7 @@
 //! US-25-01 : les crédits disponibles se lisent page par page, jusqu'au plus
 //! récent.
 
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -62,4 +63,37 @@ async fn les_credits_se_lisent_page_par_page_jusqu_au_plus_recent() {
     let limite = scene.comptable_limite().await;
     let visibles = banc.parcourir(&chemin, &limite, 100).await;
     assert!(visibles.iter().all(|credit| eleve(credit) == json!(kabila)));
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_avances_des_familles_se_totalisent_par_devise_et_se_cherchent() {
+    let scene = Scene::ouverte().await;
+    scene.taux("2800").await;
+    scene.encaisser(scene.especes(3_000, "USD", &[])).await;
+    scene.encaisser(scene.especes(2_000, "USD", &[])).await;
+    let mut autre = scene.especes(1_500, "USD", &[]);
+    autre["student_id"] = json!(scene.ecole.eleves_b[0].id);
+    scene.encaisser(autre).await;
+    let lire = async |filtres: &str| {
+        let (statut, page) = scene
+            .lire(&format!("{PAIEMENTS}/credits?{filtres}"), &scene.comptable)
+            .await;
+        assert_eq!(statut, StatusCode::OK, "{page}");
+        page
+    };
+    let toutes = lire("sort=-remaining").await;
+    assert_eq!(
+        toutes["totals"],
+        json!([{ "currency": "USD", "count": 3, "student_count": 2, "remaining_minor": 6_500 }])
+    );
+    assert_eq!(
+        (
+            &toutes["items"][0]["remaining_minor"],
+            &toutes["items"][0]["class"]["display_name"]
+        ),
+        (&json!(3_000), &json!("1re Électronique A"))
+    );
+    assert_eq!(lire("q=kabila").await["total"], 2);
+    assert_eq!(lire("currency=CDF").await["total"], 0);
 }

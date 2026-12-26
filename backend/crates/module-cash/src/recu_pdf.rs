@@ -10,32 +10,41 @@ use crate::lettres::montant_en_lettres;
 use crate::recus::Recu;
 
 #[derive(Debug, Deserialize)]
-struct Ecole {
-    name: String,
+pub struct Ecole {
+    pub name: String,
     approval_number: Option<String>,
     address: Option<String>,
     commune: Option<String>,
     province: Option<String>,
     phone: Option<String>,
     email: Option<String>,
+    motto: Option<String>,
     signature: Option<Signataire>,
 }
 
+/// Textes réglés par l'école, figés à l'émission.
+#[derive(Debug, Default, Deserialize)]
+struct Mentions {
+    payment_terms: Option<String>,
+    bank_details: Option<String>,
+    footer: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
-struct Signataire {
+pub struct Signataire {
     name: String,
     title: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct Eleve {
-    matricule: String,
-    display_name: String,
+pub struct Eleve {
+    pub matricule: String,
+    pub display_name: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct Mode {
-    name: String,
+pub struct Mode {
+    pub name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,9 +66,15 @@ struct Reglement {
 
 #[derive(Debug, Deserialize)]
 struct Instantane {
+    /// La devise de l'école et ses mentions s'impriment à partir de la version 2 :
+    /// un reçu plus ancien redonne les mêmes octets.
+    version: u32,
     payment_number: String,
     local_date: String,
-    local_time: String,
+    /// Absente quand l'argent a été reçu un autre jour que celui de la saisie.
+    local_time: Option<String>,
+    recorded_on: Option<String>,
+    mentions: Option<Mentions>,
     school: Ecole,
     academic_year: String,
     student: Eleve,
@@ -136,7 +151,17 @@ pub fn composer(
     }
 
     let logo = logo.map(|(image, _)| image);
-    entete(&mut doc, &instantane, &recu.number, logo);
+    let quand = match &instantane.local_time {
+        Some(heure) => format!("{} à {heure}", instantane.local_date),
+        None => instantane.local_date.clone(),
+    };
+    entete(
+        &mut doc,
+        &instantane.school,
+        &["REÇU", &recu.number, &quand],
+        logo,
+        instantane.version > 1,
+    );
     if annule {
         let date = recu.annule_le.as_deref().unwrap_or_default();
         doc.paragraphe(
@@ -158,12 +183,29 @@ pub fn composer(
             &Style::corps().gras(),
         );
     }
+    let mentions = instantane.mentions.as_ref();
+    let textes = mentions.map(|m| [&m.payment_terms, &m.bank_details]);
+    for texte in textes.into_iter().flatten().flatten() {
+        doc.espace(3.0);
+        doc.paragraphe(texte, &Style::mention());
+    }
     signatures(&mut doc, &instantane, signature);
+    if let Some(bas) = mentions.and_then(|m| m.footer.as_deref()) {
+        doc.espace(4.0);
+        doc.paragraphe(bas, &Style::mention().centre());
+    }
     Ok(doc.terminer())
 }
 
-fn entete(doc: &mut Document, recu: &Instantane, numero: &str, logo: Option<Image>) {
-    let ecole = &recu.school;
+/// En-tête commun aux reçus d'un paiement et d'un remboursement. `droite` : titre,
+/// numéro et date.
+pub fn entete(
+    doc: &mut Document,
+    ecole: &Ecole,
+    droite: &[&str; 3],
+    logo: Option<Image>,
+    avec_devise: bool,
+) {
     let mut gauche = Bloc::nouveau(3.0).ligne(ecole.name.as_str(), Style::sous_titre());
     let adresse = joindre(&[&ecole.address, &ecole.commune, &ecole.province], ", ");
     let contact = joindre(&[&ecole.phone, &ecole.email], " · ");
@@ -177,13 +219,16 @@ fn entete(doc: &mut Document, recu: &Instantane, numero: &str, logo: Option<Imag
             gauche = gauche.ligne(ligne, Style::mention());
         }
     }
+    if let Some(devise) = ecole.motto.as_deref().filter(|_| avec_devise)
+        && !devise.trim().is_empty()
+    {
+        gauche = gauche.ligne(devise, Style::mention().italique());
+    }
+    let [titre, numero, quand] = *droite;
     let droite = Bloc::nouveau(2.0)
-        .ligne("REÇU", Style::titre().droite())
+        .ligne(titre, Style::titre().droite())
         .ligne(numero, Style::corps().gras().droite())
-        .ligne(
-            format!("{} à {}", recu.local_date, recu.local_time),
-            Style::mention().droite(),
-        );
+        .ligne(quand, Style::mention().droite());
     let logo = logo.map(|logo| doc.ajouter_image(logo));
     doc.colonnes_avec_logo(logo, 26.0, 6.0, vec![gauche, droite]);
     doc.espace(3.0);
@@ -214,6 +259,10 @@ fn identite(doc: &mut Document, recu: &Instantane) {
     }
     if let Some(caisse) = recu.cash_register.as_deref() {
         champs.push(("Caisse", caisse));
+    }
+    if let Some(saisie) = recu.recorded_on.as_deref() {
+        champs.push(("Argent reçu le", recu.local_date.as_str()));
+        champs.push(("Enregistré le", saisie));
     }
     doc.champs(2, &champs, &Style::corps().taille(9.0));
     doc.espace(5.0);
@@ -355,6 +404,7 @@ mod tests {
         ];
         let reste_apres = |nom: &str, titre: &str, libre: f64| {
             let recu: Instantane = serde_json::from_value(json!({
+                "version": 1,
                 "payment_number": "PAI-1", "local_date": "25/12/2026", "local_time": "10:08",
                 "school": { "name": "Institut Lumière", "signature": { "name": nom, "title": titre } },
                 "academic_year": "2026-2027",

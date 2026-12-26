@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use chrono::{DateTime, NaiveDate, Utc};
+use serde::Serialize;
 use serde_json::{Value, json};
 use socle::{Acteur, AppState, ErreurApi, Resultat};
 use uuid::Uuid;
@@ -43,6 +44,8 @@ struct Facture {
     payment_plan: Option<Value>,
     /// Avoirs et leur motif, sans leur auteur.
     credit_notes: Value,
+    /// Frais facturés, remise déduite.
+    lines: Value,
 }
 
 #[derive(Default)]
@@ -66,6 +69,19 @@ type Paiement = (
     Option<Uuid>,
     Option<String>,
 );
+
+/// Argent rendu. Son reçu se lit sur `GET /finance/refunds/{id}/pdf`.
+#[derive(Serialize, sqlx::FromRow)]
+struct Remboursement {
+    id: Uuid,
+    number: String,
+    paid_at: Option<DateTime<Utc>>,
+    amount_minor: i64,
+    currency: String,
+    reason: String,
+    /// Numéro du paiement d'origine.
+    payment: String,
+}
 
 pub async fn lire(
     acteur: Acteur,
@@ -91,7 +107,18 @@ pub async fn lire(
         " AS overdue_minor,
                 CASE WHEN f.status IN ('issued', 'partially_paid')
                      THEN coalesce(tranches.prochaine, f.due_date) END AS next_due_date,
-                coalesce(tranches.derniere, f.due_date) AS due_date,
+                coalesce(tranches.derniere, (
+                    SELECT max(u.due_date) FROM payment_plans q
+                    JOIN payment_plan_installments u ON u.tenant_id = q.tenant_id AND u.plan_id = q.id
+                    WHERE q.tenant_id = f.tenant_id AND q.invoice_id = f.id AND q.ended_at IS NULL),
+                    f.due_date) AS due_date,
+                coalesce((SELECT jsonb_agg(jsonb_build_object(
+                        'id', l.id, 'description', l.description,
+                        'unit_amount_minor', l.unit_amount_minor, 'quantity', l.quantity,
+                        'discount_minor', l.discount_minor, 'total_minor', l.total_minor)
+                        ORDER BY l.id)
+                    FROM invoice_lines l
+                    WHERE l.tenant_id = f.tenant_id AND l.invoice_id = f.id), '[]') AS lines,
                 coalesce(tranches.liste, '[]') AS installments,
                 (SELECT jsonb_build_object('amount_minor', q.amount_minor, 'reason', q.reason,
                                            'granted_at', q.granted_at)
@@ -137,6 +164,17 @@ pub async fn lire(
          LEFT JOIN receipts r ON r.tenant_id = p.tenant_id AND r.payment_id = p.id
          WHERE p.tenant_id = $1 AND p.student_id = $2 AND p.status = 'validated'
          ORDER BY p.paid_at DESC, p.number DESC",
+    )
+    .bind(tenant_id)
+    .bind(dossier.eleve)
+    .fetch_all(&mut *op)
+    .await?;
+    let remboursements: Vec<Remboursement> = sqlx::query_as(
+        "SELECT r.id, r.number, r.paid_at, r.amount_minor, r.currency, r.reason, p.number AS payment
+         FROM refunds r
+         JOIN payments p ON p.tenant_id = r.tenant_id AND p.id = r.payment_id
+         WHERE r.tenant_id = $1 AND p.student_id = $2 AND r.status = 'paid'
+         ORDER BY r.paid_at DESC, r.number DESC",
     )
     .bind(tenant_id)
     .bind(dossier.eleve)
@@ -210,6 +248,7 @@ pub async fn lire(
                 "installments": facture.installments,
                 "payment_plan": facture.payment_plan,
                 "credit_notes": facture.credit_notes,
+                "lines": facture.lines,
                 "version": facture.version,
             })).collect::<Vec<_>>(),
             "payments": paiements.iter()
@@ -224,6 +263,7 @@ pub async fn lire(
                     "receipt_number": numero_recu,
                 }))
                 .collect::<Vec<_>>(),
+            "refunds": remboursements,
         }),
     )
 }

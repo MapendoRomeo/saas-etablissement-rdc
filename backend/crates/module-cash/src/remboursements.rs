@@ -16,12 +16,13 @@ use socle::{
 use uuid::Uuid;
 
 use crate::commun::{
-    Controle, Etablissement, devise, exiger_autre_personne, exiger_eleve, nom_personne,
-    vue_familiale,
+    Controle, Etablissement, annee_close, devise, exiger_autre_personne, exiger_eleve,
+    nom_personne, vue_familiale,
 };
 use crate::credits::{consommer, verrouiller_restants};
 use crate::encaissement::{prevenir_famille, recalculer_factures};
 use crate::paiements::{PAIEMENT_INTROUVABLE, eleve_du_paiement};
+use crate::recu_remboursement;
 use crate::repartition::{Active, equivalent_partiel, liberer};
 use crate::versement::{Moyen, Sens, controler};
 
@@ -35,7 +36,8 @@ const DECIDEURS: &[&str] = &["PROMOTEUR", "COMPTABLE"];
 /// complet, élèves, classes, vue familiale, limite, décalage.
 const LIRE: &str = concat!(
     "WITH x AS (
-        SELECT f.*, p.number AS paiement, p.amount_minor AS paye, p.base_currency, p.student_id
+        SELECT f.*, p.number AS paiement, p.amount_minor AS paye, p.base_currency, p.student_id,
+               p.payer_name
           FROM refunds f JOIN payments p ON p.tenant_id = f.tenant_id AND p.id = f.payment_id
          WHERE f.tenant_id = $1 AND ($2::uuid IS NULL OR f.id = $2)
            AND ($3::uuid IS NULL OR f.payment_id = $3) AND ($4::text IS NULL OR f.status = $4)
@@ -43,7 +45,11 @@ const LIRE: &str = concat!(
                 SELECT 1 FROM enrollments e WHERE e.tenant_id = p.tenant_id
                    AND e.student_id = p.student_id AND e.status = 'active' AND e.class_id = ANY($7)))
            AND (NOT $8 OR f.status = 'paid')
-         ORDER BY f.created_at DESC, f.id DESC LIMIT $9 OFFSET $10),
+         ORDER BY CASE WHEN $11 IN ('amount_minor', '-amount_minor') THEN f.currency END DESC,
+                  CASE WHEN $11 = 'amount_minor' THEN f.amount_minor END ASC,
+                  CASE WHEN $11 = '-amount_minor' THEN f.amount_minor END DESC,
+                  CASE WHEN $11 = 'created_at' THEN f.created_at END ASC,
+                  f.created_at DESC, f.id DESC LIMIT $9 OFFSET $10),
      auteurs AS (SELECT * FROM libelles_comptes(ARRAY(
         SELECT requested_by FROM x UNION SELECT decided_by FROM x WHERE decided_by IS NOT NULL
          UNION SELECT paid_by FROM x WHERE paid_by IS NOT NULL)))
@@ -65,6 +71,7 @@ const LIRE: &str = concat!(
         'paid_by', CASE WHEN x.paid_by IS NOT NULL AND NOT $8
             THEN jsonb_build_object('user_id', x.paid_by, 'label', v.label) END,
         'paid_at', x.paid_at,
+        'payer_name', x.payer_name, 'beneficiary_name', x.beneficiary_name,
         'method', CASE WHEN m.id IS NOT NULL
             THEN jsonb_build_object('id', m.id, 'name', m.name, 'kind', m.kind) END,
         'reference', x.payment_reference,
@@ -79,13 +86,18 @@ const LIRE: &str = concat!(
      LEFT JOIN auteurs d ON d.user_id = x.requested_by
      LEFT JOIN auteurs c ON c.user_id = x.decided_by
      LEFT JOIN auteurs v ON v.user_id = x.paid_by
-     ORDER BY x.created_at DESC, x.id DESC"
+     ORDER BY CASE WHEN $11 IN ('amount_minor', '-amount_minor') THEN x.currency END DESC,
+              CASE WHEN $11 = 'amount_minor' THEN x.amount_minor END ASC,
+              CASE WHEN $11 = '-amount_minor' THEN x.amount_minor END DESC,
+              CASE WHEN $11 = 'created_at' THEN x.created_at END ASC,
+              x.created_at DESC, x.id DESC"
 );
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Filtres {
     payment_id: Option<Uuid>,
     status: Option<String>,
+    sort: Option<String>,
 }
 
 async fn charger(
@@ -108,6 +120,7 @@ async fn charger(
         .bind(vue_familiale(&perimetre))
         .bind(limite)
         .bind(decalage)
+        .bind(filtres.sort.as_deref().unwrap_or_default())
         .fetch_all(&mut **op)
         .await?)
 }
@@ -175,6 +188,8 @@ pub struct Demande {
 #[derive(Debug, sqlx::FromRow)]
 struct PaiementOrigine {
     student_id: Uuid,
+    academic_year_id: Uuid,
+    payer_name: String,
     number: String,
     amount_minor: i64,
     currency: String,
@@ -192,8 +207,8 @@ async fn verrouiller_paiement(
 ) -> Result<PaiementOrigine, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let paiement: PaiementOrigine = sqlx::query_as(
-        "SELECT student_id, number, amount_minor, currency, base_currency, base_amount_minor,
-                exchange_rate_id, status
+        "SELECT student_id, academic_year_id, payer_name, number, amount_minor, currency,
+                base_currency, base_amount_minor, exchange_rate_id, status
          FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(tenant_id)
@@ -236,6 +251,10 @@ pub async fn demander(
     .fetch_one(&mut *op)
     .await?;
     let restant = paiement.amount_minor - deja;
+    let plafond = plafond_annee_close(&mut op, saisie.payment_id, &paiement).await?;
+    if let Some(plafond) = plafond.filter(|plafond| saisie.amount_minor > *plafond) {
+        return Err(refus_annee_close(plafond, &paiement.currency));
+    }
     if saisie.amount_minor > restant {
         return Err(ErreurApi::regle(
             "REFUND_EXCEEDS_PAYMENT",
@@ -314,6 +333,39 @@ pub async fn demander(
         .await?;
     op.valider().await?;
     Ok(reponse)
+}
+
+/// Sur un paiement d'une année clôturée, seule l'avance jamais utilisée se rend :
+/// aucune facture close ne bouge. `None` : l'année est ouverte, rien à plafonner.
+async fn plafond_annee_close(
+    op: &mut Operation<'_>,
+    id: Uuid,
+    paiement: &PaiementOrigine,
+) -> Result<Option<i64>, ErreurApi> {
+    if !annee_close(op, paiement.academic_year_id).await? {
+        return Ok(None);
+    }
+    let tenant_id = op.acteur.tenant_id();
+    let libre: i64 = sqlx::query_scalar(
+        "SELECT (coalesce((SELECT sum(remaining_minor) FROM student_credits
+                            WHERE tenant_id = $1 AND source_payment_id = $2), 0)
+                 - coalesce((SELECT sum(amount_minor) FROM refunds
+                              WHERE tenant_id = $1 AND payment_id = $2
+                                AND status IN ('requested', 'approved')), 0))::bigint",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_one(&mut **op)
+    .await?;
+    Ok(Some(libre.max(0)))
+}
+
+fn refus_annee_close(plafond: i64, devise: &str) -> ErreurApi {
+    ErreurApi::conflit(
+        "YEAR_CLOSED",
+        "L'année scolaire de ce paiement est clôturée : seule son avance non utilisée se rembourse.",
+    )
+    .avec_donnees(json!({ "refundable_minor": plafond, "currency": devise }))
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -458,15 +510,28 @@ impl SaisieVersement {
     }
 }
 
+/// Le moyen de paiement, et la personne qui reçoit l'argent : à défaut, celle qui
+/// avait payé.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SaisieRemise {
+    #[serde(flatten)]
+    versement: SaisieVersement,
+    beneficiary_name: Option<String>,
+}
+
 pub async fn verser(
     acteur: Acteur,
     State(etat): State<AppState>,
     Path(id): Path<Uuid>,
     entetes: HeaderMap,
     cle: CleIdempotence,
-    Corps(saisie): Corps<SaisieVersement>,
+    Corps(saisie): Corps<SaisieRemise>,
 ) -> Resultat {
     let mut op = acteur.ouvrir(&etat, "payment.refund").await?;
+    let mut controle = Controle::default();
+    let beneficiaire =
+        controle.facultatif("beneficiary_name", saisie.beneficiary_name.as_deref(), 150);
+    controle.conclure()?;
     if let Some(reponse) = op.reprendre(PORTEE_VERSEMENT, &cle, &(id, &saisie)).await? {
         return Ok(reponse);
     }
@@ -484,14 +549,15 @@ pub async fn verser(
         Sens::Sortie,
         remboursement.amount_minor,
         devise(&remboursement.currency)?,
-        saisie.moyen(),
+        saisie.versement.moyen(),
     )
     .await?;
     let liberation = liberer_paiement(&mut op, &remboursement, &paiement).await?;
     sqlx::query(
         "UPDATE refunds
             SET status = 'paid', paid_by = $3, paid_at = now(), payment_method_id = $4,
-                payment_reference = $5, cash_session_id = $6, updated_at = now()
+                payment_reference = $5, cash_session_id = $6, beneficiary_name = $7,
+                updated_at = now()
           WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acteur.tenant_id())
@@ -500,8 +566,10 @@ pub async fn verser(
     .bind(versement.mode.id)
     .bind(&versement.reference)
     .bind(versement.caisse.as_ref().map(|caisse| caisse.session))
+    .bind(beneficiaire.as_ref().unwrap_or(&paiement.payer_name))
     .execute(&mut *op)
     .await?;
+    recu_remboursement::emettre(&mut op, id).await?;
     op.auditer(
         "refund.paid",
         "refund",
@@ -514,6 +582,7 @@ pub async fn verser(
             "currency": remboursement.currency,
             "payment_method": versement.mode.name,
             "reference": versement.reference,
+            "beneficiary_name": beneficiaire.as_ref().unwrap_or(&paiement.payer_name),
             "cash_session_id": versement.caisse.as_ref().map(|caisse| caisse.session),
             "released": liberation,
         })),
@@ -552,6 +621,10 @@ async fn liberer_paiement(
     let a_rendre = remboursement.amount_minor - sur_credit;
     if a_rendre == 0 {
         return Ok(json!({ "credit_minor": sur_credit, "allocations": [] }));
+    }
+    // L'année a pu être clôturée depuis la demande.
+    if annee_close(op, paiement.academic_year_id).await? {
+        return Err(refus_annee_close(sur_credit, &paiement.currency));
     }
 
     let factures: Vec<(Uuid, String)> = sqlx::query_as(

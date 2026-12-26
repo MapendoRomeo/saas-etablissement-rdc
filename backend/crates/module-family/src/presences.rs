@@ -6,6 +6,11 @@
 //!   des centaines par an, ne figurent que dans `summary` ;
 //! - `note` vaut toujours `null` : cette remarque libre, saisie pendant
 //!   l'appel, est interne à l'école et peut toucher à la santé.
+//!
+//! Une journée ne se compte qu'une fois dans `summary` (`appels_comptes`) : un
+//! cours manqué un jour où l'appel de la journée a été fait garde sa ligne, avec
+//! `counted: false`. `absent_lessons` et `justified_lessons` disent l'unité : la
+//! part des absences qui sont des cours manqués, non des journées.
 
 use std::collections::HashMap;
 
@@ -19,6 +24,18 @@ use socle::{Acteur, AppState, ErreurApi, Resultat};
 use crate::acces;
 use crate::reponse::json_validable;
 
+/// Statuts des appels comptés ; `*_lessons` : la part relevée cours par cours.
+#[derive(sqlx::FromRow)]
+struct Totaux {
+    total: i64,
+    present: i64,
+    absent: i64,
+    justified: i64,
+    late: i64,
+    absent_lessons: i64,
+    justified_lessons: i64,
+}
+
 #[derive(sqlx::FromRow)]
 struct Evenement {
     session_date: NaiveDate,
@@ -29,6 +46,7 @@ struct Evenement {
     subject_name: Option<String>,
     status: String,
     minutes_late: Option<i32>,
+    counted: bool,
 }
 
 pub async fn lire(
@@ -48,16 +66,19 @@ pub async fn lire(
         (debut, fin)
     };
 
-    let (presents, absents, justifies, retards): (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE r.status = 'present'),
-                count(*) FILTER (WHERE r.status = 'absent'),
-                count(*) FILTER (WHERE r.status = 'absent_justified'),
-                count(*) FILTER (WHERE r.status = 'late')
+    let totaux: Totaux = sqlx::query_as(
+        "SELECT count(*) AS total,
+                count(*) FILTER (WHERE r.status = 'present') AS present,
+                count(*) FILTER (WHERE r.status = 'absent') AS absent,
+                count(*) FILTER (WHERE r.status = 'absent_justified') AS justified,
+                count(*) FILTER (WHERE r.status = 'late') AS late,
+                count(*) FILTER (WHERE r.status = 'absent' AND a.session_type = 'course')
+                    AS absent_lessons,
+                count(*) FILTER (WHERE r.status = 'absent_justified'
+                                   AND a.session_type = 'course') AS justified_lessons
          FROM enrollments e
          JOIN attendance_records r ON r.tenant_id = e.tenant_id AND r.enrollment_id = e.id
-         JOIN attendance_sessions a
-           ON a.tenant_id = r.tenant_id AND a.id = r.session_id
-          AND a.status IN ('submitted', 'locked')
+         JOIN appels_comptes($1) a ON a.tenant_id = r.tenant_id AND a.id = r.session_id
          WHERE e.tenant_id = $1 AND e.student_id = $2
            AND ($3::date IS NULL OR a.session_date >= $3)
            AND ($4::date IS NULL OR a.session_date <= $4)",
@@ -72,7 +93,8 @@ pub async fn lire(
     let evenements: Vec<Evenement> = sqlx::query_as(
         "SELECT a.session_date, a.session_type, a.half_day, ts.label AS slot_label,
                 to_char(ts.start_time, 'HH24:MI') AS start_time, su.name AS subject_name,
-                r.status, r.minutes_late
+                r.status, r.minutes_late,
+                EXISTS (SELECT 1 FROM appels_comptes($1) k WHERE k.id = a.id) AS counted
          FROM enrollments e
          JOIN attendance_records r
            ON r.tenant_id = e.tenant_id AND r.enrollment_id = e.id AND r.status <> 'present'
@@ -98,19 +120,20 @@ pub async fn lire(
     .await?;
     op.valider().await?;
 
-    let total = presents + absents + justifies + retards;
     json_validable(
         &entetes,
         &json!({
             "from": debut,
             "to": fin,
             "summary": {
-                "present": presents,
-                "absent": absents,
-                "justified": justifies,
-                "late": retards,
-                "total": total,
-                "rate": taux(presents + retards, total),
+                "present": totaux.present,
+                "absent": totaux.absent,
+                "justified": totaux.justified,
+                "late": totaux.late,
+                "total": totaux.total,
+                "rate": taux(totaux.present + totaux.late, totaux.total),
+                "absent_lessons": totaux.absent_lessons,
+                "justified_lessons": totaux.justified_lessons,
             },
             "records": evenements.iter().map(|evenement| json!({
                 "date": evenement.session_date,
@@ -122,6 +145,7 @@ pub async fn lire(
                 "status": evenement.status,
                 "minutes_late": evenement.minutes_late,
                 "note": Value::Null,
+                "counted": evenement.counted,
             })).collect::<Vec<_>>(),
         }),
     )

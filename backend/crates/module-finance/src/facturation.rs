@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::calcul::{Echeance, Ligne, Remise, ValeurRemise, appliquer_remises, echeancier};
 use crate::commun::{Annee, annee, aujourdhui, consomme_ses_remises, devise, nom_personne};
-use crate::factures;
+use crate::{factures, reglages};
 
 /// Au-delà, la facturation se fait par grade ou par classe.
 const ELEVES_MAX: usize = 1_000;
@@ -43,6 +43,7 @@ struct Inscrit {
     nom: String,
     classe: Uuid,
     classe_nom: String,
+    niveau: String,
     grade: Uuid,
     section: Option<Uuid>,
     campus: Option<Uuid>,
@@ -62,6 +63,7 @@ struct FraisAFacturer {
 struct Critere {
     fee_id: Uuid,
     class_id: Option<Uuid>,
+    level_code: Option<String>,
     grade_id: Option<Uuid>,
     section_id: Option<Uuid>,
     student_category_id: Option<Uuid>,
@@ -71,6 +73,10 @@ struct Critere {
 impl Critere {
     fn concerne(&self, inscrit: &Inscrit) -> bool {
         self.class_id.is_none_or(|id| id == inscrit.classe)
+            && self
+                .level_code
+                .as_ref()
+                .is_none_or(|niveau| *niveau == inscrit.niveau)
             && self.grade_id.is_none_or(|id| id == inscrit.grade)
             && self.section_id.is_none_or(|id| Some(id) == inscrit.section)
             && self
@@ -348,10 +354,15 @@ async fn planifier(
     let inscrits: Vec<Inscrit> = sqlx::query_as(concat!(
         "SELECT e.id AS inscription, e.student_id AS eleve, s.matricule, ",
         nom_personne!(),
-        " AS nom, c.id AS classe, c.display_name AS classe_nom, c.grade_id AS grade,
-            c.section_id AS section, c.campus_id AS campus, s.category_id AS categorie
+        " AS nom, c.id AS classe, c.display_name AS classe_nom, l.level_code AS niveau,
+            c.grade_id AS grade, c.section_id AS section, c.campus_id AS campus,
+            s.category_id AS categorie
          FROM enrollments e
          JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
+         JOIN grades g ON g.tenant_id = c.tenant_id AND g.id = c.grade_id
+         JOIN cycles y ON y.tenant_id = g.tenant_id AND y.id = g.cycle_id
+         JOIN tenant_education_levels l
+           ON l.tenant_id = y.tenant_id AND l.id = y.education_level_id
          JOIN students s ON s.tenant_id = e.tenant_id AND s.id = e.student_id
          JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
          WHERE e.tenant_id = $1 AND e.academic_year_id = $2 AND e.status = 'active'
@@ -458,7 +469,7 @@ impl Sources {
         let frais_ids: Vec<Uuid> = frais.iter().map(|f| f.id).collect();
         let eleves: Vec<Uuid> = inscrits.iter().map(|inscrit| inscrit.eleve).collect();
         let criteres: Vec<Critere> = sqlx::query_as(
-            "SELECT fee_id, class_id, grade_id, section_id, student_category_id, campus_id
+            "SELECT fee_id, class_id, level_code, grade_id, section_id, student_category_id, campus_id
              FROM fee_applicabilities WHERE tenant_id = $1 AND fee_id = ANY($2)",
         )
         .bind(tenant_id)
@@ -825,6 +836,7 @@ pub async fn emettre(
     }
     exiger_emission(op, factures).await?;
     let (tenant_id, auteur) = (op.acteur.tenant_id(), op.acteur.user_id());
+    let mentions = reglages::mentions(op).await?;
     // Une échéance ne précède pas l'émission (brouillon émis plus tard).
     for requete in [
         "UPDATE invoice_installments SET due_date = $3
@@ -846,7 +858,7 @@ pub async fn emettre(
          UPDATE invoices i
             SET status = CASE WHEN i.total_minor = 0 THEN 'paid' ELSE 'issued' END,
                 number = n.numero, issue_date = $4, due_date = greatest(i.due_date, $4),
-                issued_by = $5, updated_at = now(), version = i.version + 1
+                issued_by = $5, mentions = $6, updated_at = now(), version = i.version + 1
            FROM numeros n
           WHERE i.tenant_id = $1 AND i.id = n.id AND i.status = 'draft'
         RETURNING i.id, i.number, i.student_id",
@@ -856,6 +868,7 @@ pub async fn emettre(
     .bind(jour.year())
     .bind(jour)
     .bind(auteur)
+    .bind(mentions)
     .fetch_all(&mut **op)
     .await?;
     if emises.len() != factures.len() {

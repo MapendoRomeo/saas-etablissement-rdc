@@ -15,6 +15,7 @@ mod lettres;
 mod modes;
 mod paiements;
 mod recu_pdf;
+mod recu_remboursement;
 mod recus;
 mod remboursements;
 mod repartition;
@@ -74,6 +75,10 @@ pub fn routes() -> Router<AppState> {
             get(remboursements::lister).post(remboursements::demander),
         )
         .route("/api/v1/finance/refunds/{id}", get(remboursements::lire))
+        .route(
+            "/api/v1/finance/refunds/{id}/pdf",
+            get(recu_remboursement::pdf),
+        )
         .route(
             "/api/v1/finance/refunds/{id}/approve",
             post(remboursements::approuver),

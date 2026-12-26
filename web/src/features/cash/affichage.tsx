@@ -15,14 +15,22 @@ import {
   Statut,
   type StatusTone,
 } from "@/components/patterns/status-badge";
-import { formatDecimal, formatMontant, type Currency } from "@/lib/format";
+import {
+  formatDate,
+  formatDateHeure,
+  formatDecimal,
+  formatMontant,
+  type Currency,
+} from "@/lib/format";
 import type {
   Caissier,
   GenreMode,
+  Paiement,
   StatutDepense,
   StatutPaiement,
   StatutRemboursement,
   TauxApplique,
+  TypePayeur,
 } from "@/features/cash/types";
 
 export const GENRES_MODE: Record<GenreMode, string> = {
@@ -30,8 +38,31 @@ export const GENRES_MODE: Record<GenreMode, string> = {
   transfer: "Virement",
   mobile_money: "Mobile money",
   card: "Carte",
+  cheque: "Chèque",
   other: "Autre",
 };
+
+export const PAYEURS: Record<TypePayeur, string> = {
+  guardian: "parent",
+  student: "élève",
+  employee: "employé de l'école",
+  other: "autre personne",
+};
+
+/** L'argent est arrivé un autre jour que celui de la saisie. */
+export const recuAvant = (
+  paiement: Pick<Paiement, "paid_at" | "recorded_at">,
+): boolean =>
+  paiement.recorded_at !== undefined &&
+  paiement.recorded_at !== paiement.paid_at;
+
+/** Le jour seul quand il précède la saisie : l'heure n'est pas connue. */
+export const dateReception = (
+  paiement: Pick<Paiement, "paid_at" | "recorded_at">,
+): string =>
+  recuAvant(paiement)
+    ? formatDate(paiement.paid_at)
+    : formatDateHeure(paiement.paid_at);
 
 export const DEVISES: readonly { valeur: Currency; libelle: string }[] = [
   { valeur: "USD", libelle: "USD" },

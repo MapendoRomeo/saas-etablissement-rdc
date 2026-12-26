@@ -1,28 +1,32 @@
 "use client";
 
-/** Journal des paiements et suivi des remboursements (US-13-04, US-13-08). */
+/** Journal des paiements, avances et remboursements (US-13-04, US-13-08). */
 
 import * as React from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { Plus } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
-import { DateField } from "@/components/patterns/date-field";
 import { Initiales } from "@/components/patterns/initiales";
 import { TableauListe, useListe } from "@/components/patterns/liste";
 import { Onglets } from "@/components/patterns/onglets";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
 import { Button } from "@/components/ui/button";
 import { useLecture } from "@/lib/api/requetes";
-import { formatDateHeure, formatMontant } from "@/lib/format";
+import { formatMontant } from "@/lib/format";
 import { SiPermission } from "@/lib/session";
-import { EtatPaiement, phraseMontants } from "@/features/cash/affichage";
+import {
+  EtatPaiement,
+  dateReception,
+  phraseMontants,
+} from "@/features/cash/affichage";
+import { ListeAvances } from "@/features/cash/avances";
 import { ListeRemboursements } from "@/features/cash/remboursements";
 import type {
   ModePaiement,
   PagePaiements,
   Paiement,
 } from "@/features/cash/types";
+import { ChampsPeriode } from "@/features/finance/periode";
 
 const encaisser = (variante: "primary" | "secondary") => (
   <SiPermission code="payment.create">
@@ -40,9 +44,10 @@ export function EcranPaiements() {
     <CorpsPage>
       <EntetePage titre="Paiements" actions={encaisser("primary")} />
       <Onglets
-        libelle="Paiements et remboursements"
+        libelle="Paiements, avances et remboursements"
         onglets={[
           { cle: "paiements", libelle: "Journal", contenu: <Journal /> },
+          { cle: "avances", libelle: "Avances", contenu: <ListeAvances /> },
           {
             cle: "remboursements",
             libelle: "Remboursements",
@@ -63,7 +68,7 @@ function Journal() {
   const encaisse = page?.totals.filter((total) => total.status === "validated");
   return (
     <div className="flex flex-col gap-4">
-      <Periode modifier={liste.modifier} />
+      <ChampsPeriode prefixe="paiements" modifier={liste.modifier} />
       {encaisse && encaisse.length > 0 ? (
         <p className="text-headline" role="status">
           <span className="text-texte-2">Total encaissé sur cette sélection : </span>
@@ -107,6 +112,7 @@ function Journal() {
           {
             cle: "student",
             titre: "Élève",
+            triable: true,
             rendu: (p) => (
               <span className="inline-flex items-center gap-3">
                 <Initiales
@@ -120,12 +126,13 @@ function Journal() {
           },
           {
             cle: "paid_at",
-            titre: "Date",
-            rendu: (p) => formatDateHeure(p.paid_at),
+            titre: "Reçu le",
+            triable: true,
+            rendu: dateReception,
           },
           {
             cle: "receipt",
-            titre: "Reçu",
+            titre: "N° de reçu",
             rendu: (p) => p.receipt?.number ?? p.number,
             className: "font-mono",
           },
@@ -146,6 +153,7 @@ function Journal() {
           {
             cle: "amount_minor",
             titre: "Montant",
+            triable: true,
             alignement: "droite",
             mobile: "valeur",
             rendu: (p) => formatMontant(p.amount_minor, p.currency),
@@ -158,36 +166,6 @@ function Journal() {
             action={encaisser("secondary")}
           />
         }
-      />
-    </div>
-  );
-}
-
-function Periode({
-  modifier,
-}: {
-  modifier: (changements: Record<string, string | null>) => void;
-}) {
-  const recherche = useSearchParams();
-  const du = recherche.get("from") ?? "";
-  const au = recherche.get("to") ?? "";
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-small">
-      <label htmlFor="paiements-du">Du</label>
-      <DateField
-        id="paiements-du"
-        value={du}
-        max={au || undefined}
-        className="w-40"
-        onChange={(e) => modifier({ from: e.target.value || null })}
-      />
-      <label htmlFor="paiements-au">au</label>
-      <DateField
-        id="paiements-au"
-        value={au}
-        min={du || undefined}
-        className="w-40"
-        onChange={(e) => modifier({ to: e.target.value || null })}
       />
     </div>
   );

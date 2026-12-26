@@ -12,10 +12,15 @@ use socle::mfa::exiger_confirmation;
 use socle::{Acteur, AppState, Corps, ErreurApi, Operation, Pagination, Perimetre, Resultat, page};
 use uuid::Uuid;
 
-use crate::commun::{Auteurs, annee, aujourdhui, nom_personne, texte, vue_familiale};
+use crate::commun::{
+    Auteurs, annee, aujourdhui, exiger_annee_ouverte, nom_personne, texte, vue_familiale,
+};
 use crate::echeanciers::Echeancier;
 use crate::facturation::emettre;
-use crate::{avoirs, echeanciers};
+use crate::{avoirs, echeanciers, relances};
+
+/// Brouillons émis d'un coup : au-delà, l'école procède classe par classe.
+const BROUILLONS_MAX: usize = 200;
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Facture {
@@ -28,6 +33,7 @@ pub struct Facture {
     classe: String,
     academic_year_id: Uuid,
     annee: String,
+    annee_statut: String,
     issue_date: Option<NaiveDate>,
     due_date: Option<NaiveDate>,
     currency: String,
@@ -58,7 +64,9 @@ impl Facture {
                 "id": self.student_id, "matricule": self.matricule, "display_name": self.eleve,
             },
             "class": { "id": self.classe_id, "display_name": self.classe },
-            "year": { "id": self.academic_year_id, "name": self.annee },
+            "year": {
+                "id": self.academic_year_id, "name": self.annee, "status": self.annee_statut,
+            },
             "issue_date": self.issue_date,
             "due_date": self.due_date,
             "next_due_date": self.next_due_date,
@@ -118,7 +126,12 @@ macro_rules! selection_factures {
             "SELECT i.id, i.number, i.student_id, s.matricule, ",
             nom_personne!(),
             " AS eleve, c.id AS classe_id, c.display_name AS classe, i.academic_year_id,
-                y.name AS annee, i.issue_date, coalesce(r.derniere, i.due_date) AS due_date,
+                y.name AS annee, y.status AS annee_statut, i.issue_date,
+                coalesce(r.derniere, (
+                    SELECT max(t.due_date) FROM payment_plans q
+                    JOIN payment_plan_installments t ON t.tenant_id = q.tenant_id AND t.plan_id = q.id
+                    WHERE q.tenant_id = i.tenant_id AND q.invoice_id = i.id AND q.ended_at IS NULL),
+                    i.due_date) AS due_date,
                 i.currency, i.subtotal_minor,
                 i.discount_minor, i.total_minor, i.paid_minor, i.credited_minor,
                 i.balance_minor, i.status,
@@ -157,6 +170,7 @@ pub struct Filtres {
     overdue: bool,
     currency: Option<String>,
     q: Option<String>,
+    sort: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -227,11 +241,23 @@ pub async fn lister(
     .await?;
     let factures: Vec<Facture> = lier!(sqlx::query_as(selection_factures!(concat!(
         filtres_liste!(),
-        " ORDER BY i.issue_date DESC NULLS FIRST, i.number DESC, p.search_name, i.id
+        // Deux devises ne se comparent pas : les montants se rangent dans la leur.
+        " ORDER BY
+            CASE WHEN $16 IN ('total', 'balance', '-total', '-balance') THEN i.currency END DESC,
+            CASE $16 WHEN 'total' THEN i.total_minor WHEN 'balance' THEN i.balance_minor END ASC,
+            CASE $16 WHEN '-total' THEN i.total_minor WHEN '-balance' THEN i.balance_minor END DESC,
+            CASE $16 WHEN 'student' THEN p.search_name WHEN 'class' THEN c.display_name
+                     WHEN 'number' THEN i.number END ASC NULLS LAST,
+            CASE $16 WHEN '-student' THEN p.search_name WHEN '-class' THEN c.display_name
+                     WHEN '-number' THEN i.number END DESC NULLS LAST,
+            CASE WHEN $16 = 'due' THEN r.prochaine END ASC NULLS LAST,
+            CASE WHEN $16 = '-due' THEN r.prochaine END DESC NULLS LAST,
+            i.issue_date DESC NULLS FIRST, i.number DESC, p.search_name, i.id
           LIMIT $14 OFFSET $15"
     ))))
     .bind(pagination.limite())
     .bind(pagination.decalage())
+    .bind(filtres.sort.as_deref().unwrap_or_default())
     .fetch_all(&mut *op)
     .await?;
     op.valider().await?;
@@ -311,6 +337,7 @@ struct RemiseLigne {
     invoice_line_id: Uuid,
     discount_id: Uuid,
     amount_minor: i64,
+    nature: String,
     reason: String,
     percentage: Option<rust_decimal::Decimal>,
 }
@@ -349,7 +376,7 @@ pub async fn detail(
     .fetch_all(&mut **op)
     .await?;
     let remises: Vec<RemiseLigne> = sqlx::query_as(
-        "SELECT a.invoice_line_id, a.discount_id, a.amount_minor, d.reason, d.percentage
+        "SELECT a.invoice_line_id, a.discount_id, a.amount_minor, d.nature, d.reason, d.percentage
          FROM invoice_line_discounts a
          JOIN discounts d ON d.tenant_id = a.tenant_id AND d.id = a.discount_id
          WHERE a.tenant_id = $1 AND a.invoice_id = $2 ORDER BY d.decided_at, d.id",
@@ -412,6 +439,7 @@ pub async fn detail(
                         "discount_id": remise.discount_id,
                         "amount_minor": remise.amount_minor,
                         "percentage": remise.percentage.map(|p| p.to_string()),
+                        "nature": remise.nature,
                         "reason": remise.reason,
                     }))
                     .collect::<Vec<_>>(),
@@ -474,6 +502,7 @@ pub async fn detail(
         corps["created_by"] = auteurs.json(Some(facture.created_by));
         corps["issued_by"] = auteurs.json(facture.issued_by);
         corps["voided_by"] = auteurs.json(facture.voided_by);
+        corps["reminders"] = relances::de_la_facture(op, id).await?;
     }
     corps["credit_notes"] = notes.into();
     Ok(corps)
@@ -493,6 +522,7 @@ pub async fn lire(acteur: Acteur, State(etat): State<AppState>, Path(id): Path<U
 pub struct Verrouillee {
     pub number: Option<String>,
     pub student_id: Uuid,
+    pub academic_year_id: Uuid,
     pub currency: String,
     pub total_minor: i64,
     pub paid_minor: i64,
@@ -510,7 +540,7 @@ pub async fn verrouiller(
 ) -> Result<Verrouillee, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     sqlx::query_as(
-        "SELECT i.number, i.student_id, i.currency, i.total_minor, i.paid_minor,
+        "SELECT i.number, i.student_id, i.academic_year_id, i.currency, i.total_minor, i.paid_minor,
                 i.credited_minor, i.balance_minor, i.status, i.version
          FROM invoices i
          JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
@@ -540,11 +570,86 @@ pub async fn emettre_une(
             "Cette facture est déjà émise ou annulée.",
         ));
     }
+    exiger_annee_ouverte(&mut op, facture.academic_year_id).await?;
     let jour = aujourdhui(&mut op).await?;
     emettre(&mut op, &[id], jour).await?;
     let corps = detail(&mut op, id, &perimetre, jour).await?;
     op.valider().await?;
     Ok(Json(corps).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Brouillons {
+    invoice_ids: Vec<Uuid>,
+}
+
+/// Émet des brouillons vérifiés, tous ou aucun, numérotés classe par classe. Un
+/// second envoi ne trouve plus de brouillon et ne change rien.
+pub async fn emettre_des_brouillons(
+    acteur: Acteur,
+    State(etat): State<AppState>,
+    Corps(saisie): Corps<Brouillons>,
+) -> Resultat {
+    let mut op = acteur.ouvrir(&etat, "invoice.update").await?;
+    let perimetre = op.perimetre("invoice.update").await?;
+    let mut ids = saisie.invoice_ids;
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() || ids.len() > BROUILLONS_MAX {
+        // La confirmation à l'écran ne montre que le message.
+        return Err(ErreurApi::regle(
+            "SELECTION_TOO_LARGE",
+            format!("Choisissez de 1 à {BROUILLONS_MAX} brouillons à la fois."),
+        ));
+    }
+    let verrouillees: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT i.status, i.academic_year_id FROM invoices i
+         JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+         WHERE i.tenant_id = $1 AND i.id = ANY($2) AND ($3 OR e.class_id = ANY($4))
+         ORDER BY i.id FOR UPDATE OF i",
+    )
+    .bind(acteur.tenant_id())
+    .bind(&ids)
+    .bind(perimetre.complet)
+    .bind(perimetre.classes_visibles())
+    .fetch_all(&mut *op)
+    .await?;
+    if verrouillees.len() != ids.len() {
+        return Err(ErreurApi::introuvable("Facture introuvable."));
+    }
+    if verrouillees.iter().any(|(statut, _)| statut != "draft") {
+        return Err(ErreurApi::conflit(
+            "INVOICE_NOT_DRAFT",
+            "Une de ces factures n'est plus un brouillon. Rechargez la liste.",
+        ));
+    }
+    let annees: std::collections::BTreeSet<Uuid> =
+        verrouillees.iter().map(|(_, annee)| *annee).collect();
+    for annee in annees {
+        exiger_annee_ouverte(&mut op, annee).await?;
+    }
+    let ordre: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.id FROM invoices i
+         JOIN enrollments e ON e.tenant_id = i.tenant_id AND e.id = i.enrollment_id
+         JOIN classes c ON c.tenant_id = e.tenant_id AND c.id = e.class_id
+         JOIN students s ON s.tenant_id = i.tenant_id AND s.id = i.student_id
+         JOIN persons p ON p.tenant_id = s.tenant_id AND p.id = s.person_id
+         WHERE i.tenant_id = $1 AND i.id = ANY($2)
+         ORDER BY c.display_name, p.search_name, i.currency DESC, i.id",
+    )
+    .bind(acteur.tenant_id())
+    .bind(&ids)
+    .fetch_all(&mut *op)
+    .await?;
+    let jour = aujourdhui(&mut op).await?;
+    let emises = emettre(&mut op, &ordre, jour).await?;
+    op.valider().await?;
+    Ok(Json(json!({
+        "issued_count": emises.len(),
+        "invoices": emises.iter().map(|(id, numero)| json!({ "id": id, "number": numero }))
+            .collect::<Vec<_>>(),
+    }))
+    .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -587,6 +692,7 @@ pub async fn annuler(
             "Un paiement règle déjà cette facture. Corrigez-la par un avoir, ou annulez d'abord ce paiement s'il est faux.",
         ));
     }
+    exiger_annee_ouverte(&mut op, facture.academic_year_id).await?;
     exiger_confirmation(&op, &etat, &entetes)?;
     echeanciers::clore(&mut op, id, &motif).await?;
     sqlx::query(

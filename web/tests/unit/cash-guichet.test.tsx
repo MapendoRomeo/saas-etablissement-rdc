@@ -40,6 +40,7 @@ function guichet(partiel: Partial<Guichet> = {}, factures = [facture({})]): Guic
     methods: [
       { id: "m-esp", name: "Espèces", kind: "cash", requires_reference: false },
       { id: "m-mob", name: "Mobile money", kind: "mobile_money", requires_reference: true },
+      { id: "m-chq", name: "Chèque", kind: "cheque", requires_reference: true },
     ],
     registers: [
       {
@@ -59,6 +60,10 @@ function guichet(partiel: Partial<Guichet> = {}, factures = [facture({})]): Guic
       student: ALINE,
       class: { id: "k-1", display_name: "1re Électronique A" },
       payers: ["Kabila Irène"],
+      known_payers: [
+        { type: "guardian", person_id: "pe-1", name: "Kabila Irène" },
+        { type: "student", person_id: "pe-2", name: "Kabila Aline" },
+      ],
       invoices: factures,
       credits: [],
     },
@@ -117,7 +122,9 @@ describe("guichet d'encaissement", () => {
     const montant = await screen.findByLabelText("Montant reçu");
     // L'élève vient de l'URL : la saisie commence par le montant.
     await waitFor(() => expect(montant).toHaveFocus());
-    expect(screen.getByLabelText("Payé par")).toHaveValue("Kabila Irène");
+    expect(screen.getByLabelText("Payé par")).toHaveTextContent("Kabila Irène (parent)");
+    // Des espèces se comptent le jour même : aucune autre date à donner.
+    expect(screen.queryByLabelText("Argent reçu le")).not.toBeInTheDocument();
     expect(screen.getByText(/En retard depuis le 01\/11\/2026/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("radio", { name: "CDF" }));
@@ -153,7 +160,10 @@ describe("guichet d'encaissement", () => {
       payment_method_id: "m-esp",
       cash_register_id: "c-cdf",
       reference: null,
+      payer_type: "guardian",
+      payer_person_id: "pe-1",
       payer_name: "Kabila Irène",
+      received_on: null,
       exchange_rate_id: "t-1",
       allocations: [{ invoice_id: "f-1", amount_invoice_minor: 10_000 }],
       expected_credit_minor: 0,
@@ -277,6 +287,149 @@ describe("guichet d'encaissement", () => {
     expect(
       await screen.findByLabelText("Référence de l'opération"),
     ).toHaveAccessibleDescription("Indiquez la référence de l'opération.");
+    expect(envois(appels)).toHaveLength(0);
+  });
+
+  async function confirmer(user: ReturnType<typeof clavier>) {
+    await user.click(screen.getByRole("button", { name: /^Encaisser \d/ }));
+    const dialogue = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialogue).getByRole("button", { name: "Enregistrer le paiement" }),
+    );
+    return dialogue;
+  }
+
+  it("prend le nom d'une personne qui n'est pas au dossier de l'élève", async () => {
+    const user = clavier();
+    const appels = ouvrir(guichet(), {
+      "POST /finance/payments": { statut: 201, corps: paiement },
+    });
+    await user.type(await screen.findByLabelText("Montant reçu"), "100");
+    expect(screen.queryByLabelText("Nom de la personne qui paie")).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText("Payé par"));
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Kabila Irène (parent)",
+      "Kabila Aline (élève)",
+      "Un employé de l'école",
+      "Une autre personne",
+    ]);
+    await user.click(screen.getByRole("option", { name: "Une autre personne" }));
+    await user.click(screen.getByRole("button", { name: /^Encaisser \d/ }));
+    const nom = await screen.findByLabelText("Nom de la personne qui paie");
+    expect(nom).toHaveAccessibleDescription("Indiquez le nom de la personne qui paie.");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await user.type(nom, "Mwamba Joseph");
+    const dialogue = await confirmer(user);
+    expect(dialogue).toHaveTextContent("payé par Mwamba Joseph (Espèces)");
+    await waitFor(() => expect(envois(appels)).toHaveLength(1));
+    expect(envois(appels)[0]!.corps).toMatchObject({
+      payer_type: "other",
+      payer_person_id: null,
+      payer_name: "Mwamba Joseph",
+    });
+  });
+
+  it("convertit un virement arrivé la veille au taux de ce jour-là", async () => {
+    const user = clavier();
+    const appels = ouvrir(guichet(), {
+      "GET /finance/payments/counter": ({ recherche }) => ({
+        corps: guichet(
+          recherche.get("received_on") === "2026-12-23"
+            ? {
+                exchange_rate: {
+                  id: "t-0",
+                  from_currency: "USD",
+                  to_currency: "CDF",
+                  rate: "2000.00000000",
+                  effective_at: "2026-12-01T08:00:00Z",
+                },
+              }
+            : {},
+        ),
+      }),
+      "POST /finance/payments": { statut: 201, corps: paiement },
+    });
+    await user.click(await screen.findByRole("radio", { name: "CDF" }));
+    await user.type(screen.getByLabelText("Montant reçu"), "200000");
+    await user.click(screen.getByLabelText("Mode de paiement"));
+    await user.click(await screen.findByRole("option", { name: "Mobile money" }));
+    await user.type(screen.getByLabelText("Référence de l'opération"), "MM-77");
+    const affecte = screen.getByLabelText("Montant affecté à FAC-2026-00001");
+    expect(affecte).toHaveValue("80,00");
+    const date = screen.getByLabelText("Argent reçu le");
+    expect(date).toHaveValue("2026-12-24");
+    await user.clear(date);
+    await user.type(date, "2026-12-23");
+    await waitFor(() => expect(affecte).toHaveValue("100,00"));
+    expect(screen.getByRole("complementary")).toHaveTextContent("1 USD = 2 000 CDF");
+    const dialogue = await confirmer(user);
+    expect(dialogue).toHaveTextContent("Argent reçu le 23/12/2026.");
+    await waitFor(() => expect(envois(appels)).toHaveLength(1));
+    expect(envois(appels)[0]!.corps).toMatchObject({
+      received_on: "2026-12-23",
+      exchange_rate_id: "t-0",
+      reference: "MM-77",
+    });
+  });
+
+  it("refuse une date de réception de plus d'un an avant d'enregistrer", async () => {
+    const user = clavier();
+    const appels = ouvrir(guichet());
+    await user.type(await screen.findByLabelText("Montant reçu"), "10");
+    await user.click(screen.getByLabelText("Mode de paiement"));
+    await user.click(await screen.findByRole("option", { name: "Mobile money" }));
+    await user.type(screen.getByLabelText("Référence de l'opération"), "MM-78");
+    const date = screen.getByLabelText("Argent reçu le");
+    await user.clear(date);
+    await user.type(date, "2025-12-22");
+    await user.click(screen.getByRole("button", { name: /^Encaisser \d/ }));
+    expect(
+      await screen.findByText("Cette date a plus d'un an : vérifiez l'année."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(envois(appels)).toHaveLength(0);
+  });
+
+  it("dit pourquoi un parent retiré du dossier ne peut plus payer, et relit les payeurs", async () => {
+    const user = clavier();
+    const appels = ouvrir(guichet(), {
+      "POST /finance/payments": {
+        statut: 422,
+        corps: {
+          code: "PAYER_NOT_LINKED",
+          message: "Cette personne n'est pas liée à cet élève. Choisissez qui paie dans la liste à jour.",
+          details: [],
+        },
+      },
+    });
+    await user.type(await screen.findByLabelText("Montant reçu"), "100");
+    const lectures = () =>
+      appels.mock.calls.filter(([a]) => a.chemin === "/finance/payments/counter").length;
+    const avant = lectures();
+    const dialogue = await confirmer(user);
+    expect(await within(dialogue).findByRole("alert")).toHaveTextContent("n'est pas liée");
+    await waitFor(() => expect(lectures()).toBeGreaterThan(avant));
+  });
+
+  it("n'encaisse rien tant que le taux d'un autre jour n'est pas lu", async () => {
+    const user = clavier();
+    const appels = ouvrir(guichet(), {
+      "GET /finance/payments/counter": ({ recherche }) =>
+        recherche.has("received_on")
+          ? { statut: 422, corps: { code: "VALIDATION_ERROR", message: "Refusé.", details: [] } }
+          : { corps: guichet() },
+    });
+    await user.type(await screen.findByLabelText("Montant reçu"), "10");
+    await user.click(screen.getByLabelText("Mode de paiement"));
+    await user.click(await screen.findByRole("option", { name: "Chèque" }));
+    expect(screen.getByLabelText("Numéro du chèque")).toBeInTheDocument();
+    const date = screen.getByLabelText("Argent reçu le");
+    await user.clear(date);
+    await user.type(date, "2026-12-20");
+    expect(
+      await screen.findByText("Le taux du 20/12/2026 n'a pas pu être lu."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Encaisser \d/ })).toBeDisabled();
     expect(envois(appels)).toHaveLength(0);
   });
 });

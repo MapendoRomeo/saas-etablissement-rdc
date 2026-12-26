@@ -14,7 +14,14 @@ use crate::commun::{Controle, LECTURE_TRESORERIE, pour_audit};
 
 const CALCULES: &[&str] = &["used"];
 
-const GENRES: [&str; 5] = ["cash", "transfer", "mobile_money", "card", "other"];
+const GENRES: [&str; 6] = [
+    "cash",
+    "transfer",
+    "cheque",
+    "mobile_money",
+    "card",
+    "other",
+];
 
 macro_rules! mode_json {
     () => {

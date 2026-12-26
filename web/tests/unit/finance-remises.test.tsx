@@ -102,7 +102,9 @@ describe("remises", () => {
     await user.click(within(tableau).getByRole("button", { name: /^Refuser la remise de/ }));
     const dialogue = await screen.findByRole("alertdialog");
     const champ = within(dialogue).getByLabelText("Mot pour la famille (facultatif)");
-    expect(champ).toHaveAccessibleDescription("Elle le lira avec la décision, sans votre nom.");
+    expect(champ).toHaveAccessibleDescription(
+      "Prévenue de la décision, elle lira ce mot dans l'application, sans votre nom.",
+    );
     await user.type(champ, `  ${mot} `);
     await user.click(within(dialogue).getByRole("button", { name: "Refuser la remise" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -131,6 +133,8 @@ describe("remises", () => {
 
     await user.click(within(panneau).getByRole("combobox", { name: "Élève" }));
     await user.click(await screen.findByRole("option", { name: /Kabila Aline/ }));
+    expect(within(panneau).getByRole("radio", { name: "Réduction" })).toBeChecked();
+    await user.click(within(panneau).getByRole("radio", { name: "Bourse" }));
     await user.click(within(panneau).getByRole("radio", { name: "Montant fixe" }));
     await user.type(within(panneau).getByLabelText("Montant pour l'année"), "50,25");
     await user.type(within(panneau).getByLabelText("Motif"), "Orphelin de père");
@@ -140,6 +144,7 @@ describe("remises", () => {
       year_id: "a-2026",
       student_id: "e-1",
       fee_id: null,
+      nature: "scholarship",
       discount_type: "fixed",
       amount_minor: 5_025,
       currency: "USD",
@@ -220,22 +225,21 @@ describe("justificatif d'une remise", () => {
       "GET /documents/doc-1/download": {
         corps: { url: "http://stockage.test/objet?signature=x", expires_in: 300 },
       },
+      "GET /objet": () => new Response("%PDF-1.7"),
     });
-    const suivis: string[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      suivis.push(this.href);
-    });
+    URL.createObjectURL = () => "blob:piece";
+    URL.revokeObjectURL = () => undefined;
     rendreEcran(<EcranRemises />, { url: "/finances/remises", session: AVEC_PIECES });
     const tableau = await screen.findByRole("table", { name: "Remises et exonérations" });
     await user.click(within(tableau).getByRole("button", { name: /^Approuver la remise de/ }));
     const accord = await screen.findByRole("alertdialog");
     await user.click(
-      await within(accord).findByRole("button", { name: "Télécharger Attestation de service" }),
+      await within(accord).findByRole("button", { name: "Ouvrir Attestation de service" }),
     );
-    await waitFor(() => expect(suivis).toEqual(["http://stockage.test/objet?signature=x"]));
-    expect(within(accord).getByRole("button", { name: "Approuver la remise" })).toBeEnabled();
+    const piece = await screen.findByRole("dialog", { name: "Attestation de service" });
+    expect(await within(piece).findByTitle("Attestation de service")).toHaveAttribute("src", "blob:piece");
+    await user.click(within(piece).getByRole("button", { name: "Fermer" }));
+    expect(await within(accord).findByRole("button", { name: "Approuver la remise" })).toBeEnabled();
     const lecture = appels.mock.calls.find(([a]) => a.chemin === "/documents")![0];
     expect(lecture.recherche.get("owner_type")).toBe("discount");
     expect(lecture.recherche.get("owner_id")).toBe("d-1");
@@ -281,7 +285,7 @@ describe("justificatif d'une remise", () => {
     expect(within(seconde).queryByText("Aucun justificatif n'est joint.")).not.toBeInTheDocument();
     arriver();
     expect(
-      await within(seconde).findByRole("button", { name: "Télécharger Attestation de service" }),
+      await within(seconde).findByRole("button", { name: "Ouvrir Attestation de service" }),
     ).toBeInTheDocument();
   });
 
@@ -302,7 +306,7 @@ describe("justificatif d'une remise", () => {
     await user.click(within(tableau).getByRole("button", { name: "Kabila Aline" }));
     const fiche = await screen.findByRole("dialog", { name: "Remise : Kabila Aline" });
     expect(
-      await within(fiche).findByRole("button", { name: "Télécharger Attestation de service" }),
+      await within(fiche).findByRole("button", { name: "Ouvrir Attestation de service" }),
     ).toBeInTheDocument();
     expect(
       within(fiche).queryByRole("button", { name: "Ajouter un document" }),
@@ -342,7 +346,7 @@ describe("justificatif d'une remise", () => {
     expect(fiche).toHaveTextContent("Approuvée par");
     expect(fiche).toHaveTextContent("Paul Ilunga");
     expect(
-      await within(fiche).findByRole("button", { name: "Télécharger Attestation de service" }),
+      await within(fiche).findByRole("button", { name: "Ouvrir Attestation de service" }),
     ).toBeInTheDocument();
   });
 });

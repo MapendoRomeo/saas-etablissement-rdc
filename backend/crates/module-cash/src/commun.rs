@@ -77,6 +77,20 @@ pub async fn annee_scolaire(
         .ok_or_else(|| ErreurApi::conflit("NO_ACTIVE_YEAR", "Aucune année scolaire n'est active."))
 }
 
+/// Une écriture appartient à l'année qu'elle porte : celle d'une année clôturée
+/// ne change plus (BR-FIN-11). L'année se rouvre, avec un motif, dans les réglages.
+pub async fn annee_close(op: &mut Operation<'_>, annee: Uuid) -> Result<bool, ErreurApi> {
+    let tenant_id = op.acteur.tenant_id();
+    Ok(sqlx::query_scalar(
+        "SELECT status IN ('closed', 'archived') FROM academic_years
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(annee)
+    .fetch_one(&mut **op)
+    .await?)
+}
+
 #[derive(Debug, Clone)]
 pub struct TauxEnVigueur {
     pub id: Uuid,
@@ -97,15 +111,23 @@ impl TauxEnVigueur {
 }
 
 /// Dernier taux validé dont la date d'effet est passée, USD vers CDF de
-/// préférence (sens affiché par le module Factures).
-pub async fn taux_en_vigueur(op: &mut Operation<'_>) -> Result<Option<TauxEnVigueur>, ErreurApi> {
+/// préférence (sens affiché par le module Factures). `au` : taux en vigueur à la
+/// fin de ce jour, pour de l'argent reçu avant sa saisie.
+pub async fn taux_en_vigueur(
+    op: &mut Operation<'_>,
+    au: Option<NaiveDate>,
+) -> Result<Option<TauxEnVigueur>, ErreurApi> {
     let tenant_id = op.acteur.tenant_id();
     let ligne: Option<(Uuid, String, String, Decimal, DateTime<Utc>)> = sqlx::query_as(
         "SELECT id, from_currency, to_currency, rate, effective_at FROM exchange_rates
          WHERE tenant_id = $1 AND status IN ('validated', 'locked') AND effective_at <= now()
+           -- Avant minuit : un taux qui commence le lendemain à 0 h ne vaut pas ce jour-là.
+           AND ($2::date IS NULL OR effective_at < ($2::date + 1)::timestamp
+                AT TIME ZONE (SELECT timezone FROM tenant_courant()))
          ORDER BY (from_currency = 'USD') DESC, effective_at DESC LIMIT 1",
     )
     .bind(tenant_id)
+    .bind(au)
     .fetch_optional(&mut **op)
     .await?;
     ligne
@@ -128,8 +150,9 @@ pub async fn taux_en_vigueur(op: &mut Operation<'_>) -> Result<Option<TauxEnVigu
 pub async fn exiger_taux(
     op: &mut Operation<'_>,
     annonce: Option<Uuid>,
+    au: Option<NaiveDate>,
 ) -> Result<TauxEnVigueur, ErreurApi> {
-    let taux = taux_en_vigueur(op).await?.ok_or_else(|| {
+    let taux = taux_en_vigueur(op, au).await?.ok_or_else(|| {
         ErreurApi::regle(
             "EXCHANGE_RATE_REQUIRED",
             "Aucun taux de change validé n'est en vigueur. Faites valider un taux avant cette opération.",

@@ -18,6 +18,7 @@ import {
   ChampSegmente,
   ChampTexte,
   Formulaire,
+  choixOptionnel,
   choixRequis,
   texteRequis,
   useFormulaire,
@@ -63,7 +64,8 @@ export function ConfigurationCaisse() {
 
 type LibellesEtat = { actif: string; inactif: string };
 
-function Referentiel<T extends { id: string; name: string; active: boolean }>({
+/** Liste courte réglée par l'école : on ajoute, on renomme, on désactive. */
+export function Referentiel<T extends { id: string; name: string; active: boolean }>({
   titre,
   aide,
   chemin,
@@ -245,7 +247,20 @@ function FormulaireMode({
   );
 }
 
+type Campus = { id: string; name: string; active: boolean };
+
+function useCampus(): readonly Campus[] {
+  const { peut } = usePermissions();
+  const lecture = useLecture<{ items: Campus[] }>(
+    peut("tenant.settings.read") ? "/school/campuses" : null,
+    { fraicheur: 5 * 60_000 },
+  );
+  return lecture.data?.items ?? [];
+}
+
 function Caisses({ modifiable }: { modifiable: boolean }) {
+  const plusieursCampus =
+    useCampus().filter(({ active }) => active).length > 1;
   return (
     <Referentiel<Caisse>
       titre="Caisses"
@@ -257,6 +272,16 @@ function Caisses({ modifiable }: { modifiable: boolean }) {
       etats={{ actif: "En service", inactif: "Hors service" }}
       colonnes={[
         { cle: "currency", titre: "Devise", rendu: (c) => c.currency },
+        ...(plusieursCampus
+          ? [
+              {
+                cle: "campus",
+                titre: "Campus",
+                mobile: "precision" as const,
+                rendu: (c: Caisse) => c.campus?.name ?? "Toute l'école",
+              },
+            ]
+          : []),
         {
           cle: "cashiers",
           titre: "Caissiers",
@@ -288,6 +313,7 @@ const schemaCaisse = z
   .object({
     name: texteRequis("Indiquez le nom de la caisse.", 60),
     currency: choixRequis("Choisissez une devise."),
+    campus_id: choixOptionnel(),
     caissiers: z.enum(["tous", "certains"]),
     cashier_ids: z.array(z.string()),
     active: z.boolean(),
@@ -305,11 +331,15 @@ function FormulaireCaisse({
   surFin: () => void;
 }) {
   const actuels = caisse?.cashiers ?? [];
+  const campus = useCampus().filter(
+    ({ id, active }) => active || id === caisse?.campus?.id,
+  );
   const formulaire = useFormulaire({
     schema: schemaCaisse,
     valeurs: {
       name: caisse?.name ?? "",
       currency: caisse?.currency ?? "",
+      campus_id: caisse?.campus?.id ?? "",
       caissiers: actuels.length > 0 ? "certains" : "tous",
       cashier_ids: actuels.map(({ user_id }) => user_id),
       active: caisse?.active ?? true,
@@ -330,10 +360,7 @@ function FormulaireCaisse({
         // Une liste inchangée ne part pas : l'API y refuserait un caissier qui
         // n'encaisse plus, et la caisse ne pourrait plus être mise hors service.
         ...(!inchanges && { cashier_ids: choisis }),
-        ...(caisse && {
-          campus_id: caisse.campus?.id ?? null,
-          version: caisse.version,
-        }),
+        ...(caisse && { version: caisse.version }),
       };
     },
     invalide: ["/finance"],
@@ -354,6 +381,17 @@ function FormulaireCaisse({
             : undefined
         }
       />
+      {/* Une école sur un seul site n'a rien à choisir. */}
+      {campus.length > 1 ? (
+        <ChampChoix
+          nom="campus_id"
+          libelle="Campus"
+          facultatif
+          optionVide="Toute l'école"
+          invite="Toute l'école"
+          options={campus.map(({ id, name }) => ({ valeur: id, libelle: name }))}
+        />
+      ) : null}
       <ChampSegmente
         nom="caissiers"
         libelle="Caissiers"
@@ -473,6 +511,7 @@ function FormulaireCategorie({
     chemin: categorie
       ? `/finance/expense-categories/${categorie.id}`
       : "/finance/expense-categories",
+    corps: (saisie) => ({ ...saisie, version: categorie?.version }),
     invalide: ["/finance/expense-categories"],
     succes: "Catégorie enregistrée.",
     apresSucces: surFin,

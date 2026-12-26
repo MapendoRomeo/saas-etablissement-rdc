@@ -85,7 +85,8 @@ async fn l_accueil_resume_chaque_enfant_et_ses_alertes() {
     assert_eq!(
         premier["alerts"],
         json!({
-            "absences_30d": 2, "late_30d": 1, "unread_report_cards": 1, "overdue_invoices": 1,
+            "absences_30d": 2, "absent_lessons_30d": 0, "late_30d": 1, "unread_report_cards": 1,
+            "overdue_invoices": 1,
         })
     );
     let dernier = &premier["latest_report_card"];
@@ -107,7 +108,8 @@ async fn l_accueil_resume_chaque_enfant_et_ses_alertes() {
     assert_eq!(
         enfants[0]["alerts"],
         json!({
-            "absences_30d": 0, "late_30d": 0, "unread_report_cards": 0, "overdue_invoices": 0,
+            "absences_30d": 0, "absent_lessons_30d": 0, "late_30d": 0, "unread_report_cards": 0,
+            "overdue_invoices": 0,
         })
     );
     assert_eq!(enfants[0]["latest_report_card"], Value::Null);
@@ -172,6 +174,51 @@ async fn l_enfant_reste_visible_hors_de_l_annee_active() {
         .ressource(&jeu.ecole.parent, enfant.id, "timetable")
         .await;
     assert_eq!(horaires["entries"], json!([]), "horaires d'une année finie");
+}
+
+/// FR-EXM-003 : une note masquée compte au bulletin, mais la famille ne la lit pas.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_evaluation_masquee_n_apparait_plus_dans_la_famille() {
+    let jeu = Jeu::nouveau().await;
+    let enfant = &jeu.ecole.eleves_a[0];
+    let [maths, ..] = jeu.ecole.cours_a;
+    let [p1, ..] = jeu.ecole.periodes;
+    let publie = ("published", "published");
+    jeu.note(enfant, maths, p1, "Visible", publie, Some("14"))
+        .await;
+    let masquee = jeu
+        .note(enfant, maths, p1, "Masquée", publie, Some("3"))
+        .await;
+    let titres = async || {
+        let corps = jeu.ressource(&jeu.ecole.parent, enfant.id, "marks").await;
+        let mut titres: Vec<String> = corps["subjects"][0]["evaluations"]
+            .as_array()
+            .expect("évaluations")
+            .iter()
+            .filter_map(|note| note["title"].as_str().map(str::to_string))
+            .collect();
+        titres.sort_unstable();
+        titres
+    };
+    assert_eq!(titres().await, ["Masquée", "Visible"]);
+    let montrer = async |visible: bool| {
+        sqlx::query(
+            "UPDATE evaluations SET hidden_at = CASE WHEN $2 THEN NULL ELSE now() END,
+                    hidden_by = CASE WHEN $2 THEN NULL ELSE $3 END
+             WHERE id = $1",
+        )
+        .bind(masquee)
+        .bind(visible)
+        .bind(jeu.banc.directeur.user_id)
+        .execute(&jeu.banc.admin)
+        .await
+        .expect("visibilité");
+    };
+    montrer(false).await;
+    assert_eq!(titres().await, ["Visible"]);
+    montrer(true).await;
+    assert_eq!(titres().await, ["Masquée", "Visible"]);
 }
 
 #[tokio::test]
@@ -391,6 +438,7 @@ async fn les_presences_viennent_d_appels_valides_et_restent_legeres() {
         corps["summary"],
         json!({
             "present": 1, "absent": 1, "justified": 1, "late": 1, "total": 4, "rate": "50.00",
+            "absent_lessons": 0, "justified_lessons": 0,
         })
     );
     let evenements = corps["records"].as_array().expect("records");
@@ -435,6 +483,54 @@ async fn les_presences_viennent_d_appels_valides_et_restent_legeres() {
             "{corps}"
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn un_cours_manque_se_lit_sans_compter_deux_fois_la_journee() {
+    let jeu = Jeu::nouveau().await;
+    let enfant = &jeu.ecole.eleves_a[0];
+    let parent = &jeu.ecole.parent;
+    // Hier : la journée et un cours. Avant-hier : un cours seulement.
+    jeu.appel(enfant, 1, "submitted", "absent").await;
+    jeu.appel_de_cours(enfant, 1, "absent").await;
+    jeu.appel_de_cours(enfant, 2, "absent").await;
+
+    let corps = jeu.ressource(parent, enfant.id, "attendance").await;
+    assert_eq!(
+        (&corps["summary"]["absent"], &corps["summary"]["total"]),
+        (&json!(2), &json!(2)),
+        "{corps}"
+    );
+    // Une journée et un cours : l'unité de chacun est dite.
+    assert_eq!(
+        (
+            &corps["summary"]["absent_lessons"],
+            &corps["summary"]["justified_lessons"]
+        ),
+        (&json!(1), &json!(0))
+    );
+    let evenements = corps["records"].as_array().expect("records");
+    assert_eq!(evenements.len(), 3, "chaque cours manqué reste lisible");
+    let cours: Vec<(&Value, &Value, &Value)> = evenements
+        .iter()
+        .filter(|evenement| evenement["session_type"] == "course")
+        .map(|e| (&e["start_time"], &e["subject_name"], &e["counted"]))
+        .collect();
+    let (heure, matiere) = (json!("07:30"), json!("Mathématiques"));
+    assert_eq!(
+        cours,
+        [
+            (&heure, &matiere, &json!(false)),
+            (&heure, &matiere, &json!(true))
+        ]
+    );
+    let enfants = jeu.enfants(parent).await;
+    let alertes = &enfants[0]["alerts"];
+    assert_eq!(
+        (&alertes["absences_30d"], &alertes["absent_lessons_30d"]),
+        (&json!(2), &json!(1))
+    );
 }
 
 #[tokio::test]
@@ -527,7 +623,7 @@ async fn la_situation_financiere_ignore_brouillons_et_annulations() {
     let vide = jeu.ressource(parent, enfant.id, "finance").await;
     assert_eq!(
         vide,
-        json!({ "currency_totals": [], "invoices": [], "payments": [] })
+        json!({ "currency_totals": [], "invoices": [], "payments": [], "refunds": [] })
     );
 
     let brouillon = jeu.facture(enfant, "draft", 0).await;
@@ -546,7 +642,10 @@ async fn la_situation_financiere_ignore_brouillons_et_annulations() {
     jeu.facture(&jeu.ecole.eleves_a[1], "issued", 0).await;
 
     let corps = jeu.ressource(parent, enfant.id, "finance").await;
-    assert_eq!(cles(&corps), ["currency_totals", "invoices", "payments"]);
+    assert_eq!(
+        cles(&corps),
+        ["currency_totals", "invoices", "payments", "refunds"]
+    );
     assert_eq!(
         corps["currency_totals"],
         json!([{
@@ -582,7 +681,7 @@ async fn la_situation_financiere_ignore_brouillons_et_annulations() {
             "version",
         ],
     );
-    assert!(emise.get("lines").is_none());
+    assert_eq!(emise["lines"], json!([]), "aucun frais sur cette facture");
     assert_eq!(
         (&emise["overdue"], &emise["overdue_minor"]),
         (&json!(true), &json!(6_000))
@@ -737,6 +836,7 @@ async fn la_famille_lit_l_echeancier_accorde_et_son_motif() {
             &json!(false)
         )
     );
+    let derniere_date = vue["due_date"].clone();
     assert_eq!(corps["currency_totals"][0]["overdue_minor"], 0);
     assert_eq!(corps["currency_totals"][0]["balance_minor"], 26_000);
     let accueil = &jeu.enfants(parent).await[0];
@@ -758,6 +858,109 @@ async fn la_famille_lit_l_echeancier_accorde_et_son_motif() {
         .collect();
     assert_eq!(regles, [&json!(8_667), &json!(333), &json!(0)]);
     assert_eq!(vue["next_due_date"], vue["installments"][1]["due_date"]);
+
+    // Soldée, la facture garde la dernière date accordée, pas celle du frais.
+    jeu.sql(
+        "UPDATE invoices SET paid_minor = total_minor, status = 'paid'
+         WHERE tenant_id = $1 AND id = ($2 ->> 'id')::uuid",
+        json!({ "id": facture }),
+    )
+    .await;
+    let corps = lire().await;
+    let vue = &corps["invoices"][0];
+    assert_eq!(
+        (&vue["status"], &vue["due_date"], &vue["next_due_date"]),
+        (&json!("paid"), &derniere_date, &Value::Null)
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn la_famille_lit_les_frais_factures_et_l_argent_rendu() {
+    let jeu = Jeu::nouveau().await;
+    let enfant = &jeu.ecole.eleves_a[0];
+    let parent = &jeu.ecole.parent;
+    // Une facture émise ne reçoit plus de ligne : l'essai l'émet ensuite.
+    let facture = jeu.facture(enfant, "draft", 0).await;
+    jeu.sql(
+        "INSERT INTO invoice_lines
+             (id, tenant_id, invoice_id, description, unit_amount_minor, quantity, discount_minor,
+              total_minor)
+         SELECT gen_random_uuid(), $1, ($2 ->> 'id')::uuid, 'Minerval', 35000, 1, 5000, 30000",
+        json!({ "id": facture }),
+    )
+    .await;
+    jeu.sql(
+        "UPDATE invoices SET status = 'issued', number = 'FAC-LIGNES'
+         WHERE tenant_id = $1 AND id = ($2 ->> 'id')::uuid",
+        json!({ "id": facture }),
+    )
+    .await;
+    let (paiement, _) = jeu.paiement(enfant.id, 5_000, "validated").await;
+    let camarade = jeu
+        .paiement(jeu.ecole.eleves_a[1].id, 5_000, "validated")
+        .await;
+    // Une demande en cours ne regarde que l'école ; versé, l'argent rendu se lit.
+    for (rang, origine, statut) in [
+        (1, paiement, "paid"),
+        (2, paiement, "requested"),
+        (3, camarade.0, "paid"),
+    ] {
+        jeu.sql(
+            "INSERT INTO refunds
+                 (id, tenant_id, payment_id, number, amount_minor, currency, base_amount_minor,
+                  reason, status, requested_by, decided_by, decided_at, paid_by, paid_at,
+                  payment_method_id)
+             SELECT gen_random_uuid(), $1, p.id, 'RMB-' || ($2 ->> 'rang'), 1000, 'USD', 1000,
+                    'Trop perçu', $2 ->> 'statut', ($2 ->> 'demandeur')::uuid,
+                    CASE WHEN v.verse THEN p.cashier_user_id END, CASE WHEN v.verse THEN now() END,
+                    CASE WHEN v.verse THEN p.cashier_user_id END, CASE WHEN v.verse THEN now() END,
+                    CASE WHEN v.verse THEN p.payment_method_id END
+             FROM payments p, (SELECT $2 ->> 'statut' = 'paid' AS verse) v
+             WHERE p.tenant_id = $1 AND p.id = ($2 ->> 'origine')::uuid",
+            json!({
+                "rang": rang, "origine": origine, "statut": statut,
+                "demandeur": jeu.ecole.enseignant.user_id,
+            }),
+        )
+        .await;
+    }
+    let corps = jeu.ressource(parent, enfant.id, "finance").await;
+    let lignes = corps["invoices"][0]["lines"].as_array().expect("lignes");
+    assert_eq!(
+        cles(&lignes[0]),
+        [
+            "description",
+            "discount_minor",
+            "id",
+            "quantity",
+            "total_minor",
+            "unit_amount_minor",
+        ]
+    );
+    assert_eq!(
+        (&lignes[0]["description"], &lignes[0]["total_minor"]),
+        (&json!("Minerval"), &json!(30_000))
+    );
+    let rendus = corps["refunds"].as_array().expect("remboursements");
+    assert_eq!(rendus.len(), 1, "{rendus:?}");
+    assert_eq!(
+        cles(&rendus[0]),
+        [
+            "amount_minor",
+            "currency",
+            "id",
+            "number",
+            "paid_at",
+            "payment",
+            "reason",
+        ],
+        "jamais les personnes qui ont décidé"
+    );
+    assert_eq!(
+        (&rendus[0]["number"], &rendus[0]["payment"]),
+        (&json!("RMB-1"), &corps["payments"][0]["number"])
+    );
 }
 
 #[tokio::test]
@@ -873,4 +1076,51 @@ async fn les_consultations_de_bulletins_et_de_finances_sont_auditees() {
         .expect("audit");
         assert_eq!((auteur, vise), (jeu.ecole.parent.user_id, enfant));
     }
+}
+
+/// FR-TTB-006 : la famille lit qui donnera le cours la prochaine fois qu'il a lieu.
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn les_horaires_de_l_enfant_disent_qui_remplace() {
+    let jeu = Jeu::nouveau().await;
+    let enfant = &jeu.ecole.eleves_a[0];
+    let maths = jeu.ecole.cours_a[0];
+    jeu.emploi_du_temps(jeu.ecole.classe_a, maths, "published")
+        .await;
+    let (_, joel_id) = jeu.banc.enseignant("Mwamba", "Joël", "ENS-C").await;
+    // Le cours a lieu le lundi ; le remplacement couvre les sept prochains jours.
+    let remplacement = jeu
+        .banc
+        .remplacer(
+            (jeu.ecole.classe_a, Some(maths)),
+            jeu.ecole.enseignant_id,
+            joel_id,
+            (0, 6),
+        )
+        .await;
+    let corps = jeu
+        .ressource(&jeu.ecole.parent, enfant.id, "timetable")
+        .await;
+    let cours = &corps["entries"][0];
+    assert_eq!(
+        cours["teacher"]["display_name"],
+        "Mwamba Joël (remplacement)"
+    );
+    assert_eq!(cours["replaces"]["display_name"], "Kalala Grâce");
+    assert_eq!(cours["replaces"]["until"], json!(jeu.banc.jour(6).await));
+
+    jeu.sql(
+        "UPDATE assignment_replacements SET status = 'cancelled'
+         WHERE tenant_id = $1 AND id = ($2 ->> 'id')::uuid",
+        json!({ "id": remplacement }),
+    )
+    .await;
+    let corps = jeu
+        .ressource(&jeu.ecole.parent, enfant.id, "timetable")
+        .await;
+    assert_eq!(
+        corps["entries"][0]["teacher"]["display_name"],
+        "Kalala Grâce"
+    );
+    assert_eq!(corps["entries"][0]["replaces"], Value::Null);
 }

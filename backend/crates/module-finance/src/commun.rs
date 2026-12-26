@@ -42,7 +42,8 @@ impl Annee {
         json!({ "id": self.id, "name": self.nom, "status": self.statut })
     }
 
-    /// Une année clôturée ne reçoit plus ni frais, ni remise, ni facture.
+    /// Une année clôturée ne reçoit plus ni frais, ni remise, ni facture, et ses
+    /// factures ne changent plus (BR-FIN-11). Encaisser un arriéré reste possible.
     pub fn exiger_ouverte(&self) -> Result<(), ErreurApi> {
         if matches!(self.statut.as_str(), "closed" | "archived") {
             return Err(ErreurApi::conflit(
@@ -52,6 +53,11 @@ impl Annee {
         }
         Ok(())
     }
+}
+
+/// Refuse de changer une écriture d'une année clôturée.
+pub async fn exiger_annee_ouverte(op: &mut Operation<'_>, id: Uuid) -> Result<(), ErreurApi> {
+    annee(op, Some(id)).await?.exiger_ouverte()
 }
 
 /// Année demandée, à défaut l'année active.

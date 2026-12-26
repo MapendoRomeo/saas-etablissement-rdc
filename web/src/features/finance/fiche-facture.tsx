@@ -6,6 +6,7 @@ import * as React from "react";
 import {
   Ban,
   Banknote,
+  BellRing,
   Clock3,
   FileDown,
   FileMinus,
@@ -16,7 +17,6 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useWatch } from "react-hook-form";
-import { toast } from "sonner";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -42,7 +42,7 @@ import {
 import { SkeletonTable } from "@/components/patterns/skeleton-table";
 import { Statut } from "@/components/patterns/status-badge";
 import { Tableau } from "@/components/patterns/tableau";
-import { Button, type ButtonProps } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -50,13 +50,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { telecharger } from "@/lib/api/client";
 import { useEcriture, useLecture } from "@/lib/api/requetes";
 import {
   aujourdhui,
   enSaisie,
   enUniteMineure,
   formatDate,
+  formatDateHeure,
   formatDecimal,
   formatMontant,
 } from "@/lib/format";
@@ -66,10 +66,14 @@ import { cn } from "@/lib/utils";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import {
   EtiquetteFacture,
+  NATURES_REMISE,
+  anneeClose,
   dateOuTiret,
   formatTaux,
+  pluriel,
   soldeeParAvoir,
 } from "@/features/finance/affichage";
+import { BoutonPdf } from "@/features/finance/bouton-pdf";
 import {
   ActionsEcheancier,
   type PanneauEcheancier,
@@ -86,6 +90,7 @@ import type {
   EcheanceFacture,
   FactureDetaillee,
   LigneFacture,
+  ResultatRelance,
 } from "@/features/finance/types";
 
 /** Une écriture sur une facture change aussi les soldes et la synthèse. */
@@ -127,7 +132,7 @@ function RemisesLigne({
     <span className="flex flex-col text-caption text-texte-2">
       {ligne.discounts.map((remise) => (
         <span key={remise.discount_id}>
-          Remise
+          {NATURES_REMISE[remise.nature ?? "reduction"]}
           {remise.percentage ? ` de ${formatDecimal(remise.percentage)} %` : ""}{" "}
           : {formatMontant(-remise.amount_minor, facture.currency)} (
           {remise.reason})
@@ -230,7 +235,9 @@ function Echeances({ facture }: { facture: FactureDetaillee }) {
   // Ouvert, le panneau reste : c'est lui qui dit pourquoi l'accord est refusé.
   const modifiable =
     panneau !== null ||
-    (peut("fee.manage") && ["issued", "partially_paid"].includes(facture.status));
+    (peut("fee.manage") &&
+      !anneeClose(facture.year) &&
+      ["issued", "partially_paid"].includes(facture.status));
   if (facture.installments.length === 0 && !modifiable) return null;
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
   const exigible = !["draft", "void"].includes(facture.status);
@@ -695,24 +702,6 @@ function FormulaireAvoir({
   );
 }
 
-function BoutonPdf({
-  chemin,
-  nom,
-  echec,
-  ...bouton
-}: ButtonProps & { chemin: string; nom: string; echec: string }) {
-  const [enCours, setEnCours] = React.useState(false);
-  async function ouvrir() {
-    setEnCours(true);
-    const resultat = await telecharger(chemin, nom);
-    setEnCours(false);
-    if (!resultat.ok) toast.error(echec, { description: resultat.message });
-  }
-  return (
-    <Button loading={enCours} onClick={() => void ouvrir()} {...bouton} />
-  );
-}
-
 function PdfAvoir({ avoir }: { avoir: Avoir }) {
   return (
     <BoutonPdf
@@ -774,8 +763,117 @@ function DialogueRefaite({
   );
 }
 
-function Contenu({ facture }: { facture: FactureDetaillee }) {
+/** Une facture se relance une fois par semaine au plus, comme l'API l'exige. */
+const JOURS_ENTRE_RELANCES = 7;
+
+const jourKinshasa = (instant: string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kinshasa" }).format(
+    new Date(instant),
+  );
+
+/** `nombre` jours plus tard, au calendrier. */
+function dansDesJours(date: string, nombre: number): string {
+  const jour = new Date(`${date}T00:00:00Z`);
+  jour.setUTCDate(jour.getUTCDate() + nombre);
+  return jour.toISOString().slice(0, 10);
+}
+
+/** Rappels partis aux parents : quand, par qui, et quand le suivant sera possible. */
+function Relances({ facture }: { facture: FactureDetaillee }) {
   const { peut } = usePermissions();
+  const [demande, setDemande] = React.useState(false);
+  const relancer = useEcriture<void, ResultatRelance>({
+    chemin: "/finance/invoices/reminders",
+    corps: () => ({ invoice_ids: [facture.id] }),
+    invalide: A_RELIRE,
+    succes: ({ accounts }) => `Rappel envoyé à ${pluriel(accounts, "personne")}.`,
+    apresSucces: () => setDemande(false),
+  });
+  const relances = facture.reminders;
+  // Absentes, c'est une famille qui lit : ce suivi ne la regarde pas.
+  if (!relances || (relances.length === 0 && !facture.overdue)) return null;
+  const prochain = relances[0]
+    ? dansDesJours(jourKinshasa(relances[0].sent_at), JOURS_ENTRE_RELANCES)
+    : null;
+  const troptot = prochain !== null && prochain > aujourdhui();
+  const relancable = facture.overdue && peut("invoice.update");
+  return (
+    <SectionPage
+      titre="Rappels à la famille"
+      aide={
+        relancable && troptot
+          ? `Une facture se rappelle une fois par semaine au plus : prochain rappel possible le ${formatDate(prochain)}.`
+          : undefined
+      }
+      actions={
+        relancable && !troptot ? (
+          <Button
+            variant="secondary"
+            onClick={() => {
+              relancer.reset();
+              setDemande(true);
+            }}
+          >
+            <BellRing aria-hidden="true" className="size-4.5" />
+            Relancer la famille
+          </Button>
+        ) : undefined
+      }
+    >
+      {relances.length === 0 ? (
+        <p className="text-small text-texte-2">
+          Aucun rappel n&apos;a encore été envoyé pour cette facture.
+        </p>
+      ) : (
+        <Tableau
+          legende="Rappels envoyés"
+          lignes={relances}
+          cle={(relance) => relance.id}
+          colonnes={[
+            {
+              cle: "sent_at",
+              titre: "Envoyé le",
+              rendu: (relance) => formatDateHeure(relance.sent_at),
+            },
+            {
+              cle: "sent_by",
+              titre: "Par",
+              mobile: "precision",
+              rendu: (relance) => relance.sent_by?.label ?? "—",
+            },
+            {
+              cle: "recipients",
+              titre: "Reçu par",
+              alignement: "droite",
+              mobile: "valeur",
+              rendu: (relance) => pluriel(relance.recipients, "personne"),
+            },
+          ]}
+        />
+      )}
+      <ConfirmDialog
+        open={demande}
+        onOpenChange={setDemande}
+        title="Relancer la famille ?"
+        description={
+          <p>
+            Les parents de {facture.student.display_name} reçoivent un rappel
+            dans l&apos;application, et par e-mail sauf s&apos;ils l&apos;ont refusé.
+            Le message ne dit aucun montant.
+          </p>
+        }
+        confirmLabel="Envoyer le rappel"
+        loading={relancer.isPending}
+        loadingLabel="Envoi…"
+        error={relancer.error?.message}
+        onConfirm={() => relancer.mutate()}
+      />
+    </SectionPage>
+  );
+}
+
+function Contenu({ facture }: { facture: FactureDetaillee }) {
+  const { peut, peutUn } = usePermissions();
   const [emission, setEmission] = React.useState(false);
   const [annulation, setAnnulation] = React.useState(false);
   const [avoir, setAvoir] = React.useState(false);
@@ -788,6 +886,7 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
     apresSucces: () => setEmission(false),
   });
   const brouillon = facture.status === "draft";
+  const close = anneeClose(facture.year);
   const encaissable =
     ["issued", "partially_paid"].includes(facture.status) &&
     peut("payment.create") &&
@@ -795,14 +894,17 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
   const credite = facture.credited_minor ?? 0;
   const annulable =
     peut("invoice.void") &&
+    !close &&
     facture.status !== "void" &&
     facture.paid_minor === 0 &&
     credite === 0;
   const creditable =
     peut("invoice.void") &&
+    !close &&
     !["draft", "void"].includes(facture.status) &&
     facture.total_minor > credite;
-  const refaisable = peut("invoice.create") && soldeeParAvoir(facture);
+  const refaisable =
+    peut("invoice.create") && !close && soldeeParAvoir(facture);
   const montant = (mineur: number) => formatMontant(mineur, facture.currency);
 
   return (
@@ -817,7 +919,7 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
         ]}
         actions={
           <>
-            {brouillon && peut("invoice.update") ? (
+            {brouillon && !close && peut("invoice.update") ? (
               <Button
                 onClick={() => {
                   emettre.reset();
@@ -879,6 +981,17 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
         }
       />
 
+      {close &&
+      facture.status !== "void" &&
+      peutUn(["invoice.update", "invoice.void", "fee.manage"]) ? (
+        <Alerte titre={`L'année ${facture.year.name} est clôturée`}>
+          {brouillon
+            ? "Ce brouillon ne s'émet plus : aucune facture ne s'ajoute à une année clôturée."
+            : facture.balance_minor > 0
+              ? "Le reste à payer s'encaisse toujours. La facture, elle, ne change plus : ni annulation, ni avoir, ni nouvelles dates."
+              : "Cette facture ne change plus : ni annulation, ni avoir, ni nouvelles dates."}
+        </Alerte>
+      ) : null}
       {facture.status === "void" ? (
         <Alerte
           titre={`Facture annulée${facture.voided_at ? ` le ${formatDate(facture.voided_at)}` : ""}${facture.voided_by ? ` par ${facture.voided_by.label}` : ""}`}
@@ -909,6 +1022,7 @@ function Contenu({ facture }: { facture: FactureDetaillee }) {
         />
       </div>
       <Echeances facture={facture} />
+      <Relances facture={facture} />
       <Lignes facture={facture} />
       <Avoirs facture={facture} />
       <Encaissements facture={facture} />

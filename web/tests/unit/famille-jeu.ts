@@ -24,6 +24,7 @@ export const ALINE: Enfant = {
   year: ANNEE,
   alerts: {
     absences_30d: 2,
+    absent_lessons_30d: 0,
     late_30d: 1,
     unread_report_cards: 1,
     overdue_invoices: 1,
@@ -52,6 +53,7 @@ export const CHANTAL: Enfant = {
   year: ANNEE,
   alerts: {
     absences_30d: 0,
+    absent_lessons_30d: 0,
     late_30d: 0,
     unread_report_cards: 0,
     overdue_invoices: 0,
@@ -135,6 +137,7 @@ const absence = (
   subject_name: null,
   status,
   minutes_late: null,
+  counted: true,
   ...suite,
 });
 
@@ -148,6 +151,8 @@ export const ASSIDUITE: Assiduite = {
     late: 1,
     total: 56,
     rate: "94.64",
+    absent_lessons: 0,
+    justified_lessons: 0,
   },
   records: [
     absence("2026-11-16", "late", {

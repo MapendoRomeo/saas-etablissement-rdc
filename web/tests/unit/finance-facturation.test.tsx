@@ -126,6 +126,7 @@ describe("facturation des frais", () => {
     await user.click(await screen.findByRole("button", { name: "Émettre 2 factures" }));
     const dialogue = await screen.findByRole("alertdialog");
     expect(within(dialogue).getByText(/150,01.USD/)).toBeInTheDocument();
+    expect(dialogue).toHaveTextContent("une erreur se corrige par un avoir");
     await user.click(within(dialogue).getByRole("button", { name: "Émettre 2 factures" }));
     await waitFor(() =>
       expect(window.location.pathname + window.location.search).toBe(
@@ -137,6 +138,50 @@ describe("facturation des frais", () => {
     )![0];
     expect(envoi.corps).toMatchObject({ issue: true, expected_totals: TOTAUX });
     expect(envoi.entetes.get("Idempotency-Key")).toBeTruthy();
+  });
+
+  it("garde des brouillons, sans confirmation ni avis aux familles", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      ...LECTURES,
+      "POST /finance/invoices/batch": {
+        statut: 201,
+        corps: { ...APERCU, created_count: 2, issued: false, invoices: [{ id: "x-1", number: null }, { id: "x-2", number: null }] },
+      },
+    });
+    rendreEcran(<EcranFacturation />, {
+      url: "/finances/factures/facturer",
+      session: SESSION,
+    });
+    await choisirClasse(user);
+    await user.click(screen.getByRole("button", { name: "Voir l'aperçu" }));
+    await user.click(await screen.findByRole("button", { name: "Garder en brouillon" }));
+    // La liste s'ouvre sur eux : c'est de là qu'ils s'émettent.
+    await waitFor(() =>
+      expect(window.location.pathname + window.location.search).toBe(
+        "/finances/factures?status=draft&class_id=c-1",
+      ),
+    );
+    const envoi = appels.mock.calls.find(
+      ([a]) => a.chemin === "/finance/invoices/batch",
+    )![0];
+    expect(envoi.corps).toMatchObject({ issue: false, expected_totals: TOTAUX });
+  });
+
+  it("dit pourquoi des brouillons n'ont pas pu être gardés", async () => {
+    const user = userEvent.setup();
+    simulerApi({
+      ...LECTURES,
+      "POST /finance/invoices/batch": {
+        statut: 409,
+        corps: { code: "YEAR_CLOSED", message: "Cette année scolaire est clôturée.", details: [] },
+      },
+    });
+    rendreEcran(<EcranFacturation />, { url: "/finances/factures/facturer", session: SESSION });
+    await choisirClasse(user);
+    await user.click(screen.getByRole("button", { name: "Voir l'aperçu" }));
+    await user.click(await screen.findByRole("button", { name: "Garder en brouillon" }));
+    expect(await screen.findByText("Cette année scolaire est clôturée.")).toBeInTheDocument();
   });
 
   it("ferme la confirmation et relance l'aperçu s'il est périmé", async () => {

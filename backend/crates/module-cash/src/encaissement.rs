@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use chrono::{Days, NaiveDate};
 use kernel::Devise;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +28,8 @@ use crate::versement::{Moyen, Sens, Versement, controler};
 pub const ELEVE_INTROUVABLE: &str = "Élève introuvable.";
 const PORTEE: &str = "finance.payment";
 const FACTURES_MAX: usize = 50;
+/// Filtre une faute de frappe sur l'année d'une date de réception.
+const RECEPTION_MAX: u64 = 366;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct SaisieAffectation {
@@ -43,6 +46,13 @@ pub struct SaisiePaiement {
     cash_register_id: Option<Uuid>,
     reference: Option<String>,
     payer_name: String,
+    /// `guardian`, `student`, `employee` ou `other` (défaut).
+    payer_type: Option<String>,
+    /// Parent ou élève connu : son nom enregistré remplace `payer_name`.
+    payer_person_id: Option<Uuid>,
+    /// Jour où l'argent est arrivé, s'il a été saisi plus tard. Jamais pour des
+    /// espèces : la caisse les compte le jour même.
+    received_on: Option<NaiveDate>,
     /// Taux affiché à l'utilisateur ; obligatoire dès qu'une facture est dans
     /// l'autre devise.
     exchange_rate_id: Option<Uuid>,
@@ -58,6 +68,13 @@ struct PaiementValide {
     payeur: String,
 }
 
+/// Qui paie (BR-FIN-08) : une personne connue, ou un nom et ce qu'elle est.
+struct Payeur {
+    genre: String,
+    personne: Option<Uuid>,
+    nom: String,
+}
+
 impl SaisiePaiement {
     fn verifier(&self) -> Result<PaiementValide, ErreurApi> {
         let mut controle = Controle::default();
@@ -67,6 +84,99 @@ impl SaisiePaiement {
         verifier_affectations(&mut controle, &self.allocations);
         controle.conclure()?;
         Ok(PaiementValide { devise, payeur })
+    }
+}
+
+/// Une personne choisie doit être l'élève, un de ses tuteurs ou un employé de
+/// l'école : son nom vient alors de son dossier, pas de la saisie.
+async fn identifier_payeur(
+    op: &mut Operation<'_>,
+    saisie: &SaisiePaiement,
+    nom: &str,
+) -> Result<Payeur, ErreurApi> {
+    let genre = saisie.payer_type.as_deref().unwrap_or("other");
+    if !["guardian", "student", "employee", "other"].contains(&genre) {
+        return Err(ErreurApi::validation(vec![
+            "payer_type : choisissez parent, élève, employé ou autre.".into(),
+        ]));
+    }
+    if genre == "other" && saisie.payer_person_id.is_some() {
+        return Err(ErreurApi::validation(vec![
+            "payer_type : dites si cette personne est un parent, l'élève ou un employé.".into(),
+        ]));
+    }
+    let libre = Payeur {
+        genre: genre.to_string(),
+        personne: None,
+        nom: nom.to_string(),
+    };
+    if genre == "other" || (genre != "student" && saisie.payer_person_id.is_none()) {
+        return Ok(libre);
+    }
+    let tenant_id = op.acteur.tenant_id();
+    let connue: Option<(Uuid, String)> = sqlx::query_as(concat!(
+        "SELECT pe.id, ",
+        crate::commun::nom_personne!(),
+        " FROM persons pe
+         WHERE pe.tenant_id = $1 AND CASE $2
+             WHEN 'student' THEN pe.id = (SELECT s.person_id FROM students s
+                                           WHERE s.tenant_id = $1 AND s.id = $3)
+             WHEN 'guardian' THEN pe.id = $4 AND EXISTS (
+                 SELECT 1 FROM guardians g
+                 JOIN guardian_students gs ON gs.tenant_id = g.tenant_id AND gs.guardian_id = g.id
+                 WHERE g.tenant_id = $1 AND g.person_id = pe.id AND gs.student_id = $3
+                   AND g.status = 'active' AND gs.status = 'active')
+             ELSE pe.id = $4 AND EXISTS (SELECT 1 FROM employees e
+                 WHERE e.tenant_id = $1 AND e.person_id = pe.id AND e.status <> 'archived') END"
+    ))
+    .bind(tenant_id)
+    .bind(genre)
+    .bind(saisie.student_id)
+    .bind(saisie.payer_person_id)
+    .fetch_optional(&mut **op)
+    .await?;
+    match connue {
+        Some((personne, nom))
+            if saisie
+                .payer_person_id
+                .is_none_or(|choisie| choisie == personne) =>
+        {
+            Ok(Payeur {
+                personne: Some(personne),
+                nom,
+                ..libre
+            })
+        }
+        // La confirmation à l'écran ne montre que le message.
+        _ => Err(ErreurApi::regle(
+            "PAYER_NOT_LINKED",
+            "Cette personne n'est pas liée à cet élève. Choisissez qui paie dans la liste à jour.",
+        )),
+    }
+}
+
+/// Jour de réception à enregistrer ; `None` : maintenant.
+fn jour_de_reception(
+    saisie: &SaisiePaiement,
+    especes: bool,
+    jour: NaiveDate,
+) -> Result<Option<NaiveDate>, ErreurApi> {
+    let refuser = |message: &str| {
+        Err(ErreurApi::validation(vec![format!(
+            "received_on : {message}"
+        )]))
+    };
+    match saisie.received_on {
+        None => Ok(None),
+        Some(recu) if recu == jour => Ok(None),
+        Some(recu) if recu > jour => refuser("cette date est à venir."),
+        Some(_) if especes => {
+            refuser("des espèces portent la date du jour où elles entrent en caisse.")
+        }
+        Some(recu) if recu < jour - Days::new(RECEPTION_MAX) => {
+            refuser("cette date est trop ancienne.")
+        }
+        Some(recu) => Ok(Some(recu)),
     }
 }
 
@@ -342,11 +452,21 @@ pub async fn creer(
         },
     )
     .await?;
+    let recu_le = jour_de_reception(&saisie, versement.mode.especes(), etablissement.jour)?;
+    let payeur = identifier_payeur(&mut op, &saisie, &valide.payeur).await?;
     let factures = reserver_factures(&mut op, saisie.student_id, &saisie.allocations).await?;
     refuser_doublon(&mut op, saisie.student_id, &versement).await?;
 
     let demandes = demandes_de_repartition(&saisie.allocations, &factures)?;
-    let taux = taux_necessaire(&mut op, &saisie, valide.devise, &etablissement, &demandes).await?;
+    let taux = taux_necessaire(
+        &mut op,
+        &saisie,
+        valide.devise,
+        &etablissement,
+        &demandes,
+        recu_le,
+    )
+    .await?;
     let repartition = repartir(
         saisie.amount_minor,
         valide.devise,
@@ -381,6 +501,8 @@ pub async fn creer(
         annee,
         saisie: &saisie,
         valide: &valide,
+        payeur: &payeur,
+        recu_le,
         versement: &versement,
         taux: taux.as_ref(),
         repartition: &repartition,
@@ -413,13 +535,15 @@ pub async fn creer(
     Ok(reponse)
 }
 
-/// Taux appliqué, ou `None` si tout est dans la devise de référence.
+/// Taux appliqué, ou `None` si tout est dans la devise de référence. De l'argent
+/// reçu un autre jour se convertit au taux de ce jour-là.
 async fn taux_necessaire(
     op: &mut Operation<'_>,
     saisie: &SaisiePaiement,
     devise: Devise,
     etablissement: &Etablissement,
     demandes: &[Demande],
+    recu_le: Option<NaiveDate>,
 ) -> Result<Option<TauxEnVigueur>, ErreurApi> {
     let conversion = demandes.iter().any(|demande| demande.devise != devise);
     if !conversion && devise == etablissement.devise {
@@ -432,7 +556,7 @@ async fn taux_necessaire(
         )
         .avec_details(vec!["exchange_rate_id : taux de change manquant.".into()]));
     }
-    let taux = exiger_taux(op, saisie.exchange_rate_id).await?;
+    let taux = exiger_taux(op, saisie.exchange_rate_id, recu_le).await?;
     verrouiller_taux(op, taux.id).await?;
     Ok(Some(taux))
 }
@@ -442,6 +566,8 @@ struct Ecriture<'a> {
     annee: Uuid,
     saisie: &'a SaisiePaiement,
     valide: &'a PaiementValide,
+    payeur: &'a Payeur,
+    recu_le: Option<NaiveDate>,
     versement: &'a Versement,
     taux: Option<&'a TauxEnVigueur>,
     repartition: &'a Repartition,
@@ -460,15 +586,17 @@ impl Ecriture<'_> {
             "INSERT INTO payments
                  (id, tenant_id, academic_year_id, number, student_id, payer_name, amount_minor,
                   currency, payment_method_id, cash_register_id, cash_session_id, reference,
-                  exchange_rate_id, base_currency, base_amount_minor, cashier_user_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+                  exchange_rate_id, base_currency, base_amount_minor, cashier_user_id,
+                  payer_type, payer_person_id, paid_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                     $18, coalesce(($19::date + time '12:00') AT TIME ZONE $20, now()))",
         )
         .bind(self.id)
         .bind(tenant_id)
         .bind(self.annee)
         .bind(&numero)
         .bind(self.saisie.student_id)
-        .bind(&self.valide.payeur)
+        .bind(&self.payeur.nom)
         .bind(self.saisie.amount_minor)
         .bind(self.valide.devise.code())
         .bind(self.versement.mode.id)
@@ -479,6 +607,10 @@ impl Ecriture<'_> {
         .bind(self.etablissement.devise.code())
         .bind(self.repartition.montant_reference)
         .bind(user_id)
+        .bind(&self.payeur.genre)
+        .bind(self.payeur.personne)
+        .bind(self.recu_le)
+        .bind(&self.etablissement.fuseau)
         .execute(&mut **op)
         .await?;
         inserer_affectations(
@@ -527,6 +659,9 @@ impl Ecriture<'_> {
             "payment_method": self.versement.mode.name,
             "cash_session_id": self.versement.caisse.as_ref().map(|caisse| caisse.session),
             "reference": self.versement.reference,
+            "payer_type": self.payeur.genre,
+            "payer_person_id": self.payeur.personne,
+            "received_on": self.recu_le,
             "allocations": self.repartition.affectations.iter().map(|a| json!({
                 "invoice_id": a.facture,
                 "amount_payment_minor": a.montant_paiement,

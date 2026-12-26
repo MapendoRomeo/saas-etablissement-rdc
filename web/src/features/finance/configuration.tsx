@@ -1,6 +1,6 @@
 "use client";
 
-/** Configuration des finances : frais, catégories d'élèves, encaissement. */
+/** Configuration des finances : frais, catégories d'élèves, encaissement, règles. */
 
 import { Onglets } from "@/components/patterns/onglets";
 import { CorpsPage, EntetePage } from "@/components/patterns/page";
@@ -10,6 +10,7 @@ import {
   CategoriesEleves,
   GrilleFrais,
 } from "@/features/finance/grille-frais";
+import { ReglesFinances } from "@/features/finance/reglages";
 
 export function EcranConfigurationFinances() {
   const { annee } = useAnnee();
@@ -35,6 +36,14 @@ export function EcranConfigurationFinances() {
                   contenu: <ConfigurationCaisse />,
                 },
               ]
+            : []),
+          ...(peutUn([
+            "fee.manage",
+            "payment.create",
+            "expense.read",
+            "tenant.settings.update",
+          ])
+            ? [{ cle: "regles", libelle: "Règles", contenu: <ReglesFinances /> }]
             : []),
         ]}
       />

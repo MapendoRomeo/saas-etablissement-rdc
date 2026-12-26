@@ -1,4 +1,4 @@
-/** Liste des factures, soldes par élève et fiche (US-13-02, US-13-07). */
+/** Liste des factures et fiche (US-13-02, US-13-07), année clôturée, rappels. */
 
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -41,7 +41,7 @@ const DETAIL = {
       discount_minor: 2_000,
       total_minor: 10_000,
       discounts: [
-        { discount_id: "d-1", amount_minor: 2_000, percentage: null, reason: "Fratrie" },
+        { discount_id: "d-1", amount_minor: 2_000, percentage: null, nature: "scholarship", reason: "Fratrie" },
       ],
     },
   ],
@@ -84,7 +84,7 @@ describe("liste des factures", () => {
     expect(appels.mock.calls.at(-1)![0].recherche.get("year_id")).toBe("a-2026");
   });
 
-  it("filtre les retards et passe aux soldes par élève", async () => {
+  it("filtre les retards et passe aux impayés par élève", async () => {
     const user = userEvent.setup();
     const appels = simulerApi({
       ...CLASSES,
@@ -95,7 +95,9 @@ describe("liste des factures", () => {
             {
               student: FACTURE.student,
               class: FACTURE.class,
+              level: "secondaire",
               oldest_due_date: "2026-11-15",
+              last_reminder_at: null,
               currency_totals: [
                 { currency: "USD", invoiced_minor: 10_000, paid_minor: 0, balance_minor: 10_000, overdue_minor: 6_000 },
                 { currency: "CDF", invoiced_minor: 20_000, paid_minor: 5_000, balance_minor: 15_000, overdue_minor: 0 },
@@ -105,6 +107,7 @@ describe("liste des factures", () => {
           page: 1,
           page_size: 25,
           total: 1,
+          totals: [],
         },
       },
     });
@@ -114,7 +117,7 @@ describe("liste des factures", () => {
     await waitFor(() =>
       expect(appels.mock.calls.at(-1)![0].recherche.get("overdue")).toBe("true"),
     );
-    await user.click(screen.getByRole("tab", { name: "Soldes par élève" }));
+    await user.click(screen.getByRole("tab", { name: "Impayés" }));
     const tableau = await screen.findByRole("table", {
       name: "Élèves dont un solde reste à payer",
     });
@@ -149,7 +152,7 @@ describe("fiche d'une facture", () => {
       await screen.findByRole("heading", { level: 1, name: "Facture FAC-2026-00001" }),
     ).toBeInTheDocument();
     const lignes = screen.getByRole("table", { name: "Lignes de la facture" });
-    expect(within(lignes).getByText(/Remise.*−20,00.USD.*Fratrie/)).toBeInTheDocument();
+    expect(within(lignes).getByText(/Bourse.*−20,00.USD.*Fratrie/)).toBeInTheDocument();
     const echeances = screen.getByRole("table", { name: "Échéances de la facture" });
     expect(within(echeances).getByText("En retard")).toBeInTheDocument();
     expect(within(echeances).getByText("À venir")).toBeInTheDocument();
@@ -218,5 +221,104 @@ describe("fiche d'une facture", () => {
     rendreEcran(<FicheFacture id="x-9" />, { session: COMPTABLE });
     expect(await screen.findByText("Cette facture est introuvable.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Réessayer" })).not.toBeInTheDocument();
+  });
+});
+
+describe("facture d'une année clôturée", () => {
+  const CLOTUREE = { ...DETAIL, year: { ...FACTURE.year, status: "closed" } };
+  const TOUT = {
+    permissions: [...COMPTABLE.permissions, "fee.manage", "payment.create"],
+  };
+
+  it("s'encaisse encore, ne change plus, et dit pourquoi", async () => {
+    const user = userEvent.setup();
+    simulerApi({ "GET /finance/invoices/x-1": { corps: CLOTUREE } });
+    rendreEcran(<FicheFacture id="x-1" />, { url: "/finances/factures/x-1", session: TOUT });
+    expect(await screen.findByText("L'année 2026-2027 est clôturée")).toBeInTheDocument();
+    expect(screen.getByText(/Le reste à payer s'encaisse toujours/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Encaisser" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /échéancier/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Autres actions sur la facture" }));
+    expect((await screen.findAllByRole("menuitem")).map((action) => action.textContent)).toEqual([
+      "Voir les factures de l'élève",
+    ]);
+  });
+
+  it("garde un brouillon sans l'émettre", async () => {
+    simulerApi({
+      "GET /finance/invoices/x-1": {
+        corps: { ...CLOTUREE, status: "draft", number: null, overdue: false },
+      },
+    });
+    rendreEcran(<FicheFacture id="x-1" />, { url: "/finances/factures/x-1", session: TOUT });
+    expect(await screen.findByText(/Ce brouillon ne s'émet plus/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Émettre la facture" })).not.toBeInTheDocument();
+  });
+
+  it("ne donne aucune explication à qui n'aurait rien pu changer", async () => {
+    simulerApi({ "GET /finance/invoices/x-1": { corps: CLOTUREE } });
+    rendreEcran(<FicheFacture id="x-1" />, {
+      url: "/finances/factures/x-1",
+      session: { permissions: ["invoice.read"] },
+    });
+    await screen.findByRole("heading", { level: 1, name: "Facture FAC-2026-00001" });
+    expect(screen.queryByText(/est clôturée/)).not.toBeInTheDocument();
+  });
+});
+
+describe("rappels à la famille", () => {
+  const ouvrir = (reminders: object[], session: object = COMPTABLE) => {
+    const appels = simulerApi({
+      "GET /finance/invoices/x-1": { corps: { ...DETAIL, reminders } },
+      "POST /finance/invoices/reminders": {
+        corps: { reminded_invoices: 1, reminded_students: 1, accounts: 2, skipped: [] },
+      },
+    });
+    rendreEcran(<FicheFacture id="x-1" />, { url: "/finances/factures/x-1", session });
+    return appels;
+  };
+  const rappel = (sent_at: string) => ({
+    id: "n-1",
+    sent_at,
+    sent_by: { user_id: "u-9", label: "Grâce Kalala" },
+    recipients: 2,
+  });
+
+  it("part après confirmation, sans annoncer de montant", async () => {
+    const user = userEvent.setup();
+    const appels = ouvrir([]);
+    expect(await screen.findByText(/Aucun rappel n'a encore été envoyé/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Relancer la famille" }));
+    const dialogue = await screen.findByRole("alertdialog", { name: "Relancer la famille ?" });
+    expect(dialogue).toHaveTextContent("Le message ne dit aucun montant.");
+    await user.click(within(dialogue).getByRole("button", { name: "Envoyer le rappel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(appels.mock.calls.find(([a]) => a.methode === "POST")![0].corps).toEqual({
+      invoice_ids: ["x-1"],
+    });
+  });
+
+  it("montre les rappels passés et la date du prochain possible", async () => {
+    const hier = new Date(Date.now() - 86_400_000);
+    ouvrir([rappel(hier.toISOString())]);
+    const tableau = await screen.findByRole("table", { name: "Rappels envoyés" });
+    expect(within(tableau).getByText("Grâce Kalala")).toBeInTheDocument();
+    expect(within(tableau).getByText("2 personnes")).toBeInTheDocument();
+    expect(screen.getByText(/prochain rappel possible le \d{2}\/\d{2}\/\d{4}/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Relancer la famille" })).not.toBeInTheDocument();
+  });
+
+  it("se propose de nouveau après une semaine, jamais à qui ne fait que lire", async () => {
+    const semaine = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    ouvrir([rappel(semaine)]);
+    expect(
+      await screen.findByRole("button", { name: "Relancer la famille" }),
+    ).toBeInTheDocument();
+  });
+
+  it("n'a pas de bouton pour qui ne fait que lire", async () => {
+    ouvrir([rappel("2026-11-20T08:00:00Z")], { permissions: ["invoice.read"] });
+    await screen.findByRole("table", { name: "Rappels envoyés" });
+    expect(screen.queryByRole("button", { name: "Relancer la famille" })).not.toBeInTheDocument();
   });
 });

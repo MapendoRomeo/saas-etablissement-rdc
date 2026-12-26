@@ -9,6 +9,7 @@ import { formatMontant } from "@/lib/format";
 import type { FinancesEnfant } from "@/features/famille/types";
 import type { Session } from "@/lib/session/types";
 import { rendreEcran, simulerApi, type ReponsesApi } from "../aide/ecran";
+import { documentRecu } from "./documents-jeu";
 import {
   ALINE,
   ASSIDUITE,
@@ -181,6 +182,47 @@ describe("dossier d'un enfant", () => {
       screen.getByRole("button", { name: "Afficher les 6 plus anciennes" }),
     );
     expect(within(liste).getAllByRole("listitem")).toHaveLength(26);
+    expect(screen.queryByText(/Une journée ne compte qu'une fois/)).toBeNull();
+  });
+
+  it("compte des cours manqués, non des absences, quand l'école n'appelle que ses cours", async () => {
+    const cours = { ...ASSIDUITE.records[0]!, status: "absent" as const, minutes_late: null };
+    ouvrir("absences", {
+      [`${RACINE}/attendance`]: {
+        corps: {
+          ...ASSIDUITE,
+          summary: {
+            ...ASSIDUITE.summary,
+            absent: 6,
+            absent_lessons: 6,
+            justified: 1,
+            justified_lessons: 1,
+          },
+          records: Array.from({ length: 6 }, () => cours),
+        },
+      },
+    });
+    const six = (await screen.findByText("cours manqués à justifier")).closest("div");
+    expect(six).toHaveTextContent("6");
+    expect(screen.getByText("cours manqué justifié")).toBeVisible();
+    expect(screen.queryByText(/absences? à justifier/)).toBeNull();
+  });
+
+  it("explique qu'un cours manqué ne s'ajoute pas à la journée", async () => {
+    const cours = { ...ASSIDUITE.records[0]!, status: "absent" as const, minutes_late: null };
+    ouvrir("absences", {
+      [`${RACINE}/attendance`]: {
+        corps: {
+          ...ASSIDUITE,
+          records: [ASSIDUITE.records[3]!, { ...cours, counted: false }],
+        },
+      },
+    });
+    const liste = await screen.findByRole("list", { name: "Absences et retards" });
+    expect(within(liste).getAllByRole("listitem")[1]).toHaveTextContent(
+      "08:00 · Mathématiques",
+    );
+    expect(screen.getByText(/Une journée ne compte qu'une fois/)).toBeVisible();
   });
 
   it("présente l'emploi du temps jour par jour", async () => {
@@ -242,6 +284,75 @@ describe("dossier d'un enfant", () => {
     );
     await waitFor(() =>
       expect(cheminsLus(appels)).toContain("/finance/receipts/r-1/pdf"),
+    );
+  });
+
+  it("dit ce que chaque facture contient, la donne en PDF et montre l'argent rendu", async () => {
+    const user = userEvent.setup();
+    const [facture] = FINANCES.invoices;
+    const appels = ouvrir("paiements", {
+      [`${RACINE}/finance`]: {
+        corps: {
+          ...FINANCES,
+          invoices: [
+            {
+              ...facture!,
+              lines: [
+                {
+                  id: "l-1",
+                  description: "Minerval annuel",
+                  unit_amount_minor: 20_000,
+                  quantity: 1,
+                  discount_minor: 3_000,
+                  total_minor: 17_000,
+                },
+                {
+                  id: "l-2",
+                  description: "Assurance scolaire",
+                  unit_amount_minor: 500,
+                  quantity: 1,
+                  discount_minor: 0,
+                  total_minor: 500,
+                },
+              ],
+            },
+          ],
+          refunds: [
+            {
+              id: "b-1",
+              number: "RMB-2026-00004",
+              paid_at: "2026-12-10T09:00:00Z",
+              amount_minor: 1_500,
+              currency: "USD",
+              reason: "Transport abandonné",
+              payment: "PAI-2026-00031",
+            },
+          ],
+        },
+      },
+      [`GET /finance/invoices/${facture!.id}/pdf`]: pdf,
+      "GET /finance/refunds/b-1/pdf": pdf,
+    });
+    const frais = await screen.findByRole("list", { name: `Frais de la facture ${facture!.number}` });
+    expect(frais).toHaveTextContent(/Minerval annuel170,00.USD au lieu de 200,00.USD/);
+    expect(frais).toHaveTextContent(/Assurance scolaire5,00.USD/);
+    await user.click(
+      screen.getByRole("button", { name: `Ouvrir la facture ${facture!.number} en PDF` }),
+    );
+    const rendus = screen.getByRole("region", { name: "Remboursements" });
+    expect(rendus).toHaveTextContent("Rendu par l'école · Transport abandonné");
+    await user.click(
+      within(rendus).getByRole("button", {
+        name: "Ouvrir le reçu du remboursement RMB-2026-00004 en PDF",
+      }),
+    );
+    await waitFor(() =>
+      expect(cheminsLus(appels)).toEqual(
+        expect.arrayContaining([
+          `/finance/invoices/${facture!.id}/pdf`,
+          "/finance/refunds/b-1/pdf",
+        ]),
+      ),
     );
   });
 
@@ -500,35 +611,65 @@ describe("dossier d'un enfant", () => {
     });
   });
 
-  it("ne montre que les documents destinés aux familles", async () => {
-    const document = {
-      id: "d-1",
-      title: "Attestation de fréquentation",
-      category_label: "Attestation",
-      size_bytes: 182_000,
-      access_level: "family",
-      created_at: "2026-10-01T08:00:00Z",
-      can_download: true,
-    };
+  it("ne montre que les documents destinés aux familles, et les ouvre sur place", async () => {
+    const user = userEvent.setup();
     const appels = ouvrir("documents", {
       "GET /documents": {
         corps: {
           items: [
-            document,
-            { ...document, id: "d-2", title: "Rapport interne", access_level: "staff" },
+            documentRecu({
+              title: "Attestation de fréquentation",
+              access_level: "family",
+            }),
+            documentRecu({ id: "d-2", title: "Rapport interne" }),
+            documentRecu({
+              id: "d-3",
+              title: "Liste des fournitures",
+              access_level: "family",
+              owner: {
+                type: "class",
+                id: "c-1",
+                label: "1re Électronique A",
+                year_id: null,
+              },
+            }),
           ],
           page: 1,
           page_size: 100,
-          total: 2,
+          total: 3,
         },
       },
+      "GET /documents/d-1/download": {
+        corps: {
+          url: "http://stockage.test/objet?signature=x",
+          original_filename: "attestation.pdf",
+          expires_in: 300,
+        },
+      },
+      "GET /objet": () => new Response("%PDF-1.7"),
     });
-    expect(
-      await screen.findByText("Attestation de fréquentation"),
-    ).toBeInTheDocument();
+    const liste = await screen.findByRole("list", { name: "Documents partagés" });
     expect(screen.queryByText("Rapport interne")).not.toBeInTheDocument();
+    // Partagé avec toute la classe : elle est nommée, l'enfant non.
+    expect(within(liste).getByText(/1re Électronique A/)).toBeInTheDocument();
+    expect(within(liste).queryByText(/KABEYA Ruth/)).not.toBeInTheDocument();
     const lecture = appels.mock.calls.find(([a]) => a.chemin === "/documents")![0];
     expect(lecture.recherche.get("owner_id")).toBe("e-aline");
+
+    await user.click(
+      within(liste).getByRole("button", {
+        name: "Ouvrir le document Attestation de fréquentation",
+      }),
+    );
+    const feuille = await screen.findByRole("dialog", {
+      name: "Attestation de fréquentation",
+    });
+    expect(
+      await within(feuille).findByTitle("Attestation de fréquentation"),
+    ).toHaveAttribute("src", "blob:pdf");
+    expect(
+      within(feuille).getByRole("link", { name: "Télécharger" }),
+    ).toHaveAttribute("download", "attestation.pdf");
   });
 
   it("ne révèle rien d'un élève qui n'est pas lié au compte", async () => {

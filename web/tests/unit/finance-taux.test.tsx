@@ -4,6 +4,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EcranTaux } from "@/features/finance/taux-change";
+import { libellePermission } from "@/features/roles/permissions-lisibles";
 import { rendreEcran, simulerApi } from "../aide/ecran";
 
 const taux = (partiel: object) => ({
@@ -18,6 +19,7 @@ const taux = (partiel: object) => ({
   entered_by: { user_id: "u-1", label: "Grâce Kalala" },
   validated_by: { user_id: "u-1", label: "Grâce Kalala" },
   validated_at: "2026-12-20T09:00:00Z",
+  version: 3,
   ...partiel,
 });
 const EN_VIGUEUR = taux({});
@@ -42,6 +44,17 @@ describe("taux de change", () => {
     expect(within(tableau).getByText("En vigueur")).toBeInTheDocument();
     // Seul le brouillon se corrige ou se valide.
     expect(within(tableau).getAllByRole("button", { name: /^Valider le taux du/ })).toHaveLength(1);
+  });
+
+  it("dit d'où vient le taux, qui s'en charge et comment il arrondit", async () => {
+    simulerApi(LECTURES);
+    rendreEcran(<EcranTaux />, { url: "/finances/taux", session: GERANT });
+    const regle = await screen.findByRole("region", { name: "Comment le taux s'applique" });
+    expect(regle).toHaveTextContent("Votre école le saisit, puis le valide.");
+    // Le droit porte ici le nom que l'écran des rôles lui donne.
+    const droit = libellePermission("exchange_rate.manage")!.toLowerCase();
+    expect(regle).toHaveTextContent(`« ${droit} »`);
+    expect(regle).toHaveTextContent("au centime en dollars, au franc en francs");
   });
 
   it("signale un écart inhabituel puis envoie un instant de Kinshasa", async () => {
@@ -75,6 +88,29 @@ describe("taux de change", () => {
       rate: "2860.25",
       effective_at: "2026-12-26T07:30:00+01:00",
       source: "Bureau de change",
+    });
+  });
+
+  it("renvoie la version lue quand un taux saisi se corrige", async () => {
+    const user = userEvent.setup();
+    const appels = simulerApi({
+      ...LECTURES,
+      "PUT /finance/exchange-rates/t-2": {
+        statut: 409,
+        corps: {
+          code: "VERSION_CONFLICT",
+          message: "Cet élément a été modifié entre-temps. Rechargez-le avant de réessayer.",
+          details: [],
+        },
+      },
+    });
+    rendreEcran(<EcranTaux />, { url: "/finances/taux", session: GERANT });
+    await user.click((await screen.findAllByRole("button", { name: /^Corriger le taux/ }))[0]!);
+    const panneau = await screen.findByRole("dialog");
+    await user.click(within(panneau).getByRole("button", { name: "Enregistrer le taux" }));
+    expect(await within(panneau).findByText(/a été modifié entre-temps/)).toBeInTheDocument();
+    expect(appels.mock.calls.find(([a]) => a.methode === "PUT")![0].corps).toMatchObject({
+      version: 3,
     });
   });
 

@@ -7,12 +7,20 @@ use serde_json::{Value, json};
 use socle::banc::{Banc, Compte, Ecole};
 use uuid::Uuid;
 
+#[path = "api/annee_close.rs"]
+mod annee_close;
 #[path = "api/avoirs.rs"]
 mod avoirs;
 #[path = "api/echeanciers.rs"]
 mod echeanciers;
 #[path = "api/frais.rs"]
 mod frais;
+#[path = "api/impayes.rs"]
+mod impayes;
+#[path = "api/reglages.rs"]
+mod reglages;
+#[path = "api/relances.rs"]
+mod relances;
 #[path = "api/remises.rs"]
 mod remises;
 #[path = "api/retards.rs"]
@@ -352,12 +360,26 @@ async fn un_taux_est_saisi_corrige_valide_puis_ne_change_plus() {
         (StatusCode::CONFLICT, &json!("RATE_ALREADY_ENTERED"))
     );
 
-    // Une faute de frappe se corrige tant que le taux n'est pas validé.
+    // Une faute de frappe se corrige tant que le taux n'est pas validé, et deux
+    // personnes ne s'écrasent pas.
+    let corriger = |taux: &str, version: i64| {
+        let mut corps = saisie(taux);
+        corps["version"] = json!(version);
+        corps
+    };
     let (statut, corrige) = c
         .banc
-        .appeler("PUT", &chemin, &c.comptable, Some(saisie("2850.5")))
+        .appeler("PUT", &chemin, &c.comptable, Some(corriger("2850.5", 1)))
         .await;
-    assert_eq!(statut, StatusCode::OK, "{corrige}");
+    assert_eq!((statut, &corrige["version"]), (StatusCode::OK, &json!(2)));
+    let (statut, refus) = c
+        .banc
+        .appeler("PUT", &chemin, &c.comptable, Some(corriger("9", 1)))
+        .await;
+    assert_eq!(
+        (statut, &refus["code"]),
+        (StatusCode::CONFLICT, &json!("VERSION_CONFLICT"))
+    );
     let (_, courant) = c.lire(&format!("{TAUX}/current"), &c.comptable).await;
     assert_eq!(
         courant["rate"],

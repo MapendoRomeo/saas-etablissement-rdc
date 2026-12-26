@@ -25,13 +25,17 @@ import { usePermissions } from "@/lib/session";
 import {
   EtatRemboursement,
   EtiquettePaiement,
+  PAYEURS,
+  dateReception,
   phraseTaux,
+  recuAvant,
 } from "@/features/cash/affichage";
 import { useConfirmationIdentite } from "@/features/cash/confirmation";
 import { DialogueMotif } from "@/features/cash/motif";
 import { DemandeRemboursement } from "@/features/cash/remboursements";
 import type { PaiementDetaille } from "@/features/cash/types";
 import { DocumentsLies } from "@/features/documents/documents-lies";
+import { anneeClose } from "@/features/finance/affichage";
 import { Coupon, MontantGeant } from "@/features/finance/montants";
 
 export function FichePaiement({ id }: { id: string }) {
@@ -49,13 +53,15 @@ export function FichePaiement({ id }: { id: string }) {
 }
 
 function Contenu({ paiement: p }: { paiement: PaiementDetaille }) {
-  const { peut } = usePermissions();
+  const { peut, peutUn } = usePermissions();
   const [ouvert, setOuvert] = React.useState<"annuler" | "rembourser" | null>(null);
   const fermer = () => setOuvert(null);
   const annulable = peut("payment.update") && p.reversible;
   const remboursable = peut("payment.refund") && p.refundable_minor > 0;
+  const close = p.status === "validated" && anneeClose(p.year);
   // Espèces d'une caisse déjà comptée : la correction est un remboursement.
-  const cloture = p.status === "validated" && p.cash_session?.status === "closed";
+  const cloture =
+    !close && p.status === "validated" && p.cash_session?.status === "closed";
 
   const elements: ElementDefinition[] = [
     ...(p.currency !== p.base_currency
@@ -78,6 +84,15 @@ function Contenu({ paiement: p }: { paiement: PaiementDetaille }) {
     ...(p.reference ? [{ libelle: "Référence", valeur: p.reference }] : []),
     ...(p.cash_register
       ? [{ libelle: "Caisse", valeur: p.cash_register.name }]
+      : []),
+    ...(p.payer_type && p.payer_type !== "other"
+      ? [{ libelle: "Payeur", valeur: `${p.payer_name}, ${PAYEURS[p.payer_type]}` }]
+      : []),
+    ...(p.recorded_at && recuAvant(p)
+      ? [
+          { libelle: "Argent reçu le", valeur: formatDate(p.paid_at) },
+          { libelle: "Enregistré le", valeur: formatDateHeure(p.recorded_at) },
+        ]
       : []),
     { libelle: "Encaissé par", valeur: p.cashier?.label },
     ...(p.credit
@@ -107,7 +122,7 @@ function Contenu({ paiement: p }: { paiement: PaiementDetaille }) {
             {p.student.display_name}
           </Link>,
           p.class?.display_name,
-          formatDateHeure(p.paid_at),
+          dateReception(p),
           <EtiquettePaiement key="statut" statut={p.status} />,
         ]}
         actions={
@@ -146,6 +161,14 @@ function Contenu({ paiement: p }: { paiement: PaiementDetaille }) {
           titre={`Paiement annulé${p.reversed_at ? ` le ${formatDateHeure(p.reversed_at)}` : ""}${p.reversed_by?.label ? ` par ${p.reversed_by.label}` : ""}`}
         >
           {p.reversal_reason}
+        </Alerte>
+      ) : null}
+      {close && peutUn(["payment.update", "payment.refund"]) ? (
+        <Alerte titre={`L'année ${p.year?.name} est clôturée`}>
+          Ce paiement ne s&apos;annule plus
+          {p.refundable_minor > 0
+            ? `. Seule son avance non utilisée, ${formatMontant(p.refundable_minor, p.currency)}, peut encore être remboursée.`
+            : " et ne se rembourse plus."}
         </Alerte>
       ) : null}
       {cloture && peut("payment.update") ? (

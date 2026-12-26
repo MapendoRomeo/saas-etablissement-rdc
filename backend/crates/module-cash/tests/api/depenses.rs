@@ -60,6 +60,24 @@ async fn une_depense_suit_son_circuit_jusqu_au_paiement_en_especes() {
     let versement =
         json!({ "payment_method_id": scene.especes, "cash_register_id": scene.caisse_usd });
 
+    // La fiche se relit seule, et sa catégorie se retrouve dans la liste.
+    let (statut, fiche) = scene.lire(&chemin, &scene.collegue).await;
+    assert_eq!(statut, StatusCode::OK, "{fiche}");
+    assert_eq!(
+        (&fiche["number"], &fiche["status"], &fiche["amount_minor"]),
+        (&depense["number"], &json!("draft"), &json!(4_000))
+    );
+    let (statut, categories) = scene.lire(CATEGORIES, &scene.collegue).await;
+    assert_eq!(statut, StatusCode::OK, "{categories}");
+    assert!(
+        categories["items"]
+            .as_array()
+            .expect("catégories")
+            .iter()
+            .any(|categorie| categorie["id"] == fiche["category"]["id"]),
+        "{categories}"
+    );
+
     refuse(
         scene
             .poster(&format!("{chemin}/submit"), &scene.collegue, json!({}))
@@ -376,4 +394,204 @@ async fn une_depense_ne_cite_qu_une_piece_lisible_par_son_auteur() {
         )
         .await;
     assert_eq!(statut, StatusCode::NOT_FOUND, "{refus}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn au_dela_du_seuil_deux_personnes_approuvent_une_depense() {
+    let scene = Scene::nouvelle().await;
+    sqlx::query(
+        "INSERT INTO finance_settings (id, tenant_id, expense_threshold_minor, updated_by)
+         VALUES (gen_random_uuid(), $1, 50_000, $2)",
+    )
+    .bind(scene.banc.tenant)
+    .bind(scene.banc.directeur.user_id)
+    .execute(&scene.banc.admin)
+    .await
+    .expect("seuil");
+    let mut corps = saisie(&scene, 50_001, "USD").await;
+    corps["submit"] = json!(true);
+    let depense = scene.creer(DEPENSES, corps.clone()).await;
+    assert_eq!(
+        (&depense["status"], &depense["approvals_required"]),
+        (&json!("submitted"), &json!(2)),
+        "{depense}"
+    );
+    let chemin = format!("{DEPENSES}/{}", id(&depense));
+    let approuver = async |compte| {
+        scene
+            .poster(&format!("{chemin}/approve"), compte, json!({}))
+            .await
+    };
+    let (statut, premier) = approuver(&scene.collegue).await;
+    assert_eq!(statut, StatusCode::OK, "{premier}");
+    assert_eq!(
+        (
+            &premier["status"],
+            &premier["first_approved_by"]["user_id"],
+            &premier["decided_by"]
+        ),
+        (
+            &json!("submitted"),
+            &json!(scene.collegue.user_id),
+            &Value::Null
+        )
+    );
+    // Ni son auteur, ni la première personne ne donnent le second accord.
+    for compte in [&scene.comptable, &scene.collegue] {
+        refuse(
+            approuver(compte).await,
+            StatusCode::CONFLICT,
+            "SEPARATION_OF_DUTIES",
+        );
+    }
+    refuse(
+        scene
+            .poster_cle(
+                &format!("{chemin}/pay"),
+                &scene.comptable,
+                json!({ "payment_method_id": scene.especes, "cash_register_id": scene.caisse_usd }),
+            )
+            .await,
+        StatusCode::CONFLICT,
+        "EXPENSE_STATUS_CONFLICT",
+    );
+    let (statut, second) = approuver(&scene.banc.directeur).await;
+    assert_eq!(
+        (statut, &second["status"]),
+        (StatusCode::OK, &json!("approved"))
+    );
+    assert_eq!(scene.banc.audits("expense.first_approved").await, 1);
+    assert_eq!(scene.banc.audits("expense.approved").await, 1);
+
+    // Au seuil exact, une personne suffit, comme sans règle.
+    corps["amount_minor"] = json!(50_000);
+    let petite = scene.creer(DEPENSES, corps).await;
+    assert_eq!(petite["approvals_required"], 1);
+    let (statut, approuvee) = scene
+        .poster(
+            &format!("{DEPENSES}/{}/approve", id(&petite)),
+            &scene.collegue,
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        (statut, &approuvee["status"]),
+        (StatusCode::OK, &json!("approved"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_annee_cloturee_fige_ses_depenses_et_laisse_payer_ce_qui_est_du() {
+    let scene = Scene::ouverte().await;
+    let corps = saisie(&scene, 4_000, "USD").await;
+    let geste = async |depense: &Value, geste: &str, corps: Value| {
+        // La personne qui soumet ne décide pas ; la collègue fait le reste.
+        let compte = match geste {
+            "submit" => &scene.comptable,
+            _ => &scene.collegue,
+        };
+        scene
+            .poster_cle(
+                &format!("{DEPENSES}/{}/{geste}", id(depense)),
+                compte,
+                corps,
+            )
+            .await
+    };
+    let mobile =
+        |reference: &str| json!({ "payment_method_id": scene.mobile, "reference": reference });
+    let brouillon = scene.creer(DEPENSES, corps.clone()).await;
+    let mut avancees = Vec::new();
+    for etapes in [
+        &["submit"][..],
+        &["submit", "approve"],
+        &["submit", "approve", "pay"],
+    ] {
+        let depense = scene.creer(DEPENSES, corps.clone()).await;
+        for etape in etapes {
+            let saisie = if *etape == "pay" {
+                mobile("MM-JUIN")
+            } else {
+                json!({})
+            };
+            let (statut, vue) = geste(&depense, etape, saisie).await;
+            assert_eq!(statut, StatusCode::OK, "{etape} : {vue}");
+        }
+        avancees.push(depense);
+    }
+    let [soumise, approuvee, payee] = &avancees[..] else {
+        panic!("trois dépenses attendues");
+    };
+    scene.mettre_l_annee("closed").await;
+
+    let mut correction = corps.clone();
+    correction["version"] = brouillon["version"].clone();
+    let modification = scene
+        .banc
+        .appeler(
+            "PUT",
+            &format!("{DEPENSES}/{}", id(&brouillon)),
+            &scene.comptable,
+            Some(correction),
+        )
+        .await;
+    for refus in [
+        geste(
+            payee,
+            "reverse",
+            json!({ "reason": "Matériel rendu au fournisseur" }),
+        )
+        .await,
+        modification,
+        geste(&brouillon, "submit", json!({})).await,
+        geste(soumise, "approve", json!({})).await,
+    ] {
+        refuse(refus, StatusCode::CONFLICT, "YEAR_CLOSED");
+    }
+    let (_, vue) = scene
+        .lire(&format!("{DEPENSES}/{}", id(payee)), &scene.comptable)
+        .await;
+    assert_eq!(
+        (&vue["status"], &vue["year"]["status"]),
+        (&json!("paid"), &json!("closed"))
+    );
+
+    // Approuvée avant la clôture, elle est due : elle se paie. Une demande encore
+    // en attente se refuse, sinon elle resterait à décider pour toujours.
+    let (statut, vue) = geste(approuvee, "pay", mobile("MM-AOUT")).await;
+    assert_eq!(statut, StatusCode::OK, "{vue}");
+    let (statut, vue) = geste(soumise, "reject", json!({ "note": "Année clôturée" })).await;
+    assert_eq!(statut, StatusCode::OK, "{vue}");
+}
+
+#[tokio::test]
+#[ignore = "PostgreSQL requis"]
+async fn une_categorie_ne_s_ecrase_pas_a_deux() {
+    let scene = Scene::nouvelle().await;
+    let categorie = scene
+        .creer(CATEGORIES, json!({ "name": "Entretien" }))
+        .await;
+    let chemin = format!("{CATEGORIES}/{}", id(&categorie));
+    let renommer = async |nom: &str, version: Value| {
+        scene
+            .banc
+            .appeler(
+                "PUT",
+                &chemin,
+                &scene.comptable,
+                Some(json!({ "name": nom, "version": version })),
+            )
+            .await
+    };
+    let (statut, renommee) = renommer("Entretien et travaux", json!(1)).await;
+    assert_eq!((statut, &renommee["version"]), (StatusCode::OK, &json!(2)));
+    for version in [json!(1), Value::Null] {
+        refuse(
+            renommer("Travaux", version).await,
+            StatusCode::CONFLICT,
+            "VERSION_CONFLICT",
+        );
+    }
 }

@@ -297,7 +297,7 @@ async fn une_categorie_desactivee_ne_recoit_plus_de_depense() {
             "PUT",
             &chemin,
             &scene.comptable,
-            Some(json!({ "name": "Fournitures", "active": false })),
+            Some(json!({ "name": "Fournitures", "active": false, "version": 1 })),
         )
         .await;
     assert_eq!(statut, StatusCode::OK);

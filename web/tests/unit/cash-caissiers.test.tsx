@@ -120,8 +120,47 @@ describe("caissiers d'une caisse, à la configuration", () => {
     await user.click(feuille.getByRole("button", { name: "Enregistrer la caisse" }));
     await waitFor(() =>
       expect(envois()).toEqual([
-        { name: "Annexe", currency: "USD", active: true },
+        { name: "Annexe", currency: "USD", campus_id: null, active: true },
       ]),
+    );
+  });
+
+  it("choisit son campus, quand l'école en a plusieurs", async () => {
+    const PRINCIPAL = { id: "k-1", name: "Principal", active: true };
+    const LIMETE = { id: "k-2", name: "Limete", active: true };
+    const ouvrir = (campus: object[]) => {
+      const appels = simulerApi({
+        "GET /finance/payment-methods": { corps: { items: [] } },
+        "GET /finance/cash-registers": { corps: { items: [CAISSE] } },
+        "GET /school/campuses": { corps: { items: campus } },
+        "PUT /finance/cash-registers/c-1": { corps: CAISSE },
+      });
+      const { unmount } = rendreEcran(<ConfigurationCaisse />, {
+        url: "/configuration/finances",
+        session: { permissions: ["fee.manage", "tenant.settings.read"] },
+      });
+      return { appels, unmount, user: userEvent.setup() };
+    };
+    // Un seul site : rien à choisir, ni colonne ni champ.
+    const seul = ouvrir([PRINCIPAL]);
+    const simple = await modifier(seul.user);
+    expect(simple.queryByLabelText(/^Campus/)).not.toBeInTheDocument();
+    seul.unmount();
+
+    const { appels, user } = ouvrir([PRINCIPAL, LIMETE]);
+    const tableau = await screen.findByRole("table", { name: "Caisses" });
+    expect(
+      await within(tableau).findByRole("columnheader", { name: "Campus" }),
+    ).toBeInTheDocument();
+    expect(within(tableau).getByText("Toute l'école")).toBeInTheDocument();
+    const feuille = await modifier(user);
+    await user.click(feuille.getByLabelText(/^Campus/));
+    await user.click(await screen.findByRole("option", { name: "Limete" }));
+    await user.click(feuille.getByRole("button", { name: "Enregistrer la caisse" }));
+    await waitFor(() =>
+      expect(
+        appels.mock.calls.find(([{ methode }]) => methode === "PUT")?.[0].corps,
+      ).toMatchObject({ campus_id: "k-2", version: 3 }),
     );
   });
 
@@ -223,18 +262,43 @@ describe("caisse réservée, au moment d'ouvrir", () => {
     expect(caisses.queryByText(/Réservée/)).not.toBeInTheDocument();
   });
 
-  it("montre le refus d'une caisse réservée entre-temps", async () => {
+  it("montre le refus d'une caisse réservée entre-temps, et met sa ligne à jour", async () => {
     const user = userEvent.setup();
     const message =
       "La caisse « Guichet USD » est réservée à d'autres caissiers. Pour l'ouvrir, adressez-vous à la personne qui configure les caisses.";
-    afficher(CAISSE, ["payment.create"], {
-      statut: 403,
-      corps: { code: "CASHIER_NOT_ALLOWED", message, details: [] },
+    let reservee = false;
+    simulerApi({
+      "GET /finance/cash-registers": () => ({
+        corps: { items: [reservee ? RESERVEE : CAISSE] },
+      }),
+      "GET /finance/cash-sessions/current": { corps: { items: [] } },
+      "GET /finance/cash-sessions": {
+        corps: { items: [], page: 1, page_size: 10, total: 0 },
+      },
+      "POST /finance/cash-sessions/open": () => {
+        reservee = true;
+        return {
+          statut: 403,
+          corps: { code: "CASHIER_NOT_ALLOWED", message, details: [] },
+        };
+      },
+    });
+    rendreEcran(<EcranCaisse />, {
+      url: "/finances/caisse",
+      session: { permissions: ["payment.create"] },
     });
     await user.click((await ligne()).getByRole("button", { name: "Ouvrir la caisse" }));
     const feuille = within(await screen.findByRole("dialog"));
     await user.type(feuille.getByLabelText("Fonds de caisse compté"), "0");
     await user.click(feuille.getByRole("button", { name: "Ouvrir la caisse" }));
     expect(await feuille.findByText(message)).toBeInTheDocument();
+    // Derrière le panneau, la ligne a déjà changé ; le refus, lui, reste à lire.
+    expect(
+      await screen.findByText(/^Réservée à Grâce Kalala et Henri Ngoy\./),
+    ).toBeInTheDocument();
+    expect(feuille.getByText(message)).toBeInTheDocument();
+    await user.click(feuille.getByRole("button", { name: "Annuler" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect((await ligne()).queryByRole("button")).not.toBeInTheDocument();
   });
 });

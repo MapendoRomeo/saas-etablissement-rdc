@@ -346,21 +346,28 @@ function Parcours({
       requestAnimationFrame(() => zoneApercu.current?.focus()),
   });
   const facturer = useEcriture<
-    Demande & { issue: true; expected_totals: TotalLot[] },
+    Demande & { issue: boolean; expected_totals: TotalLot[] },
     ResultatLot
   >({
     chemin: "/finance/invoices/batch",
     idempotente: true,
     invalide: ["/finance"],
     succes: (lot) =>
-      `${pluriel(lot.created_count, "facture émise", "factures émises")} pour ${lot.scope_label}.`,
+      lot.issued
+        ? `${pluriel(lot.created_count, "facture émise", "factures émises")} pour ${lot.scope_label}.`
+        : `${pluriel(lot.created_count, "brouillon gardé", "brouillons gardés")} pour ${lot.scope_label}. Aucune famille n'est prévenue.`,
     apresSucces: (lot) => {
       setConfirmation(false);
       const [seule, autre] = lot.invoices;
-      if (seule && !autre) router.push(`/finances/factures/${seule.id}`);
-      else if (portee === "class_id" && cible) {
-        router.push(`/finances/factures?class_id=${cible.id}`);
-      } else router.push("/finances/factures");
+      if (seule && !autre) {
+        router.push(`/finances/factures/${seule.id}`);
+        return;
+      }
+      const filtres = new URLSearchParams();
+      if (!lot.issued) filtres.set("status", "draft");
+      if (portee === "class_id" && cible) filtres.set("class_id", cible.id);
+      const suite = filtres.toString();
+      router.push(`/finances/factures${suite ? `?${suite}` : ""}`);
     },
   });
 
@@ -381,6 +388,10 @@ function Parcours({
   const apercu = apercevoir.data;
   const perime = facturer.error?.code === "PREVIEW_STALE";
   const aEmettre = apercu ? nombreFactures(apercu.totals) : 0;
+  function creer(issue: boolean) {
+    if (!demande || !apercu) return;
+    facturer.mutate({ ...demande, issue, expected_totals: apercu.totals });
+  }
 
   return (
     <>
@@ -439,6 +450,14 @@ function Parcours({
           requestId={apercevoir.error.requestId}
         />
       ) : null}
+      {/* Un refus d'émettre se lit dans la confirmation ; ici, celui d'un brouillon. */}
+      {facturer.error && !perime && !confirmation ? (
+        <AlerteErreur
+          titre={facturer.error.message}
+          details={facturer.error.details}
+          requestId={facturer.error.requestId}
+        />
+      ) : null}
       {perime ? (
         <Alerte
           ton="attention"
@@ -479,14 +498,24 @@ function Parcours({
           {apercu ? "Actualiser l'aperçu" : "Voir l'aperçu"}
         </Button>
         {aEmettre > 0 && !perime ? (
-          <Button
-            onClick={() => {
-              facturer.reset();
-              setConfirmation(true);
-            }}
-          >
-            {`Émettre ${pluriel(aEmettre, "facture")}`}
-          </Button>
+          <>
+            <Button
+              variant="secondary"
+              loading={facturer.isPending && !confirmation}
+              loadingText="Préparation…"
+              onClick={() => creer(false)}
+            >
+              Garder en brouillon
+            </Button>
+            <Button
+              onClick={() => {
+                facturer.reset();
+                setConfirmation(true);
+              }}
+            >
+              {`Émettre ${pluriel(aEmettre, "facture")}`}
+            </Button>
+          </>
         ) : null}
       </BarreActions>
 
@@ -502,8 +531,8 @@ function Parcours({
               </p>
               <p>
                 Chaque facture recevra un numéro définitif et les familles
-                seront prévenues. Une facture émise ne se modifie plus : elle
-                peut seulement être annulée.
+                seront prévenues. Une facture émise ne se modifie plus : une
+                erreur se corrige par un avoir.
               </p>
             </>
           ) : null
@@ -512,14 +541,7 @@ function Parcours({
         loading={facturer.isPending}
         loadingLabel="Émission…"
         error={facturer.error?.message}
-        onConfirm={() => {
-          if (!demande || !apercu) return;
-          facturer.mutate({
-            ...demande,
-            issue: true,
-            expected_totals: apercu.totals,
-          });
-        }}
+        onConfirm={() => creer(true)}
       />
     </>
   );

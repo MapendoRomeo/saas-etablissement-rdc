@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { FileDown } from "lucide-react";
 import { z } from "zod";
 import {
   ActionsFormulaire,
@@ -37,6 +38,7 @@ import {
   FormulaireVersement,
   type SaisieVersement,
 } from "@/features/cash/versement";
+import { BoutonPdf } from "@/features/finance/bouton-pdf";
 
 type Action = { type: "voir" | "refuser" | "verser"; cible: Remboursement };
 
@@ -97,6 +99,7 @@ export function ListeRemboursements() {
           {
             cle: "created_at",
             titre: "Demandé le",
+            triable: true,
             mobile: "precision",
             rendu: (r) => formatDate(r.created_at),
           },
@@ -109,6 +112,7 @@ export function ListeRemboursements() {
           {
             cle: "amount_minor",
             titre: "Montant",
+            triable: true,
             alignement: "droite",
             mobile: "valeur",
             rendu: (r) => formatMontant(r.amount_minor, r.currency),
@@ -165,7 +169,12 @@ export function ListeRemboursements() {
             titre="Verser le remboursement"
             description={`${formatMontant(action.cible.amount_minor, action.cible.currency)} à remettre pour ${action.cible.student.display_name}`}
           >
-            <Versement cible={action.cible} surFin={fermer} />
+            <Versement
+              cible={action.cible}
+              surFin={fermer}
+              // Versé, il a son reçu : la fiche le propose aussitôt.
+              surVersement={(verse) => setAction({ type: "voir", cible: verse })}
+            />
           </SheetContent>
         ) : null}
       </Sheet>
@@ -252,10 +261,30 @@ function FicheRemboursement({
                   libelle: "Versé",
                   valeur: `${r.method?.name ?? ""} ${r.reference ?? r.cash_register?.name ?? ""}, le ${formatDateHeure(r.paid_at)}`,
                 },
+                ...(r.beneficiary_name || r.payer_name
+                  ? [
+                      {
+                        libelle: "Remis à",
+                        valeur: r.beneficiary_name ?? r.payer_name,
+                      },
+                    ]
+                  : []),
               ]
             : []),
         ]}
       />
+      {r.status === "paid" ? (
+        <BoutonPdf
+          chemin={`/finance/refunds/${r.id}/pdf`}
+          nom={`recu-${r.number}.pdf`}
+          echec="Le reçu n'a pas pu être téléchargé."
+          loadingText="Préparation…"
+          className="self-start"
+        >
+          <FileDown aria-hidden="true" className="size-4.5" />
+          Télécharger le reçu
+        </BoutonPdf>
+      ) : null}
       {gestion && r.status === "requested" && auteur ? (
         <Alerte titre="Une autre personne doit décider cette demande.">
           Vous en êtes l&apos;auteur.
@@ -318,9 +347,11 @@ function RefusRemboursement({
 function Versement({
   cible,
   surFin,
+  surVersement,
 }: {
   cible: Remboursement;
   surFin: () => void;
+  surVersement: (verse: Remboursement) => void;
 }) {
   const { executer, dialogue } = useConfirmationIdentite("refund.pay");
   const verser = useEcriture<SaisieVersement, Remboursement>({
@@ -328,12 +359,13 @@ function Versement({
     idempotente: true,
     invalide: ["/finance"],
     succes: "Remboursement versé.",
-    apresSucces: surFin,
+    apresSucces: surVersement,
   });
   return (
     <>
       <FormulaireVersement
         devise={cible.currency}
+        beneficiaire={cible.payer_name ?? ""}
         libelle={`Verser ${formatMontant(cible.amount_minor, cible.currency)}`}
         surEnvoi={(saisie) => executer(() => verser.mutateAsync(saisie))}
         surAnnulation={surFin}
