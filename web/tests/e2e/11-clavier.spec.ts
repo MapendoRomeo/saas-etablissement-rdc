@@ -1,7 +1,15 @@
+import type { Page } from "@playwright/test";
 import { expect, focusVisible, motDePasse, seConnecter, tabulerJusqua, test } from "./outils";
 
 /* Sans souris, du premier au dernier geste : rien ici ne clique. `tabulerJusqua`
- * et `focusVisible` lisent à chaque arrêt le repère que la page dessine. */
+ * et `focusVisible` mesurent à chaque arrêt le repère que l'écran peint. */
+
+/** Par le lien d'évitement, premier arrêt de chaque écran. */
+async function allerAuContenu(page: Page): Promise<void> {
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+}
 
 test.beforeEach(async ({ page }) => {
   // Une couleur se mesure posée, pas en cours de transition.
@@ -98,9 +106,7 @@ test("un réglage se remplit et s'envoie au clavier, puis le focus revient au bo
   await page.goto("/configuration/salles");
   const horaires = page.getByRole("tab", { name: "Horaires" });
   await expect(horaires).toBeVisible();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("main")).toBeFocused();
+  await allerAuContenu(page);
   // Un seul arrêt pour les onglets ; les flèches passent de l'un à l'autre.
   await tabulerJusqua(page, horaires);
   await page.keyboard.press("ArrowRight");
@@ -141,4 +147,36 @@ test("un réglage se remplit et s'envoie au clavier, puis le focus revient au bo
   await expect(page.getByRole("row", { name: /Laboratoire du clavier/ })).toContainText("24");
   await expect(ajouter).toBeFocused();
   await focusVisible(page);
+});
+
+// 640 px : le même écran agrandi à 200 %, où chaque rangée devient une ligne de liste.
+for (const largeur of [1366, 640]) {
+  test(`à ${largeur} px, une liste se parcourt au clavier et chaque ligne ouvre sa fiche`, async ({ page }) => {
+    await seConnecter(page, "directeur");
+    await page.setViewportSize({ width: largeur, height: 768 });
+    await page.goto("/administration/utilisateurs");
+    const membres = page
+      .getByRole(largeur < 768 ? "list" : "table", { name: "Utilisateurs de l'établissement" })
+      .getByRole("link");
+    await expect(membres.first()).toBeVisible();
+    await allerAuContenu(page);
+    await tabulerJusqua(page, membres.nth(2));
+    const fiche = (await membres.nth(2).getAttribute("href"))!;
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(fiche);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  });
+}
+
+test("un parent ouvre le dossier de son enfant au clavier", async ({ page }) => {
+  await seConnecter(page, "parent");
+  await page.goto("/famille");
+  const enfant = page.getByRole("heading", { level: 2 }).getByRole("link").first();
+  await expect(enfant).toBeVisible();
+  await allerAuContenu(page);
+  await tabulerJusqua(page, enfant);
+  const dossier = (await enfant.getAttribute("href"))!;
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(dossier);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 });

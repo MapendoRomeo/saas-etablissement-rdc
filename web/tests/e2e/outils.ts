@@ -52,6 +52,14 @@ export async function seConnecter(
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 }
 
+/** Aujourd'hui à Kinshasa, ou le vendredi d'avant : l'école n'a pas cours le week-end. */
+export function dernierJourDeClasse(): string {
+  const aujourdhui = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kinshasa" }).format(new Date());
+  const jour = new Date(`${aujourdhui}T00:00:00Z`);
+  while ([0, 6].includes(jour.getUTCDay())) jour.setUTCDate(jour.getUTCDate() - 1);
+  return jour.toISOString().slice(0, 10);
+}
+
 /** Une action d'argent sensible redemande le mot de passe. */
 export async function confirmerIdentite(page: Page): Promise<void> {
   const champ = page.locator("#step-up-password");
@@ -185,108 +193,98 @@ export async function auditer(page: Page, chemins: readonly string[]): Promise<s
   return releves;
 }
 
-type RepereFocus = {
-  /** De quoi reconnaître l'élément dans un message d'échec. */
-  nom: string;
-  largeur: number;
-  /** Contraste du repère sur ce qui est peint dessous, au plus faible de ses côtés. */
-  contraste: number;
-  aLEcran: boolean;
-};
+/** Efface le repère sans toucher au focus : un contour, ou le trait d'une option de menu. */
+const SANS_REPERE = `* { outline-color: transparent !important }
+  ::before { border-left-color: transparent !important }`;
 
 /**
- * Repère de l'élément qui a le focus, lu dans les styles calculés : son contour,
- * ou le trait à gauche de l'option active d'un menu.
+ * Épaisseur moyenne du repère de focus, en pixels : ce qui change à l'écran quand
+ * on l'efface, à 3 pour 1 au moins sur ce qu'il recouvre, rapporté au tour de
+ * l'élément. Le style calculé ne prouve rien : un contour coupé par un cadre, ou
+ * posé sur un lien en ligne qui entoure un bloc, n'est jamais peint.
  */
-async function lireRepere(page: Page): Promise<RepereFocus | null> {
-  return page.evaluate(() => {
+async function lireRepere(page: Page): Promise<{ nom: string; epaisseur: number } | null> {
+  const element = await page.evaluate(() => {
     const actif = document.activeElement;
     if (!actif || actif === document.body) return null;
-
-    // Le navigateur sait lire toutes les écritures d'une couleur : on la peint.
-    const pinceau = Object.assign(document.createElement("canvas"), { width: 1, height: 1 })
-      .getContext("2d", { willReadFrequently: true })!;
-    const luminance = (couches: string[]) => {
-      for (const couche of ["white", ...couches]) {
-        pinceau.fillStyle = couche;
-        pinceau.fillRect(0, 0, 1, 1);
-      }
-      const [r = 0, v = 0, b = 0] = [...pinceau.getImageData(0, 0, 1, 1).data].map((canal) => {
-        const part = canal / 255;
-        return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r + 0.7152 * v + 0.0722 * b;
-    };
-    /** Fonds peints sous l'élément en ce point, du plus profond au plus proche. */
-    const fonds = (x: number, y: number) => {
-      const pile = document.elementsFromPoint(x, y);
-      return pile
-        .slice(Math.max(0, pile.indexOf(actif)))
-        .map((element) => getComputedStyle(element))
-        .filter(({ opacity }) => opacity !== "0")
-        .map(({ backgroundColor }) => backgroundColor)
-        .toReversed();
-    };
-
-    const style = getComputedStyle(actif);
-    const trait = getComputedStyle(actif, "::before");
-    const cadre = actif.getBoundingClientRect();
-    const [milieuX, milieuY] = [cadre.x + cadre.width / 2, cadre.y + cadre.height / 2];
-    const contour = style.outlineStyle === "none" ? 0 : Number.parseFloat(style.outlineWidth);
-    const enTrait = !contour && trait.content !== "none" && trait.borderLeftStyle !== "none";
-    const largeur = enTrait ? Number.parseFloat(trait.borderLeftWidth) : contour;
-    const couleur = enTrait ? trait.borderLeftColor : style.outlineColor;
-    // Du bord de l'élément au milieu du contour, vers l'extérieur.
-    const ecart = Number.parseFloat(style.outlineOffset) + contour / 2;
-    const points = enTrait
-      ? [[cadre.left + Number.parseFloat(trait.left) + largeur / 2, milieuY]]
-      : [
-          [cadre.left - ecart, milieuY],
-          [cadre.right + ecart, milieuY],
-          [milieuX, cadre.top - ecart],
-          [milieuX, cadre.bottom + ecart],
-        ];
-
-    // Un décor « transparent au pointeur » compte aussi : la pastille d'un onglet.
-    const visibles = document.head.appendChild(document.createElement("style"));
-    visibles.textContent = "* { pointer-events: auto !important }";
-    const contrastes = points
-      .filter(([x = 0, y = 0]) => x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)
-      .map(([x = 0, y = 0]) => {
-        const dessous = fonds(x, y);
-        const [clair = 0, sombre = 0] = [luminance([...dessous, couleur]), luminance(dessous)].toSorted(
-          (a, b) => b - a,
-        );
-        return (clair + 0.05) / (sombre + 0.05);
-      });
-    visibles.remove();
+    // Un champ masqué, ou un lien étendu à sa carte, confie son contour à un parent.
+    let porteur: Element = actif;
+    for (let parent = actif.parentElement; parent; parent = parent.parentElement) {
+      if (getComputedStyle(parent).outlineStyle !== "none") porteur = parent;
+    }
+    const cadre = porteur.getBoundingClientRect();
+    const x = Math.max(0, Math.floor(cadre.left));
+    const y = Math.max(0, Math.floor(cadre.top));
     return {
       nom:
         (actif.getAttribute("aria-label") ?? actif.textContent?.trim() ?? "").slice(0, 80) ||
         actif.outerHTML.slice(0, 80),
-      largeur,
-      contraste: contrastes.length > 0 ? Math.min(...contrastes) : 0,
-      aLEcran:
-        cadre.width > 0 &&
-        cadre.bottom > 0 &&
-        cadre.right > 0 &&
-        cadre.top < window.innerHeight &&
-        cadre.left < window.innerWidth,
+      contour: getComputedStyle(porteur).outlineStyle !== "none",
+      x,
+      y,
+      largeur: Math.min(window.innerWidth, Math.ceil(cadre.right)) - x,
+      hauteur: Math.min(window.innerHeight, Math.ceil(cadre.bottom)) - y,
+      ecran: { largeur: window.innerWidth, hauteur: window.innerHeight },
     };
   });
+  if (!element) return null;
+  const { nom, contour, x, y, largeur, hauteur, ecran } = element;
+  if (largeur <= 0 || hauteur <= 0) return { nom, epaisseur: 0 };
+
+  // Le repère déborde de l'élément : 8 px autour, sans sortir de l'écran.
+  const [gauche, haut] = [Math.max(0, x - 8), Math.max(0, y - 8)];
+  const clip = {
+    x: gauche,
+    y: haut,
+    width: Math.min(ecran.largeur, x + largeur + 8) - gauche,
+    height: Math.min(ecran.hauteur, y + hauteur + 8) - haut,
+  };
+  const photo = async () => (await page.screenshot({ clip, scale: "css" })).toString("base64");
+  const avec = await photo();
+  const style = await page.addStyleTag({ content: SANS_REPERE });
+  const sans = await photo();
+  await style.evaluate((balise) => (balise as Element).remove());
+
+  const nets = await page.evaluate(async (photos) => {
+    const [avec, sans] = await Promise.all(
+      photos.map(async (photo) => {
+        const octets = Uint8Array.from(atob(photo), (lettre) => lettre.charCodeAt(0));
+        const image = await createImageBitmap(new Blob([octets]));
+        const toile = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+        toile.drawImage(image, 0, 0);
+        const { data } = toile.getImageData(0, 0, image.width, image.height);
+        const lineaire = (canal = 0) => {
+          const part = canal / 255;
+          return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+        };
+        return Array.from(
+          { length: data.length / 4 },
+          (_, i) =>
+            0.2126 * lineaire(data[i * 4]) +
+            0.7152 * lineaire(data[i * 4 + 1]) +
+            0.0722 * lineaire(data[i * 4 + 2]),
+        );
+      }),
+    );
+    return avec!.filter((luminance, i) => {
+      const dessous = sans![i]!;
+      return (Math.max(luminance, dessous) + 0.05) / (Math.min(luminance, dessous) + 0.05) >= 3;
+    }).length;
+  }, [avec, sans]);
+  return { nom, epaisseur: nets / (contour ? 2 * (largeur + hauteur) : hauteur) };
 }
 
 /**
- * Le focus se voit : à l'écran, un repère d'au moins 2 px, à 3 pour 1 sur son
- * fond (WCAG 2.4.7 et 1.4.11). Rend le nom de l'élément.
+ * Le focus se voit : à l'écran, un repère peint et contrasté (WCAG 2.4.7 et
+ * 1.4.11). Rend le nom de l'élément.
  */
 export async function focusVisible(page: Page): Promise<string> {
   const repere = await lireRepere(page);
   expect(repere, "un élément a le focus").not.toBeNull();
-  const { nom, largeur, contraste, aLEcran } = repere!;
-  expect(aLEcran, `« ${nom} » a le focus à l'écran`).toBe(true);
-  expect(largeur, `largeur du repère de focus de « ${nom} »`).toBeGreaterThanOrEqual(2);
-  expect(contraste, `contraste du repère de focus de « ${nom} »`).toBeGreaterThanOrEqual(3);
+  const { nom, epaisseur } = repere!;
+  // Le contour d'un champ fait 2 px, dont un sur sa bordure, qui change aussi de
+  // couleur ; des coins ronds raccourcissent le tour.
+  expect(epaisseur, `épaisseur peinte du repère de focus de « ${nom} »`).toBeGreaterThan(0.85);
   return nom;
 }
 

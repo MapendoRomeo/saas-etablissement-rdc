@@ -84,6 +84,33 @@ describe("coque de l'application", () => {
     ).toHaveAttribute("href", "#contenu");
   });
 
+  it("mène un compte de la plateforme chez lui, sans lui parler d'année scolaire", async () => {
+    allerA("/espace");
+    simulerApi({
+      "GET /me": {
+        corps: sessionDeTest({
+          roles: [],
+          permissions: [],
+          platform_permissions: ["saas.billing.read"],
+          current_year: null,
+        }),
+      },
+      "GET /academics/years": { corps: { items: [] } },
+    });
+    render(
+      <Coque>
+        <Ecran />
+      </Coque>,
+    );
+    expect(
+      await screen.findByRole("button", { name: /Institut Lumière, Plateforme/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/année scolaire/i)).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(window.location.pathname).toBe("/plateforme/factures"),
+    );
+  });
+
   it("situe une fiche dans sa section et ramène à l'écran parent", async () => {
     simulerApi({
       "GET /me": { corps: DIRECTEUR },

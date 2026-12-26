@@ -76,6 +76,17 @@ export function useListe<T>(chemin: string | null, options: OptionsListe = {}) {
     },
   });
 
+  // Une liste qui raccourcit peut laisser l'adresse sur une page vide, sans
+  // pagination pour en sortir : on revient à la dernière.
+  const total = lecture.isPlaceholderData ? undefined : lecture.data?.total;
+  React.useEffect(() => {
+    if (total === undefined) return;
+    const derniere = Math.max(1, Math.ceil(total / parPage));
+    if (page > derniere) {
+      remplacerParametres({ page: derniere > 1 ? String(derniere) : null });
+    }
+  }, [total, page, parPage]);
+
   /** Change l'URL ; hors changement de page, repart de la première. */
   const modifier = React.useCallback(
     (changements: Record<string, string | null>) =>

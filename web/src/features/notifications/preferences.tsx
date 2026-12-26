@@ -35,7 +35,7 @@ export function PreferencesNotifications() {
       lecture={lecture}
       titreErreur="Vos préférences n'ont pas pu être chargées."
     >
-      {({ items, categories, channels }) => {
+      {({ items, categories, channels, push_platforms }) => {
         const canaux = CANAUX.filter(({ canal }) => channels[canal]);
         const absents = [
           ...(channels.email ? [] : ["par e-mail"]),
@@ -49,6 +49,9 @@ export function PreferencesNotifications() {
           (enAttente?.notification_type === type.notification_type
             ? enAttente[canal]
             : undefined) ?? type[canal];
+        // Sans dépôt dans l'application, l'e-mail et le téléphone n'ont rien à envoyer.
+        const muet = (type: PreferenceType, canal: Canal) =>
+          canal !== "in_app" && !valeur(type, "in_app");
         return (
           <div className="flex max-w-4xl flex-col gap-8">
             {enregistrer.error ? (
@@ -63,6 +66,17 @@ export function PreferencesNotifications() {
               <p className="text-small text-texte-2">
                 Les messages {absents.join(" et ")} ne sont pas encore en
                 service.
+              </p>
+            ) : null}
+            {push_platforms.length === 1 ? (
+              <p className="text-small text-texte-2">
+                Sur téléphone, les messages n&apos;arrivent pour l&apos;instant
+                que sur {push_platforms[0] === "ios" ? "iPhone" : "Android"}.
+              </p>
+            ) : null}
+            {canaux.length > 1 ? (
+              <p className="text-small text-texte-2">
+                Couper « Application » coupe aussi les autres canaux.
               </p>
             ) : null}
             {categories.map((categorie) => {
@@ -93,8 +107,10 @@ export function PreferencesNotifications() {
                               type={type}
                               libelle={libelle}
                               impose={type.locked_channels.includes(canal)}
-                              actif={valeur(type, canal)}
-                              desactive={enregistrer.isPending}
+                              actif={valeur(type, canal) && !muet(type, canal)}
+                              desactive={
+                                enregistrer.isPending || muet(type, canal)
+                              }
                               surChangement={(actif) =>
                                 enregistrer.mutate({
                                   notification_type: type.notification_type,

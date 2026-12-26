@@ -10,6 +10,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { SelecteurContexte } from "@/components/shell/selecteur-contexte";
+import { CompteurDemandes } from "@/features/demandes/compteur-demandes";
 import {
   navigationVisible,
   trouverPosition,
@@ -53,6 +54,7 @@ function LienNavigation({
         />
       ) : null}
       <span className="truncate">{entree.libelle}</span>
+      {entree.href === "/plateforme/demandes" ? <CompteurDemandes /> : null}
     </Link>
   );
 }

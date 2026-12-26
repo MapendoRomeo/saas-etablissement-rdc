@@ -29,6 +29,8 @@ export type Preferences = {
   categories: { code: string; label: string }[];
   /** Canaux en service ; un canal absent ne se règle pas. */
   channels: Record<Canal, boolean>;
+  /** Téléphones servis : l'un des fournisseurs peut être en service sans l'autre. */
+  push_platforms: ("android" | "ios")[];
 };
 
 export type CiblesAnnonce = {

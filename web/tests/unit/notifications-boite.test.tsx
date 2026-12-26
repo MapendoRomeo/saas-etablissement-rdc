@@ -316,6 +316,54 @@ describe("préférences de notification", () => {
       items: [{ notification_type: "attendance.late", push: false }],
     });
   });
+
+  it.each([
+    { servis: ["android" as const], phrase: "que sur Android." },
+    { servis: ["ios" as const], phrase: "que sur iPhone." },
+    { servis: ["android" as const, "ios" as const], phrase: null },
+  ])("ne promet rien aux téléphones qui ne sont pas servis : $servis", async ({
+    servis,
+    phrase,
+  }) => {
+    simulerApi({
+      "GET /notifications/preferences": {
+        corps: preferences({
+          channels: { in_app: true, email: true, push: true },
+          push_platforms: servis,
+        }),
+      },
+    });
+    rendreEcran(<EcranNotifications />, { url: URL_PREFERENCES });
+    await screen.findByRole("switch", { name: "Retard d'un élève : Téléphone" });
+    const debut = "Sur téléphone, les messages n'arrivent pour l'instant";
+    if (phrase) {
+      expect(screen.getByText(`${debut} ${phrase}`)).toBeInTheDocument();
+    } else {
+      expect(screen.queryByText(new RegExp(debut))).not.toBeInTheDocument();
+    }
+  });
+
+  it("montre coupés les canaux qu'« Application » n'alimente plus", async () => {
+    const corps = preferences({
+      channels: { in_app: true, email: true, push: true },
+    });
+    Object.assign(corps.items[1]!, { in_app: false, email: true, push: true });
+    simulerApi({ "GET /notifications/preferences": { corps } });
+    rendreEcran(<EcranNotifications />, { url: URL_PREFERENCES });
+    for (const canal of ["E-mail", "Téléphone"]) {
+      const reglage = await screen.findByRole("switch", {
+        name: `Retard d'un élève : ${canal}`,
+      });
+      expect(reglage).not.toBeChecked();
+      expect(reglage).toBeDisabled();
+    }
+    expect(
+      screen.getByRole("switch", { name: "Retard d'un élève : Application" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByText("Couper « Application » coupe aussi les autres canaux."),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("annonces", () => {

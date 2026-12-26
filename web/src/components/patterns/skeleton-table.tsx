@@ -34,7 +34,8 @@ export function SkeletonTable({
       <div aria-hidden="true" className="flex flex-col">
         <div className="flex h-10 items-center gap-6">
           {Array.from({ length: columns }).map((_, index) => (
-            <div key={index} className="flex-1">
+            // Sans `min-w-0`, six titres de 64 px élargissent l'écran d'un téléphone.
+            <div key={index} className="min-w-0 flex-1">
               <div className="h-2.5 w-16 max-w-full rounded-full bg-survol" />
             </div>
           ))}

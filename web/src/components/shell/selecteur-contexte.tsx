@@ -17,6 +17,7 @@ import type { Ecole } from "@/features/tenant/types";
 import { urlApi } from "@/lib/api/client";
 import { useLecture } from "@/lib/api/requetes";
 import { naviguerVers } from "@/lib/navigation";
+import { estPlateformeSeule } from "@/lib/navigation/plan";
 import { useAnnee } from "@/lib/session/annee";
 import { useSession } from "@/lib/session/session";
 import type { StatutAnnee } from "@/lib/session/types";
@@ -62,9 +63,14 @@ function ImageLogo({ version }: { version?: string }) {
 
 /** Établissement et année de travail, toujours visibles en tête de barre. */
 export function SelecteurContexte() {
-  const { tenant } = useSession();
+  const session = useSession();
+  const { tenant } = session;
   const { annee, annees, choisir } = useAnnee();
-  const libelleAnnee = annee ? `Année ${annee.name}` : "Aucune année scolaire";
+  // Un compte de la plateforme n'a pas d'année à ouvrir : rien ne lui manque.
+  const sansAnnee = estPlateformeSeule(session)
+    ? "Plateforme"
+    : "Aucune année scolaire";
+  const libelleAnnee = annee ? `Année ${annee.name}` : sansAnnee;
 
   return (
     <div className="px-3 pt-3">

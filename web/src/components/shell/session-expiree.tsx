@@ -40,6 +40,8 @@ export function DialogueSessionExpiree({
     <Dialog open={ouvert}>
       <DialogContent
         size="sm"
+        // Par-dessus le verrou d'inactivité (`z-60`), qui sinon la cacherait.
+        className="z-70"
         hideCloseButton
         onEscapeKeyDown={(evenement) => evenement.preventDefault()}
         onInteractOutside={(evenement) => evenement.preventDefault()}

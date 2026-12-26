@@ -105,6 +105,11 @@ export function SelecteurRecherche<T>({
   const resultats = trouves.slice(0, OPTIONS_AFFICHEES);
   // L'API ne rend qu'une page : son total dit ce qui n'est pas montré.
   const total = (!options && lecture.data?.total) || trouves.length;
+  // Avant la réponse, la liste montre encore la recherche précédente : Entrée y
+  // prendrait la mauvaise personne.
+  const enAttente =
+    Boolean(chemin) &&
+    (requete !== texte.trim() || lecture.isPending || lecture.isPlaceholderData);
 
   const actif = Math.min(position, resultats.length - 1);
   const libelleChoisi = valeur ? libelleDe(valeur) : "";
@@ -135,10 +140,10 @@ export function SelecteurRecherche<T>({
         return;
       }
       case "Enter":
-        if (ouvert && resultats[actif]) {
+        if (ouvert && (enAttente || resultats[actif])) {
           // Choisir ne doit pas soumettre le formulaire.
           evenement.preventDefault();
-          choisir(resultats[actif]);
+          if (!enAttente && resultats[actif]) choisir(resultats[actif]);
         }
         return;
       case "Escape":

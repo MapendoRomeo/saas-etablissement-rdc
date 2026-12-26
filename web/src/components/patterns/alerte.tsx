@@ -71,7 +71,7 @@ export function Alerte({
       >
         <Icone strokeWidth={1.9} className="size-5" />
       </span>
-      <div className="flex min-w-0 flex-1 basis-52 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 basis-52 flex-col gap-0.5 break-words">
         <p className="font-semibold text-texte-1">{titre}</p>
         {children ? <div className="text-texte-2">{children}</div> : null}
       </div>

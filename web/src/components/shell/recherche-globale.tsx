@@ -319,7 +319,8 @@ export function RechercheGlobale({ className }: { className?: string }) {
       <DialogPrimitive.Trigger
         aria-keyshortcuts="Control+K Meta+K"
         className={cn(
-          "inline-flex h-11 w-11 items-center justify-center gap-2 rounded-full text-texte-2 transition-[color,box-shadow] hover:text-texte-1 md:h-10 md:w-72 md:justify-start md:bg-selection-nav md:px-3.5 md:shadow-posee md:hover:shadow-menu pointer-coarse:h-11",
+          // Entre 768 et 1023 px, l'école et le titre rappelé ont besoin de la place.
+          "inline-flex h-11 w-11 items-center justify-center gap-2 rounded-full text-texte-2 transition-[color,box-shadow] hover:text-texte-1 md:h-10 md:w-48 md:justify-start md:bg-selection-nav md:px-3.5 md:shadow-posee md:hover:shadow-menu lg:w-72 pointer-coarse:h-11",
           className,
         )}
       >

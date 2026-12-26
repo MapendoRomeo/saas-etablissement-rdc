@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  BookOpenCheck,
   LogOut,
   MonitorSmartphone,
   ReceiptText,
@@ -46,6 +47,7 @@ export function initiales(nom: string): string {
 /** Les notifications ont leur cloche dans la barre d'outils. */
 const ICONES: Record<string, LucideIcon | undefined> = {
   "/compte": UserRound,
+  "/compte/service": BookOpenCheck,
   "/compte/sessions": MonitorSmartphone,
   "/compte/fiches-de-paie": ReceiptText,
 };

@@ -60,6 +60,7 @@ export function preferences(partiel: Partial<Preferences> = {}): Preferences {
       { code: "finance", label: "Finances" },
     ],
     channels: { in_app: true, email: true, push: false },
+    push_platforms: [],
     ...partiel,
   };
 }

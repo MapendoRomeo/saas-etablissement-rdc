@@ -332,6 +332,50 @@ describe("Tableau", () => {
     expect(cachees()).toEqual(["Par"]);
   });
 
+  it("fait du lien d'une ligne un bloc : en ligne, son contour de focus n'est pas peint", () => {
+    render(<Clotures fiche />);
+    // Celui du tableau, puis celui de la liste du téléphone. `11-clavier` le voit à l'écran.
+    const liens = screen.getAllByRole("link", { name: "Accueil" });
+    expect(liens).toHaveLength(2);
+    for (const lien of liens) expect(lien).toHaveClass("block");
+  });
+
+  it("se trie aussi au téléphone, où les en-têtes n'existent plus", async () => {
+    const user = userEvent.setup();
+    const trier = vi.fn();
+    const liste = (tri: { cle: string; sens: "asc" | "desc" } | null) => (
+      <Tableau
+        legende="Élèves"
+        cle={(e: { id: string }) => e.id}
+        lignes={[{ id: "1" }]}
+        tri={tri}
+        surTri={trier}
+        colonnes={[
+          { cle: "name", titre: "Nom", triable: true, rendu: () => "Ruth" },
+          { cle: "class", titre: "Classe", rendu: () => "1re A" },
+          { cle: "born", titre: "Naissance", triable: true, rendu: () => "2012" },
+        ]}
+      />
+    );
+    const { rerender } = render(liste(null));
+    await user.click(screen.getByRole("button", { name: "Trier" }));
+    // Les seules colonnes qui se trient, comme au bureau.
+    const choix = await screen.findAllByRole("menuitem");
+    expect(choix.map((entree) => entree.textContent)).toEqual(["Nom", "Naissance"]);
+    await user.click(choix[1]!);
+    expect(trier).toHaveBeenCalledExactlyOnceWith("born");
+
+    rerender(liste({ cle: "born", sens: "desc" }));
+    expect(
+      screen.getByRole("button", { name: "Trié par : Naissance, décroissant" }),
+    ).toBeInTheDocument();
+  });
+
+  it("n'offre aucun tri quand rien ne se trie", () => {
+    render(<Clotures />);
+    expect(screen.queryByRole("button", { name: /^Tri/ })).toBeNull();
+  });
+
   it("n'écrit pas une case vide au téléphone", () => {
     render(<Clotures par={null} />);
     expect(auTelephone()[0]).not.toHaveTextContent("Par");

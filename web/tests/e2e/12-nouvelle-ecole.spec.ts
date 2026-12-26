@@ -66,6 +66,9 @@ test("une nouvelle école : de sa création à la première connexion de sa dire
   await expect(sienne.getByText(ecole).first()).toBeVisible();
   await sienne.goto("/configuration");
   await expect(sienne.getByRole("heading", { level: 1, name: "Mise en service" })).toBeVisible();
-  await expect(sienne.getByRole("link", { name: /année scolaire/i }).first()).toBeVisible();
+  // Identité, année, niveaux, classes : tout reste à faire, et la suite est dite.
+  const etapes = sienne.getByRole("list", { name: "Étapes de la configuration" });
+  await expect(etapes.getByText("Prochaine étape")).toBeVisible();
+  await expect(etapes.getByRole("heading", { name: "Année scolaire : à faire" })).toBeVisible();
   await ailleurs.close();
 });

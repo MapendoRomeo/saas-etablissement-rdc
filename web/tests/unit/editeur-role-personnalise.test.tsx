@@ -39,6 +39,11 @@ const CLASSE = {
   status: "active",
   campus: { id: CAMPUS_ID, name: "Centre" },
 };
+const AUTRE_CLASSE = {
+  ...CLASSE,
+  id: "0195f0a0-0000-7000-8000-0000000000f2",
+  display_name: "2e Commerciale B",
+};
 
 const PERMISSIONS = [
   {
@@ -227,6 +232,30 @@ describe("EditeurRolePersonnalise — création", () => {
     });
   });
 
+  it("annonce le second facteur dès qu'une permission touche à l'argent", async () => {
+    const encaisser = {
+      code: "payment.create",
+      domain: "payment",
+      description: "Encaisser un paiement.",
+      mfa_required: true,
+    };
+    installerFetch(
+      reponse(200, {
+        permissions: [...PERMISSIONS, encaisser],
+        attributable: [...ATTRIBUABLES, encaisser.code],
+      }),
+    );
+    const user = userEvent.setup({ delay: null });
+    rendreEcran(<EditeurRolePersonnalise />, { session: LECTRICE });
+    const argent = await screen.findByRole("checkbox", { name: /payment\.create/ });
+    await user.click(screen.getByRole("checkbox", { name: /attendance\.read/ }));
+    expect(screen.queryByText("Second facteur obligatoire")).not.toBeInTheDocument();
+    await user.click(argent);
+    expect(screen.getByText("Second facteur obligatoire")).toBeInTheDocument();
+    await user.click(argent);
+    expect(screen.queryByText("Second facteur obligatoire")).not.toBeInTheDocument();
+  });
+
   it("restreint la portée à des entités choisies par leur nom", async () => {
     const roleCree = {
       ...ROLE,
@@ -244,8 +273,13 @@ describe("EditeurRolePersonnalise — création", () => {
       if (url === "/api/permissions") return Promise.resolve(catalogue());
       if (url.startsWith("/api/v1/academics/classes?")) {
         return Promise.resolve(
-          reponse(200, { items: [{ ...CLASSE, id: CLASSE_ID }] }),
+          reponse(200, {
+            items: [{ ...CLASSE, id: CLASSE_ID }, AUTRE_CLASSE],
+          }),
         );
+      }
+      if (url === `/api/v1/academics/classes/${AUTRE_CLASSE.id}`) {
+        return Promise.resolve(reponse(200, AUTRE_CLASSE));
       }
       if (url === `/api/v1/academics/classes/${CLASSE_ID}`) {
         return Promise.resolve(reponse(200, { ...CLASSE, id: CLASSE_ID }));
@@ -280,10 +314,23 @@ describe("EditeurRolePersonnalise — création", () => {
 
     await user.click(screen.getByRole("checkbox", { name: "Classe" }));
     await user.click(screen.getByRole("checkbox", { name: "Grade" }));
-    await user.type(screen.getByLabelText("Classe visée"), "electro");
-    await user.click(
-      await screen.findByRole("option", { name: /1re Électronique A/ }),
+    const viser = async (saisie: string, nom: RegExp) => {
+      await user.type(screen.getByLabelText("Classe visée"), saisie);
+      await user.click(await screen.findByRole("option", { name: nom }));
+    };
+    expect(screen.getByLabelText("Classe visée")).toHaveAttribute(
+      "placeholder",
+      "Toutes les classes",
     );
+    await viser("electro", /1re Électronique A/);
+    // Plusieurs classes dans le même rôle ; on en retire une d'un clic.
+    await viser("commer", /2e Commerciale B/);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Retirer Classe 2e Commerciale B",
+      }),
+    );
+    await viser("commer", /2e Commerciale B/);
 
     // Récapitulatif trié par type ; aucun identifiant à l'écran.
     const recap = screen
@@ -291,7 +338,7 @@ describe("EditeurRolePersonnalise — création", () => {
       .closest("section");
     await waitFor(() => {
       expect(recap?.textContent).toContain(
-        "Portée : Tous les grades, classe 1re Électronique A",
+        "Portée : Tous les grades, classe 1re Électronique A, classe 2e Commerciale B",
       );
     });
     expect(document.body.textContent).not.toContain(CLASSE_ID);
@@ -312,6 +359,7 @@ describe("EditeurRolePersonnalise — création", () => {
       scopes: [
         { type: "grade", id: null },
         { type: "class", id: CLASSE_ID },
+        { type: "class", id: AUTRE_CLASSE.id },
       ],
     });
   });
@@ -513,9 +561,9 @@ describe("EditeurRolePersonnalise — modification", () => {
     await screen.findByDisplayValue("Surveillant adjoint");
     const caseCampus = screen.getByRole("checkbox", { name: "Campus" });
     expect(caseCampus).toBeChecked();
-    await waitFor(() => {
-      expect(screen.getByLabelText("Campus visé")).toHaveValue("Centre");
-    });
+    expect(
+      await screen.findByRole("button", { name: "Retirer Campus Centre" }),
+    ).toBeInTheDocument();
     expect(document.body.textContent).toContain("Portée : Campus Centre");
     expect(document.body.textContent).not.toContain(CAMPUS_ID);
 
@@ -542,6 +590,59 @@ describe("EditeurRolePersonnalise — modification", () => {
       permissions: ["attendance.read"],
       scopes: [],
     });
+  });
+
+  it("envoie la version lue, et ne perd pas le changement d'une autre personne", async () => {
+    const fetchMock = installerFetch(
+      ...reponsesChargement({ ...ROLE, version: 7 }),
+      erreurApi(409, "VERSION_CONFLICT"),
+    );
+    const user = userEvent.setup({ delay: null });
+    rendreEcran(<EditeurRolePersonnalise roleId={ROLE_ID} />);
+    await screen.findByDisplayValue("Surveillant adjoint");
+    await user.click(
+      screen.getByRole("button", { name: "Enregistrer les modifications" }),
+    );
+    expect(
+      (
+        await screen.findAllByText(
+          /Quelqu'un d'autre vient de modifier ce rôle : rien n'a été enregistré/,
+        )
+      ).length,
+    ).toBeGreaterThan(0);
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).version).toBe(7);
+  });
+
+  it("ne propose pas les six droits qui ne commandent rien", async () => {
+    const muets = [
+      "exam.publish",
+      "library.read",
+      "library.manage",
+      "loan.create",
+      "loan.return",
+      "notification.template.manage",
+    ];
+    installerFetch(
+      reponse(200, {
+        permissions: [
+          ...PERMISSIONS,
+          ...muets.map((code) => ({
+            code,
+            domain: code.split(".")[0],
+            description: "Sans effet.",
+          })),
+        ],
+        attributable: [...ATTRIBUABLES, ...muets],
+      }),
+    );
+    rendreEcran(<EditeurRolePersonnalise />);
+    expect(
+      await screen.findByRole("checkbox", { name: /student\.read/ }),
+    ).toBeInTheDocument();
+    for (const code of muets) {
+      expect(document.getElementById(`permission-${code}`)).toBeNull();
+    }
   });
 
   it("mappe les erreurs de portée de validation serveur", async () => {

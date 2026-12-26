@@ -108,6 +108,26 @@ describe("navigation selon le rôle", () => {
     expect(visibles).not.toContain("/famille");
   });
 
+  it("ne propose les rapports qu'à qui peut en lire un", () => {
+    // Le bibliothécaire garde `report.read`, sans aucune des données d'un rapport.
+    const bibliothecaire = sessionDeTest({
+      roles: [role("BIBLIOTHECAIRE")],
+      permissions: ["report.read", "student.read", "teacher.read"],
+    });
+    expect(hrefs(bibliothecaire)).not.toContain("/rapports");
+    expect(refusAcces("/rapports", bibliothecaire)).toBe("role");
+    const surveillante = sessionDeTest({
+      roles: [role("DIRECTEUR_DISCIPLINES")],
+      permissions: ["report.read", "attendance.read"],
+    });
+    expect(hrefs(surveillante)).toContain("/rapports");
+    const enseignant = sessionDeTest({
+      roles: [role("ENSEIGNANT")],
+      permissions: ["attendance.read", "grade.read"],
+    });
+    expect(hrefs(enseignant)).not.toContain("/rapports");
+  });
+
   it("montre tout l'établissement au propriétaire, jamais la plateforme", () => {
     const visibles = hrefs(sessionDeTest({ is_owner: true }));
     expect(visibles).toContain("/personnel/paie");
@@ -159,6 +179,56 @@ describe("navigation selon le rôle", () => {
     );
     expect(visibles).toContain("/plateforme/etablissements");
     expect(visibles).not.toContain("/plateforme/factures");
+    // Les dépenses de l'éditeur ne regardent que son comptable ; les comptes, que
+    // ses administrateurs.
+    const comptable = hrefs(
+      sessionDeTest({ platform_permissions: ["saas.expense.manage"] }),
+    );
+    expect(comptable).toContain("/plateforme/resultat");
+    for (const page of ["comptes", "journal", "messages", "parametres"]) {
+      expect(comptable).not.toContain(`/plateforme/${page}`);
+    }
+  });
+
+  it("mène un compte de la plateforme à la plateforme, pas à l'accueil d'une école", () => {
+    const superAdministrateur = sessionDeTest({
+      roles: [],
+      permissions: [],
+      platform_permissions: ["saas.tenant.read", "saas.subscription.read"],
+    });
+    const plateforme = navigationVisible(superAdministrateur);
+    expect(plateforme.map(({ cle }) => cle)).toEqual(["plateforme"]);
+    expect(pageAccueil(superAdministrateur)).toBe(
+      plateforme[0]!.entrees[0]!.href,
+    );
+    // Le super-comptable ne lit pas les établissements : sa première page à lui.
+    const superComptable = sessionDeTest({
+      roles: [],
+      permissions: [],
+      platform_permissions: ["saas.billing.read"],
+    });
+    expect(pageAccueil(superComptable)).toBe("/plateforme/factures");
+    // Tous deux ouvrent sur le tableau de bord, qui résume ce qu'ils gèrent.
+    for (const session of [superAdministrateur, superComptable]) {
+      expect(
+        pageAccueil({
+          ...session,
+          platform_permissions: [...session.platform_permissions, "saas.stats.read"],
+        }),
+      ).toBe("/plateforme");
+    }
+    // Un directeur qui a aussi un rôle de plateforme garde l'accueil de son école.
+    const deux = sessionDeTest({
+      roles: [role("DIRECTEUR")],
+      permissions: ["student.read"],
+      platform_permissions: ["saas.tenant.read"],
+    });
+    expect(pageAccueil(deux)).toBe("/espace");
+    expect(hrefs(deux)).toContain("/espace");
+    // Un compte sans rôle du tout n'a rien à faire sur la plateforme.
+    expect(
+      pageAccueil(sessionDeTest({ roles: [], permissions: [] })),
+    ).toBe("/espace");
   });
 
   it("n'ouvre à un parent que l'espace famille, malgré student.read", () => {
@@ -246,7 +316,7 @@ describe("contrôle d'accès aux pages", () => {
 
   it("déclare le droit d'écrire de chaque page de formulaire", () => {
     const formulaires = PAGES_EXISTANTES.filter((page) =>
-      /\/(nouveau|nouvelle|modifier|lot|facturer|identite|inviter)$/.test(page),
+      /\/(nouveau|nouvelle|modifier|lot|facturer|identite|inviter|doublons|import(\/\[id\])?)$/.test(page),
     );
     expect(formulaires.length).toBeGreaterThan(8);
     expect(PAGES_ECRITURE.map(({ page }) => page).sort()).toEqual(

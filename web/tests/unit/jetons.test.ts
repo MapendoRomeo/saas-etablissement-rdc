@@ -115,6 +115,10 @@ const EXCEPTIONS: Record<string, { valeurs: readonly string[]; raison: string }>
     raison:
       "chiffres tracés dans un dessin : leur taille est dans l'unité du dessin, qui grandit avec l'écran",
   },
+  "features/eleves/recadrage.ts": {
+    valeurs: ["white"],
+    raison: "fond d'une photo transparente avant son envoi en JPEG : une image, pas l'écran",
+  },
   "features/finance/montants.tsx": {
     valeurs: ["fontSize:"],
     raison:
@@ -125,6 +129,7 @@ const EXCEPTIONS: Record<string, { valeurs: readonly string[]; raison: string }>
 /** Fonds à l'encre où rien ne prend le focus. */
 const ENCRE_SANS_COMMANDE = [
   "components/shell/menu-compte.tsx", // les initiales ; le contour entoure leur bouton
+  "features/attendance/cours-du-jour.tsx", // l'heure en cours
   "features/reporting/graphique-rapport.tsx", // une colonne
   "features/tenant/frise.tsx", // un dessin
   "features/timetable/grille-semaine.tsx", // l'heure en cours

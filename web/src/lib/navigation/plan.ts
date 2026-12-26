@@ -35,10 +35,14 @@ export type EntreeNavigation = {
   couvre?: readonly string[];
   /** Une seule suffit ; vide : tout utilisateur connecté. */
   permissions: readonly string[];
+  /** Il la faut toujours, en plus d'une des précédentes. */
+  exige?: string;
   /** Réservée aux comptes rattachés à ce profil (employé, enseignant…). */
   profil?: keyof Session["profiles"];
   /** Module d'abonnement requis ; hérité de la section s'il y est défini. */
   module?: string;
+  /** Réservée au propriétaire de l'école : aucun rôle ne l'ouvre. */
+  proprietaire?: true;
 };
 
 /**
@@ -50,7 +54,10 @@ export const PAGES_ECRITURE: readonly {
   permissions: readonly string[];
 }[] = [
   { page: "/eleves/nouveau", permissions: ["student.create"] },
+  { page: "/eleves/import", permissions: ["student.create"] },
+  { page: "/eleves/import/[id]", permissions: ["student.create"] },
   { page: "/eleves/[id]/modifier", permissions: ["student.update"] },
+  { page: "/eleves/doublons", permissions: ["student.update"] },
   {
     page: "/eleves/inscriptions/lot",
     permissions: ["enrollment.create", "enrollment.transfer"],
@@ -163,6 +170,7 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
       {
         href: "/enseignement/evaluations",
         libelle: "Évaluations",
+        couvre: ["/enseignement/carnet", "/enseignement/notes-manquantes"],
         permissions: ["exam.read", "grade.read"],
       },
       {
@@ -259,7 +267,20 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
     public: "equipe",
     module: "reporting",
     entrees: [
-      { href: "/rapports", libelle: "Rapports", permissions: ["report.read"] },
+      {
+        href: "/rapports",
+        libelle: "Rapports",
+        exige: "report.read",
+        // Les données d'un rapport au moins, sinon la page serait vide.
+        permissions: [
+          "enrollment.read",
+          "attendance.read",
+          "grade.read",
+          "invoice.read",
+          "employee.read",
+          "payroll.read",
+        ],
+      },
     ],
   },
   {
@@ -308,6 +329,11 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
         permissions: ["academic.subject.manage"],
       },
       {
+        href: "/configuration/listes",
+        libelle: "Catégories et contrats",
+        permissions: ["student.update", "fee.manage", "contract.create"],
+      },
+      {
         href: "/configuration/salles",
         libelle: "Horaires et salles",
         permissions: [
@@ -338,6 +364,12 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
         libelle: "Abonnement",
         permissions: ["tenant.subscription.read"],
       },
+      {
+        href: "/configuration/donnees",
+        libelle: "Données de l'école",
+        permissions: [],
+        proprietaire: true,
+      },
     ],
   },
   {
@@ -366,8 +398,18 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
     public: "tous",
     entrees: [
       {
+        href: "/plateforme",
+        libelle: "Vue d'ensemble",
+        permissions: ["saas.stats.read"],
+      },
+      {
         href: "/plateforme/etablissements",
         libelle: "Établissements",
+        permissions: ["saas.tenant.read"],
+      },
+      {
+        href: "/plateforme/demandes",
+        libelle: "Demandes",
         permissions: ["saas.tenant.read"],
       },
       {
@@ -386,9 +428,34 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
         permissions: ["saas.billing.read"],
       },
       {
+        href: "/plateforme/resultat",
+        libelle: "Dépenses et résultat",
+        permissions: ["saas.expense.manage"],
+      },
+      {
+        href: "/plateforme/messages",
+        libelle: "Messages aux écoles",
+        permissions: ["saas.settings.manage"],
+      },
+      {
         href: "/plateforme/support",
         libelle: "Accès support",
         permissions: ["saas.support.access"],
+      },
+      {
+        href: "/plateforme/comptes",
+        libelle: "Comptes",
+        permissions: ["saas.admin.manage"],
+      },
+      {
+        href: "/plateforme/journal",
+        libelle: "Journal",
+        permissions: ["saas.admin.manage"],
+      },
+      {
+        href: "/plateforme/parametres",
+        libelle: "Paramètres",
+        permissions: ["saas.settings.manage"],
       },
     ],
   },
@@ -397,6 +464,12 @@ export const PLAN_NAVIGATION: readonly SectionNavigation[] = [
 /** Écrans personnels, ouverts depuis le menu du compte et la cloche. */
 export const ENTREES_COMPTE: readonly EntreeNavigation[] = [
   { href: "/compte", libelle: "Mon compte", permissions: [] },
+  {
+    href: "/compte/service",
+    libelle: "Mon service",
+    permissions: [],
+    profil: "teacher_id",
+  },
   { href: "/compte/sessions", libelle: "Sessions et appareils", permissions: [] },
   {
     href: "/compte/fiches-de-paie",
@@ -419,6 +492,19 @@ export function estFamilleSeule(session: Session): boolean {
   );
 }
 
+/**
+ * Compte de la plateforme : aucun rôle dans l'établissement où il est connecté,
+ * donc ni année scolaire, ni tâche à y trouver.
+ */
+export function estPlateformeSeule(session: Session): boolean {
+  return (
+    !session.is_owner &&
+    session.roles.length === 0 &&
+    session.permissions.length === 0 &&
+    session.platform_permissions.length > 0
+  );
+}
+
 function estRattacheAFamille(session: Session): boolean {
   return (
     session.profiles.guardian_id !== null ||
@@ -438,7 +524,10 @@ export function pageExiste(
 export type MotifRefus = "module" | "role";
 
 function motifRefus(
-  entree: Pick<EntreeNavigation, "permissions" | "profil" | "module">,
+  entree: Pick<
+    EntreeNavigation,
+    "permissions" | "exige" | "profil" | "module" | "proprietaire"
+  >,
   session: Session,
   section?: SectionNavigation | null,
 ): MotifRefus | null {
@@ -447,8 +536,10 @@ function motifRefus(
     return "module";
   }
   if (entree.profil && session.profiles[entree.profil] === null) return "role";
-  return entree.permissions.length === 0 ||
-    permissionsDe(session).peutUn(entree.permissions)
+  if (entree.proprietaire && !session.is_owner) return "role";
+  const { peut, peutUn } = permissionsDe(session);
+  if (entree.exige && !peut(entree.exige)) return "role";
+  return entree.permissions.length === 0 || peutUn(entree.permissions)
     ? null
     : "role";
 }
@@ -482,10 +573,10 @@ export function navigationVisible(
   const famille = estRattacheAFamille(session);
   // Un parent détient `student.read` pour ses enfants : sans ce filtre, il
   // verrait les écrans de gestion de l'école.
-  const familleSeule = estFamilleSeule(session);
+  const horsEquipe = estFamilleSeule(session) || estPlateformeSeule(session);
   return PLAN_NAVIGATION.flatMap((section) => {
     if (section.public === "famille" && !famille) return [];
-    if (section.public === "equipe" && familleSeule) return [];
+    if (section.public === "equipe" && horsEquipe) return [];
     const entrees = section.entrees.filter(
       (entree) =>
         pageExiste(entree.href, pages) &&
@@ -579,6 +670,11 @@ export function accesAutorise(chemin: string, session: Session): boolean {
 
 /** Première page à ouvrir après connexion. */
 export function pageAccueil(session: Session): string {
+  if (estPlateformeSeule(session)) {
+    const sections = navigationVisible(session);
+    const plateforme = sections.find(({ cle }) => cle === "plateforme");
+    return plateforme?.entrees[0]?.href ?? "/espace";
+  }
   return estFamilleSeule(session) && pageExiste("/famille")
     ? "/famille"
     : "/espace";

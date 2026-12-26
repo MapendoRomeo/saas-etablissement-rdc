@@ -14,7 +14,13 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 /** À partir de là, l'œil perd la ligne entre deux séparateurs. */
@@ -112,6 +118,62 @@ function TitreColonne<T>({
   );
 }
 
+/**
+ * Sous 768 px, il n'y a plus d'en-têtes : le même tri se choisit dans un menu. Une
+ * liste sans tableau s'en sert à toutes les largeurs (`className`).
+ */
+export function MenuTri({
+  colonnes,
+  tri,
+  surTri,
+  className,
+}: {
+  colonnes: readonly { cle: string; titre: string; triable?: boolean }[];
+  tri?: TriTableau | null;
+  surTri?: (cle: string) => void;
+  className?: string;
+}) {
+  const triables = colonnes.filter(({ triable }) => triable);
+  if (!surTri || triables.length === 0) return null;
+  const active = triables.find(({ cle }) => cle === tri?.cle);
+  const Fleche = tri?.sens === "desc" ? ArrowDown : ArrowUp;
+  const sens = tri?.sens === "desc" ? "décroissant" : "croissant";
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={active ? `Trié par : ${active.titre}, ${sens}` : undefined}
+        className={cn(
+          "mb-1 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full bg-survol pr-3.5 pl-4 text-small font-medium hover:bg-selection md:hidden",
+          className,
+        )}
+      >
+        {active ? `Trié par : ${active.titre}` : "Trier"}
+        {active ? (
+          <Fleche aria-hidden="true" className="size-4" />
+        ) : (
+          <ArrowUpDown aria-hidden="true" className="size-4" />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {triables.map((colonne) => (
+          <DropdownMenuItem
+            key={colonne.cle}
+            aria-label={
+              colonne === active ? `${colonne.titre}, ${sens}` : undefined
+            }
+            onSelect={() => surTri(colonne.cle)}
+          >
+            {colonne.titre}
+            {colonne === active ? (
+              <Fleche aria-hidden="true" className="ml-auto" />
+            ) : null}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function Tableau<T>({
   legende,
   colonnes,
@@ -206,10 +268,12 @@ export function Tableau<T>({
                     )}
                   >
                     {index === 0 && href ? (
-                      // Le lien couvre la ligne ; un seul arrêt au clavier.
+                      // Le lien couvre la ligne ; un seul arrêt au clavier. En bloc :
+                      // en ligne, autour d'une pastille et d'un nom, le navigateur
+                      // ne peint pas son contour de focus.
                       <Link
                         href={href(ligne)}
-                        className="font-semibold text-texte-1 after:absolute after:inset-0 after:rounded-lg"
+                        className="block font-semibold text-texte-1 after:absolute after:inset-0 after:rounded-lg"
                       >
                         {contenu}
                       </Link>
@@ -261,6 +325,7 @@ export function Tableau<T>({
         ) : null}
       </table>
 
+      <MenuTri colonnes={colonnes} tri={tri} surTri={surTri} />
       <ul aria-label={legende} className="flex flex-col md:hidden">
         {lignes.map((ligne) => {
           const titre = parPlace("titre").map((c) => (
@@ -287,7 +352,7 @@ export function Tableau<T>({
                   {href ? (
                     <Link
                       href={href(ligne)}
-                      className="after:absolute after:inset-0"
+                      className="block after:absolute after:inset-0"
                     >
                       {titre}
                     </Link>

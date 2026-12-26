@@ -135,7 +135,9 @@ export function EntetePage({
           </div>
         </div>
         {actions ? (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 md:pt-0.5">
+          // Bornée à l'écran : au téléphone, une troisième action passe à la ligne au
+          // lieu de sortir à droite.
+          <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 md:pt-0.5">
             {actions}
           </div>
         ) : null}

@@ -25,6 +25,12 @@ async function lire<T>(page: Page, chemin: string): Promise<T> {
   return (await reponse.json()) as T;
 }
 
+/** Un réseau calme ne suffit pas : une lecture peut en attendre une autre. */
+async function charge(page: Page): Promise<void> {
+  await page.waitForLoadState("networkidle");
+  await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
+}
+
 async function sansDebordement(page: Page, ou: string): Promise<void> {
   const debord = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -42,6 +48,13 @@ async function ecoleNommee(page: Page, ou: string): Promise<void> {
     );
     await expect(ecole, `${ou}, ${bas ? "en bas" : "en haut"}`).toHaveText("École de démonstration");
     await expect(ecole, `${ou}, ${bas ? "en bas" : "en haut"}`).toBeInViewport({ ratio: 1 });
+    // Il tient en entier : réduit à son dernier mot, il ne dirait plus l'école.
+    await expect
+      .poll(
+        () => ecole.evaluate(({ children }) => [...children].every((part) => part.scrollWidth <= part.clientWidth)),
+        { message: `${ou}, ${bas ? "en bas" : "en haut"} : le nom de l'école n'est pas coupé` },
+      )
+      .toBe(true);
   }
 }
 
@@ -56,9 +69,40 @@ for (const [compte, chemins] of Object.entries(ECRANS)) {
       for (const chemin of chemins) {
         await page.goto(chemin);
         await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-        await page.waitForLoadState("networkidle");
+        await sansDebordement(page, `${chemin} à ${largeur} px, en chargement`);
+        await charge(page);
         await sansDebordement(page, `${chemin} à ${largeur} px`);
         await ecoleNommee(page, `${chemin} à ${largeur} px`);
+      }
+    }
+  });
+}
+
+test("sur une tablette, l'école se lit en entier à côté du titre rappelé", async ({ page }) => {
+  await seConnecter(page, "directeur");
+  const { items } = await lire<{ items: { id: string }[] }>(page, "/students?page_size=1");
+  await page.setViewportSize({ width: 768, height: 780 });
+  await page.goto(`/eleves/${items[0]!.id}`);
+  await charge(page);
+  await ecoleNommee(page, "la fiche d'un élève à 768 px");
+});
+
+const LISTES_LARGES: readonly [Compte, readonly string[]][] = [
+  ["directeur", ["/eleves", "/eleves/inscriptions", "/personnel", "/finances/factures"]],
+  ["enseignant", ["/enseignement/evaluations"]],
+];
+
+for (const [compte, chemins] of LISTES_LARGES) {
+  test(`sur une tablette, les listes larges du compte ${compte} tiennent`, async ({ page }) => {
+    await seConnecter(page, compte);
+    for (const chemin of chemins) {
+      await page.goto(chemin);
+      await charge(page);
+      // À 1 024 px, la barre latérale ne laisse aux listes que la largeur d'une tablette.
+      for (const largeur of [768, 1024]) {
+        await page.setViewportSize({ width: largeur, height: 780 });
+        await expect(page.getByRole("table").getByRole("row").nth(1)).toBeVisible();
+        await sansDebordement(page, `${chemin} à ${largeur} px`);
       }
     }
   });
@@ -87,6 +131,56 @@ test("au téléphone, une feuille ouverte laisse voir dans quelle école on écr
   await expect.poll(async () => Math.round((await feuille.boundingBox())!.y)).toBe(40);
   const nom = await page.locator('[data-coque="outils"] [data-slot="ecole"]').boundingBox();
   expect(nom!.y + nom!.height).toBeLessThanOrEqual(40);
+});
+
+test("au téléphone, une facture en brouillon montre toutes ses actions", async ({ page }) => {
+  await seConnecter(page, "comptable");
+  const { items } = await lire<{ items: { id: string }[] }>(page, "/finance/invoices?status=draft&page_size=1");
+  for (const largeur of LARGEURS) {
+    await page.setViewportSize({ width: largeur, height: 780 });
+    await page.goto(`/finances/factures/${items[0]!.id}`);
+    await charge(page);
+    await sansDebordement(page, `la facture à ${largeur} px`);
+    for (const nom of ["Émettre la facture", "Autres actions sur la facture"]) {
+      await expect(page.getByRole("button", { name: nom }), `${nom} à ${largeur} px`).toBeInViewport({ ratio: 1 });
+    }
+  }
+});
+
+test("au téléphone et au zoom de 200 %, une liste se trie sans ses en-têtes", async ({ page }) => {
+  await seConnecter(page, "directeur");
+  for (const largeur of LARGEURS) {
+    await page.setViewportSize({ width: largeur, height: 780 });
+    await page.goto("/eleves");
+    await charge(page);
+    const lignes = page.getByRole("list", { name: "Élèves de l'établissement" }).getByRole("listitem");
+    await expect(lignes.first()).toBeVisible();
+    await page.getByRole("button", { name: "Trier", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Nom", exact: true }).click();
+    await expect(page).toHaveURL(/[?&]sort=/);
+    const trie = page.getByRole("button", { name: "Trié par : Nom, croissant" });
+    await expect(trie).toBeVisible();
+    const premier = await lignes.first().innerText();
+    // Choisir la même colonne retourne la liste.
+    await trie.click();
+    await page.getByRole("menuitem", { name: /^Nom/ }).click();
+    await expect(page.getByRole("button", { name: "Trié par : Nom, décroissant" })).toBeVisible();
+    await expect(lignes.first()).not.toHaveText(premier, { useInnerText: true });
+  }
+});
+
+test("au téléphone, la fenêtre d'une photo montre ses boutons en entier", async ({ page }) => {
+  await page.setViewportSize({ width: LARGEURS[0], height: 780 });
+  await seConnecter(page, "directeur");
+  const { items } = await lire<{ items: { id: string }[] }>(page, "/students?page_size=1");
+  await page.goto(`/eleves/${items[0]!.id}`);
+  await page.getByRole("button", { name: /^Autres actions pour/ }).click();
+  await page.getByRole("menuitem", { name: /photo$/ }).click();
+  const fenetre = page.getByRole("dialog", { name: /^Photo de/ });
+  for (const bouton of [/^(Prendre ou choisir une|Choisir une autre) photo$/, "Enregistrer la photo", "Fermer"]) {
+    // Ce que la fenêtre coupe ne compte pas comme vu.
+    await expect(fenetre.getByRole("button", { name: bouton })).toBeInViewport({ ratio: 1 });
+  }
 });
 
 type Critique = {
@@ -206,8 +300,9 @@ const PAIE: Critique = {
     await page.getByRole("button", { name: "Préparer un cycle" }).first().click();
     const preparation = page.getByRole("dialog", { name: "Préparer un cycle de paie" });
     await preparation.getByRole("combobox", { name: "Mois à payer" }).click();
-    // Un mois passé : `05-paie` a déjà pris le mois en cours.
-    await page.getByRole("option").nth(1).click();
+    // Le mois passé : `05-paie` a déjà pris le mois en cours. La liste commence au
+    // mois prochain.
+    await page.getByRole("option").nth(2).click();
     await preparation.getByRole("button", { name: "Préparer le cycle" }).click();
     await expect(page).toHaveURL(/\/personnel\/paie\/[0-9a-f-]{36}/);
   },
@@ -244,7 +339,7 @@ for (const [compte, ecrans] of CRITIQUES) {
       for (const largeur of LARGEURS) {
         await page.setViewportSize({ width: largeur, height: 780 });
         await page.goto(adresse);
-        await page.waitForLoadState("networkidle");
+        await charge(page);
         await sansDebordement(page, `${nom} à ${largeur} px`);
         await ecoleNommee(page, `${nom} à ${largeur} px`);
         const bouton = action(page);

@@ -90,8 +90,9 @@
 }
 
 /* Le même jeu sombre sert deux fois : préférence du système et choix explicite.
- * CSS ne sait pas les réunir en une seule règle. */
-@media (prefers-color-scheme: dark) {
+ * CSS ne sait pas les réunir en une seule règle. À l'écran seulement : une page
+ * s'imprime toujours avec les couleurs claires. */
+@media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme="clair"]) {
     color-scheme: dark;
     --sarcelle: #12323a;
@@ -146,57 +147,59 @@
   }
 }
 
-:root[data-theme="sombre"] {
-  color-scheme: dark;
-  --sarcelle: #12323a;
-  --encre-sarcelle: #a9e0ec;
-  --fond: #141c1f;
-  --structure: #1c262a;
-  --eleve: #1c262a;
-  --survol: #243035;
-  --selection: #17383f;
-  --selection-nav: #1c262a;
-  --separateur: #2b383d;
-  --bordure-champ: #74858b;
-  --texte-1: #edf4f5;
-  --texte-2: #b3c1c6;
-  --texte-3: #95a5ab;
-  --action: #74cbdc;
-  --bouton: #1b7d92;
-  --bouton-survol: #176c7f;
-  --sur-selection: #a9e2ee;
-  --encre: #edf4f5;
-  --sur-encre: #10262c;
-  --succes: #6fd49c;
-  --succes-fond: #153325;
-  --alerte: #f3b65f;
-  --alerte-fond: #3a2a0e;
-  --danger: #ff9187;
-  --danger-fond: #431d1c;
-  --bouton-danger: #cf453b;
-  --info: #93bbff;
-  --info-fond: #182c4d;
-  --menthe: #16382d;
-  --encre-menthe: #a6e8cd;
-  --ciel: #153349;
-  --encre-ciel: #a9d6f8;
-  --lilas: #2d2653;
-  --encre-lilas: #d0c6fb;
-  --rose: #46202f;
-  --encre-rose: #fbbacf;
-  --beurre: #3d3211;
-  --encre-beurre: #f6da7c;
-  --peche: #44291a;
-  --encre-peche: #fbc4a2;
-  --sauge: #2e3717;
-  --encre-sauge: #d3e39a;
-  --brume: #253338;
-  --encre-brume: #c5d5db;
-  --voile: rgb(3 8 10 / 0.66);
-  --ombre-posee: 0 0 0 1px rgb(255 255 255 / 0.05);
-  --ombre-menu: 0 0 0 1px rgb(255 255 255 / 0.09), 0 16px 40px rgb(0 0 0 / 0.5);
-  --ombre-dialogue: 0 0 0 1px rgb(255 255 255 / 0.09),
-    0 32px 80px rgb(0 0 0 / 0.6);
+@media screen {
+  :root[data-theme="sombre"] {
+    color-scheme: dark;
+    --sarcelle: #12323a;
+    --encre-sarcelle: #a9e0ec;
+    --fond: #141c1f;
+    --structure: #1c262a;
+    --eleve: #1c262a;
+    --survol: #243035;
+    --selection: #17383f;
+    --selection-nav: #1c262a;
+    --separateur: #2b383d;
+    --bordure-champ: #74858b;
+    --texte-1: #edf4f5;
+    --texte-2: #b3c1c6;
+    --texte-3: #95a5ab;
+    --action: #74cbdc;
+    --bouton: #1b7d92;
+    --bouton-survol: #176c7f;
+    --sur-selection: #a9e2ee;
+    --encre: #edf4f5;
+    --sur-encre: #10262c;
+    --succes: #6fd49c;
+    --succes-fond: #153325;
+    --alerte: #f3b65f;
+    --alerte-fond: #3a2a0e;
+    --danger: #ff9187;
+    --danger-fond: #431d1c;
+    --bouton-danger: #cf453b;
+    --info: #93bbff;
+    --info-fond: #182c4d;
+    --menthe: #16382d;
+    --encre-menthe: #a6e8cd;
+    --ciel: #153349;
+    --encre-ciel: #a9d6f8;
+    --lilas: #2d2653;
+    --encre-lilas: #d0c6fb;
+    --rose: #46202f;
+    --encre-rose: #fbbacf;
+    --beurre: #3d3211;
+    --encre-beurre: #f6da7c;
+    --peche: #44291a;
+    --encre-peche: #fbc4a2;
+    --sauge: #2e3717;
+    --encre-sauge: #d3e39a;
+    --brume: #253338;
+    --encre-brume: #c5d5db;
+    --voile: rgb(3 8 10 / 0.66);
+    --ombre-posee: 0 0 0 1px rgb(255 255 255 / 0.05);
+    --ombre-menu: 0 0 0 1px rgb(255 255 255 / 0.09), 0 16px 40px rgb(0 0 0 / 0.5);
+    --ombre-dialogue: 0 0 0 1px rgb(255 255 255 / 0.09),
+      0 32px 80px rgb(0 0 0 / 0.6);
+  }
 }
 
 /* Un domaine, un cahier. `:root` porte l'attribut, posé par la coque. */
@@ -627,9 +630,7 @@
     size: A4;
     margin: 14mm;
   }
-  :root,
-  :root:not([data-theme="clair"]),
-  :root[data-theme="sombre"] {
+  :root {
     color-scheme: light;
     --toile: var(--papier);
     --fond: var(--papier);

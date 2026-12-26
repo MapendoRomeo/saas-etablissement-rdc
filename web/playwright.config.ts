@@ -1,5 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 
+/* Safari n'accepte un cookie `Secure` qu'en HTTPS : façade de `scripts/e2e/tls.mjs`. */
+const SAFARI = {
+  baseURL: process.env.E2E_URL_TLS ?? "https://localhost:3443",
+  ignoreHTTPSErrors: true,
+};
+
 /* Parcours de bout en bout contre la vraie API et l'école de démonstration.
  * La pile (base neuve, API, site construit) est lancée par
  * `scripts/e2e/pile.sh`, en local comme en CI. */
@@ -29,13 +35,29 @@ export default defineConfig({
   projects: [
     {
       name: "ordinateur",
-      testIgnore: /telephone/,
+      testIgnore: /telephone|navigateurs/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1366, height: 768 } },
     },
     {
       name: "telephone",
       testMatch: /telephone/,
       use: { ...devices["Pixel 7"] },
+    },
+    // Lancés à part (`--project`) : ils demandent leurs propres navigateurs.
+    {
+      name: "firefox",
+      testMatch: /navigateurs/,
+      use: { ...devices["Desktop Firefox"], viewport: { width: 1366, height: 768 } },
+    },
+    {
+      name: "safari",
+      testMatch: /navigateurs/,
+      use: { ...devices["Desktop Safari"], viewport: { width: 1366, height: 768 }, ...SAFARI },
+    },
+    {
+      name: "iphone",
+      testMatch: /navigateurs/,
+      use: { ...devices["iPhone 13"], ...SAFARI },
     },
   ],
 });

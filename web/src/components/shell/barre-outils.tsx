@@ -120,10 +120,11 @@ export function BarreOutils({
               </nav>
             ) : null}
             {rappel ? (
-              // Le `h1` de la page reste la référence des lecteurs d'écran.
+              // Le `h1` de la page reste la référence des lecteurs d'écran. À côté de
+              // l'école, ce rappel cède la place le premier.
               <span
                 aria-hidden="true"
-                className="animate-page truncate text-small font-semibold"
+                className="animate-page truncate text-small font-semibold md:shrink-[9999]"
               >
                 {rappel}
               </span>
