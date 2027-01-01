@@ -3,7 +3,7 @@
 # Contexte de build : backend/ ; cibles : api, worker.
 # Utilisateur non root (UID 10001) — exigence EN-01-05.
 
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 WORKDIR /src
 
 # SHA Git embarqué dans le binaire (repli de GET /version).
